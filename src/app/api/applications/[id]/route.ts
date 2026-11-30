@@ -88,7 +88,7 @@ export async function PUT(
     const { data, error } = await query
       .select(`
         *,
-        jobs (title, company),
+        jobs:jobs_v3(title, company),
         resumes (file_name)
       `)
       .maybeSingle();

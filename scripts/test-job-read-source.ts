@@ -40,10 +40,17 @@ const hardcodedRead = walk(path.join(process.cwd(), 'src'))
 assert.deepEqual(hardcodedRead, [], 'no file may read public.jobs by name after C6');
 
 // 1c) PostgREST embeds resolve by target table name, so a leftover
-//     `jobs!inner(...)` / `jobs(...)` select breaks the whole query with
-//     PGRST200 instead of failing loudly. They must be aliased to jobs_v3.
+//     `jobs!inner(...)`, `jobs(...)` or `jobs (...)` select breaks the whole
+//     query with PGRST200 instead of failing loudly. They must be aliased.
+const stripComments = (source: string) =>
+  source
+    .split('\n')
+    .map((line) => line.replace(/(^|[^:])\/\/.*$/u, '$1'))
+    .join('\n');
 const embedRefs = walk(path.join(process.cwd(), 'src'))
-  .filter((file) => /(?<![\w.'"])jobs(![a-z]+)?\(/.test(fs.readFileSync(file, 'utf8')))
+  .filter((file) =>
+    /(?<![:\w.'"])jobs\s*(?:![a-zA-Z_]+)?\s*\(/u.test(stripComments(fs.readFileSync(file, 'utf8'))),
+  )
   .map((file) => path.relative(process.cwd(), file));
 assert.deepEqual(embedRefs, [], 'embedded selects must alias jobs:jobs_v3(...)');
 // 2) User-facing reads must follow the switch.

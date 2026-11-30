@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
     
     let query = client.from('applications').select(`
       *,
-      jobs (title, company, region, direction),
+      jobs:jobs_v3(title, company, region, direction),
       resumes (file_name)
     `);
     
