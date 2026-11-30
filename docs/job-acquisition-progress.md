@@ -90,7 +90,7 @@
 | L1 | ✅ | 11-30 09:40 | legacy 车道 11-24 起停摆、缺 70,848 条在招的问题**已闭环**：`4ed82e7` 放行无 `source_key` 的行、`f9c8be1` 让 legacy 行 `source_tier` 回落 `B`，11-27 16:27–19:16 全量回补 801 页。验收（11-30 09:40）：我方 legacy active **173,561** ≥ 上游 legacy OPEN **167,120**，缺口 0（多出的 6,441 是等上游确认关闭的行，符合关闭门禁） |
 | E1 | ✅ | 11-27 | 扩量路线重新纳入账本（原先被误标「作废」）：现状 **3,007 board / 221,962 帖**，占三适配器宇宙 11,309 board / 331,575 帖的 **27% board、67% 帖数** |
 | E2 | ✅ | 11-28 01:05 | **T1 补录 47 个 ≥200 帖的 board**（`tmp/boards/t1-import.csv`，27,830 帖；剔除 `examplecorpsandbox`）。验收（11-30 09:40）：上游 `ats_boards` **3,050 active / 258,653 ATS OPEN**（gh 1,853 / ashby 722 / lever 475，0 failing，0 never-polled）；我方同名 board 已落地：SpaceX 2,890 / Anduril 2,599 / Stripe 911 / Databricks 890 / OpenAI 877 / Cloudflare 533 / MongoDB 497 / Datadog 390 / Snowflake 380 / Okta 360 / Brex 266 / GitLab 243 |
-| E3 | 🟡 前半段完成 | 11-30 14:05 | **T2 ✅ 197 家新公司 / 14,935 帖**（3,050 → **3,247** active board，公司 3,199 → 3,396，首轮 0 失败）。T2 候选 261 个里 27 个经公司名归一化判定「上游已覆盖」予以剔除（Coinbase/Airbnb/Ramp/Notion/Pinterest/Robinhood/Reddit/Plaid/Lyft/Figma/Asana/Instacart/Perplexity/Cerebras/Twilio/Saronic 等），避免同公司双爬取。**T3 待定**：上游轮询器实测需求 108 board/min、产能仅 40–57，due 积压 2,423，先解决产能再放 T3（见 11-30 14:20 日志） |
+| E3 | 🟡 后半段待定 | 11-30 15:20 | **T2 ✅ 197 家新公司 / 14,935 帖**（3,050 → 3,247 active，0 失败）。候选中 27 个经公司名归一化判定「上游已覆盖」予以剔除（Coinbase/Airbnb/Ramp/Notion 等，官方连接器已在采），避免同公司双爬。**T3 ✅ batch1 612 board**（3,247 → 3,859 active，我方 +12,900 行）；batch 2–4（1,225 board / 10,617 帖）暂缓——上游轮询器实测 64 board/min vs 需求 128，天花板是单核 GIL，见 11-30 15:45 日志 |
 | E4 | ⏳ | 12 月中 | **T4 长尾** 5,937 board / +24,029 帖 → **11,309 board**，三适配器（GH/Ashby/Lever）天花板上限 |
 | E5 | ⏳ 待决策 | 12 月中 ~ 2027-01 | **新适配器**：breezy 2,077 / recruitee 2,444 / teamtailor 2,334 = **6,855 board**（帖数未探明）；上游 `bulk_boards` 不支持，需要上游实现 + 合规复核 → 总数上限 **18,164 board** |
 | E6 | ⏳ 持续 | — | 质量闸门：staffing agency / 低相关 board 评分排除；`source_key` 唯一索引已就位（`0166`）；每批验收 = 成功率≥98%、重复 key=0、feed lag<15 min、磁盘余量≥4 G |
@@ -160,6 +160,38 @@
 
 ## 日志（倒序）
 
+### 2026-11-30 15:45 · 上游轮询器：修掉两个真 bug，产能天花板定位到单核
+
+T3 前先提产能（用户批准）。原计划的两个「一行改动」里，`max_workers` 5→12 **实测反而更差**，回滚；但顺带查出两个真 bug，都已修复并从上游镜像重建。
+
+**bug 1：全局锁在重启时变孤儿，最长 30 分钟零轮询。** `bulk:scheduler` 是 `timeout=30*60` 的 Redis 锁，容器在 tick 进行中被重建时锁没有 owner 释放，之后每一 tick 都返回 `already_running`。今天复现两次（14:36、14:58 重建后 `new_polled` 卡在 11 不动）。改为 `timeout=5*60`：正常 tick 只要 100–210s，单板锁已经负责互斥，收短只有好处。
+
+**bug 2：tier 优先级让 C 档永远排不上队，等于没刷新。** 调度是 `order_by(tier 优先级, next_poll_at) limit 200`，S+A+B 每 tick 就吃掉 200 个名额，C 档（1,127 个 board / 约 2,000 帖）**自导入以来从未轮询**。修复前实测：
+
+| tier | board | p50 未刷新时长 | p95 |
+|---|---|---|---|
+| S | 106 | 12 min | 17 min |
+| A | 345 | 4 min | 18 min |
+| B | 1,644 | 33 min | 85 min |
+| C | 1,127 | **385 min** | **5,823 min（约 4 天）** |
+
+改成单纯 `order_by(next_poll_at)`——tier 仍然决定「多久到期」，但过载时四档一起变慢，而不是低档饿死。修复后（含 T3 batch1，3,859 board）：
+
+| tier | board | p50 | p90 |
+|---|---|---|---|
+| S | 106 | 35 min | 40 min |
+| A | 345 | 27 min | 39 min |
+| B | 1,644 | 32 min | 74 min |
+| C | 1,152 | **17 min** | 21 min |
+
+C 档从「4 天没动」变成 17 分钟，代价是 S/A 从 12/4 分钟退到 35/27 分钟——这是过载下的公平分配，之前是靠饿死 C 换来的。
+
+**产能天花板（结论）**：不是 ATS 限流，也不是磁盘，是**单核 + GIL**。证据：`max_workers` 5→12 后单板延迟 5s→35s、吞吐反而掉到 34/min，日志里 0 条 429，容器 CPU 108%（4 核机器 load 0.9–1.4 不满）。轮询任务被全局锁限定同一时刻只有一个 celery 进程在跑，Python 线程对 JSON 解析这种 CPU 活没有并行度。真实可用的下一步是把 board 空间分片（`shard/shard`）注册成 N 个 beat 任务、各持独立锁，让 N 个进程吃 N 个核；这是上游代码的结构性改动，未擅自做。
+
+**当前供需**：3,859 board 按 tier 间隔需要 ~128 board/min，实测 **64/min**，全档统一慢约 2 倍。上游文件无版本控制，改动以 `/opt/global-jobs/app/bulk_poll.py.bak-20261130-1445`（原始）等三份 bak 留档。
+
+### 2026-11-30 15:20 · E3 后半段：T3 batch 1（612 个 board）上线
+
 ### 2026-11-30 15:45 · 上游采集站磁盘清理：115 G → 54 G（回收 61 G）
 
 **起因**：上游宿主 197 G 盘用到 115 G（61 %），先做取证再动手。取证结论：岗位数据本身只占 9.85 G，**61 G 是 Docker 垃圾**（441 个镜像里 422 个是 `<none>` 悬空镜像 43.75 G + build cache 19.39 G），另有 journald 无上限 3.9 G、11-24 的两份 1.5 G dump、以及与本项目无关的 Ollama 模型 14 G。
@@ -179,6 +211,15 @@
 - 复查：10 个容器全部 Up；`board_poll_runs` 近 3 分钟 184 次（采集未中断）；上游 API `health=200`；回滚镜像 `global-jobs-api:pre-u07`、`global-jobs-recovery-backup:*` 全部保留
 - 剩余可回收：镜像仍标 4.09 G reclaimable（旧 tag 的 hfs-crm 镜像 + pre-u07/recovery-backup 回滚点，**故意保留**）；Ollama 模型 14 G 与 `jobs_u02_staging` 613 MB 未动，待确认归属
 - **仍缺预防机制**：上游还没有定时 prune。建议加 systemd timer 每周 `docker image prune -f --filter until=72h` + `builder prune -f --filter until=72h`，否则 7 周后会回到同样状态
+### 2026-11-30 15:20 · E3 后半段：T3 batch 1（612 个 board）上线
+
+T3 冻结 1,837 board / 25,704 帖（probe 2,056 → active 1,877 → freeze 剔重 40 → 1,837；tier B 71 / C 1,766；robots 全部 allow），按 612/批拆成 4 份。
+
+- batch 1 已导入：**612 board**（greenhouse 286 / ashby 206 / lever 120，15,087 帖）；dry-run 为 612 `new_company` + 612 `board_new`、0 重名
+- 上游：`ats_boards` 3,247 → **3,859 active**（+612），`companies` 3,396 → **4,008**
+- 我方：`jobs_v3` total 556,484 → **569,384**（+12,900），active 435,428 → **448,313**，目录可见 273,847 → **276,598**；feed lag 3 min，失败 0，磁盘 73%（13 G 空闲），`/api/health` 与 `/jobs` 均 200
+- batch 2–4（1,225 board / 10,617 帖）**暂缓**，等产能问题定案
+
 ### 2026-11-30 14:20 · E3 前半段：T2 197 家新公司上线，并测出上游真正的瓶颈
 
 **做了什么**：T2 候选 261 → probe 重跑（224 active / 26 not_found / 10 empty）→ freeze → dry-run → 上游 `bulk_boards --apply`。
