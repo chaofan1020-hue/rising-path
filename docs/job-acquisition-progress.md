@@ -90,7 +90,7 @@
 | L1 | ✅ | 11-30 09:40 | legacy 车道 11-24 起停摆、缺 70,848 条在招的问题**已闭环**：`4ed82e7` 放行无 `source_key` 的行、`f9c8be1` 让 legacy 行 `source_tier` 回落 `B`，11-27 16:27–19:16 全量回补 801 页。验收（11-30 09:40）：我方 legacy active **173,561** ≥ 上游 legacy OPEN **167,120**，缺口 0（多出的 6,441 是等上游确认关闭的行，符合关闭门禁） |
 | E1 | ✅ | 11-27 | 扩量路线重新纳入账本（原先被误标「作废」）：现状 **3,007 board / 221,962 帖**，占三适配器宇宙 11,309 board / 331,575 帖的 **27% board、67% 帖数** |
 | E2 | ✅ | 11-28 01:05 | **T1 补录 47 个 ≥200 帖的 board**（`tmp/boards/t1-import.csv`，27,830 帖；剔除 `examplecorpsandbox`）。验收（11-30 09:40）：上游 `ats_boards` **3,050 active / 258,653 ATS OPEN**（gh 1,853 / ashby 722 / lever 475，0 failing，0 never-polled）；我方同名 board 已落地：SpaceX 2,890 / Anduril 2,599 / Stripe 911 / Databricks 890 / OpenAI 877 / Cloudflare 533 / MongoDB 497 / Datadog 390 / Snowflake 380 / Okta 360 / Brex 266 / GitLab 243 |
-| E3 | ⏳ | C6 之后（12-04 起） | **T2+T3**：2,317 board / **+57,534 帖** / 约 +1.6 G → board 3,055 → **5,372**；先放 T2（261 board、22,879 帖），再放 T3 长尾 |
+| E3 | 🟡 前半段完成 | 11-30 14:05 | **T2 ✅ 197 家新公司 / 14,935 帖**（3,050 → **3,247** active board，公司 3,199 → 3,396，首轮 0 失败）。T2 候选 261 个里 27 个经公司名归一化判定「上游已覆盖」予以剔除（Coinbase/Airbnb/Ramp/Notion/Pinterest/Robinhood/Reddit/Plaid/Lyft/Figma/Asana/Instacart/Perplexity/Cerebras/Twilio/Saronic 等），避免同公司双爬取。**T3 待定**：上游轮询器实测需求 108 board/min、产能仅 40–57，due 积压 2,423，先解决产能再放 T3（见 11-30 14:20 日志） |
 | E4 | ⏳ | 12 月中 | **T4 长尾** 5,937 board / +24,029 帖 → **11,309 board**，三适配器（GH/Ashby/Lever）天花板上限 |
 | E5 | ⏳ 待决策 | 12 月中 ~ 2027-01 | **新适配器**：breezy 2,077 / recruitee 2,444 / teamtailor 2,334 = **6,855 board**（帖数未探明）；上游 `bulk_boards` 不支持，需要上游实现 + 合规复核 → 总数上限 **18,164 board** |
 | E6 | ⏳ 持续 | — | 质量闸门：staffing agency / 低相关 board 评分排除；`source_key` 唯一索引已就位（`0166`）；每批验收 = 成功率≥98%、重复 key=0、feed lag<15 min、磁盘余量≥4 G |
@@ -159,6 +159,27 @@
 | — | — | — | — | — | — |
 
 ## 日志（倒序）
+
+### 2026-11-30 14:20 · E3 前半段：T2 197 家新公司上线，并测出上游真正的瓶颈
+
+**做了什么**：T2 候选 261 → probe 重跑（224 active / 26 not_found / 10 empty）→ freeze → dry-run → 上游 `bulk_boards --apply`。
+
+- 上线 **197 board**：ashby 73 / greenhouse 85 / lever 39；tier A 11 / B 161 / C 25；原始帖 **14,935**；冻结 CSV sha256 `9d5dbe64…36edd2`
+- 上游结果：`ats_boards` 3,054 → **3,251**（active 3,050 → **3,247**；gh 1,938 / ashby 795 / lever 514）；`companies` 3,199 → **3,396**（**+197，全部新公司，0 重名、0 重复 board**）
+- 我方结果（2 小时内）：`jobs_v3` total 553,747 → **556,484**，active 432,601 → **435,428**；新增 2,806 行中 100% 有 `job_url`、100% 有 `region`、94% 有 `country_code`、27% 属目标地区。已落地公司数与 probe 预测逐一对上：Allara 446 / Mistral 269 / Rubrik 238 / Pennylane 206 / Iceye 194 / Enpal 189 / Harmattan AI 188 / Talkiatry 182 / Helsing 176 / Lumilens 161 / Legion Health 157
+- 首轮轮询 11 个 board 全部 success、**0 failed**，`jobs_new == jobs_seen`（是新增岗位，不是重复写）
+
+**发现 1（省掉一次错导入）**：`freeze-ats-boards.cjs` 默认按公司名归一化去重，会把 27 个候选整块剔掉。逐个核对后确认这些不是缺口，而是**上游早已用官方连接器覆盖的公司**——Coinbase 257 / Airbnb 199 / Ramp 183 / Notion 173 / Pinterest 164 / Robinhood 162 / Reddit 149 / Plaid 144 / Lyft 143 / Figma 140 / Asana 107 / Instacart 97 / Perplexity 150 / Cerebras 134 / Twilio 114 / Saronic 312 / True Anomaly 215 / Vanta 61 / WHOOP 107 / Cursor 87 / Handshake 69 / Duolingo 54 / Box 127 等，公司行都已存在且有在招岗位。归一化会剥掉 `co/limited/ltd` 后缀，所以 `Zip Co Limited` 会被当成 `zip`。**这批不导入是对的**：`bulk_boards` 匹配到已有公司时会再加一条 board（同公司第二条爬取路径），`upsert_job` 虽然先按 `url_hash` 查重、不会产生重复岗位，但会用 list-only 内容二次刷新、可能覆盖官方连接器已补的详情。另 `ashby:lovable` 已是上游活跃 board，重复导入被拦。
+
+**发现 2（比 T3 更要紧）**：上游板轮询器**产能不足**，这是扩量的真瓶颈，不是磁盘。
+
+- 需求侧：3,247 个 active board 按 tier 间隔（S 600s / A 900s / B 1800s / C 3600s）理论需要 **108 board/min**
+- 供给侧：beat 每分钟一 tick、`poll_due_boards(limit=200, max_workers=5)`，实测 **40–57 board/min**（近 90 分钟 9 个 10 分钟窗口：336 / 434 / 400 / 398 / 569 / 374 / 490 / 390 / 289）
+- 后果：`due_now` 2,274 → 2,423（40 分钟 +149），197 个新 board 排在积压队尾，40 分钟只轮到 11 个；tier 设计的真实刷新周期约被拉长 **2.4 倍**
+- 结构原因：调度循环里对每个 board `sleep(VENDOR_SPACING)`（gh 0.2s / ashby 0.5s / lever 1.0s），排 200 个就先花掉约 60s；再加 5 worker、平均 5s/板（P-max 100–170s），单 tick 要 2–3 分钟
+- **对 T3 的含义**：T3 是 2,056 board / 34,655 帖，按 tier C 再添 **+34 board/min** 需求（+32%）。产能问题解决前导入 T3，只会把积压推更高、把已有 3,247 个 board 的刷新拖得更慢，而我们站上的 feed lag 正是这条链路的下游
+
+**下一步（需点头，动的是上游共享生产）**：T3 之前先提产能，① `max_workers` 5 → 10（纯网络等待，ATS 公开接口能承受，最直接）；② 每 tick 上限 200 → 400，并把 `VENDOR_SPACING` 的 lever 1.0s 收紧到 0.3s。改完观察 30 分钟（`due_now` 是否回落、失败率是否仍为 0），再按 700 一档分三批放 T3。
 
 ### 2026-11-30 13:01 · AI 选岗恢复正常检索
 
