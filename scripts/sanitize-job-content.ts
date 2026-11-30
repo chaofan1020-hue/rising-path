@@ -22,7 +22,7 @@ async function main() {
 
   while (true) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select(`id, ${CONTENT_FIELDS.join(', ')}`)
       // Existing feed rows are already plain text in the normal path. Limit
       // the backfill to common UTF-8/Windows-1252 mojibake markers so a
@@ -51,7 +51,7 @@ async function main() {
       const batch = updates.slice(index, index + UPDATE_CONCURRENCY);
       await Promise.all(batch.map(async ({ id, changes }) => {
         const { error: updateError } = await client
-          .from('jobs')
+          .from('jobs_v3')
           .update({ ...changes, updated_at: new Date().toISOString() })
           .eq('id', id);
         if (updateError) throw new Error(`清理岗位 ${id} 失败: ${updateError.message}`);

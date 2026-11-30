@@ -9,7 +9,7 @@ async function main(): Promise<void> {
   const minutes = Number(arg('minutes') || '15');
   if (!company || !Number.isInteger(minutes) || minutes < 1) throw new Error('需要 --company 和有效的 --minutes');
   const since = new Date(Date.now() - minutes * 60_000).toISOString();
-  const { data, error } = await getSupabaseClient().from('jobs')
+  const { data, error } = await getSupabaseClient().from('jobs_v3')
     .select('id,company,is_active,is_closed,updated_at,region,employment_category')
     .eq('company', company).eq('source_system', 'collector_feed').gte('updated_at', since)
     .order('updated_at', { ascending: false }).limit(50);

@@ -9,7 +9,7 @@ const count = Number(process.argv.find((item) => item.startsWith('--count='))?.s
 
 async function main(): Promise<void> {
   if (!company) throw new Error('需要 --company=公司名');
-  const { data, error } = await getSupabaseClient().from('jobs')
+  const { data, error } = await getSupabaseClient().from('jobs_v3')
     .select('id,title,job_url,external_job_id')
     .eq('company', company).eq('source_system', 'collector_feed').eq('is_active', true)
     .not('job_url', 'is', null).order('id', { ascending: true }).limit(Math.max(1, Math.min(count, 10)));

@@ -9,7 +9,7 @@ type Row = Record<string, unknown>;
 async function main() {
   const client = getSupabaseClient();
   const { data, error } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,company,job_url,external_job_id,description,requirements,source_system,source_url,updated_at,field_evidence')
     .eq('job_type', '实习')
     .eq('is_active', true)

@@ -7,6 +7,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { getJobFeedState, type JobFeedState } from '@/lib/job-feed-orchestrator';
 import { PHASE2_COMPANY_PROFILES } from '@/lib/job-connectors/company-profiles';
 import { recordJobSyncRunFinish, recordJobSyncRunProgress, recordJobSyncRunStart } from '@/lib/job-sync-dashboard';
+import { jobWriteTable } from '@/lib/job-write-source';
 
 const execFile = promisify(execFileCallback);
 const WORKDAY_HOST = /(?:^|\.)myworkdayjobs\.com$/i;
@@ -185,7 +186,7 @@ async function discoverTargets(client: SupabaseClient): Promise<SourceTarget[]> 
   }
   for (let offset = 0; ; offset += COMPANY_PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from(jobWriteTable())
       .select('id,company,job_url')
       .eq('source_system', 'collector_feed')
       .eq('is_active', true)
@@ -241,7 +242,7 @@ async function release(client: SupabaseClient, source: string, owner: string): P
 
 async function getActiveCompanyMaxJobId(client: SupabaseClient, company: string): Promise<number | null> {
   const { data, error } = await client
-    .from('jobs')
+    .from(jobWriteTable())
     .select('id')
     .eq('source_system', 'collector_feed')
     .eq('company', company)

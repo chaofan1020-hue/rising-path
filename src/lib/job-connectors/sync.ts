@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { normalizeFeedItem } from '@/lib/jobs-feed';
+import { jobWriteTable } from '@/lib/job-write-source';
 import { syncJobRecords, type JobSyncResult, type JobSyncRecord } from '@/lib/job-sync';
 import { fetchConnectorBoard } from '@/lib/job-connectors/fetch';
 import type { CompanySourceProfile, ConnectorJob } from '@/lib/job-connectors/types';
@@ -90,12 +91,12 @@ async function collectorFeedSnapshot(
   client: SupabaseClient,
   profile: CompanySourceProfile,
 ): Promise<{ activeCompanyJobs: number; externalIds: Set<string> }> {
-  const { count, error: countError } = await client.from('jobs').select('*', { count: 'exact', head: true })
+  const { count, error: countError } = await client.from(jobWriteTable()).select('*', { count: 'exact', head: true })
     .eq('source_system', 'collector_feed').eq('company', profile.company).eq('is_active', true);
   if (countError) throw new Error(`读取 ${profile.company} 当前岗位数量失败: ${countError.message}`);
   const externalIds = new Set<string>();
   for (let offset = 0; ; offset += 1_000) {
-    const { data, error } = await client.from('jobs').select('external_job_id')
+    const { data, error } = await client.from(jobWriteTable()).select('external_job_id')
       .eq('source_system', 'collector_feed').eq('company', profile.company).eq('is_active', true)
       .range(offset, offset + 999);
     if (error) throw new Error(`读取 ${profile.company} 外部岗位 ID 失败: ${error.message}`);

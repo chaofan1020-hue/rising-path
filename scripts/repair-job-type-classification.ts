@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,employment_type,description,requirements,job_type,employment_category')
       .eq('is_active', true)
       .in('job_type', ['实习', '校招'])
@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   for (let index = 0; index < changes.length; index += 100) {
     const batch = changes.slice(index, index + 100);
     const { error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update({ job_type: '社招', employment_category: '社招' })
       .in('id', batch.map(({ row }) => row.id));
     if (error) throw new Error(`批量更新岗位失败: ${error.message}`);

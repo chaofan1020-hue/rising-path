@@ -4,6 +4,7 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { detectSponsorship } from '@/lib/utils';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 export async function POST(request: NextRequest) {
   try {
@@ -67,7 +68,7 @@ export async function POST(request: NextRequest) {
             
             // 检查是否已存在
             const { data: existing } = await supabase
-              .from('jobs')
+              .from(jobReadTable())
               .select('id')
               .eq('job_url', job.url || job.link)
               .single();

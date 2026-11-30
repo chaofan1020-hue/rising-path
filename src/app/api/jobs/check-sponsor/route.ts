@@ -4,6 +4,7 @@ import { detectSponsorship } from '@/lib/utils';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,7 +15,7 @@ export async function POST(request: NextRequest) {
 
     // 获取所有岗位（包含公司名）
     const { data: jobs, error } = await supabase
-      .from('jobs')
+      .from(jobReadTable())
       .select('id, title, company, description, requirements, sponsorship');
 
     if (error) {

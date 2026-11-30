@@ -10,7 +10,7 @@ async function main(): Promise<void> {
   if (!url || !key) throw new Error('missing production supabase');
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data, error, count } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,region,location_source,workplace_type,employment_type,posted_at,is_active,is_closed,job_url,field_evidence', { count: 'exact' })
     .eq('company', 'LinkedIn')
     .eq('source_system', 'collector_feed')

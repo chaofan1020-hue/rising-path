@@ -13,16 +13,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { jobListingReadTable, jobReadTable } from '../src/lib/job-read-source';
 
-// 1) Env contract: default and rollback both stay on the old tables.
-assert.equal(jobReadTable({}), 'jobs');
-assert.equal(jobReadTable({ JOBS_READ_SOURCE: '' }), 'jobs');
+// 1) Env contract: v3 is the default (C6 dropped public.jobs), `jobs` is the
+//    explicit rollback while the archived table still exists.
+assert.equal(jobReadTable({}), 'jobs_v3');
+assert.equal(jobReadTable({ JOBS_READ_SOURCE: '' }), 'jobs_v3');
 assert.equal(jobReadTable({ JOBS_READ_SOURCE: 'jobs' }), 'jobs');
 assert.equal(jobReadTable({ JOBS_READ_SOURCE: 'v3' }), 'jobs_v3');
 assert.equal(jobReadTable({ JOBS_READ_SOURCE: ' JOBS_V3 ' }), 'jobs_v3');
-assert.equal(jobReadTable({ JOBS_READ_SOURCE: 'jobs_listing' }), 'jobs');
-assert.equal(jobListingReadTable({}), 'jobs_listing');
+assert.equal(jobReadTable({ JOBS_READ_SOURCE: 'jobs_listing' }), 'jobs_v3');
+assert.equal(jobListingReadTable({}), 'jobs_listing_v3');
+assert.equal(jobListingReadTable({ JOBS_READ_SOURCE: 'jobs' }), 'jobs_listing');
 assert.equal(jobListingReadTable({ JOBS_READ_SOURCE: 'v3' }), 'jobs_listing_v3');
 
+// 1b) After C6 the physical table is gone, so nothing in src/ may name it.
+//     Everything must go through jobReadTable() / jobWriteTable().
+function walk(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return walk(full);
+    return entry.name.endsWith('.ts') || entry.name.endsWith('.tsx') ? [full] : [];
+  });
+}
+const hardcodedRead = walk(path.join(process.cwd(), 'src'))
+  .filter((file) => /\.from\(\s*['"]jobs['"]\s*\)/.test(fs.readFileSync(file, 'utf8')))
+  .map((file) => path.relative(process.cwd(), file));
+assert.deepEqual(hardcodedRead, [], 'no file may read public.jobs by name after C6');
 // 2) User-facing reads must follow the switch.
 const mustFollowSwitch = [
   'src/app/api/jobs/route.ts',

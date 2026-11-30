@@ -13,23 +13,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { jobDeleteTables, jobWriteIsV3, jobWriteTable } from '../src/lib/job-write-source';
 
-// 1) Env contract: the default and the rollback both stay on the old table.
-assert.equal(jobWriteTable({}), 'jobs');
-assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: '' }), 'jobs');
+// 1) Env contract: v3 is the default (C6 dropped public.jobs); `jobs` stays as
+//    the explicit rollback value for the archive window.
+assert.equal(jobWriteTable({}), 'jobs_v3');
+assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: '' }), 'jobs_v3');
 assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: 'jobs' }), 'jobs');
 assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: ' Jobs ' }), 'jobs');
 assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: 'v3' }), 'jobs_v3');
 assert.equal(jobWriteTable({ JOBS_WRITE_SOURCE: ' JOBS_V3 ' }), 'jobs_v3');
-assert.equal(jobWriteIsV3({}), false);
+assert.equal(jobWriteIsV3({}), true);
+assert.equal(jobWriteIsV3({ JOBS_WRITE_SOURCE: 'jobs' }), false);
 assert.equal(jobWriteIsV3({ JOBS_WRITE_SOURCE: 'v3' }), true);
 
 // The read flag must never influence the write target: they are independent.
-assert.equal(jobWriteTable({ JOBS_READ_SOURCE: 'v3' }), 'jobs');
+assert.equal(jobWriteTable({ JOBS_READ_SOURCE: 'jobs' }), 'jobs_v3');
 
-// 2) Deletes. The reverse shadow deliberately does not mirror DELETE, so while
-//    both tables exist a delete has to be issued to both.
-assert.deepEqual(jobDeleteTables({}), ['jobs']);
-assert.deepEqual(jobDeleteTables({ JOBS_WRITE_SOURCE: 'v3' }), ['jobs_v3', 'jobs']);
+// 2) Deletes. 0164 removed the shadows that used to require a dual delete; after
+//    C6 only jobs_v3 receives the statement, even if a stale flag says otherwise.
+assert.deepEqual(jobDeleteTables({}), ['jobs_v3']);
+assert.deepEqual(jobDeleteTables({ JOBS_WRITE_SOURCE: 'v3' }), ['jobs_v3']);
+assert.deepEqual(jobDeleteTables({ JOBS_WRITE_SOURCE: 'jobs' }), ['jobs']);
 
 // 3) Every write site on the job rows must go through jobWriteTable().
 const writeSites: Record<string, number> = {

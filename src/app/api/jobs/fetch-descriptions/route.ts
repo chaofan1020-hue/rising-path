@@ -3,6 +3,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,7 +14,7 @@ export async function POST(request: NextRequest) {
 
     // 获取所有 Greenhouse 公司的岗位
     const { data: jobs, error } = await supabase
-      .from('jobs')
+      .from(jobReadTable())
       .select('id, title, company, job_url')
       .not('job_url', 'is', null)
       .like('job_url', '%greenhouse%');

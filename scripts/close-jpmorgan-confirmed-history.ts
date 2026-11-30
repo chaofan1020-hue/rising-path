@@ -25,7 +25,7 @@ async function main(): Promise<void> {
   const client = getSupabaseClient();
   const jobs: Job[] = [];
   for (const ids of batches(candidateIds, 500)) {
-    const { data, error } = await client.from('jobs').select('id,company,source_system,is_active,is_closed').in('id', ids);
+    const { data, error } = await client.from('jobs_v3').select('id,company,source_system,is_active,is_closed').in('id', ids);
     if (error) throw new Error(`读取候选岗位失败: ${error.message}`);
     jobs.push(...((data || []) as Job[]));
   }
@@ -39,7 +39,7 @@ async function main(): Promise<void> {
   let stateUpdated = 0;
   for (const ids of batches(active.map((job) => job.id), 500)) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update({ is_active: false, is_closed: true, updated_at: now })
       .in('id', ids)
       .eq('company', 'JPMorgan Chase')

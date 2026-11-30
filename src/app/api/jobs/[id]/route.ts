@@ -249,7 +249,7 @@ export async function PUT(
       return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
     }
     const body = sanitizeJobContent(await request.json());
-    const { data: beforeData } = await client.from('jobs').select('*').eq('id', id).maybeSingle();
+    const { data: beforeData } = await client.from(jobReadTable()).select('*').eq('id', id).maybeSingle();
 
     const { data, error } = await client
       .from(jobWriteTable())
@@ -298,7 +298,7 @@ export async function DELETE(
       return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
     }
 
-    const { data: beforeData } = await client.from('jobs').select('id,title,company,region,direction,audience,is_active').eq('id', id).maybeSingle();
+    const { data: beforeData } = await client.from(jobReadTable()).select('id,title,company,region,direction,audience,is_active').eq('id', id).maybeSingle();
 
     // 先删除关联的 ai_matches 记录
     const aiMatchesDelete = await client

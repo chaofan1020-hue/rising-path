@@ -10,7 +10,7 @@ async function main(): Promise<void> {
   const client = getSupabaseClient();
   const output: Array<Record<string, unknown>> = [];
   for (const company of companies) {
-    const { data, error } = await client.from('jobs').select('id,title,job_url').eq('company', company).eq('source_system', 'collector_feed').eq('is_active', true).order('id', { ascending: true }).limit(1);
+    const { data, error } = await client.from('jobs_v3').select('id,title,job_url').eq('company', company).eq('source_system', 'collector_feed').eq('is_active', true).order('id', { ascending: true }).limit(1);
     if (error) throw new Error(`${company}: ${error.message}`);
     const job = data?.[0];
     if (!job?.job_url) { output.push({ company, result: 'no_job_url' }); continue; }

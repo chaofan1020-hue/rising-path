@@ -13,7 +13,7 @@ async function main() {
 
   while (true) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id, region')
       .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1);
@@ -29,7 +29,7 @@ async function main() {
   for (let index = 0; index < idsToDeactivate.length; index += 200) {
     const ids = idsToDeactivate.slice(index, index + 200);
     const { error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update({ is_active: false, is_closed: true, updated_at: new Date().toISOString() })
       .in('id', ids);
     if (error) throw new Error(`停用非目标地区岗位失败: ${error.message}`);

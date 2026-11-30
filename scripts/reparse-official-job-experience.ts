@@ -131,7 +131,7 @@ async function main(): Promise<void> {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     let query = client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,company,job_url,description,requirements,employment_category,experience_min_years,experience_max_years,experience_text,is_active,is_closed,field_evidence')
       .eq('company', company)
       .eq('is_active', true)
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
     const batch = candidates.slice(index, index + WRITE_BATCH);
     await Promise.all(batch.map(async (candidate) => {
       const { error } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .update({
           experience_min_years: candidate.parsed.min,
           experience_max_years: candidate.parsed.max,

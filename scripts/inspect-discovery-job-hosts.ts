@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   for (const company of companies) {
     const counts = new Map<string, number>();
     for (let offset = 0; ; offset += 1000) {
-      const { data, error } = await client.from('jobs').select('job_url,source_url').eq('source_system', 'collector_feed').eq('company', company).eq('is_active', true).range(offset, offset + 999);
+      const { data, error } = await client.from('jobs_v3').select('job_url,source_url').eq('source_system', 'collector_feed').eq('company', company).eq('is_active', true).range(offset, offset + 999);
       if (error) throw new Error(`${company}: ${error.message}`);
       for (const row of data || []) {
         const value = row.job_url || row.source_url;

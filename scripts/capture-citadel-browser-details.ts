@@ -75,7 +75,7 @@ async function loadSiteJobs(): Promise<Array<{
 }>> {
   const client = getSupabaseClient();
   const { data, error } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('job_url,source_url,title,description,is_active,is_closed')
     .eq('company', 'Citadel');
   if (error) throw new Error(`读取 Citadel 岗位失败: ${error.message}`);

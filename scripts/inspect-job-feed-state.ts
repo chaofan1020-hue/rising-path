@@ -14,18 +14,18 @@ async function main() {
   if (stateError) throw new Error(stateError.message);
 
   const { count: total, error: totalError } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('*', { count: 'exact', head: true });
   if (totalError) throw new Error(totalError.message);
 
   const { count: active, error: activeError } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('*', { count: 'exact', head: true })
     .eq('is_active', true);
   if (activeError) throw new Error(activeError.message);
 
   const { count: feedActive, error: feedActiveError } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('*', { count: 'exact', head: true })
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('is_active', true);

@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     const titles = [...new Set(validJobs.map((job) => job.title))];
     for (const titleBatch of chunks(titles, 500)) {
       const { data: existingJobs, error: existingError } = await client
-        .from('jobs')
+        .from(jobWriteTable())
         .select('title, company')
         .in('title', titleBatch);
       if (existingError) throw new Error(`查询重复岗位失败: ${existingError.message}`);

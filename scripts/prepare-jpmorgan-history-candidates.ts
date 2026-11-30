@@ -28,7 +28,7 @@ async function main(): Promise<void> {
   const jobs: Job[] = [];
   for (let offset = 0; offset < ids.length; offset += 500) {
     const batch = ids.slice(offset, offset + 500);
-    const { data, error } = await client.from('jobs').select('id,company,title,external_job_id,is_active,is_closed,updated_at').in('id', batch);
+    const { data, error } = await client.from('jobs_v3').select('id,company,title,external_job_id,is_active,is_closed,updated_at').in('id', batch);
     if (error) throw new Error(`读取岗位失败: ${error.message}`);
     jobs.push(...((data || []) as Job[]));
   }

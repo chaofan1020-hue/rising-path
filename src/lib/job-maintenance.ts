@@ -262,7 +262,7 @@ export async function maintainJobLifecycle(options: {
   const { data: jobs, error: jobsError } = jobIds.length === 0
     ? { data: [], error: null }
     : await client
-      .from('jobs')
+      .from(jobWriteTable())
       .select('id,company,job_url,source_url,external_job_id,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
       .in('id', jobIds)
       .eq('is_active', true)

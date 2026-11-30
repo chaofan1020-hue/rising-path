@@ -56,7 +56,7 @@ async function fetchCompany(feedUrl: string, apiKey: string, companyId: string):
 async function siteActiveCount(client: SupabaseClient, company: string): Promise<number> {
   let total = 0;
   for (let offset = 0; ; offset += 1_000) {
-    const { data, error } = await client.from('jobs').select('id').eq('source_system', 'collector_feed').eq('company', company).eq('is_active', true).eq('is_closed', false).range(offset, offset + 999);
+    const { data, error } = await client.from('jobs_v3').select('id').eq('source_system', 'collector_feed').eq('company', company).eq('is_active', true).eq('is_closed', false).range(offset, offset + 999);
     if (error) throw new Error(`${company}: ${error.message}`);
     total += data?.length || 0;
     if (!data || data.length < 1_000) break;

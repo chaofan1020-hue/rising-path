@@ -74,7 +74,7 @@ async function activeJobs(): Promise<JobRow[]> {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,external_job_id,title,company,job_url,region,field_evidence')
       .eq('source_system', 'collector_feed')
       .eq('company', 'Deloitte')
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
       }
       if (write) {
         const { data, error } = await client
-          .from('jobs')
+          .from('jobs_v3')
           .update(patch)
           .eq('id', job.id)
           .eq('source_system', 'collector_feed')

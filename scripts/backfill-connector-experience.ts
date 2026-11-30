@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   const [official, existingResult] = await Promise.all([
     fetchConnectorBoard(profile),
     client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,external_job_id,experience_min_years,experience_max_years,experience_text,field_evidence')
       .eq('company', profile.company)
       .eq('is_active', true)
@@ -83,7 +83,7 @@ async function main(): Promise<void> {
       ? job.field_evidence.fields as Record<string, unknown>
       : {};
     const { error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update({
         experience_min_years: officialJob.experience_min_years,
         experience_max_years: officialJob.experience_max_years,

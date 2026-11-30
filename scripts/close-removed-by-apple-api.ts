@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   const candidates: Array<{ id: number; company: string; job_url: string; job_number: string }> = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,company,job_url')
       .eq('company', 'Apple')
       .eq('source_system', 'collector_feed')
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
         if (write) {
           const now = new Date().toISOString();
           const { error: jobError } = await client
-            .from('jobs')
+            .from('jobs_v3')
             .update({ is_active: false, is_closed: true, updated_at: now })
             .eq('id', cand.id)
             .eq('source_system', 'collector_feed')

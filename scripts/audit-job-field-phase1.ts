@@ -118,7 +118,7 @@ async function loadActiveJobs() {
   const rows: Row[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,company,title,job_url,source_url,external_job_id,description,requirements,responsibilities,region,workplace_type,employment_category,employment_type,job_type,experience_min_years,experience_max_years,experience_text,salary_range,valid_through,field_evidence,source_system,updated_at,is_active,is_closed')
       .eq('source_system', 'collector_feed')
       .eq('is_active', true)

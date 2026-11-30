@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   if (!company) throw new Error('需要 --company=公司名');
   const sampleSize = numberArgument('sample', 20);
   const client = getSupabaseClient();
-  const { data, error } = await client.from('jobs')
+  const { data, error } = await client.from('jobs_v3')
     .select('id,title,job_url,external_job_id')
     .eq('company', company)
     .eq('source_system', 'collector_feed')

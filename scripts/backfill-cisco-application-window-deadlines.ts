@@ -56,7 +56,7 @@ async function main(): Promise<void> {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const query = client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,company,job_url,description,posted_at,valid_through,deadline_source,is_active,is_closed,field_evidence')
       .eq('company', 'Cisco')
       .eq('is_active', true)
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
     const batch = candidates.slice(index, index + WRITE_BATCH);
     await Promise.all(batch.map(async (item) => {
       const { error } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .update({
           valid_through: item.valid_through,
           deadline_source: item.deadline_source,

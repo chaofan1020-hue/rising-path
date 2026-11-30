@@ -9,7 +9,7 @@ async function main(): Promise<void> {
   const client = getSupabaseClient();
   const [{ data: queue, error: queueError }, { data: jobs, error: jobsError }] = await Promise.all([
     client.from('job_historical_field_reviews').select('company_name,status,source_family,total_candidates,processed_candidates,remaining_candidates,updated_jobs,verified_fields,unavailable_fields,skipped_jobs,failed_jobs,last_error,cursor_job_id,last_heartbeat_at').eq('company_name', company).maybeSingle(),
-    client.from('jobs').select('id,field_evidence').eq('company', company).eq('source_system', 'collector_feed').eq('is_active', true),
+    client.from('jobs_v3').select('id,field_evidence').eq('company', company).eq('source_system', 'collector_feed').eq('is_active', true),
   ]);
   if (queueError) throw new Error(`读取复核队列失败: ${queueError.message}`);
   if (jobsError) throw new Error(`读取岗位证据失败: ${jobsError.message}`);

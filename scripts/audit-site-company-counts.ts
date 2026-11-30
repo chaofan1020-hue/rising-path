@@ -14,7 +14,7 @@ async function main() {
     const rows: Array<{ external_job_id?: string | null; is_active?: boolean | null; is_closed?: boolean | null }> = [];
     for (let offset = 0; ; offset += 1_000) {
       const { data, error } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .select('external_job_id,is_active,is_closed')
         .eq('source_system', 'collector_feed')
         .eq('company', company)

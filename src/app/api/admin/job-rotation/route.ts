@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { getJobFeedState } from '@/lib/job-feed-orchestrator';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { jobReadTable } from '@/lib/job-read-source';
 
 const SOURCE_SYSTEM = 'collector_feed';
 const LOOKBACK_HOURS = 24;
@@ -201,8 +202,8 @@ export async function GET(request: NextRequest) {
     const [state, source, activeCount, feedActiveCount, officialStateQuery] = await Promise.all([
       getJobFeedState(client),
       readSourceActivity(since),
-      client.from('jobs').select('*', { count: 'exact', head: true }).eq('is_active', true),
-      client.from('jobs').select('*', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).eq('is_active', true),
+      client.from(jobReadTable()).select('*', { count: 'exact', head: true }).eq('is_active', true),
+      client.from(jobReadTable()).select('*', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).eq('is_active', true),
       client.from('job_sync_state')
         .select('source_system,cursor,last_error,consecutive_failures,last_attempted_at,last_success_at,next_retry_at,priority,lease_owner,lease_expires_at,updated_at')
         .like('source_system', 'official:%')
@@ -220,7 +221,7 @@ export async function GET(request: NextRequest) {
     const failedRuns = sampledRuns.filter((run) => run.status === 'failed').length;
 
     let changesQuery = client
-      .from('jobs')
+      .from(jobReadTable())
       .select('id,title,company,region,direction,job_type,job_url,source_url,valid_through,is_active,is_closed,created_at,updated_at', { count: 'exact' })
       .eq('source_system', SOURCE_SYSTEM);
     if (changeType === 'new') {
@@ -269,9 +270,9 @@ export async function GET(request: NextRequest) {
     });
 
     const [newCount, updatedCount, closedCount] = await Promise.all([
-      client.from('jobs').select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).gte('created_at', since),
-      client.from('jobs').select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).gte('updated_at', since).lt('created_at', since),
-      client.from('jobs').select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).eq('is_active', false).gte('updated_at', since),
+      client.from(jobReadTable()).select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).gte('created_at', since),
+      client.from(jobReadTable()).select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).gte('updated_at', since).lt('created_at', since),
+      client.from(jobReadTable()).select('id', { count: 'exact', head: true }).eq('source_system', SOURCE_SYSTEM).eq('is_active', false).gte('updated_at', since),
     ]);
     const countError = newCount.error || updatedCount.error || closedCount.error;
     if (countError) throw new Error(`统计岗位轮换明细失败: ${countError.message}`);

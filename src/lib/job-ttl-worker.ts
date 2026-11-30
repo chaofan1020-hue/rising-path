@@ -76,7 +76,7 @@ export async function runJobTtlCycle(
   const ids: number[] = [];
   for (let batch = 0; batch < maxBatches; batch += 1) {
     const { data, error } = await client
-      .from('jobs')
+      .from(jobWriteTable())
       .select('id, last_seen_at, source_tier, display_status, valid_through, is_active, is_closed')
       .eq('is_active', true)
       .eq('is_closed', false)

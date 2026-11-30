@@ -364,7 +364,7 @@ async function activeCompanyJobs(
   let cursor = afterId;
   for (;;) {
     let query = client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,external_job_id,title,company,job_url,description,requirements,responsibilities,region,location_source,workplace_type,employment_category,job_type,experience_min_years,experience_max_years,experience_text,salary_range,salary_source,valid_through,deadline_source,posted_at,field_evidence')
       .eq('source_system', 'collector_feed')
       .eq('company', company)
@@ -480,7 +480,7 @@ async function main(): Promise<void> {
     if (!closeRemoved) return;
     const now = new Date().toISOString();
     const { error: jobError } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update({ is_active: false, is_closed: true, updated_at: now })
       .eq('id', jobId)
       .eq('source_system', 'collector_feed')
@@ -635,7 +635,7 @@ async function main(): Promise<void> {
                     result.unavailable_fields += preparedJob.unavailableFields.length;
                     if (write) {
                       const { error } = await client
-                        .from('jobs')
+                        .from('jobs_v3')
                         .update(preparedJob.patch)
                         .eq('id', job.id)
                         .eq('source_system', 'collector_feed')
@@ -686,7 +686,7 @@ async function main(): Promise<void> {
                     result.unavailable_fields += preparedJob.unavailableFields.length;
                     if (write) {
                       const { error } = await client
-                        .from('jobs')
+                        .from('jobs_v3')
                         .update(preparedJob.patch)
                         .eq('id', job.id)
                         .eq('source_system', 'collector_feed')
@@ -739,7 +739,7 @@ async function main(): Promise<void> {
                     result.unavailable_fields += preparedJob.unavailableFields.length;
                     if (write) {
                       const { error } = await client
-                        .from('jobs')
+                        .from('jobs_v3')
                         .update(preparedJob.patch)
                         .eq('id', job.id)
                         .eq('source_system', 'collector_feed')
@@ -783,7 +783,7 @@ async function main(): Promise<void> {
                 result.unavailable_fields += preparedJob.unavailableFields.length;
                 if (write) {
                   const { error } = await client
-                    .from('jobs')
+                    .from('jobs_v3')
                     .update(preparedJob.patch)
                     .eq('id', job.id)
                     .eq('source_system', 'collector_feed')

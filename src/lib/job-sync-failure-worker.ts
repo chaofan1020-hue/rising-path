@@ -155,7 +155,7 @@ function jobFromDatabase(row: Record<string, unknown>): JobSyncRecord | null {
 async function repairSyncRecord(client: SupabaseClient, row: FailureRow): Promise<void> {
   const jobId = Number(row.payload?.job_id);
   if (!Number.isInteger(jobId) || jobId <= 0) throw new Error('失败记录缺少有效 job_id');
-  const { data, error } = await client.from('jobs').select('*').eq('id', jobId).maybeSingle();
+  const { data, error } = await client.from(jobWriteTable()).select('*').eq('id', jobId).maybeSingle();
   if (error) throw new Error(`读取待修复岗位失败: ${error.message}`);
   const job = jobFromDatabase((data || {}) as Record<string, unknown>);
   if (!job) throw new Error(`岗位 ${jobId} 不存在或字段不完整`);

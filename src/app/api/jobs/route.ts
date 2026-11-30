@@ -561,7 +561,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { data: duplicate } = await client
-      .from('jobs')
+      .from(jobReadTable())
       .select('id, title, company')
       .ilike('title', body.title.trim())
       .ilike('company', body.company.trim())

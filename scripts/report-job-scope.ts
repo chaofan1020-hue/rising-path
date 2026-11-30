@@ -17,7 +17,7 @@ async function main() {
   let offset = 0;
   while (true) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select(`id,region,is_active,${CONTENT_FIELDS.join(',')}`)
       .order('id', { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);

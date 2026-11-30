@@ -618,7 +618,7 @@ export async function syncJobRecords(
   // that record before inserting so the unique source/id index remains useful.
   for (const batch of chunks(externalIds, EXISTING_EXTERNAL_ID_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from('jobs').select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('external_job_id', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('external_job_id', batch),
       '查询岗位外部 ID',
     );
     if (error) throw new Error(`查询岗位外部 ID 失败: ${error.message}`);
@@ -645,7 +645,7 @@ export async function syncJobRecords(
   // oversized URL that surfaces as a generic fetch failure.
   for (const batch of chunks(urls, EXISTING_JOB_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from('jobs').select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('job_url', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('job_url', batch),
       '查询岗位',
     );
     if (error) throw new Error(`查询岗位失败: ${error.message}`);

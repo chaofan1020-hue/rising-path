@@ -11,8 +11,8 @@ async function main() {
     client.from('job_sync_runs').select('id,source_system,mode,status,started_at,completed_at,last_heartbeat_at,pages,received,upserted,closed,skipped,row_failures,fatal_failures,stop_reason,error_message,cursor_before,cursor_after').eq('source_system', 'collector_feed').gte('started_at', since).order('started_at', { ascending: true }),
     client.from('job_sync_state').select('source_system,cursor,reconcile_cursor,last_incremental_success_at,last_reconcile_success_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_owner,lease_expires_at,last_error,updated_at').eq('source_system', 'collector_feed').maybeSingle(),
     client.from('job_sync_failures').select('status,operation').gte('created_at', since),
-    client.from('jobs').select('is_active,is_closed,updated_at').eq('source_system', 'collector_feed').gte('updated_at', since),
-    client.from('jobs').select('id,company,external_job_id,job_url,is_active,is_closed,updated_at').eq('source_system', 'collector_feed').eq('is_active', false).eq('is_closed', true).gte('updated_at', since).order('updated_at', { ascending: false }).limit(30),
+    client.from('jobs_v3').select('is_active,is_closed,updated_at').eq('source_system', 'collector_feed').gte('updated_at', since),
+    client.from('jobs_v3').select('id,company,external_job_id,job_url,is_active,is_closed,updated_at').eq('source_system', 'collector_feed').eq('is_active', false).eq('is_closed', true).gte('updated_at', since).order('updated_at', { ascending: false }).limit(30),
   ]);
   for (const result of [runs, state, failures, changes, closed]) {
     if (!result.error) continue;

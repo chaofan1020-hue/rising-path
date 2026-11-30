@@ -104,7 +104,7 @@ async function main() {
   };
 
   let query = client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,company,job_url,valid_through')
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('is_active', false)
@@ -189,7 +189,7 @@ async function main() {
         });
 
         const { error: restoreError } = await client
-          .from('jobs')
+          .from('jobs_v3')
           .update({
             is_active: true,
             is_closed: false,

@@ -1,17 +1,15 @@
 /**
- * Write-path switch for the v3 cutover (plan C3/C5).
+ * Write-path switch for the v3 cutover (plan C3/C5/C7).
  *
- * Read and write are two separate switches on purpose:
+ * Read and write stay two separate switches:
  *
- *   JOBS_READ_SOURCE=v3   — already live. The catalogue is served from
- *                           `jobs_v3`; this is the user-visible table.
- *   JOBS_WRITE_SOURCE=v3  — opt-in, still off. Redirects inserts/updates to
- *                           `jobs_v3` so the write path stops paying for the
- *                           shadow copy.
+ *   JOBS_READ_SOURCE=v3   — live. The catalogue is served from `jobs_v3`.
+ *   JOBS_WRITE_SOURCE=v3  — live since 11-27. Inserts/updates go to `jobs_v3`.
  *
- * Defaults are the rollback on both switches: `jobs`. Removing the env var and
- * restarting is the whole rollback for C5, because 0163 keeps `public.jobs`
- * current through the reverse shadow trigger (`jobs_v3_shadow_to_jobs`).
+ * C7: `v3` is now the default on both switches, because 0164 stops the shadow
+ * and moves `public.jobs` into `archive`. Setting the env var to `jobs` is the
+ * rollback while that archived table still exists; after 0165 drops it the
+ * rollback value is meaningless and only `v3` works.
  *
  * Every write of job rows must go through this helper and *never* through
  * `jobReadTable()`: a flipped read flag must not redirect an upsert into the
@@ -21,8 +19,8 @@
 export type JobWriteTable = 'jobs' | 'jobs_v3';
 
 function writeTarget(env: Record<string, string | undefined>): JobWriteTable {
-  const value = (env.JOBS_WRITE_SOURCE || 'jobs').trim().toLowerCase();
-  return value === 'v3' || value === 'jobs_v3' ? 'jobs_v3' : 'jobs';
+  const value = (env.JOBS_WRITE_SOURCE || 'v3').trim().toLowerCase();
+  return value === 'jobs' || value === 'v2' ? 'jobs' : 'jobs_v3';
 }
 
 export function jobWriteTable(env: Record<string, string | undefined> = process.env): JobWriteTable {
@@ -36,12 +34,11 @@ export function jobWriteIsV3(env: Record<string, string | undefined> = process.e
 /**
  * Tables a hard DELETE has to touch.
  *
- * The forward shadow trigger already mirrors `jobs` -> `jobs_v3` deletes, but
- * the reverse direction deliberately does not mirror them: a v3 delete must not
- * be able to wipe a row from the archive table by accident. While both tables
- * exist, an application-level delete therefore has to be issued to both, which
- * is what this helper returns (write table first).
+ * While 0163's shadow existed an application-level delete had to be issued to
+ * both tables, because the reverse shadow deliberately does not mirror DELETE.
+ * 0164 removes the shadows, so a delete now only ever touches `jobs_v3`; naming
+ * the archived table here would target a relation that no longer exists.
  */
 export function jobDeleteTables(env: Record<string, string | undefined> = process.env): JobWriteTable[] {
-  return writeTarget(env) === 'jobs_v3' ? ['jobs_v3', 'jobs'] : ['jobs'];
+  return [writeTarget(env)];
 }
