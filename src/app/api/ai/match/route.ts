@@ -960,7 +960,7 @@ export async function POST(request: NextRequest) {
         }));
       }
 
-      if (preview) {
+      if (preview || retrievalDegraded) {
         const teaser = sanitizeMatchTeaser(buildMatchTeaser({
           jobs: scoredMatches.map((match) => ({
             company: match.company,
@@ -994,16 +994,6 @@ export async function POST(request: NextRequest) {
       }
 
       emit?.({ type: 'ranked', matches: scoredMatches });
-      if (retrievalDegraded) {
-        return attachRun({ matches: scoredMatches, explained_count: 0, request_id: requestId }, buildMatchRunSummary({
-          retrievedCount: retrieved.length,
-          suitableCount,
-          selectedCount: scoredMatches.length,
-          filters: runFilters,
-          exclusions: exclusionCounts,
-          quality: buildMatchQualityMetrics(scoredMatches),
-        }));
-      }
       const selectedCandidateCount = jobs.length;
       const jobsById = new Map(jobs.map((job) => [job.id, job]));
       let explained = scoredMatches;

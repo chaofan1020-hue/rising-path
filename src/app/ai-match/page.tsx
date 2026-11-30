@@ -845,6 +845,10 @@ function AIMatchContent() {
 
   const applyMatchNotices = (data: MatchResponse) => {
     if (data.match_summary) setMatchSummary(data.match_summary);
+    if (data.retrieval_degraded) {
+      setTeaser(data.teaser || emptyMatchTeaser());
+      setListView('screen');
+    }
     if (data.no_suitable_candidates && !data.retrieval_degraded) {
       setMatchNotice('');
       return;
