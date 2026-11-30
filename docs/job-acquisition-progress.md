@@ -1,7 +1,7 @@
 # 岗位采集规模化 · 执行账本
 
 > 这是 AI 唯一允许改状态的地方。`tasks.yaml` 只读；本文件每完成一个任务必须更新。
-> 最后更新：2026-11-30（P0/D1–D6、C1–C5 完成；**C6+C7 已提前执行完毕：`public.jobs` 已归档并 drop，库从 16 G 降到 8.4 G，磁盘 88%→75%（12 G 空闲）**；L1 验收通过、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）；11-28 磁盘写满事故已恢复并加了容器日志兜底；下一步 E3/E4 扩 board）
+> 最后更新：2026-11-30（上游磁盘清理 115 G→54 G；P0/D1–D6、C1–C5 完成；**C6+C7 已提前执行完毕：`public.jobs` 已归档并 drop，库从 16 G 降到 8.4 G，磁盘 88%→75%（12 G 空闲）**；L1 验收通过、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）；11-28 磁盘写满事故已恢复并加了容器日志兜底；下一步 E3/E4 扩 board）
 > 11,309 board → 18,164 board 的扩量路线见 E1–E6；v3 重建计划：`docs/job-acquisition-v3-rebuild-plan.md`
 
 ## 状态规则
@@ -160,6 +160,25 @@
 
 ## 日志（倒序）
 
+### 2026-11-30 15:45 · 上游采集站磁盘清理：115 G → 54 G（回收 61 G）
+
+**起因**：上游宿主 197 G 盘用到 115 G（61 %），先做取证再动手。取证结论：岗位数据本身只占 9.85 G，**61 G 是 Docker 垃圾**（441 个镜像里 422 个是 `<none>` 悬空镜像 43.75 G + build cache 19.39 G），另有 journald 无上限 3.9 G、11-24 的两份 1.5 G dump、以及与本项目无关的 Ollama 模型 14 G。
+
+**根因**：上游没有任何清理机制——`crontab -l` 只有 acme.sh 续证书，`systemctl list-timers` 里没有任何 prune 或备份轮转；而每次改上游代码都 `docker build` 一次（现场实测一小时 build 4 次），7 周累积 422 个悬空镜像，build cache 的 `LAST USED` 显示 4 个月前。
+
+**执行（只动垃圾，未碰任何在用镜像/容器/数据卷）**：
+
+| 步骤 | 命令 | 结果 |
+|---|---|---|
+| 1 悬空镜像 | `docker image prune -f` | 441 → **20** 个镜像，43.75 G → 10.87 G |
+| 2 构建缓存 | `docker builder prune -af` | 19.39 G → **0** |
+| 3 journald | `SystemMaxUse=500M` + 重启 + vacuum | 3.9 G → **520 M**（配置备份 `journald.conf.pre-cap.bak`） |
+| 4 旧 dump | 删 `u07-.../db-pre-u07.dump` | 释放 1.5 G；保留 `b01-db-20261124T082748Z.dump`（sha256 `165a0b5c…`，与账本记录一致） |
+
+- **结果：`/dev/nvme0n1p3` 115 G → 54 G，可用 75 G → 135 G，占用 61 % → 29 %**
+- 复查：10 个容器全部 Up；`board_poll_runs` 近 3 分钟 184 次（采集未中断）；上游 API `health=200`；回滚镜像 `global-jobs-api:pre-u07`、`global-jobs-recovery-backup:*` 全部保留
+- 剩余可回收：镜像仍标 4.09 G reclaimable（旧 tag 的 hfs-crm 镜像 + pre-u07/recovery-backup 回滚点，**故意保留**）；Ollama 模型 14 G 与 `jobs_u02_staging` 613 MB 未动，待确认归属
+- **仍缺预防机制**：上游还没有定时 prune。建议加 systemd timer 每周 `docker image prune -f --filter until=72h` + `builder prune -f --filter until=72h`，否则 7 周后会回到同样状态
 ### 2026-11-30 14:20 · E3 前半段：T2 197 家新公司上线，并测出上游真正的瓶颈
 
 **做了什么**：T2 候选 261 → probe 重跑（224 active / 26 not_found / 10 empty）→ freeze → dry-run → 上游 `bulk_boards --apply`。
