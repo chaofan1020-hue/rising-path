@@ -452,7 +452,7 @@ export async function POST(request: NextRequest) {
         const [{ data: favoriteJob }] = await Promise.all([
           client
             .from('favorites')
-            .select('job_id, jobs!inner(id, title, company, description, requirements, region, direction, is_active, is_closed)')
+            .select('job_id, jobs:jobs_v3!inner(id, title, company, description, requirements, region, direction, is_active, is_closed)')
             .eq('user_id', auth.user.id)
             .eq('job_id', jobId)
             .eq('jobs.is_active', true)

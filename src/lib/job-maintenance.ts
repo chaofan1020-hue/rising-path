@@ -224,7 +224,7 @@ export async function maintainJobLifecycle(options: {
   // makes the retirement filter part of the SQL selection.
   const { data: stateRows, error: stateError } = await client
     .from('job_sync_records')
-    .select('job_id,link_check_failures,availability_status,link_health,jobs!inner(id)')
+    .select('job_id,link_check_failures,availability_status,link_health,jobs:jobs_v3!inner(id)')
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('jobs.is_active', true)
     .or(`last_link_checked_at.is.null,last_link_checked_at.lt.${threshold}`)
@@ -241,7 +241,7 @@ export async function maintainJobLifecycle(options: {
   const retryBatch = Math.min(Math.max(Number(process.env.JOBS_LINK_CHECK_RETRY_BATCH) || 50, 1), 100);
   const { data: retryRows, error: retryError } = await client
     .from('job_sync_records')
-    .select('job_id,link_check_failures,availability_status,link_health,jobs!inner(id)')
+    .select('job_id,link_check_failures,availability_status,link_health,jobs:jobs_v3!inner(id)')
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('jobs.is_active', true)
     .eq('last_link_http_status', 404)

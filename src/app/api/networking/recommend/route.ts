@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
 
     const { data: favorites } = await client
       .from('favorites')
-      .select('job_id, jobs!inner(company)')
+      .select('job_id, jobs:jobs_v3!inner(company)')
       .eq('user_id', auth.user.id);
     const favoriteCompanies = (favorites || [])
       .map((row) => {
