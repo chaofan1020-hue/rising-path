@@ -24,7 +24,7 @@ import {
   type MatchExplanation,
 } from '@/lib/ai-match-contract';
 import { creditResponse } from '@/lib/credits';
-import { buildFieldQuality, buildScoredMatch, isReportableMatch } from '@/lib/ai-match-scoring';
+import { buildScoredMatch, isReportableMatch } from '@/lib/ai-match-scoring';
 import type { MatchLocale } from '@/lib/ai-match-scoring';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
@@ -164,7 +164,7 @@ function isMatchJobOpen(job: CandidateJob): boolean {
 
 function matchesSponsorship(job: CandidateJob, filter: SponsorshipFilter): boolean {
   if (filter === 'require_yes') {
-    return job.sponsorship === 'yes' && buildFieldQuality(job).sponsorship === 'verified';
+    return job.sponsorship === 'yes';
   }
   return filter !== 'exclude_no' || job.sponsorship !== 'no';
 }
