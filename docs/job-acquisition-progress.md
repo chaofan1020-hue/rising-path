@@ -1,9 +1,8 @@
 # 岗位采集规模化 · 执行账本
 
 > 这是 AI 唯一允许改状态的地方。`tasks.yaml` 只读；本文件每完成一个任务必须更新。
-> 最后更新：2026-11-27（P0/D1–D6、C1–C5 完成；写入已切到 `jobs_v3`，进入 7 天观察；L1 legacy 车道停摆已修复、全量回补中；**E1–E6 扩量路线已重新纳入，目标 11,309 board → 18,164 board**；下一步 C6 归档释放 5.5 G）
->
-> v3 重建计划：`docs/job-acquisition-v3-rebuild-plan.md`
+> 最后更新：2026-11-30（P0/D1–D6、C1–C5 完成；写入已切到 `jobs_v3`，进入 7 天观察；**L1 已完成验收、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）**；**11-28 03:34 磁盘写满引发 PG 崩溃循环、写入停摆 2.5 天，11-30 09:23 已恢复，根因与整改见日志**；下一步 C6 归档释放约 8 G）
+> 11,309 board → 18,164 board 的扩量路线见 E1–E6；v3 重建计划：`docs/job-acquisition-v3-rebuild-plan.md`
 
 ## 状态规则
 
@@ -34,7 +33,7 @@
 | 基线文件 | `tmp/baseline-20261124.json` |
 | Supabase 备份时间点 | `/opt/liorvix-backups/liorvix-20261124-032117.dump`（444MB；DB 容器 2026-11-23 03:15 UTC 起） |
 | Feed worker 实际配置 | `JOBS_AUTO_WORKER=true`、`JOBS_SYNC_INTERVAL_MINUTES=5`；**systemd jobs timers 全部 disabled**，不要按 timer 文档推断 |
-| 当前生产事实 | 2026-11-26 15:19 +08：**已切读 `JOBS_READ_SOURCE=v3`**；US active **258,739** = v3 active（gap 0、`read_index_gaps=0`、DLQ 0、feed age 4.5min、reconcile 全 0）；**默认目录可见 242,086（93.6%）**（迁移 `0160` 地区识别修复 + 回填 90,368 行后，切读前为 60%）；`jobs` 5,498 MB / `jobs_v3` 3,501 MB / 磁盘剩 5.8 GB；生产 `0977d52`（回滚 `59d28a5`；切读回滚 = 删 flag 重启）；**上游 board 3,007**（GH 1,828 / Ashby 713 / Lever 466，0 failing），OPEN 岗位 387,971 |
+| 当前生产事实 | **2026-11-30 09:50**：`JOBS_READ_SOURCE=v3` / `JOBS_WRITE_SOURCE=v3`；我方 active **432,502**（ATS 258,941 + legacy 173,561），`jobs`/`jobs_v3` 各 553,521 行、orphan 0、active drift 0；feed lag 5 min（11-30 01:42 UTC 最后一次 success）、0 consecutive failures；上游 **3,050 board / 258,653 ATS OPEN / 167,120 legacy OPEN**；磁盘 `/dev/vda2` 50 G 用 41 G **剩 6.1 G（88%）**；`jobs` 8,213 MB + `jobs_v3` 7,943 MB；C5 观察期至 12-04 |
 
 ## 执行约定（B03）
 
@@ -86,11 +85,11 @@
 | C3 | ✅ | 11-27 | 14 个文件 24 处写语句改走 `jobWriteTable()`，读写开关分离，生产行为不变（`ded06ab`） |
 | C4 | ✅ | 11-27 12:00 | 反向探针（写 v3 → jobs 同 id/flag/scope，回滚零残留）+ 23 轮对账零漂移，提前收口 |
 | C5 | ✅ 观察中 | 11-27 12:01 | `JOBS_WRITE_SOURCE=v3`；切后 2 分钟 82 笔真实写入全部正确镜像；删除路径事务内验过；7 天观察至 **12-04** |
-| C6 | ⏳ 待执行 | 计划 12-04 | `0164`（停双写 + 12 个外键改指 `jobs_v3` + 序列归属 + 移入 `archive` 架构）+ `0165`（dump 校验后 `drop`，回收 5.5 G）；两个迁移都已写好并在生产做过事务内 dry-run |
+| C6 | ⏳ 待执行 | 计划 12-04（**建议提前，见 11-30 日志**） | `0164`（停双写 + 12 个外键改指 `jobs_v3` + 序列归属 + 移入 `archive` 架构）+ `0165`（dump 校验后 `drop`，回收 5.5 G）；两个迁移都已写好并在生产做过事务内 dry-run |
 | C7 | ⏳ 待执行 | 与 C6 同批部署 | `jobReadTable()` / `jobWriteTable()` 默认值从 `jobs` 改成 `v3`，否则 C6 之后一次没带 flag 的启动就会全线 404 |
-| L1 | 🔄 进行中 | 11-27 16:27 | legacy 车道自 11-24 起停摆：缺 **70,848** 条在招（169 家里 168 家少于上游）。`4ed82e7` 加 `JOBS_FEED_ALLOW_LEGACY` 放行无 `source_key` 的行，`f9c8be1` 让 legacy 行 `source_tier` 回落 `B`；后台 reconcile 全量回补中（801 页 / 约 3 h） |
+| L1 | ✅ | 11-30 09:40 | legacy 车道 11-24 起停摆、缺 70,848 条在招的问题**已闭环**：`4ed82e7` 放行无 `source_key` 的行、`f9c8be1` 让 legacy 行 `source_tier` 回落 `B`，11-27 16:27–19:16 全量回补 801 页。验收（11-30 09:40）：我方 legacy active **173,561** ≥ 上游 legacy OPEN **167,120**，缺口 0（多出的 6,441 是等上游确认关闭的行，符合关闭门禁） |
 | E1 | ✅ | 11-27 | 扩量路线重新纳入账本（原先被误标「作废」）：现状 **3,007 board / 221,962 帖**，占三适配器宇宙 11,309 board / 331,575 帖的 **27% board、67% 帖数** |
-| E2 | ⏳ 待你点头 | 11-28 | **T1 补录 48 个 ≥200 帖的 board**：SpaceX 2,272 / Anduril 2,202 / Databricks 859 / OpenAI 766 / Stripe 592 / Datadog 442 / MongoDB 400 / Snowflake 378 / Cloudflare 322 / Jane Street 234 / Point72 238 / GitLab 231 …，合计 **+28,050 帖**，磁盘约 **+0.8 G**（现在就能做，不必等 C6） |
+| E2 | ✅ | 11-28 01:05 | **T1 补录 47 个 ≥200 帖的 board**（`tmp/boards/t1-import.csv`，27,830 帖；剔除 `examplecorpsandbox`）。验收（11-30 09:40）：上游 `ats_boards` **3,050 active / 258,653 ATS OPEN**（gh 1,853 / ashby 722 / lever 475，0 failing，0 never-polled）；我方同名 board 已落地：SpaceX 2,890 / Anduril 2,599 / Stripe 911 / Databricks 890 / OpenAI 877 / Cloudflare 533 / MongoDB 497 / Datadog 390 / Snowflake 380 / Okta 360 / Brex 266 / GitLab 243 |
 | E3 | ⏳ | C6 之后（12-04 起） | **T2+T3**：2,317 board / **+57,534 帖** / 约 +1.6 G → board 3,055 → **5,372**；先放 T2（261 board、22,879 帖），再放 T3 长尾 |
 | E4 | ⏳ | 12 月中 | **T4 长尾** 5,937 board / +24,029 帖 → **11,309 board**，三适配器（GH/Ashby/Lever）天花板上限 |
 | E5 | ⏳ 待决策 | 12 月中 ~ 2027-01 | **新适配器**：breezy 2,077 / recruitee 2,444 / teamtailor 2,334 = **6,855 board**（帖数未探明）；上游 `bulk_boards` 不支持，需要上游实现 + 合规复核 → 总数上限 **18,164 board** |
@@ -137,6 +136,7 @@
 | 11-27 切写 v3 | 2,007 | **330,508** | — | — | 0 | 0 | — | — |
 | 11-27 扩量基线（E1） | **3,007**（上游实测，0 failing） | 330,700（ATS 219,626 + legacy 111,074） | — | 100% | 0 | 0 | — | — |
 | 目标 E2 | 3,055 | ~358,750 | — | 待测 | 待测 | 待测 | — | — |
+| **11-30 事故恢复后** | **3,050（上游 active）** | **432,502**（ATS 258,941 + legacy 173,561） | — | — | 0 | 0 | — | — |
 | 目标 E4 | 11,309（三适配器天花板） | ~437,000 | — | 待测 | 待测 | 待测 | — | — |
 | 目标 E5 | 18,164（全宇宙） | 待探明 | — | 待测 | 待测 | 待测 | — | — |
 
@@ -147,6 +147,7 @@
 | 上游无 git 仓 | `git rev-parse` = not a repository | 无法用 commit 回滚 | 用文件哈希 + 镜像 ID + `ops-backups`；每次改前再备份 |
 | 上游 `crawl_all` 6h + 大量 Workday 官方同步连续失败（48-60 次） | `job_sync_state` / `crawl_runs` | Workday 字段证据不可靠，不能当 P0 主源 | P0 主源只算 GH/Ashby/Lever；Workday 不纳入 500 |
 | US 与上游 open 岗位差 65,892 | US 114,142 vs 上游 180,034 | 差的是非目标地区/未同步，不是丢数据 | 不做全量对账；按 target region 抽样 |
+| **磁盘 50 G 已结构性不足（11-30 事故根因）** | 11-28 03:34 `ENOSPC` → PG PANIC 循环 → 写入停摆 2.5 天；当前 6.1 G / 88% | 每晚 03:25 备份约 3.3 G，余量只够 1 晚；再写满就重复同类事故 | ① C6 提前到 12-01 前（回收 ~8 G、dump 减半）；② 加 docker 日志轮转，见 11-30 日志 |
 | systemd jobs timers 全 disabled | `systemctl list-unit-files` | 文档若按 timer 推断会误判新鲜度 | 以 `JOBS_SYNC_INTERVAL_MINUTES=5` 的进程内 worker 为准 |
 | 工作区有他人未提交改动 | 4 个 src 文件 | 误提交会混入无关变更 | 只 add 任务文件；提交前逐项核对 |
 
@@ -157,6 +158,38 @@
 | — | — | — | — | — | — |
 
 ## 日志（倒序）
+
+### 2026-11-30 09:50 · 生产事故：磁盘写满 → Postgres 崩溃循环 → 写入停摆 2.5 天（已恢复）
+
+**用户侧现象**：周末两天无人值守，`/api/health` 503、监控每 3 分钟报 `[FAIL] 磁盘使用 91%（阈值 85%）` + `备份已累计 53 小时（阈值 36h）`，邮件多次送达 `support@liorvix.com`。站点 `/`、`/jobs`、`/login` 仍是 200（SSR 读到的旧数据），但登录/注册/写操作全部失败。
+
+**时间线（+08）**：
+- 11-28 03:26 每日备份启动，生成 3.29 G dump（DB 已从 13 G 长到 16 G，前一份只有 1.9 G）
+- **11-28 03:34:31 磁盘 100% 写满**（`/dev/vda2` 0 byte avail）：nginx 立刻报 `write() ... failed (28: No space left on device)`；Postgres `PANIC: could not write to file "pg_logical/replorigin_checkpoint.tmp": No space left on device` → checkpointer abort → `all server processes terminated; reinitializing` → 恢复中再次写满 → 再 PANIC，如此循环 2.5 天
+- 崩溃循环把 `liorvix-supabase-db` 的 docker stdout 日志写到 **6.3 G**（`/var/lib/docker/containers/a8cdc5…-json.log`），把仅剩的空间又吃掉，形成正反馈
+- 期间 11-29、11-30 两次备份均失败（DB 不可用），所以磁盘上没有 11-29/11-30 的 dump
+- feed 游标冻结在 **11-27 19:32 UTC**（最后一条成功增量）；PostgREST 全程 `PGRST002 schema cache`
+
+**恢复（11-30 09:20–09:50，全部已验证）**：
+1. 清空间：truncate 6.3 G 容器日志、`journalctl --vacuum-size=200M`（-636 M）、`/var/log/apport.log`、删 11-26 过期 dump（按 3 天保留期）→ 0 → 5.7 G
+2. PG 自动完成崩溃恢复：`pg_isready` accepting、`/api/health` 200、5 个 supabase 容器全部 `healthy`
+3. 再清 1.8 G 构建垃圾（8 个 `.next.bak-*`、`.next/dev` turbopack 缓存、一个旧 release）→ **6.1 G / 88%**
+4. `NOTIFY pgrst, 'reload schema'` 后 REST 恢复；feed 在 09:35:31 自动重跑，10 页追平，`last_success_at` 刷新到 11-30 09:42
+5. 一致性核对：`jobs` = `jobs_v3` = 553,521 行，id orphan 0、active drift 0、`resumes` 卡 `uploaded` 0、AI 池非目标地区 0
+6. 上游临时把 685 个 never-polled board 提到 tier S 的补丁已还原（`update … from _promote_backup` + 删表），tier 回到 S 106 / A 334 / B 1,483 / C 1,127，0 never-polled
+
+**根因**：不是代码回归，是**磁盘容量结构性不足 + 没有容器日志轮转**。50 G 要同时装 16 G 数据库（`jobs` 8.2 G + `jobs_v3` 7.9 G，双写影子）、3.3 G/天备份、4.5 G 镜像、4 G 应用构建。`/etc/docker/daemon.json` 不存在，`json-file` 无上限。
+
+**待办（未做，需你点头）**：
+- **C6 提前**：`0164`+`0165` 一次性回收 `jobs` 8.2 G（dump 也会从 3.3 G 降到约 2 G），磁盘立刻回到 ~65%；原计划 12-04
+- **docker 日志轮转**：两种做法——① 写 `/etc/docker/daemon.json` 加 `log-opts max-size=100m,max-file=3`（需重启 docker，约 1–2 分钟全站不可写）；② 加 root cron 每小时 truncate >300 M 的 `*-json.log`（零停机，但属补丁）
+- 备份保留期 3 天已按决定执行；若要再省空间可降到 2 天（立刻省 1.9 G，但只剩单份备份）
+
+### 2026-11-30 09:45 · 本地 Citadel 每日详情同步连续失败 → 已修（`cb51509`）
+
+`output/citadel-daily-sync.log` 每次只有 `start` + `ok exit=1`（5 秒），因为 `corepack pnpm` 的 stdout 没进日志。前台复跑抓到真实报错：`Error: 官方 sitemap HTTP 404`——Citadel 把 sitemap 从 `/career-sitemap.xml` 挪到了 `/sitemap/career.xml`，且 Cloudflare 对 Node/Python 的裸 fetch 一律 403 + 挑战页（只有真实 Chrome 会话能过）。
+
+修法：把 sitemap 读取改走脚本本来就有的持久化 Chrome context（`document.documentElement.outerHTML` 里取 `<loc>`），并把 sitemap 不可用降级为告警而不是中断。实跑 `--write --limit=1`：`sitemap_urls: 67`、抓到一个真实正文、导入器正常判定地点。下一步建议把 `corepack pnpm ... > log 2>&1` 也重定向进日志，别再丢掉报错。
 
 ### 2026-11-27 17:10 · E1：扩量路线回填账本（原「作废」是错的）
 
