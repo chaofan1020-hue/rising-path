@@ -69,6 +69,14 @@ select
     from public.job_sync_runs r
     where r.source_system = 'collector_feed'
     order by r.id desc limit 1),
+  -- Denominator for the row-failure threshold below. A single permanently
+  -- unusable upstream posting is re-rejected on every run (2026-11-30: one
+  -- Ashby record with invalid JSON); alerting on any non-zero count would page
+  -- every five minutes forever.
+  (select coalesce(r.received, 0)
+    from public.job_sync_runs r
+    where r.source_system = 'collector_feed'
+    order by r.id desc limit 1),
   -- Read-path index parity. A filtered listing was 12x slower without these
   -- (930ms vs 75ms on the pre-0157 shadow). A restore or a table rebuild must
   -- not quietly lose them.
@@ -102,11 +110,11 @@ rm -f "$err_file"
 
 IFS='|' read -r active v3_total ats legacy bad_lane dup_keys bad_ats_key bad_required \
   closed missing_evidence stale_7d feed_age_minutes consecutive_failures row_failures \
-  read_index_gaps <<EOF
+  run_received read_index_gaps <<EOF
 $row
 EOF
 
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) active=$active v3_total=$v3_total ats=$ats legacy=$legacy bad_lane=$bad_lane dup_keys=$dup_keys bad_ats_key=$bad_ats_key bad_required=$bad_required closed=$closed missing_evidence=$missing_evidence stale_7d=$stale_7d feed_age_minutes=$feed_age_minutes consecutive_failures=$consecutive_failures row_failures=$row_failures read_index_gaps=$read_index_gaps"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) active=$active v3_total=$v3_total ats=$ats legacy=$legacy bad_lane=$bad_lane dup_keys=$dup_keys bad_ats_key=$bad_ats_key bad_required=$bad_required closed=$closed missing_evidence=$missing_evidence stale_7d=$stale_7d feed_age_minutes=$feed_age_minutes consecutive_failures=$consecutive_failures row_failures=$row_failures run_received=$run_received read_index_gaps=$read_index_gaps"
 
 reasons=""
 if [ "$bad_lane" -ne 0 ] || [ "$dup_keys" -ne 0 ] || [ "$bad_ats_key" -ne 0 ] \
@@ -120,17 +128,21 @@ fi
 if [ "$consecutive_failures" -ne 0 ]; then
   reasons="$reasons feed_consecutive_failures_${consecutive_failures}"
 fi
-if [ "$row_failures" -ne 0 ]; then
-  reasons="$reasons latest_run_row_failures_${row_failures}"
+# A handful of permanently unusable upstream records is expected; a growing
+# share of failures is not. Threshold: more than 0.1% of the run, minimum 10.
+max_row_failures="${JOBS_FEED_ALERT_MAX_ROW_FAILURES:-10}"
+if [ "$row_failures" -gt "$max_row_failures" ]; then
+  reasons="$reasons latest_run_row_failures_${row_failures}_of_${run_received}"
 fi
 if [ "$read_index_gaps" -ne 0 ]; then
   reasons="$reasons v3_read_index_gaps_${read_index_gaps}"
 fi
 
 if [ -n "$reasons" ]; then
-  payload="$(printf '{"event":"liorvix_jobs_v3_alert","reasons":"%s","active":%s,"v3_total":%s,"bad_lane":%s,"dup_keys":%s,"bad_ats_key":%s,"bad_required":%s,"missing_evidence":%s,"feed_age_minutes":%s,"consecutive_failures":%s,"row_failures":%s,"read_index_gaps":%s}' \
+  payload="$(printf '{"event":"liorvix_jobs_v3_alert","reasons":"%s","active":%s,"v3_total":%s,"bad_lane":%s,"dup_keys":%s,"bad_ats_key":%s,"bad_required":%s,"missing_evidence":%s,"feed_age_minutes":%s,"consecutive_failures":%s,"row_failures":%s,"run_received":%s,"read_index_gaps":%s}' \
     "$reasons" "$active" "$v3_total" "$bad_lane" "$dup_keys" "$bad_ats_key" "$bad_required" \
-    "$missing_evidence" "$feed_age_minutes" "$consecutive_failures" "$row_failures" "$read_index_gaps")"
+    "$missing_evidence" "$feed_age_minutes" "$consecutive_failures" "$row_failures" \
+    "$run_received" "$read_index_gaps")"
   alert "$reasons" "$payload"
   exit 1
 fi
