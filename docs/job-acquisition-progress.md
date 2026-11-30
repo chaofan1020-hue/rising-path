@@ -177,6 +177,18 @@
 
 **监控现在是全绿**（10:53 实跑）：`[1]` 容器/端口/磁盘/数据库/备份新鲜度全部正常、`[2]` 公网 200/200、`[3]` 同步 3 分钟前还在跑、`[4]` 岗位数据 1 分钟前更新、`[5]` 0 条 5xx、`[6]` TLS 47/83 天、`[7]` 恢复演练 6 天前、`[8]` 外部拨测 3 分钟前、**`[9]` OK：0 项失败，0 项提醒**。
 
+#### 收尾：drop 之后暴露的三类残留（11:00–11:45，全部已修）
+
+`public.jobs` 一消失，凡是「按表名硬编码」的地方立刻现形。三处都修完并已部署：
+
+1. **PostgREST 内嵌查询**（`e8ce96e`）：`job_sync_records`、`favorites`、`applications`、`resume_optimizations` 里写的是 `jobs!inner(...)` / `jobs (...)`。内嵌是按**目标表名**解析的，表没了就整条查询报 `PGRST200 Could not find a relationship between 'X' and 'jobs'`。后果不是 404 而是**静默失效**——`lifecycle maintenance` 每 5 分钟跑一次、失败一次，日志里只留一行。改成 `jobs:jobs_v3!inner(...)`（保留 `jobs` 响应键，调用方不用改）：7 个文件 8 处 + 2 处空格写法（`9f89d20`）。修复后 11:20、11:27 两轮 lifecycle 正常完成。
+2. **契约测试补洞**（同两个 commit）：`scripts/test-job-read-source.ts` 增加「src 里不得出现未加别名的 `jobs(` 内嵌」，按行剥注释后扫描——这类错误 `tsc` 查不出来，只能靠扫源码兜住。
+3. **生产 env 收口**：`JOBS_READ_SOURCE=v3` / `JOBS_WRITE_SOURCE=v3` 两行已从 `/opt/liorvix/.env.local` 删除（备份 `.env.local.bak-c6-20261130`），11:42 重启验证：进程环境里已无这两个键，`/api/health` 与 `/jobs` 均 200——说明代码默认值确实生效，不再依赖配置。
+
+**顺手修的一个坑**：`scripts/citadel-daily-detail-sync.ps1` 只把「ok exit=1」写进日志，子进程 stdout/stderr 全丢，而且会在检查退出码**之前**写「今天已跑」的戳——一次失败就被当成成功、当天不再重试。已改为 `Tee-Object` 落日志 + 成功后才写戳。
+
+**⚠️ 顺带发现（需要你决策）**：这个 Citadel 每日任务的 `ENV_FILE` 指向 `.env.production.local`，而它连的是**旧的云 Supabase**（`weqvdtdjdzmqflhwobec.supabase.co`），不是 11-23 迁过去的自建库。也就是说 11-23 之后这个任务一直在往已退役的库里写，对生产没有任何作用；今天 09:11 那次 `exit=1` 就是它读不到 `jobs_v3`（云库只有 `jobs`）。两条路：① 把 ENV_FILE 改成指向 `https://supabase.liorvix.com` 的自建库（等于让这台 Windows 每天直写生产）；② 直接停掉——生产侧已经有 `official-details-worker` 的 Citadel 官方同步在跑。我倾向 ②，等你定。
+
 **另外补的保险**：`/etc/cron.d/liorvix-docker-log-guard`，每小时截断 >300 M 的 `*-json.log`。`/etc/docker/daemon.json` 仍然是空的，要做正式的 `log-opts max-size` 需要重启 docker（约 1–2 分钟全站不可写），等你点头。
 
 **回滚路径**（保留期内有效）：`jobs-v3-pre-20261125-040722.dump`（切 v3 前）、`jobs-public-pre-c6-20261130.dump`（C6 前）、`jobs-archive-20261127.dump`（与上一份同内容，0165 要求保留 30 天）、`liorvix-20261130-104406.dump`（C6 后全量）。`0164` 文件头写了完整回滚 SQL；`JOBS_READ_SOURCE=jobs` 在归档表还在时仍是有效开关（现在已 drop，只能靠 dump 恢复）。

@@ -35,11 +35,20 @@ if ($env:CITADEL_BROWSER_HEADLESS -eq 'true') {
   $pnpmArgs += '--headless'
 }
 
+# The child's own stdout/stderr used to go nowhere: the task log only ever held
+# "ok exit=1", so a failing run left no evidence of why. Tee it into the log.
+# The day stamp is also written only after a clean exit - it used to be written
+# before the exit-code check, which turned any failure into "already ran today"
+# and suppressed the retry.
 try {
-  corepack pnpm @pnpmArgs
+  & corepack pnpm @pnpmArgs *>&1 | Tee-Object -FilePath $log -Append
+  $code = $LASTEXITCODE
+  if ($code -ne 0) {
+    Add-Content -Path $log -Value ("[{0}] failed exit={1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $code)
+    exit $code
+  }
   Set-Content -Path $stampFile -Value $today
-  Add-Content -Path $log -Value ("[{0}] ok exit={1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $LASTEXITCODE)
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  Add-Content -Path $log -Value ("[{0}] ok exit=0" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 } catch {
   Add-Content -Path $log -Value ("[{0}] error {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $_.Exception.Message)
   throw
