@@ -219,6 +219,20 @@ C 档从「4 天没动」变成 17 分钟，代价是 S/A 从 12/4 分钟退到 
 
 ### 2026-11-30 15:20 · E3 后半段：T3 batch 1（612 个 board）上线
 
+### 2026-11-30 16:02 · 看门狗静默失败 5 小时（C6 遗留），已重写并修好告警
+
+**发现经过**：清理上游磁盘后例行复查，看门狗 `rc=1`，报 `relation "public.jobs" does not exist`。
+
+- **C6/C7 在 10:41 drop 了 `public.jobs`，但 `scripts/jobs-v3-reconcile.sh` 仍然在查它**：10:43 起每 5 分钟失败一次，到 15:44 累计 **61 次**
+- **更严重的是它一次告警都没发**：脚本 `set -eu`，SQL 报错直接退出，根本走不到 `ALERT` 分支。也就是说 10:43–15:44 这段时间，v3 完整性、feed 延迟、关闭证据**全部无监控**
+- 已重写：把跨表 diff 换成单表不变量（`lane` 与 `source_key` 一致、`(source_key, external_job_id)` 不重复、ATS 行必须有自然键、活跃行必须可渲染、关闭必须有 `closure_evidence`），并新增 `stale_7d` 只报告不告警
+- **新增查询失败自身告警**：SQL 出错现在会发 `db_query_failed` + 错误摘要，不会再静默
+- 新脚本已在生产 `/opt/liorvix/scripts/jobs-v3-reconcile.sh` 生效（旧版备份 `.pre-v3-single-table.bak`），systemd 手动触发 `Result=success ExecMainStatus=0`
+
+**顺带查清一个会刷屏的假告警**：`row_failures=1` 从 3 天前就反复出现，来源是上游一条 Ashby 岗位（`jobs.ashbyhq.com/constructor/da6ca457-…`）payload 是无效 JSON，每轮都被拒绝、每轮计 1 次。该岗位**不在我方库中**，不影响展示。阈值已改为「超过 10 条才告警」（可用 `JOBS_FEED_ALERT_MAX_ROW_FAILURES` 覆盖），并同时输出 `run_received` 作为分母。
+
+- 首次运行结果：`active=463,403 v3_total=584,479 ats=289,630 legacy=173,773 bad_lane=0 dup_keys=0 bad_ats_key=0 bad_required=0 closed=121,076 missing_evidence=0 stale_7d=1,906 feed_age=1.5min read_index_gaps=0`，rc=0
+- 提交 `08c9ec6`。**注意**：这只修了脚本，生产机的 git 分支是 `codex/ui-overlay-from-ui-change`（含 `f8e4a25`），且当前有另一个工作进程在推进 T3，所以只安装了脚本文件，**没有重启 liorvix 服务**
 ### 2026-11-30 15:45 · 上游采集站磁盘清理：115 G → 54 G（回收 61 G）
 
 **起因**：上游宿主 197 G 盘用到 115 G（61 %），先做取证再动手。取证结论：岗位数据本身只占 9.85 G，**61 G 是 Docker 垃圾**（441 个镜像里 422 个是 `<none>` 悬空镜像 43.75 G + build cache 19.39 G），另有 journald 无上限 3.9 G、11-24 的两份 1.5 G dump、以及与本项目无关的 Ollama 模型 14 G。
