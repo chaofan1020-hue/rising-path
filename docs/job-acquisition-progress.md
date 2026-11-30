@@ -148,7 +148,7 @@
 | 上游无 git 仓 | `git rev-parse` = not a repository | 无法用 commit 回滚 | 用文件哈希 + 镜像 ID + `ops-backups`；每次改前再备份 |
 | 上游 `crawl_all` 6h + 大量 Workday 官方同步连续失败（48-60 次） | `job_sync_state` / `crawl_runs` | Workday 字段证据不可靠，不能当 P0 主源 | P0 主源只算 GH/Ashby/Lever；Workday 不纳入 500 |
 | US 与上游 open 岗位差 65,892 | US 114,142 vs 上游 180,034 | 差的是非目标地区/未同步，不是丢数据 | 不做全量对账；按 target region 抽样 |
-| **磁盘 50 G 结构性不足（11-30 事故根因）** | 11-28 03:34 `ENOSPC` → PG PANIC 循环 → 写入停摆 2.5 天 | 双写影子让库涨到 16 G，每晚备份 3.3 G，余量只够 1 晚 | **已整改（11-30）**：C6 提前执行，库 16 G→8.4 G、dump 3.3 G→2.3 G、磁盘 75%/12 G 空闲；另加 `/etc/cron.d/liorvix-docker-log-guard` 每小时截断 >300 M 的容器 json 日志（daemon.json 仍是空的，正式 `log-opts` 需重启 docker） |
+| **磁盘 50 G 结构性不足（11-30 事故根因）** | 11-28 03:34 `ENOSPC` → PG PANIC 循环 → 写入停摆 2.5 天 | 双写影子让库涨到 16 G，每晚备份 3.3 G，余量只够 1 晚 | **已根治（11-30）**：C6 提前执行，库 16 G→8.4 G、dump 3.3 G→2.3 G、磁盘 72%/14 G 空闲；docker 正式轮转 `max-size=100m max-file=3`（5 个容器已重建验证）；journald 封顶 500 M；`/etc/cron.d/liorvix-docker-log-guard` 作兜底 |
 | systemd jobs timers 全 disabled | `systemctl list-unit-files` | 文档若按 timer 推断会误判新鲜度 | 以 `JOBS_SYNC_INTERVAL_MINUTES=5` 的进程内 worker 为准 |
 | 工作区有他人未提交改动 | 4 个 src 文件 | 误提交会混入无关变更 | 只 add 任务文件；提交前逐项核对 |
 
@@ -159,6 +159,26 @@
 | — | — | — | — | — | — |
 
 ## 日志（倒序）
+
+### 2026-11-30 12:40 · 用户拍板的两项整改：docker 正式日志轮转 + Citadel 任务退役
+
+**① docker 日志轮转（重启 docker + 重建 5 个容器，约 40 秒不可用）**
+
+之前只有每小时截断的 cron 兜底，这次做正式的。`log-opts` 只对新创建的容器生效，而且运行中的容器改不了，所以必须重建整套 supabase 栈——db 数据在命名卷 `liorvix-supabase-db-data` 上，重建不动数据。
+
+- `/etc/docker/daemon.json`：`json-file` + `max-size=100m` + `max-file=3`（单容器封顶 ~300 MB）
+- `systemctl restart docker` → 5 个容器自愈（`unless-stopped`）→ `docker compose -f /opt/supabase/docker-compose.yml up -d --force-recreate`
+- 验证：5 个容器 `LogConfig.Config` 全部为 `{"max-file":"3","max-size":"100m"}`；`jobs_v3` 行数重建前后都是 553,747（数据完好）；REST `/jobs_v3` 200、`/api/health` 200、`/jobs` 200、公网 `liorvix.com` 200、`supabase.liorvix.com` 200；feed 恢复写入（12:38 之后连续多页 upsert，`failed: 0`）
+- 顺带：`/var/lib/docker/containers` 从 306 M 降到 43 M；`/etc/cron.d/liorvix-docker-log-guard` 保留作文本外的兜底（手写 `docker run` 的容器不受 daemon 配置约束），注释已更新
+- 另加 `/etc/systemd/journald.conf.d/99-liorvix-cap.conf`：`SystemMaxUse=500M`（原来无上限，飞了 578 M）
+
+重建窗口里有 14 条 `502 Bad Gateway`（nginx 在容器起复期间打的），窗口结束后 lifecycle maintenance、ResumeWorker 都恢复正常，无需处理。
+
+**② Citadel 每日任务退役（选方案 ②）**
+
+审计确认：Windows 计划任务本身早已不存在，只剩桌面一个指向已删除 `更新Citadel岗位正文.cmd` 的悬空快捷方式（已删）。这个脚本的危害在于它读 `.env.production.local` → 旧云库 `weqvdtdjdzmqflhwobec.supabase.co`（11-23 迁自建库后就退役了），所以每次跑都是往死库写；今天 09:11 的 `exit=1` 就是读不到 `jobs_v3`。
+
+处理：`scripts/citadel-daily-detail-sync.ps1` 加退役闸门（默认打印「已退役」并 `exit 0`，只有显式 `-CITADEL_DAILY_REENABLE=true` 才跑，且注释写明重新启用前必须先把 env 指向自建库）；`scripts/install-citadel-daily-task.ps1` 同样加了 fail-closed 前置，防止有人再注册回来。Citadel 正文现在由生产侧 `official-details-worker` 负责。
 
 ### 2026-11-30 10:57 · C6 + C7 执行完毕（磁盘事故的根治）
 

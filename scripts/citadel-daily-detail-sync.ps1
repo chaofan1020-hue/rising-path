@@ -1,19 +1,34 @@
 ﻿$ErrorActionPreference = 'Stop'
+# RETIRED 2026-11-30 (decision: stop this job).
+# Reason: $envFile below (.env.production.local) points at the cloud Supabase
+# project weqvdtdjdzmqflhwobec, which was retired when production moved to the
+# self-hosted database on 2026-11-23. Every run since then wrote to a dead
+# database and had no effect on the live catalogue. Citadel official details are
+# now handled in production by the official-details-worker cycle.
+# Re-enabling requires re-targeting the env file at the self-hosted database AND
+# passing -CITADEL_DAILY_REENABLE=true explicitly.
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $Root) { $Root = (Get-Location).Path }
 Set-Location $Root
+
+$logDir = Join-Path $Root 'output'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir 'citadel-daily-sync.log'
+$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+
+if ($env:CITADEL_DAILY_REENABLE -ne 'true') {
+  Add-Content -Path $log -Value "[$stamp] retired - production official-details-worker owns Citadel sync (see scripts/citadel-daily-detail-sync.ps1 header)"
+  Write-Output 'Retired 2026-11-30: production official-details-worker owns the Citadel sync. Nothing to do.'
+  exit 0
+}
 
 $envFile = Join-Path $Root '.env.production.local'
 if (-not (Test-Path $envFile)) {
   throw "Missing production env file: $envFile"
 }
 
-$logDir = Join-Path $Root 'output'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$log = Join-Path $logDir 'citadel-daily-sync.log'
 $stampFile = Join-Path $logDir 'citadel-daily-sync.lastrun'
 $today = Get-Date -Format 'yyyy-MM-dd'
-$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
 if ($env:CITADEL_DAILY_FORCE -ne 'true' -and (Test-Path $stampFile) -and ((Get-Content $stampFile -ErrorAction SilentlyContinue | Select-Object -First 1) -eq $today)) {
   Add-Content -Path $log -Value "[$stamp] skip already ran $today"
   exit 0

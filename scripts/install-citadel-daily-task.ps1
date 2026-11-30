@@ -1,4 +1,11 @@
 ﻿$ErrorActionPreference = 'Stop'
+# RETIRED 2026-11-30 (decision: stop the Citadel daily job).
+# The job targeted the cloud Supabase project retired on 2026-11-23, so it had
+# no effect on production. Citadel details are synced in production by the
+# official-details-worker cycle. Re-enabling needs a real re-design, not this
+# installer.
+Write-Output 'Retired 2026-11-30: production official-details-worker owns the Citadel sync. Not registering anything.'
+exit 0
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $Root) { $Root = (Get-Location).Path }
 $script = Join-Path $Root 'scripts\citadel-daily-detail-sync.ps1'
