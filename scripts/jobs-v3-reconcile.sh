@@ -1,6 +1,14 @@
 #!/bin/sh
-# Read-only v3 shadow reconciliation and feed freshness watchdog.
+# Read-only jobs_v3 integrity and feed freshness watchdog.
 # Runs from a systemd timer on the US host. It never writes job data.
+#
+# History: until 2026-11-30 this compared the `public.jobs` write table against
+# the `jobs_v3` shadow. C6/C7 retired `public.jobs`, so the checks below are the
+# single-table invariants that replace the cross-table diff. The old script kept
+# querying `public.jobs` and therefore failed on every tick for five hours
+# without emitting a single alert, because `set -e` aborted before the alert
+# branch. A failed query now raises its own alert.
+#
 # A mismatch/stale feed exits non-zero and, when JOBS_ALERT_WEBHOOK_URL is set,
 # posts a generic JSON alert to that webhook.
 set -eu
@@ -10,28 +18,46 @@ if [ "$(id -u)" -ne 0 ]; then
   DB="sudo -n $DB"
 fi
 
-row="$($DB -c "
+alert() {
+  # $1 = reason tokens (space separated), $2 = JSON body
+  echo "ALERT$1" >&2
+  if [ -n "${JOBS_ALERT_WEBHOOK_URL:-}" ] && command -v curl >/dev/null 2>&1; then
+    if ! curl -fsS --max-time 10 -H 'Content-Type: application/json' \
+        -d "$2" "$JOBS_ALERT_WEBHOOK_URL" >/dev/null; then
+      echo "ALERT webhook delivery failed" >&2
+    fi
+  fi
+}
+
+SQL="$(cat <<'EOSQL'
 select
-  (select count(*) from public.jobs where is_active),
+  -- Published (active) and total rows on the single write table.
+  (select count(*) from public.jobs_v3 where is_active),
   (select count(*) from public.jobs_v3),
-  (select count(*) from public.jobs_v3 where lane = 'ats'),
-  (select count(*) from public.jobs_v3 where lane = 'legacy'),
-  (select count(*) from public.jobs j left join public.jobs_v3 v on v.id = j.id
-    where j.is_active and v.id is null),
-  (select count(*) from public.jobs_v3 v left join public.jobs j on j.id = v.id
-    where v.is_active and j.id is null),
+  (select count(*) from public.jobs_v3 where is_active and lane = 'ats'),
+  (select count(*) from public.jobs_v3 where is_active and lane = 'legacy'),
+  -- lane must follow source_key: ATS rows carry one, legacy rows do not.
+  (select count(*) from public.jobs_v3
+    where (source_key is null) <> (lane = 'legacy')),
+  -- Duplicate natural keys would mean two feeds writing the same posting.
+  (select coalesce(sum(n - 1), 0) from (
+     select count(*) as n from public.jobs_v3
+      where source_key is not null and external_job_id is not null
+      group by source_key, external_job_id having count(*) > 1) d),
+  -- An ATS row without its natural key cannot be deduped or closed correctly.
   (select count(*) from public.jobs_v3
     where lane = 'ats' and (source_key is null or external_job_id is null)),
-  (select count(*) from public.jobs j join public.jobs_v3 v using(id)
-    where j.is_active and (
-      j.title is distinct from v.title or j.company is distinct from v.company
-      or j.region is distinct from v.region or j.display_status is distinct from v.display_status
-      or j.source_key is distinct from v.source_key or j.job_url is distinct from v.job_url
-      or j.apply_url is distinct from v.apply_url or j.is_active is distinct from v.is_active
-    )),
+  -- Rows we would publish but cannot render.
+  (select count(*) from public.jobs_v3
+    where is_active and (title is null or company is null or job_url is null)),
   (select count(*) from public.jobs_v3 where not is_active),
+  -- Every close must carry evidence (0141 close gate).
   (select count(*) from public.jobs_v3
     where not is_active and (closure_evidence is null or closure_evidence = '{}'::jsonb)),
+  -- Active rows the feed has not re-seen for 7 days: a lane may have stalled.
+  -- Reported only; the alert thresholds below are deliberately conservative.
+  (select count(*) from public.jobs_v3
+    where is_active and last_seen_at is not null and last_seen_at < now() - interval '7 days'),
   (select coalesce(extract(epoch from now() - last_incremental_success_at) / 60, 9999)
     from public.job_sync_state where source_system = 'collector_feed'),
   (select coalesce(consecutive_failures, 0)
@@ -43,10 +69,9 @@ select
     from public.job_sync_runs r
     where r.source_system = 'collector_feed'
     order by r.id desc limit 1),
-  -- Read-path index parity. jobs carried 39 read indexes while jobs_v3 had 7,
-  -- and a filtered listing was 12x slower on the shadow table (930ms vs 75ms).
-  -- 0157 mirrors them; this counts the critical ones so a restore or a future
-  -- table rebuild cannot quietly lose them before JOBS_READ_SOURCE=v3.
+  -- Read-path index parity. A filtered listing was 12x slower without these
+  -- (930ms vs 75ms on the pre-0157 shadow). A restore or a table rebuild must
+  -- not quietly lose them.
   (select count(*) from (values
       ('jobs_v3_active_market_created_idx'),
       ('jobs_v3_active_market_feed_idx'),
@@ -63,18 +88,30 @@ select
     where not exists (
       select 1 from pg_indexes i
       where i.schemaname = 'public' and i.tablename = 'jobs_v3' and i.indexname = req.name))
-")"
+EOSQL
+)"
 
-IFS='|' read -r source_active v3_total ats legacy missing extra bad_ats_key field_mismatches inactive_shadow missing_evidence feed_age_minutes consecutive_failures row_failures read_index_gaps <<EOF
+err_file="$(mktemp)"
+if ! row="$($DB -c "$SQL" 2>"$err_file")"; then
+  detail="$(tr '\n' ' ' < "$err_file" | tr -d '"\\' | cut -c1-180)"
+  rm -f "$err_file"
+  alert " db_query_failed" "{\"event\":\"liorvix_jobs_v3_alert\",\"reasons\":\"db_query_failed\",\"detail\":\"$detail\"}"
+  exit 1
+fi
+rm -f "$err_file"
+
+IFS='|' read -r active v3_total ats legacy bad_lane dup_keys bad_ats_key bad_required \
+  closed missing_evidence stale_7d feed_age_minutes consecutive_failures row_failures \
+  read_index_gaps <<EOF
 $row
 EOF
 
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) source_active=$source_active v3_total=$v3_total ats=$ats legacy=$legacy missing=$missing extra=$extra bad_ats_key=$bad_ats_key field_mismatches=$field_mismatches inactive_shadow=$inactive_shadow missing_evidence=$missing_evidence feed_age_minutes=$feed_age_minutes consecutive_failures=$consecutive_failures row_failures=$row_failures read_index_gaps=$read_index_gaps"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) active=$active v3_total=$v3_total ats=$ats legacy=$legacy bad_lane=$bad_lane dup_keys=$dup_keys bad_ats_key=$bad_ats_key bad_required=$bad_required closed=$closed missing_evidence=$missing_evidence stale_7d=$stale_7d feed_age_minutes=$feed_age_minutes consecutive_failures=$consecutive_failures row_failures=$row_failures read_index_gaps=$read_index_gaps"
 
 reasons=""
-if [ "$missing" -ne 0 ] || [ "$extra" -ne 0 ] || [ "$bad_ats_key" -ne 0 ] \
-  || [ "$field_mismatches" -ne 0 ] || [ "$missing_evidence" -ne 0 ]; then
-  reasons="$reasons v3_shadow_reconciliation_mismatch"
+if [ "$bad_lane" -ne 0 ] || [ "$dup_keys" -ne 0 ] || [ "$bad_ats_key" -ne 0 ] \
+  || [ "$bad_required" -ne 0 ] || [ "$missing_evidence" -ne 0 ]; then
+  reasons="$reasons v3_integrity_mismatch"
 fi
 max_age="${JOBS_FEED_ALERT_MAX_AGE_MINUTES:-15}"
 if awk -v age="$feed_age_minutes" -v max="$max_age" 'BEGIN { exit !(age > max) }'; then
@@ -91,13 +128,9 @@ if [ "$read_index_gaps" -ne 0 ]; then
 fi
 
 if [ -n "$reasons" ]; then
-  echo "ALERT$reasons" >&2
-  payload="$(printf '{"event":"liorvix_jobs_v3_alert","reasons":"%s","source_active":%s,"v3_total":%s,"missing":%s,"extra":%s,"field_mismatches":%s,"feed_age_minutes":%s,"consecutive_failures":%s,"row_failures":%s}' \
-    "$reasons" "$source_active" "$v3_total" "$missing" "$extra" "$field_mismatches" "$feed_age_minutes" "$consecutive_failures" "$row_failures")"
-  if [ -n "${JOBS_ALERT_WEBHOOK_URL:-}" ] && command -v curl >/dev/null 2>&1; then
-    if ! curl -fsS --max-time 10 -H 'Content-Type: application/json' -d "$payload" "$JOBS_ALERT_WEBHOOK_URL" >/dev/null; then
-      echo "ALERT webhook delivery failed" >&2
-    fi
-  fi
+  payload="$(printf '{"event":"liorvix_jobs_v3_alert","reasons":"%s","active":%s,"v3_total":%s,"bad_lane":%s,"dup_keys":%s,"bad_ats_key":%s,"bad_required":%s,"missing_evidence":%s,"feed_age_minutes":%s,"consecutive_failures":%s,"row_failures":%s,"read_index_gaps":%s}' \
+    "$reasons" "$active" "$v3_total" "$bad_lane" "$dup_keys" "$bad_ats_key" "$bad_required" \
+    "$missing_evidence" "$feed_age_minutes" "$consecutive_failures" "$row_failures" "$read_index_gaps")"
+  alert "$reasons" "$payload"
   exit 1
 fi
