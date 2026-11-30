@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
-import { configuredRegionScopeKeys, regionMatchesScopeKeys, targetRegionScopeKeys } from '@/lib/job-region-scope';
+import { configuredRegionScopeKeys, targetRegionScopeKeys } from '@/lib/job-region-scope';
 import { consumeTrackedTextBatch } from '@/lib/ai-usage';
 import { betaEntitlementResponse } from '@/lib/beta-entitlements';
 import {
@@ -24,7 +24,7 @@ import {
   type MatchExplanation,
 } from '@/lib/ai-match-contract';
 import { creditResponse } from '@/lib/credits';
-import { buildScoredMatch, isReportableMatch } from '@/lib/ai-match-scoring';
+import { buildFieldQuality, buildScoredMatch, isReportableMatch } from '@/lib/ai-match-scoring';
 import type { MatchLocale } from '@/lib/ai-match-scoring';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
@@ -48,7 +48,8 @@ import {
   type MatchRunSummary,
 } from '@/lib/ai-match-session';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
-import { jobReadTable } from '@/lib/job-read-source';
+import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
+import { isDisplayableJobDeadline, isJobDeadlineExpired } from '@/lib/job-deadline';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -125,6 +126,7 @@ type CandidateJob = {
   experience_max_years?: number | null;
   experience_text?: string | null;
   field_evidence?: Record<string, unknown> | null;
+  is_closed?: boolean | null;
 };
 
 type EnrichedMatch = Match & {
@@ -149,8 +151,23 @@ type MatchEvent =
   | { type: 'done'; payload: Record<string, unknown> }
   | { type: 'error'; error: string };
 
-const JOB_MATCH_FIELDS = 'id, title, company, region, direction, audience, job_type, employment_category, description, requirements, salary_range, sponsorship, valid_through, deadline_source, salary_source, location_source, experience_min_years, experience_max_years, experience_text, workplace_type, field_evidence, job_url, created_at';
-const JOB_MATCH_METADATA_FIELDS = 'id, title, company, region, direction, audience, job_type, employment_category, salary_range, sponsorship, valid_through, deadline_source, salary_source, location_source, experience_min_years, experience_max_years, experience_text, workplace_type, field_evidence, job_url, created_at';
+const JOB_MATCH_METADATA_FIELDS = 'id, title, company, region, direction, audience, job_type, employment_category, salary_range, sponsorship, valid_through, deadline_source, salary_source, location_source, experience_min_years, experience_max_years, experience_text, workplace_type, field_evidence, job_url, created_at, is_closed';
+const JOB_MATCH_FIELDS = `${JOB_MATCH_METADATA_FIELDS}, description, requirements`;
+
+function isMatchJobOpen(job: CandidateJob): boolean {
+  const sourceType = job.field_evidence?.source_type;
+  return job.is_closed !== true && !(
+    isDisplayableJobDeadline(job.valid_through, job.deadline_source, typeof sourceType === 'string' ? sourceType : null)
+    && isJobDeadlineExpired(job.valid_through)
+  );
+}
+
+function matchesSponsorship(job: CandidateJob, filter: SponsorshipFilter): boolean {
+  if (filter === 'require_yes') {
+    return job.sponsorship === 'yes' && buildFieldQuality(job).sponsorship === 'verified';
+  }
+  return filter !== 'exclude_no' || job.sponsorship !== 'no';
+}
 
 function parseJobTypes(value: unknown): MatchJobType[] {
   return stringArray(value).filter((item): item is MatchJobType => item === '实习' || item === '校招' || item === '社招');
@@ -373,13 +390,18 @@ async function hydrateJobs(client: SupabaseClient, jobs: CandidateJob[], fields:
   const { data, error } = await client
     .from(jobReadTable())
     .select(fields)
+    .eq('is_active', true)
+    .in('display_status', ['listed', 'enriched'])
     .in('id', jobs.map((job) => job.id));
   if (error) throw new Error(`读取岗位字段失败: ${error.message}`);
   const byId = new Map((data || []).map((job) => {
     const record = job as unknown as CandidateJob;
     return [Number(record.id), record] as const;
   }));
-  return jobs.map((job) => ({ ...job, ...(byId.get(job.id) || {}) }));
+  return jobs.flatMap((job) => {
+    const current = byId.get(job.id);
+    return current && isMatchJobOpen(current) ? [{ ...job, ...current }] : [];
+  });
 }
 
 export async function GET(request: NextRequest) {
@@ -403,7 +425,7 @@ export async function GET(request: NextRequest) {
     const segmentation = (resumeAccess.resume.segmentation || null) as UserSegmentation | null;
     const targetRoles = collectTargetRoles(profile, segmentation);
 
-    const hydrateMatchRows = async (rows: Array<Record<string, unknown>>) => {
+    const hydrateMatchRows = async (rows: Array<Record<string, unknown>>, sponsorship: SponsorshipFilter = 'any') => {
       if (rows.length === 0) return [] as EnrichedMatch[];
       const jobs = await hydrateJobs(
         auth.client,
@@ -411,8 +433,9 @@ export async function GET(request: NextRequest) {
         JOB_MATCH_METADATA_FIELDS,
       );
       const jobsById = new Map(jobs.map((job) => [job.id, job]));
-      return rows.map((row) => {
+      return rows.flatMap((row) => {
         const job = jobsById.get(Number(row.job_id));
+        if (!job || !matchesSponsorship(job, sponsorship)) return [];
         const snapshot = {
           job_id: Number(row.job_id),
           match_score: Number(row.match_score) || 0,
@@ -426,7 +449,7 @@ export async function GET(request: NextRequest) {
           eligibility: row.eligibility as Match['eligibility'],
           field_quality: row.field_quality as Match['field_quality'],
         };
-        return enrichMatch(snapshot, job, targetRoles, profileVersion, 'model');
+        return [enrichMatch(snapshot, job, targetRoles, profileVersion, 'model')];
       });
     };
 
@@ -506,7 +529,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await query;
     if (error) throw new Error(`读取岗位评分失败: ${error.message}`);
     const rows = data || [];
-    const matches = (await hydrateMatchRows(rows))
+    const matches = (await hydrateMatchRows(rows, matchSummary.filters.sponsorship))
       .sort((left, right) => {
         if (restoreJobIds.length > 0) {
           const leftIndex = restoreJobIds.indexOf(left.job_id);
@@ -628,7 +651,7 @@ export async function POST(request: NextRequest) {
                 const restoredMatches = restoreJobIds.flatMap((id) => {
                   const row = cachedRows.find((item) => Number(item.job_id) === id);
                   const job = jobsById.get(id);
-                  if (!row || !job || !row.match_reason) return [];
+                  if (!row || !job || !row.match_reason || !matchesSponsorship(job, sponsorshipFilter)) return [];
                   const snapshot = {
                     job_id: id,
                     match_score: Number(row.match_score) || 0,
@@ -672,6 +695,7 @@ export async function POST(request: NextRequest) {
       }
 
       const retrievalTerms = buildMatchRetrievalTerms(profile, segmentation, jobTypes, MATCH_RETRIEVAL_TERM_LIMIT);
+      let retrievalDegraded = false;
       let retrieved: CandidateJob[];
       if (targetJobId !== null) {
         emit?.({ type: 'stage', stage: 'retrieval' });
@@ -681,9 +705,11 @@ export async function POST(request: NextRequest) {
           .select(JOB_MATCH_FIELDS)
           .eq('id', targetJobId)
           .eq('is_active', true)
+          .in('display_status', ['listed', 'enriched'])
           .maybeSingle();
         if (error) throw new Error(`查询岗位失败: ${error.message}`);
-        retrieved = data ? [{ ...data, lexical_score: null } as CandidateJob] : [];
+        const job = data ? { ...data, lexical_score: null } as CandidateJob : null;
+        retrieved = job && isMatchJobOpen(job) ? [job] : [];
       } else if (requestedJobIds.length > 0) {
         emit?.({ type: 'stage', stage: 'ranking' });
         stage = 'shortlist';
@@ -735,33 +761,19 @@ export async function POST(request: NextRequest) {
             hint: error.hint,
             message: error.message,
           });
-          // Emergency path only. It used to read `job_ai_match_scopes` unordered,
-          // which is a stale table (179k rows for 87k active jobs), so the active
-          // filter cut the page down to a couple of rows. Page the live table by
-          // recency instead, filter that small page in memory, and keep the whole
-          // path bounded so it can never hang on a cold TOAST read.
-          const { data: recentRows, error: recentError } = await client
-            .from(jobReadTable())
-            .select('id, region')
-            .eq('is_active', true)
-            .order('created_at', { ascending: false })
-            .limit(MATCH_RETRIEVAL_LIMIT * 2);
-          if (recentError) throw new Error(`查询岗位失败: ${error.message}`);
-          const fallbackIds = (recentRows || [])
-            .filter((row) => regionMatchesScopeKeys(row.region as string | null, regionScopes))
-            .slice(0, MATCH_RETRIEVAL_LIMIT)
-            .map((row) => Number(row.id))
-            .filter((id) => Number.isInteger(id) && id > 0);
-          if (fallbackIds.length === 0) throw new Error(`查询岗位失败: ${error.message}`);
-          const { data: fallbackJobs, error: fallbackError } = await client
-            .from(jobReadTable())
-            .select(JOB_MATCH_FIELDS)
-            .eq('is_active', true)
-            .in('id', fallbackIds)
-            .order('created_at', { ascending: false })
-            .limit(MATCH_RETRIEVAL_LIMIT);
-          if (fallbackError || !fallbackJobs?.length) throw new Error(`查询岗位失败: ${error.message}`);
-          retrieved = fallbackJobs as CandidateJob[];
+          const perMarketLimit = Math.floor(MATCH_RETRIEVAL_LIMIT / Math.max(regionScopes.length, 1));
+          const markets = await Promise.all((regionScopes.length ? regionScopes : [null]).map((scope) => {
+            const query = client.from(jobListingReadTable())
+              .select(JOB_MATCH_FIELDS)
+              .eq('is_active', true)
+              .in('display_status', ['listed', 'enriched'])
+              .order('created_at', { ascending: false })
+              .limit(perMarketLimit);
+            return scope ? query.eq('region_market', scope) : query;
+          }));
+          if (markets.every((market) => market.error)) throw new Error(`查询岗位失败: ${error.message}`);
+          retrieved = markets.flatMap((market) => (market.data || []) as unknown as CandidateJob[]).filter(isMatchJobOpen);
+          retrievalDegraded = true;
           console.warn('[AI match retrieval fallback]', {
             requestId,
             candidateCount: retrieved.length,
@@ -782,7 +794,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      const shouldPersistRun = targetJobId === null && !preview;
+      const shouldPersistRun = targetJobId === null && !preview && !retrievalDegraded;
       const attachRun = async (payload: Record<string, unknown>, summary: MatchRunSummary) => {
         let next = summary;
         if (shouldPersistRun) {
@@ -808,7 +820,7 @@ export async function POST(request: NextRequest) {
             exclusions: next.exclusions,
           });
         }
-        const result = { ...payload, match_summary: next };
+        const result = { ...payload, retrieval_degraded: retrievalDegraded, match_summary: next };
         emit?.({ type: 'done', payload: result });
         return result;
       };
@@ -841,9 +853,12 @@ export async function POST(request: NextRequest) {
       let exclusionCounts: MatchExclusionCounts = emptyMatchExclusionCounts();
       let suitableCount = retrieved.length;
       if (targetJobId === null) {
-        if (requestedJobIds.length === 0) {
+        if (requestedJobIds.length === 0 && !retrievalDegraded) {
           jobs = await hydrateJobs(client, jobs, JOB_MATCH_METADATA_FIELDS);
         }
+        const sponsorshipMatches = jobs.filter((job) => matchesSponsorship(job, sponsorshipFilter));
+        const sponsorshipExcludedCount = jobs.length - sponsorshipMatches.length;
+        jobs = sponsorshipMatches;
         jobs = jobs.map((job) => {
           const features = scoreMatchFeatures(job, { profile, segmentation, locale });
           return {
@@ -857,7 +872,7 @@ export async function POST(request: NextRequest) {
         jobs = feedbackPreferences.jobs;
         feedbackExcludedCount = feedbackPreferences.excludedCount;
         if (jobs.length === 0) {
-          const exclusions = { ...emptyMatchExclusionCounts(), feedback: feedbackExcludedCount };
+          const exclusions = { ...emptyMatchExclusionCounts(), feedback: feedbackExcludedCount, sponsorship: sponsorshipExcludedCount };
           return attachRun({
             matches: [],
             preview_jobs: [],
@@ -865,7 +880,7 @@ export async function POST(request: NextRequest) {
             resume_profile_version: profileVersion,
             target_job_id: targetJobId,
             candidate_count: retrieved.length,
-            excluded_candidate_count: 0,
+            excluded_candidate_count: sponsorshipExcludedCount,
             feedback_excluded_count: feedbackExcludedCount,
             no_suitable_candidates: true,
             request_id: requestId,
@@ -879,8 +894,12 @@ export async function POST(request: NextRequest) {
         }
         const candidateSelection = selectMatchCandidates(jobs, candidateProfile, MATCH_CANDIDATE_LIMIT);
         jobs = candidateSelection.jobs;
-        excludedCount = candidateSelection.excludedCount;
-        exclusionCounts = { ...candidateSelection.exclusionCounts, feedback: feedbackExcludedCount };
+        excludedCount = candidateSelection.excludedCount + sponsorshipExcludedCount;
+        exclusionCounts = {
+          ...candidateSelection.exclusionCounts,
+          sponsorship: candidateSelection.exclusionCounts.sponsorship + sponsorshipExcludedCount,
+          feedback: feedbackExcludedCount,
+        };
         suitableCount = candidateSelection.suitableCount;
         if (jobs.length === 0) {
           return attachRun({
@@ -906,8 +925,8 @@ export async function POST(request: NextRequest) {
         jobs = jobs.slice(0, 1);
       }
 
-      if (!preview && targetJobId === null && jobs.length > 0 && requestedJobIds.length === 0) {
-        jobs = await hydrateJobs(client, jobs, JOB_MATCH_FIELDS);
+      if (!preview && targetJobId === null && jobs.length > 0 && requestedJobIds.length === 0 && !retrievalDegraded) {
+        jobs = (await hydrateJobs(client, jobs, JOB_MATCH_FIELDS)).filter((job) => matchesSponsorship(job, sponsorshipFilter));
       }
 
       let scoredMatches: EnrichedMatch[] = jobs.map((job) => {
@@ -975,6 +994,16 @@ export async function POST(request: NextRequest) {
       }
 
       emit?.({ type: 'ranked', matches: scoredMatches });
+      if (retrievalDegraded) {
+        return attachRun({ matches: scoredMatches, explained_count: 0, request_id: requestId }, buildMatchRunSummary({
+          retrievedCount: retrieved.length,
+          suitableCount,
+          selectedCount: scoredMatches.length,
+          filters: runFilters,
+          exclusions: exclusionCounts,
+          quality: buildMatchQualityMetrics(scoredMatches),
+        }));
+      }
       const selectedCandidateCount = jobs.length;
       const jobsById = new Map(jobs.map((job) => [job.id, job]));
       let explained = scoredMatches;

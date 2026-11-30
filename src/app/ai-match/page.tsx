@@ -104,6 +104,7 @@ interface MatchResponse extends ApiErrorPayload {
   preview_jobs?: unknown[];
   candidate_count?: number;
   partial?: boolean;
+  retrieval_degraded?: boolean;
   restored?: boolean;
   no_suitable_candidates?: boolean;
   excluded_candidate_count?: number;
@@ -844,11 +845,12 @@ function AIMatchContent() {
 
   const applyMatchNotices = (data: MatchResponse) => {
     if (data.match_summary) setMatchSummary(data.match_summary);
-    if (data.no_suitable_candidates) {
+    if (data.no_suitable_candidates && !data.retrieval_degraded) {
       setMatchNotice('');
       return;
     }
     const notices = [
+      data.retrieval_degraded ? t('aiMatch.retrievalDegradedNotice') : '',
       data.partial ? t('aiMatch.partialNotice', { count: data.matches?.length || 0 }) : '',
       data.failed_batch_count && data.batch_count
         ? t('aiMatch.batchPartialNotice', { completed: data.completed_batch_count || 0, total: data.batch_count })
@@ -1023,8 +1025,12 @@ function AIMatchContent() {
       const nextTeaser = data.teaser || emptyMatchTeaser();
       setTeaser(nextTeaser);
       if (data.match_summary) setMatchSummary(data.match_summary);
-      writePreviewCache(selectedResumeId, profileVersion, filters, nextTeaser, data.match_summary || null);
-      if (data.feedback_excluded_count && nextTeaser.sample_count > 0) {
+      if (data.retrieval_degraded) {
+        setMatchNotice(t('aiMatch.retrievalDegradedNotice'));
+      } else {
+        writePreviewCache(selectedResumeId, profileVersion, filters, nextTeaser, data.match_summary || null);
+      }
+      if (!data.retrieval_degraded && data.feedback_excluded_count && nextTeaser.sample_count > 0) {
         setMatchNotice(t('aiMatch.feedbackFilteredNotice', { count: data.feedback_excluded_count }));
       }
       if (data.no_suitable_candidates) setPreviewError('');
