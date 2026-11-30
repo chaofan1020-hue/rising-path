@@ -1,7 +1,7 @@
 # 岗位采集规模化 · 执行账本
 
 > 这是 AI 唯一允许改状态的地方。`tasks.yaml` 只读；本文件每完成一个任务必须更新。
-> 最后更新：2026-11-30（P0/D1–D6、C1–C5 完成；写入已切到 `jobs_v3`，进入 7 天观察；**L1 已完成验收、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）**；**11-28 03:34 磁盘写满引发 PG 崩溃循环、写入停摆 2.5 天，11-30 09:23 已恢复，根因与整改见日志**；下一步 C6 归档释放约 8 G）
+> 最后更新：2026-11-30（P0/D1–D6、C1–C5 完成；**C6+C7 已提前执行完毕：`public.jobs` 已归档并 drop，库从 16 G 降到 8.4 G，磁盘 88%→75%（12 G 空闲）**；L1 验收通过、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）；11-28 磁盘写满事故已恢复并加了容器日志兜底；下一步 E3/E4 扩 board）
 > 11,309 board → 18,164 board 的扩量路线见 E1–E6；v3 重建计划：`docs/job-acquisition-v3-rebuild-plan.md`
 
 ## 状态规则
@@ -33,7 +33,7 @@
 | 基线文件 | `tmp/baseline-20261124.json` |
 | Supabase 备份时间点 | `/opt/liorvix-backups/liorvix-20261124-032117.dump`（444MB；DB 容器 2026-11-23 03:15 UTC 起） |
 | Feed worker 实际配置 | `JOBS_AUTO_WORKER=true`、`JOBS_SYNC_INTERVAL_MINUTES=5`；**systemd jobs timers 全部 disabled**，不要按 timer 文档推断 |
-| 当前生产事实 | **2026-11-30 09:50**：`JOBS_READ_SOURCE=v3` / `JOBS_WRITE_SOURCE=v3`；我方 active **432,502**（ATS 258,941 + legacy 173,561），`jobs`/`jobs_v3` 各 553,521 行、orphan 0、active drift 0；feed lag 5 min（11-30 01:42 UTC 最后一次 success）、0 consecutive failures；上游 **3,050 board / 258,653 ATS OPEN / 167,120 legacy OPEN**；磁盘 `/dev/vda2` 50 G 用 41 G **剩 6.1 G（88%）**；`jobs` 8,213 MB + `jobs_v3` 7,943 MB；C5 观察期至 12-04 |
+| 当前生产事实 | **2026-11-30 10:57**：`JOBS_READ_SOURCE=v3` / `JOBS_WRITE_SOURCE=v3`（C7 后默认值也是 `v3`，两个 flag 已可删）；**`public.jobs` 已不存在**，`jobs_v3` 单表 **553,585 行 / active 432,563 / closed 121,022**，12 个外键全部指向 `jobs_v3`，0 orphan；feed lag 2 min、0 consecutive failures；上游 3,050 board / 258,653 ATS OPEN / 167,120 legacy OPEN；**库 8.4 G、磁盘 75%（12 G 空闲）**；C5 观察期至 12-04（此时已只观察 v3 单表写入） |
 
 ## 执行约定（B03）
 
@@ -85,8 +85,8 @@
 | C3 | ✅ | 11-27 | 14 个文件 24 处写语句改走 `jobWriteTable()`，读写开关分离，生产行为不变（`ded06ab`） |
 | C4 | ✅ | 11-27 12:00 | 反向探针（写 v3 → jobs 同 id/flag/scope，回滚零残留）+ 23 轮对账零漂移，提前收口 |
 | C5 | ✅ 观察中 | 11-27 12:01 | `JOBS_WRITE_SOURCE=v3`；切后 2 分钟 82 笔真实写入全部正确镜像；删除路径事务内验过；7 天观察至 **12-04** |
-| C6 | ⏳ 待执行 | 计划 12-04（**建议提前，见 11-30 日志**） | `0164`（停双写 + 12 个外键改指 `jobs_v3` + 序列归属 + 移入 `archive` 架构）+ `0165`（dump 校验后 `drop`，回收 5.5 G）；两个迁移都已写好并在生产做过事务内 dry-run |
-| C7 | ⏳ 待执行 | 与 C6 同批部署 | `jobReadTable()` / `jobWriteTable()` 默认值从 `jobs` 改成 `v3`，否则 C6 之后一次没带 flag 的启动就会全线 404 |
+| C6 | ✅ | 11-30 10:37–10:41 | 提前 4 天执行（磁盘写满事故的直接整改）。**先**取 `jobs-public-pre-c6-20261130.dump`（929 MB，`pg_restore -l` 69 项，含 `TABLE public jobs` + 序列）→ `0164`（停双写、12 个外键改指 `jobs_v3`、`jobs_id_seq` 归属迁 `jobs_v3.id`、`jobs_listing` 视图删除、表移入 `archive.jobs_20261127`）→ 复查通过 → 取 `jobs-archive-20261127.dump`（929 MB，61 项）→ `0165`（drop 归档表 + `jobs_v3_c2_undo`，`archive` 架构随之清空）。**结果：库 16 G → 8.4 G，`jobs_v3` 7.9 G 单独承载 553,585 行；磁盘 88% → 75%（12 G 空闲）** |
+| C7 | ✅ | 11-30 10:34 | 与 C6 配套的代码切换（`0861f40`，已部署）：两个开关默认值改 `v3`（`JOBS_*_SOURCE=jobs` 保留为归档窗口内的回滚值）；`jobDeleteTables()` 不再拼 `jobs`；`src/` 里 13 个文件最后 23 处硬编码 `.from('jobs')` 全部改走开关（读→`jobReadTable`，生命周期 worker→`jobWriteTable`）；49 个运维/回填脚本 81 处改指 `jobs_v3`；契约测试新增「src 内不得再出现 `public.jobs`」并改写默认值断言；`/api/health` 探活改到 `jobs_v3` |
 | L1 | ✅ | 11-30 09:40 | legacy 车道 11-24 起停摆、缺 70,848 条在招的问题**已闭环**：`4ed82e7` 放行无 `source_key` 的行、`f9c8be1` 让 legacy 行 `source_tier` 回落 `B`，11-27 16:27–19:16 全量回补 801 页。验收（11-30 09:40）：我方 legacy active **173,561** ≥ 上游 legacy OPEN **167,120**，缺口 0（多出的 6,441 是等上游确认关闭的行，符合关闭门禁） |
 | E1 | ✅ | 11-27 | 扩量路线重新纳入账本（原先被误标「作废」）：现状 **3,007 board / 221,962 帖**，占三适配器宇宙 11,309 board / 331,575 帖的 **27% board、67% 帖数** |
 | E2 | ✅ | 11-28 01:05 | **T1 补录 47 个 ≥200 帖的 board**（`tmp/boards/t1-import.csv`，27,830 帖；剔除 `examplecorpsandbox`）。验收（11-30 09:40）：上游 `ats_boards` **3,050 active / 258,653 ATS OPEN**（gh 1,853 / ashby 722 / lever 475，0 failing，0 never-polled）；我方同名 board 已落地：SpaceX 2,890 / Anduril 2,599 / Stripe 911 / Databricks 890 / OpenAI 877 / Cloudflare 533 / MongoDB 497 / Datadog 390 / Snowflake 380 / Okta 360 / Brex 266 / GitLab 243 |
@@ -137,6 +137,7 @@
 | 11-27 扩量基线（E1） | **3,007**（上游实测，0 failing） | 330,700（ATS 219,626 + legacy 111,074） | — | 100% | 0 | 0 | — | — |
 | 目标 E2 | 3,055 | ~358,750 | — | 待测 | 待测 | 待测 | — | — |
 | **11-30 事故恢复后** | **3,050（上游 active）** | **432,502**（ATS 258,941 + legacy 173,561） | — | — | 0 | 0 | — | — |
+| **11-30 C6/C7 之后** | **3,050（上游 active）** | **432,563**（`jobs_v3` 单表，553,585 行含 121,022 关闭） | — | — | 0 | 0 | **8.4 G（原 16 G）** | **12 G（原 6.1 G）** |
 | 目标 E4 | 11,309（三适配器天花板） | ~437,000 | — | 待测 | 待测 | 待测 | — | — |
 | 目标 E5 | 18,164（全宇宙） | 待探明 | — | 待测 | 待测 | 待测 | — | — |
 
@@ -147,7 +148,7 @@
 | 上游无 git 仓 | `git rev-parse` = not a repository | 无法用 commit 回滚 | 用文件哈希 + 镜像 ID + `ops-backups`；每次改前再备份 |
 | 上游 `crawl_all` 6h + 大量 Workday 官方同步连续失败（48-60 次） | `job_sync_state` / `crawl_runs` | Workday 字段证据不可靠，不能当 P0 主源 | P0 主源只算 GH/Ashby/Lever；Workday 不纳入 500 |
 | US 与上游 open 岗位差 65,892 | US 114,142 vs 上游 180,034 | 差的是非目标地区/未同步，不是丢数据 | 不做全量对账；按 target region 抽样 |
-| **磁盘 50 G 已结构性不足（11-30 事故根因）** | 11-28 03:34 `ENOSPC` → PG PANIC 循环 → 写入停摆 2.5 天；当前 6.1 G / 88% | 每晚 03:25 备份约 3.3 G，余量只够 1 晚；再写满就重复同类事故 | ① C6 提前到 12-01 前（回收 ~8 G、dump 减半）；② 加 docker 日志轮转，见 11-30 日志 |
+| **磁盘 50 G 结构性不足（11-30 事故根因）** | 11-28 03:34 `ENOSPC` → PG PANIC 循环 → 写入停摆 2.5 天 | 双写影子让库涨到 16 G，每晚备份 3.3 G，余量只够 1 晚 | **已整改（11-30）**：C6 提前执行，库 16 G→8.4 G、dump 3.3 G→2.3 G、磁盘 75%/12 G 空闲；另加 `/etc/cron.d/liorvix-docker-log-guard` 每小时截断 >300 M 的容器 json 日志（daemon.json 仍是空的，正式 `log-opts` 需重启 docker） |
 | systemd jobs timers 全 disabled | `systemctl list-unit-files` | 文档若按 timer 推断会误判新鲜度 | 以 `JOBS_SYNC_INTERVAL_MINUTES=5` 的进程内 worker 为准 |
 | 工作区有他人未提交改动 | 4 个 src 文件 | 误提交会混入无关变更 | 只 add 任务文件；提交前逐项核对 |
 
@@ -158,6 +159,27 @@
 | — | — | — | — | — | — |
 
 ## 日志（倒序）
+
+### 2026-11-30 10:57 · C6 + C7 执行完毕（磁盘事故的根治）
+
+按你的「可以提前，开始推进吧」，C6/C7 从 12-04 提前到今天上午执行。全程约 25 分钟，步骤与验证如下。
+
+**顺序**（先把代码切好再动数据，避免 C6 之后任何一次没带 flag 的启动就全线 404）：
+
+1. **C7 代码**（`0861f40`，10:34 部署，smoke：health 200 / login_form 1 / admin 307 / analytics_unauth 401）：
+   两个开关默认 `v3`；`jobDeleteTables()` 去掉 `jobs`；`src/` 最后 13 个文件 23 处硬编码 `.from('jobs')` 改走开关；49 个脚本 81 处改指 `jobs_v3`；契约测试加「src 内不得出现 public.jobs」。
+2. **pre-C6 dump**（10:37）：`jobs-public-pre-c6-20261130.dump` 929 MB，69 个 TOC 项，含 `TABLE public jobs` + `SEQUENCE public jobs_id_seq`。
+3. **`0164`**（10:40）：停双写 → 12 个外键改指 `jobs_v3`（NOT VALID + VALIDATE）→ `jobs_id_seq` 归属迁 `jobs_v3.id` → 删 `jobs_listing` 视图 → 表移入 `archive.jobs_20261127`。复查：`public.jobs` = 空、`archive.jobs_20261127` = 553,571 行、影子触发器 0、FK→v3 12 个、序列归属 v3、`jobs_listing` 0。
+4. **archive dump**（10:41）：`jobs-archive-20261127.dump` 929 MB，61 项，含 `TABLE archive jobs_20261127`。
+5. **`0165`**（10:42）：drop 归档表 + `jobs_v3_c2_undo` → `archive` 架构为空被移除。
+6. **验证**：库 **16 G → 8.4 G**；磁盘 **88% → 71%**（随后新备份落盘后稳定在 75% / 12 G 空闲）；`jobs_v3` 7,948 MB；`public.jobs` / `archive` / `c2_undo` 全部 gone；12 个 FK 指向 v3、`favorites` 孤儿 0；REST `/jobs_v3` 200、`/jobs` 404（符合预期）；insert/update/delete 事务内探针全通；feed 10:40、10:55 两次增量成功、lag 2 min、0 失败。
+7. **收尾**：全量备份 `liorvix-20261130-104406.dump`（**2.3 G**，原 3.3 G）345 s 完成、TOC 1,321；`0164`/`0165` 写进 `liorvix_migration_history` 防迁移器重跑；监控脚本第 4 段查询从 `public.jobs` 改 `jobs_v3` 并已推到 `/opt/liorvix`。
+
+**监控现在是全绿**（10:53 实跑）：`[1]` 容器/端口/磁盘/数据库/备份新鲜度全部正常、`[2]` 公网 200/200、`[3]` 同步 3 分钟前还在跑、`[4]` 岗位数据 1 分钟前更新、`[5]` 0 条 5xx、`[6]` TLS 47/83 天、`[7]` 恢复演练 6 天前、`[8]` 外部拨测 3 分钟前、**`[9]` OK：0 项失败，0 项提醒**。
+
+**另外补的保险**：`/etc/cron.d/liorvix-docker-log-guard`，每小时截断 >300 M 的 `*-json.log`。`/etc/docker/daemon.json` 仍然是空的，要做正式的 `log-opts max-size` 需要重启 docker（约 1–2 分钟全站不可写），等你点头。
+
+**回滚路径**（保留期内有效）：`jobs-v3-pre-20261125-040722.dump`（切 v3 前）、`jobs-public-pre-c6-20261130.dump`（C6 前）、`jobs-archive-20261127.dump`（与上一份同内容，0165 要求保留 30 天）、`liorvix-20261130-104406.dump`（C6 后全量）。`0164` 文件头写了完整回滚 SQL；`JOBS_READ_SOURCE=jobs` 在归档表还在时仍是有效开关（现在已 drop，只能靠 dump 恢复）。
 
 ### 2026-11-30 09:50 · 生产事故：磁盘写满 → Postgres 崩溃循环 → 写入停摆 2.5 天（已恢复）
 
