@@ -82,16 +82,39 @@ async function loadSiteJobs(): Promise<Array<{
   return data || [];
 }
 
-async function loadSitemapUrls(): Promise<string[]> {
-  const response = await fetch('https://www.citadel.com/career-sitemap.xml', { cache: 'no-store' });
-  if (!response.ok) throw new Error(`官方 sitemap HTTP ${response.status}`);
-  const xml = await response.text();
-  return [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)]
-    .map((match) => normalizeCitadelCareerUrl(match[1].trim()))
-    .filter((url): url is string => Boolean(url));
+const CITADEL_CAREER_SITEMAP = 'https://www.citadel.com/sitemap/career.xml';
+
+type BrowserContextLike = { newPage: () => Promise<import('playwright-core').Page> };
+
+/**
+ * Citadel 的 sitemap 已从 /career-sitemap.xml 迁到 /sitemap/career.xml，且
+ * 直接 fetch（Node/Python 都一样）会被 Cloudflare 判定为机器人返回 403/挑战页。
+ * 只有真实浏览器会话能过，所以这里用已经准备好的持久化 context 去拿。
+ */
+async function loadSitemapUrls(context: BrowserContextLike, headed: boolean): Promise<string[]> {
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  try {
+    const response = await page.goto(CITADEL_CAREER_SITEMAP, { waitUntil: 'domcontentloaded' });
+    if (!response || !response.ok()) {
+      throw new Error(`官方 sitemap HTTP ${response ? response.status() : 'no-response'}`);
+    }
+    const deadline = Date.now() + (headed ? 90_000 : 30_000);
+    while (Date.now() < deadline) {
+      const xml = await page.evaluate(() => document.documentElement?.outerHTML || '');
+      const urls = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)]
+        .map((match) => normalizeCitadelCareerUrl(match[1].trim()))
+        .filter((url): url is string => Boolean(url));
+      if (urls.length > 0) return urls;
+      await wait(3000);
+    }
+    throw new Error('官方 sitemap 解析为空（可能是 Cloudflare 挑战未通过）');
+  } finally {
+    await page.close();
+  }
 }
 
-async function listCandidates(): Promise<Candidate[]> {
+async function listCandidates(sitemap: string[]): Promise<Candidate[]> {
   const rows = await loadSiteJobs();
   const activeUrls = new Set<string>();
   const activeSlugs = new Set<string>();
@@ -107,7 +130,6 @@ async function listCandidates(): Promise<Candidate[]> {
       missing.push({ job_url: url, title: row.title, action: 'update_body' });
     }
   }
-  const sitemap = await loadSitemapUrls();
   for (const url of sitemap) {
     if (activeUrls.has(url) || isCitadelExcludedSlug(url)) continue;
     const slug = citadelSlugWithoutGqs(url);
@@ -179,23 +201,7 @@ async function main(): Promise<void> {
     throw new Error('写入默认关闭；请设置 CITADEL_BROWSER_DETAIL_WRITE_ENABLED=true 再加 --write');
   }
 
-  const candidates = (await listCandidates()).slice(0, limit);
-  const result = {
-    generated_at: new Date().toISOString(),
-    mode: write ? 'write' : 'dry_run',
-    headed,
-    candidate_count: candidates.length,
-    jobs: [] as CaptureRow[],
-    failed: [] as Array<{ job_url: string; reason: string }>,
-  };
-  if (candidates.length === 0) {
-    const out = outputPath();
-    await mkdir(path.dirname(out), { recursive: true });
-    await writeFile(out, JSON.stringify({ ...result, jobs: [] }, null, 2));
-    console.log(JSON.stringify({ ...result, output: out, message: '没有需要补正文的 Citadel 岗位' }, null, 2));
-    return;
-  }
-
+  // 浏览器先起：sitemap 必须借真实浏览器会话才能过 Cloudflare。
   const { chromium } = await import('playwright-core');
   const dir = profileDir();
   await mkdir(dir, { recursive: true });
@@ -207,6 +213,34 @@ async function main(): Promise<void> {
     args: ['--disable-blink-features=AutomationControlled'],
     ignoreDefaultArgs: ['--enable-automation'],
   });
+
+  let sitemapUrls: string[] = [];
+  try {
+    sitemapUrls = await loadSitemapUrls(context, headed);
+  } catch (error) {
+    // sitemap 拿不到只影响「补新建」，不该拖垮「补已有岗位正文」。
+    console.error(`官方 sitemap 不可用，本轮跳过新建候选: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const candidates = (await listCandidates(sitemapUrls)).slice(0, limit);
+  const result = {
+    generated_at: new Date().toISOString(),
+    mode: write ? 'write' : 'dry_run',
+    headed,
+    sitemap_urls: sitemapUrls.length,
+    candidate_count: candidates.length,
+    jobs: [] as CaptureRow[],
+    failed: [] as Array<{ job_url: string; reason: string }>,
+  };
+  if (candidates.length === 0) {
+    await context.close();
+    const out = outputPath();
+    await mkdir(path.dirname(out), { recursive: true });
+    await writeFile(out, JSON.stringify({ ...result, jobs: [] }, null, 2));
+    console.log(JSON.stringify({ ...result, output: out, message: '没有需要补正文的 Citadel 岗位' }, null, 2));
+    return;
+  }
+
   let consecutiveBlocks = 0;
   try {
     for (const [index, candidate] of candidates.entries()) {
