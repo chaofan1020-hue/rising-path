@@ -33,6 +33,36 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-01 15:55 | `bulk_poll.py` + `services.py` | `.bak-r8-index-20261201-155532` | `ExistingJobIndex`：一个板只查一次已有岗位，`upsert_job` 命中索引不再查库。单板全量写 31.1 s → 11.1 s |
 
 `bulk_poll.py`、`services.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
+`janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。
+
+## janitor.py：死板巡检 + 遥测保留期
+
+```bash
+# 上线位置与权限
+scp janitor.py root@<host>:/opt/global-jobs/janitor.py && chmod 755 ...
+
+# cron（已安装）
+*/30 * * * * flock -n /tmp/jobs-janitor.lock nice -n 19 \
+    python3 /opt/global-jobs/janitor.py >> /var/log/jobs-janitor.log 2>&1
+```
+
+每一轮做四件事：
+
+1. **修复僵死的 `running` 行**：Celery worker 用 `--max-tasks-per-child=1`，tick 一返回 child 就被回收，
+   会把还在跑的长尾线程一起杀掉。实测 2 小时约 21 条 / 约 34,000 次轮询（0.06%），所以靠巡检修行即可——
+   不能为了等长尾而把 tick 撑着，那正是 tick 预算要去掉的东西。
+2. **下线确认死亡的板**：`consecutive_failures >= 2` 的板做一次**实时 HTTP 探测**，只有当场 404/410 才
+   置 `disabled`。绝不凭历史错误字符串下线，避免把一次抖动当死亡。
+3. **复活回来的板**：所有 `disabled` 板每轮探测一次，若返回 200 且 ≥1 个岗位就恢复 `active`、
+   清零失败计数、`next_poll_at=now()`。**这才是下线安全的前提**——公司换回来一小时内就能重新采到。
+4. **遥测保留期**：`board_poll_runs` 留 14 天、`crawl_runs` 留 30 天，按 5,000 行一批删，避免长锁。
+   新鲜度来自 `ats_boards.last_ok_at`，删旧 run 只丢历史，不影响覆盖。
+
+**判据上的一条重要区分**：`200 + 空数组` **不是死板**（公司暂时没岗位）。实测有 5 个这种板
+（`greenhouse/internshiplist2000`、`greenhouse/remotecom`、`lever/daniels-sharpsmart`、`lever/deputy`、
+`lever/shieldai`），下线它们等于永久丢掉这家公司，所以只当"暂时空"处理，不碰。
+
+首次运行效果：`greenhouse/C/route06`（实测 404）下线，`crawl_runs` 85,525 → 35,050 行。
 
 **0.4 的回落语义（不要改坏）**：`upsert_job(known=...)` 命中索引就用缓存对象；**未命中必须回落到原来的两条查询**。
 少了这个回落，"同一岗位已在别的 source_key 下存在"的情况会查不到，进而**重复创建岗位**。

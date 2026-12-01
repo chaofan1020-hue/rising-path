@@ -160,6 +160,36 @@
 
 ## 日志（倒序）
 
+### 2026-12-01 16:35 · 0.6 上线：死板巡检自动化 + 遥测保留期（0.5 结论是假问题）
+
+**0.5「修 Lever ?mode=json 404」：假问题，不需要改连接器。** 逐板实测了所有可疑板：
+
+| 板 | 实测 | 结论 |
+|---|---|---|
+| `greenhouse/C/route06` | 404 | 真死板（公司在 Greenhouse 下线了） |
+| `lever/A/globalelitecareers` | 404 | 真死板（已下线） |
+| `greenhouse/S/xai` | 404 | 真死板（已下线） |
+| `greenhouse/C/internshiplist2000` | **200 + `{"jobs":[],"meta":{"total":0}}`** | **不是死板**，公司暂时没岗位 |
+| `greenhouse/B/remotecom` | 200 + 空 | 不是死板 |
+| `lever/{daniels-sharpsmart,deputy,shieldai}` | **200 + `[]`** | 不是死板 |
+
+所以连接器 URL 没问题，之前的 404 全是"公司下线"。**如果按原计划去"修 URL"，会把正常空板也误伤。**
+
+**0.6 上线 `janitor.py`**（宿主机脚本，`*/30` 定时，`flock` 防重入，`nice -n 19`），每轮做四件事：
+
+1. 修复僵死的 `running` 行
+2. `consecutive_failures >= 2` 的板做**实时 HTTP 探测**，当场 404/410 才下线（不凭历史错误字符串）
+3. 所有 `disabled` 板重新探测，200 且有岗位就**自动复活**（下线因此是安全的、可逆的）
+4. 遥测保留期：`board_poll_runs` 14 天、`crawl_runs` 30 天，5,000 行一批删
+
+**首次运行**：`greenhouse/C/route06` 下线（active 5,082 → 5,081）；`crawl_runs` 85,525 → 35,050 行；修复 16 行僵死记录。
+**定时验证**：08:30:01 UTC（16:30 本地）准点触发，日志 `/var/log/jobs-janitor.log`。
+
+**顺带查清了一个隐藏副作用**：`--max-tasks-per-child=1` 让 Celery 在每个 tick 结束后立刻回收 child，会把仍在跑的长尾线程一起杀掉，留下 `running` 僵死行。实测 2 小时约 21 条 / 约 34,000 次轮询 = **0.06%**。
+结论是**不改 worker 参数**：为了等长尾把 tick 撑住，正是 tick 预算要消灭的问题；靠巡检修行足够。如果这个比例以后变大，再考虑 `--max-tasks-per-child=24`（给长尾 20 分钟收尾余量）。
+
+**上游存储现状**（顺手量了，不是问题但要知道）：`jobs` 719,343 行占 **10 GB**（单行 14 KB，`raw_payload` + 描述文本），`job_lifecycle_events` 1.1 M 行 277 MB，`board_poll_runs` 542 K 行 124 MB。宿主磁盘 197 G / 已用 29%，**没有磁盘压力**。
+
 ### 2026-12-01 16:05 · 0.4 写入路径优化：单板全量写 31.1 s → 11.1 s
 
 **背景**：四档 SLA 达标后，唯一还超过 60 秒节拍的就是"大板全量刷新"。先做 profiling 再动手，避免瞎猜。
