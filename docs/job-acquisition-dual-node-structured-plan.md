@@ -88,18 +88,57 @@
 
 注意一个反直觉的实测：**304 省带宽但不省时间**（0.098 s vs 0.081 s）。所以条件请求的价值在于免除后续解析与数据库写，而不是网络提速。
 
-### 1.5 那 4–12 秒到底花在哪（读了 `bulk_poll.py` 源码）
+### 1.5 那 4–12 秒到底花在哪（实测定位，已推翻初版假设）
 
-`poll_ats_board` 对 board 里**每一个岗位**都执行：
+初版判断是"被数据库往返锁死"。**这个判断只对了一半**，隔离实验把真实成本结构测了出来：
 
-1. `select(Job).where(company_id, external_job_id)` — 一次 SELECT
-2. 一次 upsert
-3. 结尾一次 `NOT IN` 全量扫描
+| 环节 | 实测 | 占单板总耗时 |
+|---|---|---|
+| HTTP 抓取（真实 connector，读only） | greenhouse 5,058 岗 28.19 MB → **1.32 s**；lever 3,161 岗 → **5.19 s** | **≈ 2 %** |
+| 每岗 3 次 SELECT（调用方 1 次 + `upsert_job` 内 2 次） | 4,502 行批量查 = 6.27 s（1.4 ms/行，TOAST 随机读） | ≈ 12 % |
+| `_merge_structured_fields` | **3.6 ms/岗** → 4,502 岗 = 16.3 s | ≈ 15 % |
+| `resolve_department` | **6.7 ms/岗** → 外推 ~30 s | ≈ 27 % |
+| `_official_description` | 1.0 ms/岗 → 4.5 s | ≈ 4 % |
+| ORM flush / 行重写 / COMMIT | 见下 | ≈ 40 % |
 
-S 档平均 598 个岗位 → **约 600 次数据库往返**。外加每个 board 都新建 `asyncio.run()`（新事件循环）、新建 `SessionLocal()`、独立 COMMIT。
+对照：同一批 board 的记录总耗时是 `greenhouse|S|1000+` **70,667 ms**、`lever|A|1000+` **118,688 ms**，而 HTTP 只花了 1.3–5.2 s。**所以 98 % 的成本在写入/CPU 路径，不在网络。**
 
-而机器本身很闲：宿主 **63.8% idle**，bulk worker 109% CPU（约 1 核）。
-**结论：产能被数据库往返锁死，不是 CPU 锁死。** 这是为什么"换更快的机器"没用、"加机器"收益有限，而"改批处理"收益巨大。
+**根因是"无变更也全量重算 + 全量重写"。** `pg_stat_*` 增量实测（90 秒）：
+
+```
+92 次轮询里 jobs 看到 14,568 个岗位，实际 new=1、changed=1
+但产生   tup_updated 17,029 / tup_inserted 20,397 / tup_deleted 19,276
+        xact_commit ≈ 1,003（≈ 10.9 次提交/轮询）
+```
+
+即 **每个岗位在每次轮询都被重写一遍，哪怕内容一个字节都没变**：代码在 `job.last_snapshot_id` / `source_tier` / `is_list_only` 上无条件赋值，必然触发 UPDATE。它虽然把 `updated_at` / `last_seen_at` 还原了（避免下游误判变更），但行重写本身照样发生。
+
+**慢尾巴就是这条路径的放大器**：60 分钟窗口内 105 次轮询 >20 s（占 2.6 %），却吃掉 **34.2 % 的全部 board-秒**；最慢单板 **173,024 ms**。按岗位数分档看得更清楚：
+
+| `posting_count` | 次数 | 平均耗时 |
+|---|---|---|
+| 1000+ | 30 | **83,821 ms** |
+| 500–999 | 44 | 39,587 ms |
+| 200–499 | 162 | 13,273 ms |
+| 50–199 | 903 | 4,948 ms |
+| 1–49 | 2,904 | 1,401 ms |
+
+### 1.6 两个已修复的结构性浪费（本次推进中已上线）
+
+**(a) PostgreSQL 参数让并发出现"悬崖"。** `shared_buffers` 原先只有 **128 MB**，而 `jobs` 表 9,810 MB（约 7 GB TOAST + 9 个索引 ~600 MB），宿主是 NVMe。结果是并发一抬高就开始疯狂换页：
+
+| `BULK_POLL_WORKERS` | 调优前 | 调优后 |
+|---|---|---|
+| 5 | 89.4 board/min | — |
+| 8 | **50.7 board/min**（悬崖） | **104.1 board/min**，p50 805 ms |
+
+调优值（已写入 `postgresql.auto.conf` 并重启验证）：`shared_buffers='3GB'`、`effective_cache_size='8GB'`、`random_page_cost=1.1`、`effective_io_concurrency=200`。定档 **`BULK_POLL_WORKERS=8`**。
+
+> 提醒：早期"12 workers 反而慢 3.4×"的结论是**被污染的数据**——当时 Redis 里压着 906–979 个我自己重建容器留下的 `bulk:board:*` 孤儿锁（15 分钟 TTL），导致 200 个 due 里 100 个被判定"已被别人做"。该结论作废，需要重新测。
+
+**(b) 空转占掉四成节拍。** beat 每 60 s 触发一次，但单 tick 中位数 **77.8 s**（8/10 次超 60 s），全局锁 `bulk:scheduler` 拿不到就直接 `already_running` 返回。45 分钟里 **14 次 `already_running` vs 10 次 `ok`**（13 小时口径 24 vs 15）——**42–62 % 的节拍被空转吃掉**。
+
+**(c) 无变更快照仍然全量重算（已修复，见 0.7）。** 整板快照算一次 sha1 只要 **32 ms**（4,502 岗），而跑完整条 per-job 管线要 **70–120 s**。跳过判定可省掉约 **2,500×** 的写入成本。
 
 ---
 
@@ -166,16 +205,41 @@ cost(board) = avg_duration_ms(board) × (60 / poll_interval(board))
 
 ### Phase 0：单机容量改造（1 天，最高 ROI，**双节点也必须先做**）
 
-| # | 任务 | 预期效果 | 验收 |
-|---|---|---|---|
-| 0.1 | **自适应轮询**：用"实测变更率"替代静态 `TIER_INTERVAL`。冷 board（24h 零变更）间隔 30min → 6h；热 board（前 10%）5–10 min。**每 board 强制最长 6h 全量刷新**兜底 | 释放 **~78%** 轮询成本 | 产能 69 → 300+ board/min |
-| 0.2 | **条件请求**：`ats_boards` 加 `etag` / `last_modified`；304 时直接标记"已轮询"，跳过解析与所有 DB 写 | 带宽 ↓10×，安静 board 的 DB 工作 ≈ 0 | 304 命中率 > 70% |
-| 0.3 | **gzip**：所有厂商请求加 `Accept-Encoding: gzip` | 带宽再 ↓10× | 实测 size 比例 |
-| 0.4 | **批量写**：`WHERE external_job_id = ANY($1)` 一次查完一个 board，批量 upsert | 单次轮询 12 s → **1–2 s** | p95 duration 降 70% |
-| 0.5 | **修 Lever** `?mode=json` 404 | 恢复 lever 采集 | lever 成功率 > 99% |
-| 0.6 | **加机制防复发**：采集侧定期 prune（上次 61 G 垃圾的根因） | 磁盘不再膨胀 | 每周自动清理 |
+| # | 任务 | 预期效果 | 验收 | 状态 |
+|---|---|---|---|---|
+| 0.1 | **自适应轮询**：用"实测变更率"替代静态 `TIER_INTERVAL`。冷 board（24h 零变更）间隔 30min → 6h；热 board（前 10%）5–10 min。**每 board 强制最长 6h 全量刷新**兜底 | 释放 **~78%** 轮询成本 | 产能 69 → 300+ board/min | 待做 |
+| 0.2 | **条件请求**：`ats_boards` 加 `etag` / `last_modified`；304 时直接标记"已轮询"，跳过解析与所有 DB 写 | 带宽 ↓10×，安静 board 的 DB 工作 ≈ 0 | 304 命中率 > 70% | 可行性已验证（gh/ashby 确实回 304），待落地 |
+| 0.3 | **gzip**：所有厂商请求加 `Accept-Encoding: gzip` | 带宽再 ↓10× | 实测 size 比例 | 已验证 480 KB → 42.6 KB（11×），待落地 |
+| 0.4 | **批量写**：`WHERE external_job_id = ANY($1)` 一次查完一个 board，批量 upsert | 单次轮询 12 s → **1–2 s** | p95 duration 降 70% | 待做 |
+| 0.5 | **修 Lever** `?mode=json` 404 | 恢复 lever 采集 | lever 成功率 > 99% | 已复现（`globalelitecareers` 实测 404），待修 |
+| 0.6 | **加机制防复发**：采集侧定期 prune（上次 61 G 垃圾的根因） | 磁盘不再膨胀 | 每周自动清理 | 方案就绪，timer 未创建 |
+| **0.7** | **内容签名跳过**：整板快照算 sha1，与上次相同就整段 per-job 管线不跑 | 大板 70–120 s → **0.04–0.7 s** | 跳过率 > 70% | **已上线并验证**（详见下） |
+
+**0.7 已实施的细节**（只改 `bulk_poll.py` + 两列迁移，不动 `services.py` / `models.py`，把爆炸半径压到最小）：
+
+- `ats_boards` 新增 `payload_signature text`、`payload_signature_at timestamptz`（用裸 SQL 读写，避免 ORM 迁移）。
+- `_snapshot_signature(raw_jobs)`：每岗取 `(external_job_id, title, url, location, department, description, payload)` 拼接 → **排序** → 加解析器版本前缀 `v1` → sha1。排序这一步让"厂商返回顺序变化"不会误判。
+- 命中条件：签名相同 **且** `payload_signature_at` 距今 < `SIGNATURE_MAX_AGE`（12 h）。这 12 h 是兜底：即使内容永远不变，也会周期性全量刷新一次，顺带保证 `last_seen_at` 新鲜度（覆盖度看板用的是 24 h 口径）。
+- 跳过时只更新 `last_ok_at` / `consecutive_failures=0` / `last_error=None` / `posting_count` / `next_poll_at`，**不碰任何 jobs 行**。
+- 兜底开关 `BULK_SKIP_UNCHANGED=false` 可一键关掉；签名读、写各自包了 try/except —— 列不存在或写失败都只降级成"照常全量"，**绝不让轮询失败**。
+
+上线前的安全性验证（全部通过才部署）：
+
+| 验证项 | 结果 |
+|---|---|
+| 同一 board 连续两次抓取，签名是否稳定 | **8/8 板一致**（含 5,058 岗大板） |
+| 岗位顺序反转后签名是否改变 | 8/8 不变 |
+| 真改一个 title 能否被检出 | 8/8 检出 |
+| payload 里是否有易变字段（会毒化签名、让跳过永不命中） | 连续 3 次抓取 **0 处差异** |
+| 签名计算开销 | 常态 **1–7 ms**（高负载 62–552 ms），对比全量 70–120 s |
+| 直接调用部署后的 `poll_ats_board` | `skipped=True`，实测 **39 / 197 / 202 / 223 / 698 ms** |
+
+> 回滚资产：源码 `/opt/global-jobs/app/bulk_poll.py.bak-r5-sig`（md5 `19d975f5…`）+ 镜像 tag `global-jobs-bulk-worker:pre-20261130-p01`。新增两列可以留着不删（对旧代码无影响）。
+> 部署顺序：先 `ALTER TABLE` 加列（对旧代码无害）→ 再换代码 → 再 `docker compose build bulk-worker && up -d --no-deps`。重建后必须清一次 `bulk:board:*` 孤儿锁并把残留 `running` 行改为 `failed`，否则会误判"已被别人做"。
 
 > **为什么 Phase 0 排在双节点前面**：0.4（批量写）和 0.1（自适应）直接把"每节点产能"提高 4 倍。做完之后很可能**一台机器就够**，双节点从"救命"变成"冗余 + 加速"。如果先上双节点，等于把 0.4 的工作量乘以 2。
+>
+> **本次推进已经把顺序改成"先修单机再谈分片"并且落地了 0.7**，原因很直接：把 5,084 个 board 分给两台机器前，得先确认一台机器能跑多快。实测下来单板成本有 98% 是重复计算/重写，这种情况下分片只是把浪费复制两份——**木桶效应不会因为加机器消失，只会变成两块短板**。0.7 上线后，"安静 board"的单板成本从 70–120 s 掉到 0.04–0.7 s，这一步才真正抬高了下限。
 
 ### Phase 1：双节点对等化（2–3 天）
 

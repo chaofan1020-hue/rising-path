@@ -1,7 +1,7 @@
 # 岗位采集规模化 · 执行账本
 
 > 这是 AI 唯一允许改状态的地方。`tasks.yaml` 只读；本文件每完成一个任务必须更新。
-> 最后更新：2026-11-30（上游磁盘清理 115 G→54 G；P0/D1–D6、C1–C5 完成；**C6+C7 已提前执行完毕：`public.jobs` 已归档并 drop，库从 16 G 降到 8.4 G，磁盘 88%→75%（12 G 空闲）**；L1 验收通过、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）；11-28 磁盘写满事故已恢复并加了容器日志兜底；下一步 E3/E4 扩 board）
+> 最后更新：2026-12-01（**P0.7 内容签名跳过已上线**：安静 board 单板成本 70-120 s → **0.04-0.7 s**；PG 参数修复让 8 worker 从 50.7 升到 **104.1 board/min**；`ats_boards` 新增 `payload_signature` / `payload_signature_at`两列；11-30 上游磁盘清理 115 G→54 G；P0/D1–D6、C1–C5 完成；**C6+C7 已提前执行完毕：`public.jobs` 已归档并 drop，库从 16 G 降到 8.4 G，磁盘 88%→75%（12 G 空闲）**；L1 验收通过、E2 已落地（上游 3,050 board / 258,653 ATS OPEN）；11-28 磁盘写满事故已恢复并加了容器日志兜底；下一步是等一轮采集周期后验收跳过率）
 > 11,309 board → 18,164 board 的扩量路线见 E1–E6；v3 重建计划：`docs/job-acquisition-v3-rebuild-plan.md`
 
 ## 状态规则
@@ -159,6 +159,39 @@
 | — | — | — | — | — | — |
 
 ## 日志（倒序）
+
+### 2026-12-01 10:05 · P0.7 上线：内容签名跳过，安静 board 的单板成本 70-120 s -> 0.04-0.7 s
+
+用户的最新要求是"更新快、更新及时"。在动手做双节点分片之前，先把单机真实成本拆开量了一遍，结论推翻了初版判断。
+
+**因果链实测（每一环都有数据，不是推断）**
+
+1. **不是网络。** 用真实 connector 只抓不写：greenhouse 5,058 岗 / 28.19 MB 只要 **1.32 s**，lever 3,161 岗 **5.19 s**。而同一批 board 的记录总耗时是 greenhouse|S|1000+ **70,667 ms**、lever|A|1000+ **118,688 ms**。HTTP 只占约 **2%**。
+2. **不是数据库慢。** `pg_stat_activity` 里 17 个会话在 `ClientRead`（库在等客户端）。真正的瓶颈是**每个岗位每轮都被重写一遍**：90 秒内 92 次轮询只看到 14,568 个岗位、new=1/changed=1，却产生 `tup_updated` 17,029 + `tup_inserted` 20,397 + `tup_deleted` 19,276。代码在 `last_snapshot_id`/`source_tier`/`is_list_only` 上无条件赋值，必然触发 UPDATE；虽然它把 `updated_at`/`last_seen_at` 还原了，但行重写照旧。
+3. **是重复计算。** 单岗位 CPU 微基准（lever 4,502 岗 / 4,909,347 字符）：`_merge_structured_fields` **3.6 ms/岗**、`resolve_department` **6.7 ms/岗**、`_official_description` 1.0 ms/岗；外加每岗 3 次 SELECT（调用方 1 次 + `upsert_job` 内 2 次），每次还触发 SQLAlchemy autoflush。
+4. **大头在少数板。** 60 分钟窗口里 105 次轮询 >20 s（占 2.6%），却吃掉 **34.2%** 的全部 board-秒；最慢单板 173,024 ms。按岗位数：1000+ 档 30 次平均 **83,821 ms**，500-999 档 39,587 ms。
+
+**改法**：整板快照算一次 sha1，与上次相同就整段 per-job 管线不跑。
+
+- 新增两列 `ats_boards.payload_signature text` / `payload_signature_at timestamptz`（裸 SQL 读写，不动 `services.py`/`models.py`）。
+- 签名覆盖 `(external_job_id, title, url, location, department, description, payload)`，**排序后**加解析器版本前缀 `v1` 再 sha1 —— 厂商返回顺序变化不会误判；payload 也入签名，因为结构化字段是从 payload 抽的。
+- 命中条件：签名相同 **且** 上次签名 < 12 h（兜底强制刷新，保证 `last_seen_at` 新鲜度和 payload-only 变更）。
+- 跳过时只更新 `last_ok_at` / `consecutive_failures=0` / `last_error=None` / `posting_count` / `next_poll_at`，不碰任何 jobs 行。
+- 开关 `BULK_SKIP_UNCHANGED`（默认 true）；签名读、写各自 try/except，失败只降级为"照常全量"，不会让轮询失败。
+
+**上线前安全性验证（全过才部署）**：同板连续两次抓取签名 **8/8 一致**（含 5,058 岗大板）；顺序反转 8/8 不变；改一个 title 8/8 检出；payload 连续 3 次抓取 **0 处差异**（不会毒化签名）；签名开销常态 **1-7 ms**。直接调用部署后的 `poll_ats_board`：`skipped=True`，实测 **39 / 197 / 202 / 223 / 698 ms**。
+
+**顺带修掉的两个更大问题（都在本轮之前/之中完成）**
+
+- **PG 参数造成并发悬崖**：`shared_buffers` 原为 **128 MB**，对 9,810 MB 的 `jobs` 表（约 7 GB TOAST + 9 个索引）。调到 `shared_buffers=3GB` / `effective_cache_size=8GB` / `random_page_cost=1.1` / `effective_io_concurrency=200` 后，`BULK_POLL_WORKERS=8` 从 **50.7 board/min 升到 104.1**（p50 805 ms）。定档 8 个 worker。
+- **空转吃掉四成节拍**：beat 每 60 s，但 tick 中位数 **77.8 s**（8/10 次超 60 s），全局锁拿不到就 `already_running`。45 分钟 14 次 already_running vs 10 次 ok（13 小时口径 24 vs 15），即 **42-62% 节拍被浪费**。这是下面要接着解的。
+- **一条被作废的旧结论**：早期"12 workers 反而慢 3.4 倍"是**被污染的数据** —— 当时 Redis 里压着 906-979 个我自己重建容器留下的 `bulk:board:*` 孤儿锁（15 分钟 TTL），200 个 due 里 100 个被误判"已被别人做"。该结论作废。
+
+**部署与回滚**：先 `ALTER TABLE` 加列（对旧代码无害）-> 换 `/opt/global-jobs/app/bulk_poll.py`（md5 `2362d14f...`，旧版备份 `bulk_poll.py.bak-r5-sig` 即 `19d975f5...`）-> `docker compose build bulk-worker && up -d --no-deps`。重建后清了 1,218 个孤儿锁、把 8 条残留 `running` 行改 `failed`。镜像回滚 tag：`global-jobs-bulk-worker:pre-20261130-p01`。
+
+**部署后即时状态**（2026-12-01 02:01 UTC，容器 24 分钟）：签名覆盖 1,594/5,083 板（还在补齐第一轮）；产能 78.9 board/min、平均 4,420 ms；`due_now 1,601 / over10min 1,001`。跳过的规模化收益要等每个 board 跑到**第二轮**才会显现（S=10min/A=15min/B=30min/C=60min），已在后台排了一轮完整周期的测量。
+
+**下一步**：等一轮周期后测跳过率与 p95；若跳过率符合预期（>70%），单机产能足以覆盖全部 5,084 board，Phase 1 的双节点就从"救命"降级为"冗余 + 加速"，可以按用户"避免木桶效应"的诉求重新做分片账。
 
 ### 2026-11-30 16:05 · E3 收口：T3 全量 1,837 board 上线，上游在招 +30,411
 
