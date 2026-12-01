@@ -31,9 +31,52 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-01 14:45 | `bulk_poll.py` | `.bak-r6-tickbudget-20261201-144524` | tick 到 `BULK_TICK_BUDGET`（默认 45 s）即返回，不再等长尾板跑完；长尾靠 per-board 锁避免被下一拍重复轮询 |
 | 2026-12-01 15:08 | `bulk_poll.py` | `.bak-r7-jitter-20261201-150838` | `next_poll_at` 加 ±`BULK_INTERVAL_JITTER`（默认 8 %）抖动，打断"同批轮询→同时到期"的惊群 |
 | 2026-12-01 15:55 | `bulk_poll.py` + `services.py` | `.bak-r8-index-20261201-155532` | `ExistingJobIndex`：一个板只查一次已有岗位，`upsert_job` 命中索引不再查库。单板全量写 31.1 s → 11.1 s |
+| 2026-12-01 16:45 | `bulk_poll.py` + `connectors.py` | `.bak-r9-etag-20261201-160*` | 0.2 条件请求：etag 存 Redis，304 直接跳过解析与写入。304 命中 75.7 %，带宽 8.6 → 约 2.1 GB/小时 |
 
-`bulk_poll.py`、`services.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
+`bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。
+
+## 0.2 条件请求（ETag）
+
+**为什么**：单板 payload 极大（`lever/jobgether` 54 MB、`greenhouse/spacex` 37 MB，
+约 9 KB/岗位），全库 28.7 万岗位一轮全扫 ≈ 2.6 GB，按 3.3 轮/小时 ≈ **8.6 GB/小时
+（约 200 GB/天）**。之前的 60 s+ 长尾主要是下载和解析，不是数据库。
+
+**怎么做的**
+
+- `connectors.py` 的 `get_json()` 在有条件状态时带 `If-None-Match`；304 抛 `NotModified`，
+  200 时记录新 etag。状态放 **ContextVar**（`set/reset_conditional_get`），因为连接器是
+  模块级单例、被 12 个 poll 线程共享，放实例属性会串板。
+- `bulk_poll.py` 只对 `ETAG_VENDORS`（greenhouse / lever / ashby）开启；etag 存
+  Redis `bulk:etag:{board_id}:{0|1}`（0/1 = listing 还是 content 模式，两者 URL 不同），
+  TTL 7 天。**不改表**，etag 丢了只等于多一次全量 GET。
+- 304 分支只刷新 `last_ok_at` / `next_poll_at`（带抖动）并保留 `posting_count`，
+  不碰岗位行——语义与原有的"内容签名跳过"一致。
+- 保险丝 `ETAG_FORCE_FULL_EVERY=20`：每 20 次轮询强制忽略缓存走完整 GET。厂商哪天给了
+  错 etag，最多静默几小时，而不是永久不更新。
+
+**验一下**
+
+```bash
+# 304 占比（应 >70%）
+docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -tA -F'|' -c \
+ "select http_status, count(*), round(100.0*count(*)/sum(count(*)) over (),1) pct,
+         round(avg(duration_ms)) avg_ms
+  from board_poll_runs where started_at > now() - interval '20 min'
+  group by 1 order by 2 desc"
+
+# etag 覆盖（应接近活跃板数）
+REDIS=$(docker ps --format '{{.Names}}' | grep -m1 redis)
+docker exec -i "$REDIS" redis-cli --scan --pattern 'bulk:etag:*' | wc -l
+```
+
+**注意冷启动**：刚上线时所有板都没有 etag，第一轮 100 % 走完整 GET，几分钟内把约
+2.6 GB 拉一遍，网络会被打满，大板轮询会超时被杀并留下 `running` 僵死行
+（本次 28 条，全在 10 分钟窗口内）。这是**一次性**的，janitor 会修掉；如果不想看到，
+可分批预热（例如先给 1/5 的板开 `ETAG_VENDORS` 之外的方式），或者接受它。
+
+**回滚**：删两个备份文件即可（`/opt/global-jobs/app/{connectors,bulk_poll}.py.bak-r9-etag-*`），
+`ETAG_VENDORS=` 置空也能一键关闭条件请求而不回退代码。Redis 里的 `bulk:etag:*` 自动过期。
 
 ## janitor.py：死板巡检 + 遥测保留期
 
