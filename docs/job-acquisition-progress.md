@@ -160,6 +160,32 @@
 
 ## 日志（倒序）
 
+### 2026-12-01 14:40 · Phase 2 全量落地：60 万岗位结构化 100% 覆盖 + 详情页展示层完成
+
+**结果**
+- 结构化覆盖率：`requirements_structured` 全量 **100.0%**（606,582 / 606,630，余下 48 条为刚插入的新岗，等下一轮 cron）；可浏览岗位 485,408 全部覆盖。
+- 质量（可浏览岗位）：≥3 条 81.5%（其余 18% 是 `is_list_only` 无正文岗位）、有 requirements 396,482、responsibilities 259,716、preferred 147,640、benefits 156,163、skills facet 298,751、平均 32.5 条。
+- 对照上线前 400 条抽样：requirements 78.2% 一条都切不出、responsibilities 0% 被拆条 → 现在 0 标题残留、条目 >300 字符仅 1.7%。
+
+**本轮修掉的 3 个真缺陷**
+1. 上游把项目符号 `•` 转码成 `?`：影响 4,766 条要求 + 33,640 条描述。条目全粘成一行且整段被丢弃。修法：空格包围的 `?` 归一化为 `-`；并让**条目来源**参与残句判断——显式符号切出的条目不再按"小写开头"丢弃。
+2. 源站正文已损坏的多语言岗位切出满屏 `??????`：新增 `_is_garbage()`（`?` 占比 >25% 或纯标点即不可用），存空、前端回退原文。
+3. 回填在 348,000 行处整批退出：**不是崩溃、不是 OOM，是与站点 feed 同步的行锁死锁**（`deadlock detected`，40P01）。驱动加死锁/序列化失败退避重试 6 次，批次 2,000→500 缩短锁窗口，续跑 136,046 行完成。
+
+**新增运维面**
+- `crontab`（ubuntu）每 10 分钟增量结构化新岗位：`flock -n` 防重入、`nice -n 19` 不抢资源、日志 `/tmp/struct-p2/cron.log`。新岗入库到结构化 ≤10 分钟。
+- 手工全量重跑命令：`flock -n /tmp/struct-p2/run.lock nice -n 19 python3 /tmp/struct-p2/backfill_local.py --where "..."`（`--where` 已是完整条件，不再与"待处理为空"AND）。
+
+**展示层（第 4 步代码完成，待发布）**
+- 新增 `src/lib/job-requirements-structure.ts`、`src/components/job-requirements-structured.tsx`；详情页按 `hasStructuredSections` 切换，旧渲染路径完整保留作回退。
+- 详情接口零改动（`.select('*')` 自动带出新列）；列表接口显式列名单故意不含该列。
+- 三语种新增 9 个 key；`ts-check` 通过、`check:i18n` 三语种齐全。
+- 新增 `pnpm run test:requirements-structure`：用 25 条生产真实 payload 断言区块顺序/无空区块/无标题残留/条目计数不超存储值，含 null、空对象、类型错误、旧格式边界。
+
+**未做/待办**
+- 展示层尚未发布到生产（该机另一个工作流在用站点，需要重建并重启 `liorvix`，本轮不动）。
+- `docs/job-requirements-structuring.md` 已按实测数据更新（新增 3b 实测节、展示层节、状态列）。
+
 ### 2026-12-01 13:05 · Phase 2 起步：岗位要求解析器原型（400 条真实样本验收通过）
 
 采集侧已达标（各档 p95 新鲜度 S 5.9 / A 9.8 / B 19.9 / C 36.7 分钟、`over5min = 0`、8 worker 只用 32.8%），按计划转入用户点名的第二件事：**岗位要求结构化**。

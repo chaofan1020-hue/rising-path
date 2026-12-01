@@ -53,6 +53,11 @@ import { useResumeAvailability } from '@/hooks/use-resume-availability';
 import { useCreditPrices } from '@/hooks/use-credit-prices';
 import { ResumeAvailabilityHint } from '@/components/resume-availability-hint';
 import { readActiveResumeId, writeActiveResumeId } from '@/lib/active-resume';
+import { JobRequirementsStructured } from '@/components/job-requirements-structured';
+import {
+  getStructuredSections,
+  type StructuredRequirements,
+} from '@/lib/job-requirements-structure';
 
 interface Job {
   id: number;
@@ -66,6 +71,7 @@ interface Job {
   overview?: string;
   responsibilities?: string;
   nice_to_have?: string;
+  requirements_structured?: StructuredRequirements | null;
   salary_range: string;
   job_url: string;
   logo_url?: string;
@@ -197,6 +203,10 @@ function JobDetailContent() {
   const { t, locale } = useLanguage();
   const { actionLabel } = useCreditPrices();
   const [job, setJob] = useState<Job | null>(null);
+  // Parsed requirement sections, when the parser has run for this job. Falls back
+  // to the legacy pipe-separated fields below when absent.
+  const structuredSections = getStructuredSections(job?.requirements_structured);
+  const hasStructuredSections = structuredSections.length > 0;
   const [relatedJobs, setRelatedJobs] = useState<RelatedJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -826,6 +836,11 @@ function JobDetailContent() {
           </Card>
         )}
 
+        {/* 结构化要求：解析器已产出分区数据时，用它替代下面三段原文卡片 */}
+        {hasStructuredSections ? (
+          <JobRequirementsStructured structured={job.requirements_structured} />
+        ) : (
+          <>
         {/* 岗位职责 */}
         {job.responsibilities && (() => {
           const items = job.responsibilities.split('|').filter((item: string) => item.trim());
@@ -956,6 +971,8 @@ function JobDetailContent() {
               </ul>
             </CardContent>
           </Card>
+        )}
+          </>
         )}
 
         {/* 原始岗位描述 - 如果没有结构化数据 */}

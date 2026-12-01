@@ -28,8 +28,11 @@ _HEADER_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("preferred", (
         "preferred qualifications", "preferred qualification", "preferred skills",
         "preferred experience", "preferred", "desirable", "desired",
-        "nice to have", "nice-to-have", "bonus points", "bonus", "plus",
-        "great to have", "good to have", "ideally",
+        "desirable qualifications", "additional qualifications",
+        "other qualifications", "desired skills", "nice to have", "nice-to-have",
+        "bonus points", "bonus points if you have", "bonus", "plus",
+        "great to have", "good to have", "ideally", "what sets you apart",
+        "you might also have", "you may also have", "even better if",
     )),
     ("requirements", (
         "requirements", "requirement", "qualifications", "qualification",
@@ -71,11 +74,23 @@ for _kind, _phrases in _HEADER_RULES:
         _HEADER_LOOKUP[_p] = _kind
 
 
+_QMARK_BULLET = re.compile(r"(?:(?<=\s)|^)\?(?=\s)")
+# Some feeds lost every bullet to a lossy transcode and now look like
+# "? item one ? item two". A real question mark is attached to its word, never
+# surrounded by spaces, so a space-delimited "?" is a corrupted bullet.
+_GARBAGE = re.compile(r"^[\s?\-*.,;:/\\|_'\"()\[\]0-9]*$")
+
+
 def _normalise(text: str) -> str:
     text = html.unescape(text or "")
     text = _ENTITIES.sub(" ", text)
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # curly quotes defeat every ASCII regex below, so flatten them first
+    text = (text.replace("\u2019", "'").replace("\u2018", "'")
+                .replace("\u201c", '"').replace("\u201d", '"')
+                .replace("\u2026", "..."))
+    text = _QMARK_BULLET.sub("-", text)
     for ch in _DASHES:
         text = text.replace(ch, "-")
     for ch in _BULLETS:
@@ -86,7 +101,26 @@ def _normalise(text: str) -> str:
     return text.strip()
 
 
-_ITEM_START = re.compile(r"\s+-\s+(?=[A-Z0-9(\"'\u2018\u201c])")
+def _is_garbage(text: str) -> bool:
+    """True when a field is nothing but punctuation / mojibake.
+
+    A handful of feeds deliver text that was mangled beyond recovery
+    ("?????? ?????? Welo Data ..."). Parsing it would emit a wall of question
+    marks, so those rows are stored as empty and the UI falls back to the raw
+    field instead.
+    """
+    body = text.strip()
+    if len(body) < 40:
+        return False
+    qmarks = body.count("?")
+    if qmarks / len(body) > 0.25:
+        return True
+    if _GARBAGE.match(body):
+        return True
+    return False
+
+
+_ITEM_START = re.compile(r"\s+-\s+(?=[^\s])")
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
 
@@ -99,27 +133,16 @@ def _split_inline_items(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _header_at_start(line: str) -> tuple[str, str] | None:
-    """Return (kind, remainder) if this line starts with a section header."""
-    stripped = line.lstrip("- ").strip()
-    low = stripped.lower()
-    for phrase, kind in sorted(_HEADER_LOOKUP.items(), key=lambda x: -len(x[0])):
-        if low.startswith(phrase):
-            rest = low[len(phrase):]
-            # the header must be followed by a boundary, not be part of a word
-            if rest == "" or rest[0] in " :-\n" or rest.lstrip().startswith(("-", ":")):
-                return kind, stripped[len(phrase):].lstrip(" :-")
-    return None
-
-
-# Headers are often chained: "Desirable / nice to have", "Benefits and perks".
-_COMBINED = re.compile(
-    r"\s*/\s*|\s+and\s+|\s*&\s*", re.I)
+_HEADER_PHRASES = sorted(_HEADER_LOOKUP.items(), key=lambda kv: -len(kv[0]))
 
 
 def _strip_trailing_header(text: str) -> str:
-    """Remove a header phrase that ended up at the tail of the previous item, e.g.
-    '...meet deadlines Desirable / nice to have' -> '...meet deadlines'."""
+    """Remove a header phrase stuck to the tail of an item, e.g.
+    '...meet deadlines Desirable / nice to have' -> '...meet deadlines'.
+
+    Section splitting now handles most of these positionally; this is the safety
+    net for a header that follows text with no separator at all.
+    """
     changed = True
     while changed:
         changed = False
@@ -144,49 +167,77 @@ def _strip_trailing_header(text: str) -> str:
     return text
 
 
+def _header_candidates(line: str) -> list[tuple[int, int, str]]:
+    """Return (start, end, kind) for every plausible header occurrence in a line.
+
+    The upstream export collapses newlines, so a header can sit at the very front
+    of the blob, in the middle of a paragraph, or immediately after an opening
+    quote or a bullet dash. Scanning every occurrence by position replaces the old
+    "looks far enough into the line" heuristic, which missed headers sitting at
+    index < 40 and therefore emitted them as requirement bullets.
+    """
+    low = line.lower()
+    found: list[tuple[int, int, str]] = []
+    for phrase, kind in _HEADER_PHRASES:
+        start = 0
+        while True:
+            i = low.find(phrase, start)
+            if i < 0:
+                break
+            start = i + 1
+            if i > 0 and low[i - 1].isalnum():
+                continue
+            end = i + len(phrase)
+            if end < len(low) and low[end].isalnum():
+                continue
+            actual = line[i:end]
+            prev = line[:i].rstrip(" \t\"'(-")
+            # 'in line with manufacturer requirements' is prose, not a header;
+            # 'Desirable / nice to have' is a chain whose tail is lowercase.
+            chained = prev.endswith(("/", "&", " and"))
+            if not (actual[:1].isupper() or actual.isupper() or chained):
+                continue
+            found.append((i, end, kind))
+    found.sort(key=lambda t: (t[0], -t[1]))
+    dedup: list[tuple[int, int, str]] = []
+    last_end = -1
+    for s, e, k in found:
+        if s < last_end:
+            continue
+        dedup.append((s, e, k))
+        last_end = e
+    return dedup
+
+
 def _segment_sections(text: str) -> list[tuple[str, list[str]]]:
-    """Split into (section_kind, raw_chunks)."""
+    """Split into (section_kind, raw_chunks) using positional header scans."""
     lines = [l for l in text.split("\n") if l.strip()]
     sections: list[tuple[str, list[str]]] = []
     current_kind = "unknown"
     current: list[str] = []
 
     def flush() -> None:
-        nonlocal current, current_kind
+        nonlocal current
         if current:
             sections.append((current_kind, current))
         current = []
 
     for line in lines:
-        hit = _header_at_start(line)
-        if hit:
-            kind, rest = hit
+        cands = _header_candidates(line)
+        if not cands:
+            current.append(line)
+            continue
+        pos = 0
+        for s, e, kind in cands:
+            before = line[pos:s].strip(" \t-\"'.,;:")
+            if before:
+                current.append(before)
             flush()
             current_kind = kind
-            if rest.strip():
-                current.append(rest.strip())
-            continue
-        # a header can also hide mid-line after the newlines were collapsed
-        emitted = False
-        for phrase, kind in sorted(_HEADER_LOOKUP.items(), key=lambda x: -len(x[0])):
-            idx = line.lower().find(" " + phrase)
-            if idx > 40:
-                before, after = line[:idx], line[idx + len(phrase) + 1:]
-                # Real headers are title-cased or SHOUTED; a lowercase hit such as
-                # "in line with manufacturer requirements -" is ordinary prose.
-                actual = line[idx + 1:idx + 1 + len(phrase)]
-                if not (actual[:1].isupper() or actual.isupper()):
-                    continue
-                if before.strip():
-                    current.append(before.strip())
-                flush()
-                current_kind = kind
-                if after.strip():
-                    current.append(after.strip())
-                emitted = True
-                break
-        if not emitted:
-            current.append(line)
+            pos = e
+        tail = line[pos:].strip(" \t-\"'.,;:")
+        if tail:
+            current.append(tail)
     flush()
     return sections
 
@@ -210,6 +261,37 @@ _NOISE = re.compile(
     r"want to (?:join|be part)|ready to (?:join|apply))",
     re.I)
 
+# Legal / EEO / recruiter notices get glued into the requirements block by most
+# ATS exports. They are not requirements and crowd out real ones. Match on EEO
+# *context* rather than on words like "citizenship" or "age", which are genuine
+# requirements ("US citizenship required", "must be 21 or older").
+_LEGAL = re.compile(
+    r"(unsolicited resume|search firm|search-firm|recruit(?:er|ment) agenc|"
+    r"staffing agenc|we (?:will )?(?:not )?pay any fee|"
+    r"official communication will come from|will come from an? @|"
+    r"regardless of (?:race|color|colour|religion|sex|gender|age|disability)|"
+    r"without regard to (?:race|color|colour|religion|sex|gender|age|disability)|"
+    r"we (?:don'?t|do not|does not) regard|"
+    r"equal opportunit|affirmative action|"
+    r"\beeo\b|committed to (?:a )?(?:diverse|diversity|inclusion)|"
+    r"value diversity|deemed to (?:accept|have accepted)|"
+    r"regardless of any other|"
+    r"privacy (?:policy|notice)|terms (?:and|&) conditions|"
+    r"(?:special need|requires?) accommodation|reasonable accommodation|"
+    r"need (?:any )?accommodations?|recruiting contact|"
+    r"accommodation(?:s)? (?:are|is) available|"
+    r"e-?verify|pay (?:range|transparency)|candidate (?:privacy|data)|"
+    r"submitting your (?:application|resume))",
+    re.I)
+
+
+# A header split can slice a sentence in half, leaving "... physical demands and".
+# Items that end on a conjunction or preposition are not readable requirements.
+_INCOMPLETE = re.compile(
+    r"\b(?:and|or|the|a|an|of|to|for|with|in|on|at|by|as|that|which|is|are|be|"
+    r"will|shall|such|including|e\.g|i\.e)\s*$",
+    re.I)
+
 
 def _split_runon(item: str) -> list[str]:
     if len(item) < 180:
@@ -219,29 +301,40 @@ def _split_runon(item: str) -> list[str]:
 
 
 def _items_from_chunks(chunks: list[str]) -> list[str]:
-    items: list[str] = []
+    """Turn raw chunks into clean items.
+
+    Provenance matters here. An item carved out of an explicit bullet may start in
+    lowercase ("ideally 1-3 years of branch operations experience") and is still a
+    real requirement. An item carved out of unbulleted prose by sentence splitting
+    only counts when it starts like a sentence - otherwise it is the tail of the
+    sentence before it. The lowercase-start test therefore applies to prose only.
+    """
+    items: list[tuple[str, bool]] = []
     for chunk in chunks:
+        had_bullet = chunk.strip().startswith("-") or " - " in " " + chunk
         for piece in _split_inline_items(chunk):
             if len(piece) < 3:
                 continue
-            # no bullets survived -> fall back to sentence splitting
             sentences = [s.strip() for s in _SENT_SPLIT.split(piece)]
             for s in sentences:
                 if len(s) >= 15:
-                    items.extend(_split_runon(s))
+                    for part in _split_runon(s):
+                        items.append((part, had_bullet))
     cleaned = []
     seen = set()
-    for it in items:
+    for it, from_bullet in items:
         it = re.sub(r"^[-:\s]+", "", it).strip()
         it = _strip_trailing_header(it)
         it = re.sub(r"\s+", " ", it)
         if len(it) < 12 or len(it) > 450:
             continue
         first = it[0]
-        # a bullet that starts mid-sentence is a broken fragment, not a requirement
-        if first.isalpha() and not first.isupper():
+        # prose split mid-sentence leaves a lowercase fragment; a bullet does not
+        if not from_bullet and first.isalpha() and not first.isupper():
             continue
-        if _NOISE.search(it):
+        if _NOISE.search(it) or _LEGAL.search(it):
+            continue
+        if _INCOMPLETE.search(it):
             continue
         key = re.sub(r"[^a-z0-9]+", "", it.lower())[:120]
         if key in seen:
@@ -412,7 +505,7 @@ def parse_job(description: str, requirements: str = "", responsibilities: str = 
         ("preferred", nice_to_have, 15),
         ("unknown", description, 15),
     ):
-        if not raw:
+        if not raw or _is_garbage(raw):
             continue
         segs = _segment_sections(_normalise(raw))
         for seg_kind, chunks in segs:
@@ -426,7 +519,8 @@ def parse_job(description: str, requirements: str = "", responsibilities: str = 
                 add(items[:cap], kind, 1 if kind != "unknown" else 0)
 
     # description contributes to requirements only when the dedicated field missed
-    if len([v for v in scored.values() if v[1] == "requirements"]) < 3 and description:
+    if (len([v for v in scored.values() if v[1] == "requirements"]) < 3
+            and description and not _is_garbage(description)):
         segs = _segment_sections(_normalise(description))
         for seg_kind, chunks in segs:
             if seg_kind in ("requirements", "unknown"):
