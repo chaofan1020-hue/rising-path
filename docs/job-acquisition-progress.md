@@ -160,6 +160,56 @@
 
 ## 日志（倒序）
 
+### 2026-12-01 13:05 · Phase 2 起步：岗位要求解析器原型（400 条真实样本验收通过）
+
+采集侧已达标（各档 p95 新鲜度 S 5.9 / A 9.8 / B 19.9 / C 36.7 分钟、`over5min = 0`、8 worker 只用 32.8%），按计划转入用户点名的第二件事：**岗位要求结构化**。
+
+**先把"又杂又乱"量化清楚**（生产库随机抽 400 条活跃岗位）：
+
+| 问题 | 实测 |
+|---|---|
+| `requirements` 不是条目化文本 | **78.2% 零项目符号**、21.5% 仅 1 条、0.2% 有 3 条以上 |
+| 原始换行在入库时被压平 | 条目拼成 `" - 条目1 - 条目2 …"` 一条长串，最长"单条"超 4,000 字符 |
+| 章节标题混进正文 | `Desirable / nice to have`、`WHAT WE CAN OFFER YOU`、`Physical Requirements` 粘在条目头尾 |
+| `responsibilities` | 抽样中 **0%** 条目化 |
+| 已有结构化字段覆盖 | salary 18.8% / experience 69.0% / employment_type 45.8% / workplace_type 51.2% / nice_to_have 6.8% |
+
+关键判断：`description` 里**章节标题是完整保留的**（responsibilities 41、qualifications 33、preferred qualifications 25、about the role 22…）。原料够，缺的是解析——所以这件事不需要改采集器，也不受"两台机器怎么分"影响。
+
+**产出**：`scripts/jobs/structured_requirements.py`（纯规则、无 LLM、无网络、确定性）+ 自测 `scripts/jobs/test_structured_requirements.py`，设计文档 `docs/job-requirements-structuring.md`。
+
+**验收结果（400 条真实样本）**
+
+| 指标 | 结果 |
+|---|---|
+| 切出 ≥3 条要求 | **100%** |
+| 切出 ≥6 条要求 | **96.8%** |
+| 完全无条目 | **0%** |
+| 识别 requirements / responsibilities / preferred 章节 | 99.8% / 51.2% / 34.8% |
+| ≥2 个章节（可多区块展示） | 73.8% |
+| 平均要求条数 / 职责条数 | 13.1 / 6.0 |
+| 技能 / 年限 / 学历字段覆盖 | 73.8% / ~49% / ~40% |
+| 解析速度 | **2.78 ms/岗位** → 全量 606,233 行约 **28 分钟** |
+
+**验收中真实踩到并修掉的 6 个缺陷**（都已进自测）：
+
+1. 标题残留：`...meet deadlines Desirable / nice to have` 把标题留在条目尾部
+2. 散文误判标题：`in line with manufacturer requirements` 被当章节头截断
+3. ALL-CAPS 标题未识别：`WHAT WE CAN OFFER YOU` 变成一条"要求"
+4. 长句粘连：`10+ years product management ... 10+ years of experience ...` 两条合并
+5. 跨来源重复：同一条目在 `requirements` 字段和 `description` 里各出现一次
+6. 归属被抢：上游 `requirements` 字段实际包含整篇描述，去重时把所有 responsibilities/preferred 条目都抢走了 → 改为**按证据强度择优**（显式标题 > 字段名 > 无标注描述）
+
+另外自测还抓到一个真实误杀：`5+ years of Python` 只有 19 字符，被最短长度 20 的阈值丢掉，连带技能字段一起丢。
+
+**输出契约**（前端与写库共用）：`sections`（responsibilities/requirements/preferred/physical/benefits 五个字符串数组）+ `facets`（年限区间、学历层次+专业、技能、证书、工作许可、语言、体力要求）。
+
+**存储选型**：`jobs_v3` 加三列 `requirements_structured jsonb` / `requirements_structured_at timestamptz` / `requirements_parser_version text`，不建子表——展示永远是"一个岗位的全部区块"，60 万行表加子表只会让详情页变一对多 join 扇出；将来要按技能筛选，直接给 `(facets->'skills')` 建 GIN 索引即可。
+
+**下一步**：加列 → 小批回填 2,000 条（S 档优先）验收 → 全量回填（幂等、可中断）→ 详情页改成区块卡片 + facet chips。
+
+**安全边界**：只读已有文本、只写新列、不改原文、不动上下架状态、不碰采集链路，随时可整体置空重跑。
+
 ### 2026-12-01 12:45 · 容量四连修：锁泄漏 + tick 上限 + 厂商间隔 + 缩短周期，各档 p95 新鲜度降 3–5 倍
 
 用户要的是"更新快、更新及时"。上一轮已经把"无变更也全量重算"修掉（0.7 内容签名跳过），本轮继续压容量，过程中挖到一个**真正的大 bug**。
