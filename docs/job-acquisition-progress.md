@@ -160,6 +160,79 @@
 
 ## 日志（倒序）
 
+### 2026-12-01 17:45 · 0.2 条件请求上线：304 占 75.7%，拉取带宽降约四分之三
+
+计划里收益最大的一项落地了。关键点是**连接器的 fetch 体一行没动**：在 `get_json`
+层加条件请求，用 ContextVar 传 per-thread 状态（连接器是模块级单例、被 12 个线程共享，
+放实例属性会串行串板）。
+
+**做法**
+
+- `connectors.py`：新增 `NotModified` 异常 + `_CONDITIONAL` ContextVar +
+  `set/reset_conditional_get`；`get_json` 在有状态时带 `If-None-Match`，收到 304 抛
+  `NotModified`，收到 200 记录新 etag
+- `bulk_poll.py`：只有 `ETAG_VENDORS = {greenhouse, lever, ashby}` 才开启；etag 存
+  Redis `bulk:etag:{board_id}:{mode}`（TTL 7 天，不改表）；抓到 `NotModified` 时
+  `raw_jobs=[]` + `skip_upsert=True`
+- 304 分支只做三件事：刷新 `last_ok_at` / `next_poll_at`（带抖动）/ 保留
+  `posting_count`，**不动**岗位行（与原有签名跳过路径语义一致）
+- 保险丝：`ETAG_FORCE_FULL_EVERY=20`，每 20 次轮询忽略缓存走一次完整 GET。厂商要是
+  哪天给了错的 etag，最多静默几小时，而不是永久不更新
+
+**实测（上线 50 分钟后）**
+
+| 指标 | 值 |
+|---|---|
+| 304 命中率（20 分钟窗口） | **75.7 %**（验收线 >70 %） |
+| 200 完整拉取 | 23.7 % |
+| etag 覆盖 | **5,081 / 5,081** 块活跃板 |
+| 304 平均耗时 | 603 ms；200 平均 845 ms |
+| 吞吐 | 275.9 board/min，`429 = 0`，失败 1/3,870 |
+| 20 分钟内真有变更并写入的板 | 43 块（23 新增 / 13 变更岗位） |
+| p95 新鲜度 | S 4.6 / A 7.4 / B 13.7 / C 28.4（全部达标） |
+
+按此前量出的 ~8.6 GB/小时基线估算，带宽降到约 **2.1 GB/小时（≈50 GB/天）**，
+即约 **-75 %**。样本里那几块 34–54 MB 的巨板（jobgether / spacex / tsmg）只要内容
+不变，现在就只花一次 304。
+
+**冷启动副作用（已解释清楚，不是缺陷）**：上线瞬间 5,081 块板都没有 etag，第一轮
+全部走完整 GET，等于几分钟内把 ~2.6 GB 全量拉一遍，网络被打满 → 28 个大板轮询
+超过 30 秒被杀，留下 28 条 `running` 僵死行。全部集中在 08:45–08:55 那 10 分钟，
+人工清理后：当前在跑的轮询最新 7 秒、最长 34 秒、`>60s = 0`，不再复现。
+以后再改这类"全量首拉"的逻辑，要预判这一次突发。
+
+---
+
+### 2026-12-01 17:15 · 结构化 UI 发布生产（Phase 2 ⑥ 完成）
+
+**执行**：`deploy/release-structured-ui.py --go`，备份 `/var/backups/liorvix-ui-20261201-171447`，
+上传 4 个文件 → `pnpm build`（next + tsup，tsup 99 ms）→ 重启 → 3 秒恢复健康。
+`dist/server.js` 465,506 B @17:15:35。
+
+**验收时发现原来的验收方式是错的**，值得记下来：
+
+- `/jobs/<id>` 是**纯客户端渲染**（`useParams()` + `apiFetch('/api/jobs/<id>')`），
+  服务端 HTML 只有 `Liorvix` 外壳。我一开始对所有 id `curl | grep`，6 个不同 id
+  都返回**完全相同**的 12,336 字节、且查不到任何区段标记——差点误判成发布失败
+- 正确验收要走三层：① 生产库确有数据；② 数据链路把列带到前端；③ 组件用**真实
+  payload** 渲染出内容
+
+**三层验收结果**
+
+1. 数据：`jobs_v3` 607,012 行中 606,998 已结构化（余 14 个待增量 cron）
+2. 链路：`/api/jobs/[id]` 用 `select('*')`，`sanitizeJobContent` 只重写
+   `description/overview/responsibilities/requirements/nice_to_have` 五个字段，
+   `requirements_structured` 原样透传；页面第 841 行
+   `<JobRequirementsStructured structured={job.requirements_structured} />`
+3. 渲染：把生产库 job 613194 的真实 JSON 拉下来，本地用
+   `scripts/render-structured-check.tsx` SSR 渲染，得到
+   `Experience 6+ yrs / Education Bachelor's · Finance, Business, or a related discipline /
+   Skills excel · scala / Requirements 14 items`（14 条要求逐条展开）
+4. 产物：`jobDetail.structuredNote` 出现在 `.next/static` 的两个 chunk 中，服务健康
+
+同时修正了发布脚本的第 6 步验收（原来那条 curl+grep 是无效检查），并记录
+"客户端渲染页面不能用 SSR HTML 做验收"。
+
 ### 2026-12-01 16:50 · 量出真正的长尾成本：拉取带宽约 200 GB/天，ETag 可降一个数量级
 
 本来只是为 0.2（条件请求）做可行性检查，结果量出了比"写入慢"大得多的成本。

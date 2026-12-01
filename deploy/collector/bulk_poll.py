@@ -17,7 +17,7 @@ from redis import Redis
 from redis.exceptions import LockError
 from sqlalchemy import case, select, text
 
-from app.connectors import get_connector
+from app.connectors import NotModified, get_connector, reset_conditional_get, set_conditional_get
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import AtsBoard, BoardPollRun, Company, Job
@@ -132,7 +132,35 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 raise ValueError("board company missing")
             source_url, config = _board_source(board, fetch_content)
             connector = get_connector(board.vendor)
-            raw_jobs = asyncio.run(connector.fetch(source_url, config))
+            # Revalidate instead of re-downloading when the vendor supports it.
+            # Keyed by board and by listing/content mode, because the URL differs.
+            etag_key = f"bulk:etag:{board.id}:{1 if fetch_content else 0}"
+            conditional: dict[str, Any] = {}
+            if board.vendor in ETAG_VENDORS:
+                try:
+                    _r = _etag_redis()
+                    cached = _r.get(etag_key)
+                    if isinstance(cached, bytes):
+                        cached = cached.decode("utf-8", "replace")
+                    polls = _r.incr(f"bulk:etagpoll:{board.id}:{1 if fetch_content else 0}")
+                    if polls == 1:
+                        _r.expire(f"bulk:etagpoll:{board.id}:{1 if fetch_content else 0}",
+                                  ETAG_TTL_SECONDS)
+                    if ETAG_FORCE_FULL_EVERY > 0 and polls % ETAG_FORCE_FULL_EVERY == 0:
+                        cached = None  # forced revalidation with the full body
+                    conditional = {"if_none_match": cached or None, "etag": None,
+                                   "not_modified": False}
+                except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
+                    conditional = {"if_none_match": None, "etag": None, "not_modified": False}
+            conditional_token = set_conditional_get(conditional) if conditional else None
+            try:
+                raw_jobs = asyncio.run(connector.fetch(source_url, config))
+            except NotModified:
+                raw_jobs = []
+            finally:
+                if conditional_token is not None:
+                    reset_conditional_get(conditional_token)
+            not_modified = bool(conditional.get("not_modified"))
             snapshot_id = f"{board.vendor}:{board.token}:{now.strftime('%Y-%m-%dT%H:%M:%SZ')}"
             new_count = 0
             changed_count = 0
@@ -163,7 +191,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 ):
                     skip_upsert = True
 
-            jobs_to_write = [] if skip_upsert else (raw_jobs if BULK_BOARD_WRITE else [])
+            jobs_to_write = [] if (skip_upsert or not_modified) else (raw_jobs if BULK_BOARD_WRITE else [])
             known = ExistingJobIndex(session, f"{board.vendor}:{board.token}") if jobs_to_write else None
             for raw in jobs_to_write:
                 existing = known.find(None, str(raw.external_job_id) if raw.external_job_id else None,
@@ -229,11 +257,16 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             board.consecutive_failures = 0
             board.last_ok_at = now
             board.last_error = None
-            board.posting_count = len(raw_jobs)
+            board.posting_count = board.posting_count if not_modified else len(raw_jobs)
             board.next_poll_at = now + timedelta(
                 seconds=max(board.poll_interval_seconds, 60) * _interval_jitter())
             session.commit()
-            if not skip_upsert and BULK_BOARD_WRITE:
+            if conditional.get("etag"):
+                try:
+                    _etag_redis().set(etag_key, conditional["etag"], ex=ETAG_TTL_SECONDS)
+                except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
+                    pass
+            if not skip_upsert and not not_modified and BULK_BOARD_WRITE:
                 # Remember this snapshot so the next poll can skip the pipeline.
                 # Only refreshed on a full pass, so the trust window still ages
                 # out and forces a periodic refresh.
@@ -248,11 +281,15 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     session.commit()
                 except Exception:  # noqa: BLE001 - bookkeeping must not fail a poll
                     session.rollback()
-            status, http_status, error = "success", 200 if raw_jobs else 204, None
+            if not_modified:
+                status, http_status, error = "success", 304, None
+            else:
+                status, http_status, error = "success", 200 if raw_jobs else 204, None
             seen = len(raw_jobs)
     except Exception as exc:  # noqa: BLE001 - persisted below for the dashboard
         seen = new_count = changed_count = missing_count = 0
         skip_upsert = False
+        not_modified = False
         status, http_status, error = "failed", _error_status(exc), f"{type(exc).__name__}: {exc}"
 
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -289,6 +326,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
         "error": error,
         "duration_ms": duration_ms,
         "skipped_unchanged": skip_upsert,
+        "not_modified": not_modified,
     }
 
 
@@ -314,6 +352,29 @@ TICK_BUDGET_SECONDS = float(os.getenv("BULK_TICK_BUDGET", "") or 45)
 # longer overran its beat. Jitter breaks the lockstep; the matching interval
 # reduction in the tier table keeps the widened ceiling inside the SLA.
 JITTER_FRACTION = float(os.getenv("BULK_INTERVAL_JITTER", "") or 0.08)
+
+# Vendors whose board endpoint answers a conditional request with 304. Verified
+# 2026-12-01 against live boards: greenhouse (listing and content=true), lever
+# (3/3 sampled), ashby. A 304 costs one round-trip and zero bytes, versus 2.7-54 MB
+# for the full board, so unchanged boards stop costing bandwidth.
+ETAG_VENDORS = frozenset(os.getenv("BULK_ETAG_VENDORS", "greenhouse,lever,ashby").split(","))
+ETAG_TTL_SECONDS = 7 * 24 * 3600
+# Safety net: every Nth poll for a board ignores the cached etag and downloads the
+# whole payload again. A 304 is authoritative by protocol, but if a vendor ever
+# served a stale etag we would go silently stale forever - this bounds that to a
+# few hours while still removing ~95% of the traffic.
+ETAG_FORCE_FULL_EVERY = int(os.getenv("BULK_ETAG_FORCE_FULL_EVERY", "") or 20)
+_etag_redis_client: Any = None
+
+
+def _etag_redis() -> Any:
+    """Lazily shared Redis client for etag storage (lost key = one extra GET)."""
+    global _etag_redis_client
+    if _etag_redis_client is None:
+        from redis import Redis as _Redis
+
+        _etag_redis_client = _Redis.from_url(get_settings().redis_url)
+    return _etag_redis_client
 
 
 def _interval_jitter() -> float:

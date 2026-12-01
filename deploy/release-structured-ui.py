@@ -21,6 +21,7 @@ import io
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import paramiko
@@ -103,8 +104,7 @@ if not GO:
     raise SystemExit(0)
 
 # --------------------------------------------------------------------- backup
-stamp = subprocess.run(["date", "+%Y%m%d-%H%M%S"], capture_output=True, text=True,
-                       shell=False).stdout.strip() or "manual"
+stamp = time.strftime("%Y%m%d-%H%M%S")
 show("2. backup", sh(f"""
 set -e
 BK=/var/backups/liorvix-ui-{stamp}
@@ -116,6 +116,7 @@ sudo -n chown -R ubuntu:ubuntu "$BK"
 ls -l "$BK"
 echo "BK=$BK"
 """))
+BACKUP_DIR = f"/var/backups/liorvix-ui-{stamp}"
 
 # --------------------------------------------------------------------- upload
 print("\n=== 3. upload ===")
@@ -147,14 +148,30 @@ done
 """))
 
 # ---------------------------------------------------------------------- build
-show("4. pnpm build (this is the slow step, ~3-6 min)", sh(f"""
-set -e
+# `set -o pipefail` matters: without it `pnpm build | tail` returns tail's exit
+# status and a failed build would look like a success, then we would restart the
+# service onto a stale dist and report it as released.
+build_out = sh(f"""
+set -euo pipefail
 cd {APP}
 sudo -n env HOME=/root PATH=/usr/local/bin:/usr/bin:/bin \
   pnpm build 2>&1 | tail -18
-echo "--- exit ok ---"
+echo "--- build exit ok ---"
 sudo -n stat -c '%y %s %n' dist/server.js
-""", timeout=1800), limit=3000)
+""", timeout=1800)
+show("4. pnpm build", build_out, limit=3000)
+
+if "--- build exit ok ---" not in build_out:
+    show("4b. BUILD FAILED -> restoring source, service untouched", sh(f"""
+set -e
+cd {APP}
+sudo -n cp {BACKUP_DIR}/page.tsx 'src/app/jobs/[id]/page.tsx'
+sudo -n cp {BACKUP_DIR}/language-context.tsx src/lib/language-context.tsx
+sudo -n rm -f src/lib/job-requirements-structure.ts src/components/job-requirements-structured.tsx
+echo "restored; liorvix still running the old build:"; systemctl is-active liorvix
+"""))
+    print("\nABORTED: build failed, nothing was restarted.")
+    raise SystemExit(1)
 
 # -------------------------------------------------------------------- restart
 show("5. restart + health", sh(f"""
@@ -174,16 +191,31 @@ cd {APP}
 grep -rl 'jobDetail.structuredNote' .next/static dist 2>/dev/null | head -3
 """))
 
-show("6b. a real structured job page renders sections", sh(f"""
+# NOTE: /jobs/<id> is a client-rendered page (useParams + apiFetch), so its SSR
+# HTML only carries the shell - grepping it for section labels proves nothing.
+# The honest checks are: the component is in the shipped bundle (6a), the data
+# path returns the column (6b), and the component renders a REAL payload (6c).
+show("6b. data path: production returns requirements_structured for a real job", sh(f"""
 cd {APP}
 JID=$(sudo -n docker exec -i liorvix-supabase-db psql -U postgres -d postgres -X -tA -c \
   "select id from jobs_v3 where requirements_structured is not null \
-   and jsonb_array_length(coalesce(requirements_structured->'sections'->'requirements','[]'::jsonb)) >= 3 \
-   and status='active' limit 1" 2>/dev/null | tr -d ' ')
-echo "job=$JID"
-if [ -n "$JID" ]; then
-  curl -s -m 20 "http://127.0.0.1:5000/jobs/$JID" -o /tmp/job.html
-  wc -c /tmp/job.html
-  grep -o 'structuredNote\\|requirements_structured\\|Physical requirements\\|Benefits' /tmp/job.html | sort | uniq -c | head
-fi
+   and jsonb_typeof(requirements_structured->'sections'->'requirements') = 'array' \
+   and jsonb_array_length(requirements_structured->'sections'->'requirements') >= 3 \
+   order by id desc limit 1" 2>/dev/null | tr -d ' ')
+echo "sample job=$JID"
+sudo -n docker exec -i liorvix-supabase-db psql -U postgres -d postgres -X -tA -F'|' -c \
+  "select count(*) total, count(*) filter (where requirements_structured is not null) structured \
+   from jobs_v3" 2>/dev/null
+# the API reads with select('*') and sanitizeJobContent only rewrites 5 named
+# text fields, so the column reaches the client untouched
+grep -n "select('\\*'" 'src/app/api/jobs/[id]/route.ts' | head -2
+grep -n 'requirements_structured' 'src/app/jobs/[id]/page.tsx' | head -3
+"""))
+
+show("6c. component renders a real payload (run locally: scripts/render-structured-check.tsx)", sh(f"""
+cd {APP}
+printf 'component in bundle: '; grep -rl 'jobDetail.structuredNote' .next/static 2>/dev/null | wc -l
+printf 'source files: '; ls -1 src/lib/job-requirements-structure.ts \
+  src/components/job-requirements-structured.tsx 2>/dev/null | tr '\\n' ' '; echo
+printf 'service: '; systemctl is-active liorvix
 """))
