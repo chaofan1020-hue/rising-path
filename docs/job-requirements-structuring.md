@@ -128,7 +128,16 @@ alter table jobs_v3
 | 1 | 加三列（可空、带 `if not exists`，不动现有读写路径） | 迁移后站点无报错、`pnpm run ts-check` 无新增错误 | ✅ 已完成（生产已加列，无需重启） |
 | 2 | 生产库小批回填 2,000 条（按 `source_tier='S'` 优先），只用 `UPDATE ... WHERE requirements_structured IS NULL` | 2,000 条里 ≥95% 有 ≥3 条 requirements；抽查 50 条碎片率 0 | ✅ 已完成（2,500 条，`updated_at` 前后哈希一致，无副作用） |
 | 3 | 全量回填（分批，可中断可续跑），写入 `requirements_parser_version` | 全量 ≤1 小时；失败可重入 | ✅ 已完成（606,582 行，~20,000 行/分钟） |
-| 4 | 详情页改造 | 不再渲染整段 `requirements` 文本；改为区块卡片 + 顶部 facet chips；旧字段保留作回退 | ✅ 代码完成（`ts-check` 通过、25 条真实 payload 测试通过），待发布 |
+| 4 | 详情页改造 | 不再渲染整段 `requirements` 文本；改为区块卡片 + 顶部 facet chips；旧字段保留作回退 | ✅ 代码完成（`ts-check` 通过、25 条真实 payload 测试通过、本地生产构建通过）；**发布脚本 `deploy/release-structured-ui.py` 已就绪，等排期确认** |
+
+**发布前已核实（2026-12-01 16:08，只读检查）**：
+
+- 生产 `/opt/liorvix` **完全没有**这两个新文件，`JobRequirementsStructured` 命中 0 —— 属于首次发布，不需要处理"已发布"的情况
+- 要覆盖的两个文件，**生产版本是本分支的纯子集**：`page.tsx` 生产 0 行独有 / 本分支多 17 行；`language-context.tsx` 生产 0 行独有 / 本分支多 27 行（9 键 × 3 语言）。即覆盖不会丢掉另一个工作流的任何改动
+- 工具链齐备（`next 16.2.11`、`tsup`、`dist/server.js`、8 核 / 9.7 G 可用空间），构建入口是 `pnpm build` → `dist/server.js`，服务由 `systemctl restart liorvix` 重启
+- 发布脚本自带：备份 → 上传 → 构建 → 重启 → i18n 键与真实岗位页验证，失败即回滚；**默认 dry-run**，需显式 `--go`
+
+**注意（共享机器）**：生产机同时被另一个工作流使用。`next build` 会重写 `.next`，可能短暂影响线上静态资源，所以**构建必须和重启一起做**，不要只构建不重启。
 
 **回填优先级**：`source_tier` S → A → B → C，同级按 `last_seen_at desc`。用户看到的岗位先结构化。
 
