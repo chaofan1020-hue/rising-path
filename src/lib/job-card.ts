@@ -39,6 +39,7 @@ export interface CardJobInput {
   salary_range?: string | null;
   posted_at?: string | null;
   first_seen_at?: string | null;
+  created_at?: string | null;
   job_url?: string | null;
   apply_url?: string | null;
   source_url?: string | null;
@@ -223,9 +224,22 @@ export function readSponsorship(
 
 /* -------------------------------------------------------------------- skills */
 
+const SKILL_ACRONYMS = new Set([
+  'sql', 'aws', 'gcp', 'ai', 'ml', 'api', 'apis', 'rest', 'graphql', 'js', 'ts',
+  'css', 'html', 'bi', 'etl', 'elt', 'ci', 'cd', 'ux', 'ui', 'qa', 'seo', 'sem',
+  'crm', 'erp', 'sap', 'sas', 'sdk', 'jvm', 'orm', 'nlp', 'llm', 'llms', 'saas',
+  'sso', 'db', 'dba', 'php', 'k8s', 'aws', 'gcp', 'hris', 'gdpr', 'soc2', 'iso',
+]);
+
 function titleCaseSkill(skill: string): string {
-  if (!/^[a-z][a-z0-9 .+#-]*$/.test(skill)) return skill;
-  return skill.replace(/\b[a-z]/g, (character) => character.toUpperCase());
+  // The facet extractor emits canonical keys such as "machine_learning"; on a card
+  // that must read as "Machine Learning".
+  const spaced = skill.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!spaced) return skill;
+  if (SKILL_ACRONYMS.has(spaced.toLowerCase())) return spaced.toUpperCase();
+  const lower = spaced.toLowerCase();
+  if (!/^[a-z][a-z0-9 .+#]*$/.test(lower)) return spaced;
+  return lower.replace(/\b[a-z]/g, (character) => character.toUpperCase());
 }
 
 export function readTopSkills(job: CardJobInput, limit = 3): string[] {
@@ -259,7 +273,7 @@ export function buildJobCardModel(job: CardJobInput, now: number = Date.now()): 
     sponsorship: readSponsorship(job.sponsorship, job.field_evidence),
     experience: formatExperience(job.experience_min_years, job.experience_max_years),
     employment,
-    posted: formatRelativeAge(job.posted_at ?? job.first_seen_at, now),
+    posted: formatRelativeAge(job.posted_at ?? job.first_seen_at ?? job.created_at, now),
     skills: readTopSkills(job),
     salary: formatSalary(job.salary_range),
     applyUrl: (job.apply_url ?? job.job_url ?? job.source_url ?? '').trim() || null,

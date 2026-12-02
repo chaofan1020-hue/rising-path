@@ -8,6 +8,7 @@ import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audi
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
+import { buildJobCardModel } from '@/lib/job-card';
 import { requireJobAccess } from '@/lib/job-access';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
@@ -30,8 +31,8 @@ let countryIndexRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
-const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
-const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
 // 地区映射：将具体地区映射到所属大地区
 const regionMapping: Record<string, string> = {
@@ -505,8 +506,52 @@ export async function GET(request: NextRequest) {
       const visibleDeadline = isVerifiedField(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null)
         && isDisplayableJobDeadline(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null, deadlineSourceType);
       const visibleLocation = isVerifiedField(sanitizedJob.region, typeof sanitizedJob.location_source === 'string' ? sanitizedJob.location_source : null);
+      // The card is the site's primary surface now, so the server computes exactly
+      // what it renders. The raw requirements blob is stripped below: the browser
+      // only receives the three skill chips it needs.
+      const cardSource = sanitizedJob as unknown as {
+        id: number;
+        title: string | null;
+        company: string | null;
+        sponsorship: string | null;
+        employment_type: string | null;
+        employment_category: string | null;
+        experience_min_years: number | null;
+        experience_max_years: number | null;
+        salary_range: string | null;
+        posted_at: string | null;
+        first_seen_at: string | null;
+        created_at: string | null;
+        job_url: string | null;
+        apply_url: string | null;
+        source_url: string | null;
+        requirements_structured: { facets?: { skills?: unknown } } | null;
+        field_evidence: { fields?: Record<string, { status?: string | null; source?: string | null }> } | null;
+      };
+      const card = buildJobCardModel({
+        id: cardSource.id,
+        title: cardSource.title,
+        company: cardSource.company,
+        region: visibleLocation ? sanitizedJob.region : null,
+        sponsorship: cardSource.sponsorship,
+        employment_type: cardSource.employment_type,
+        employment_category: cardSource.employment_category,
+        experience_min_years: cardSource.experience_min_years,
+        experience_max_years: cardSource.experience_max_years,
+        salary_range: visibleSalary ? cardSource.salary_range : null,
+        posted_at: cardSource.posted_at,
+        first_seen_at: cardSource.first_seen_at,
+        created_at: cardSource.created_at,
+        job_url: cardSource.job_url,
+        apply_url: cardSource.apply_url,
+        source_url: cardSource.source_url,
+        requirements_structured: cardSource.requirements_structured,
+        field_evidence: cardSource.field_evidence,
+      });
+      const { requirements_structured: _rawStructured, ...jobWithoutRawStructure } = sanitizedJob;
       return {
-        ...sanitizedJob,
+        ...jobWithoutRawStructure,
+        card,
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? sanitizedJob.region : '未注明',

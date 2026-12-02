@@ -6,6 +6,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { JobCard } from '@/components/job-card';
+import { buildJobCardModel, type JobCardModel } from '@/lib/job-card';
 import {
   Sheet,
   SheetContent,
@@ -40,6 +42,7 @@ interface Job {
   logo_fallback_url?: string;
   sponsorship?: 'yes' | 'no' | 'unknown';
   employment_category?: string | null;
+  employment_type?: string | null;
   job_type?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
@@ -50,6 +53,8 @@ interface Job {
   is_active?: boolean;
   created_at: string;
   updated_at?: string;
+  /** Computed server-side in /api/jobs; the listing renders this, not raw columns. */
+  card?: JobCardModel;
 }
 
 function getDeadlineDate(value: string | null | undefined): Date | null {
@@ -869,7 +874,7 @@ function JobsContent() {
   const jobsFetchedAtRef = useRef(0);
   const previousFilterKeyRef = useRef<string | null>(null);
 
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
 
   useEffect(() => {
     setDeadlineNow(Date.now());
@@ -1433,155 +1438,36 @@ function JobsContent() {
             </div>
           ) : (
             <>
-              {/* 移动端 / 平板（<lg）：全宽卡片流 */}
-              <div className="space-y-3 md:space-y-4 lg:hidden">
+              {/* 岗位卡片网格：卡片是唯一展示面，详情一律跳企业官网（2026-12-02 方向）。 */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {filteredJobs.map((job) => (
-                  <Card key={job.id} className="rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none hover:shadow-xl hover:shadow-zinc-900/[0.06] dark:hover:shadow-black/30 transition-shadow duration-300 bg-white dark:bg-zinc-950">
-                    <CardContent className="pt-3 md:pt-4 pb-3">
-                      <div className="flex gap-3 md:gap-4">
-                        {/* 左侧内容区 */}
-                        <div className="flex-1 min-w-0 flex flex-col gap-2 md:gap-3">
-                          {/* 岗位信息 - 横向布局 */}
-                          <div className="flex items-start gap-3 md:gap-4">
-                            <CompanyLogo company={job.company} logoUrl={job.logo_url} fallbackLogoUrl={job.logo_fallback_url} />
-                            <div className="flex-1 min-w-0">
-                              <h3 className="font-semibold tracking-tight text-base md:text-lg text-zinc-900 dark:text-zinc-50 line-clamp-1">
-                                {job.title}
-                              </h3>
-                              <p className="text-sm text-zinc-500 dark:text-zinc-400 truncate">{job.company}</p>
-                            </div>
-                          </div>
-
-                          {/* 标签区 */}
-                          <JobBadges job={job} t={t} />
-
-                          {/* 描述 */}
-                          {job.description && (
-                            <p className="text-xs md:text-sm text-zinc-400 dark:text-zinc-500 line-clamp-2">
-                              {job.description}
-                            </p>
-                          )}
-                          {formatDeadlineRemaining(job.valid_through, deadlineNow, t) && (
-                            <p className="text-sm font-semibold text-red-600 dark:text-red-400">
-                              {formatDeadlineRemaining(job.valid_through, deadlineNow, t)}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* 右侧按钮区 - 垂直排列 */}
-                        <div className="flex flex-col gap-2 flex-shrink-0">
-                          <FavoriteButton
-                            isFavorite={favoriteJobIds.has(job.id)}
-                            loading={favoriteLoadingJobId === job.id}
-                            onFavorite={() => handleFavorite(job.id)}
-                            t={t}
-                          />
-                          {job.is_active !== false && (
-                            <Button
-                              size="sm"
-                              className="rounded-lg text-xs md:text-sm h-9 w-24 md:w-28 bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
-                              onClick={() => handleAdd(job.id)}
-                              disabled={applyingJobId === job.id || appliedJobIds.has(job.id)}
-                            >
-                              {applyingJobId === job.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : appliedJobIds.has(job.id) ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 mr-1" />
-                                  {t('jobs.added')}
-                                </>
-                              ) : (
-                                <>
-                                  <Plus className="h-3.5 w-3.5 mr-1" />
-                                  {t('jobs.add')}
-                                </>
-                              )}
-                            </Button>
-                          )}
-                          <Button size="sm" variant="outline" asChild className="rounded-lg text-xs md:text-sm h-9 whitespace-nowrap border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                            <Link href={`/jobs/${job.id}`}>
-                              {t('jobs.viewDetail')}
-                            </Link>
-                          </Button>
-                          {job.job_url && (
-                            <Button size="sm" variant="outline" asChild className="rounded-lg text-xs md:text-sm h-9 whitespace-nowrap border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                              <a href={`/api/jobs/${job.id}/open`} target="_blank" rel="noopener noreferrer">
-                                <ExternalLink className="h-3.5 w-3.5 mr-1 flex-shrink-0" />
-                                {t('jobs.originalLink')}
-                              </a>
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-                <JobsPagination
-                  page={page}
-                  totalJobs={totalJobs}
-                  totalJobsIsEstimate={totalJobsIsEstimate}
-                  totalJobsIsUnknown={totalJobsIsUnknown}
-                  hasMoreJobs={hasMoreJobs}
-                  loading={loading}
-                  onPageChange={setPage}
-                  t={t}
-                  className="mt-2"
-                />
-              </div>
-
-              {/* 桌面端（lg+）：主从布局 */}
-              <div className="hidden lg:flex lg:items-start lg:gap-6">
-                <div className="w-[400px] min-w-0 shrink-0 overflow-hidden">
-                  <div className="space-y-2">
-                    {filteredJobs.map((job) => (
-                      <JobListRow
-                        key={job.id}
-                        job={job}
-                        selected={selectedJob?.id === job.id}
-                        isFavorite={favoriteJobIds.has(job.id)}
-                        favoriteLoading={favoriteLoadingJobId === job.id}
-                        onSelect={setSelectedJobId}
-                        onFavorite={handleFavorite}
-                        t={t}
-                      />
-                    ))}
-                  </div>
-                  <JobsPagination
-                    page={page}
-                    totalJobs={totalJobs}
-                    totalJobsIsEstimate={totalJobsIsEstimate}
-                    totalJobsIsUnknown={totalJobsIsUnknown}
-                    hasMoreJobs={hasMoreJobs}
-                    loading={loading}
-                    onPageChange={setPage}
-                    t={t}
-                    className="mt-4"
+                  <JobCard
+                    key={job.id}
+                    card={job.card ?? buildJobCardModel(job)}
+                    locale={locale}
+                    logoUrl={job.logo_url}
+                    logoFallbackUrl={job.logo_fallback_url}
+                    isActive={job.is_active !== false}
+                    isFavorite={favoriteJobIds.has(job.id)}
+                    favoriteLoading={favoriteLoadingJobId === job.id}
+                    adding={applyingJobId === job.id}
+                    added={appliedJobIds.has(job.id)}
+                    onFavorite={() => handleFavorite(job.id)}
+                    onAdd={() => handleAdd(job.id)}
                   />
-                </div>
-                <div
-                  ref={detailScrollRef}
-                  className="hidden min-w-0 flex-1 lg:mt-0 lg:block lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto"
-                >
-                  {selectedJob ? (
-                    <JobDetailPanel
-                      job={selectedJob}
-                      isFavorite={favoriteJobIds.has(selectedJob.id)}
-                      favoriteLoading={favoriteLoadingJobId === selectedJob.id}
-                      adding={applyingJobId === selectedJob.id}
-                      added={appliedJobIds.has(selectedJob.id)}
-                      deadlineNow={deadlineNow}
-                      onFavorite={handleFavorite}
-                      onAdd={handleAdd}
-                      t={t}
-                    />
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-800 py-14 text-center text-zinc-400">
-                      <Briefcase className="h-10 w-10 mx-auto mb-3 opacity-40" />
-                      <p className="text-sm">{t('jobs.noJobs')}</p>
-                    </div>
-                  )}
-                </div>
+                ))}
               </div>
+              <JobsPagination
+                page={page}
+                totalJobs={totalJobs}
+                totalJobsIsEstimate={totalJobsIsEstimate}
+                totalJobsIsUnknown={totalJobsIsUnknown}
+                hasMoreJobs={hasMoreJobs}
+                loading={loading}
+                onPageChange={setPage}
+                t={t}
+                className="mt-4"
+              />
             </>
           )}
         </div>
