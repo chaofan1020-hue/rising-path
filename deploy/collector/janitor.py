@@ -15,12 +15,13 @@ Design decisions, from measuring the fleet on 2026-12-01:
 * Every disabled board is re-probed each pass: if it answers 200 with at least one
   job it is reactivated. That makes retiring safe - a company that comes back is
   picked up again within the hour instead of being lost.
-* Poll runs stuck in 'running' after a worker restart are flipped to 'failed' so
-  the dashboard stops reporting phantom in-flight polls. They appear because the
-  Celery worker runs with --max-tasks-per-child=1: the child is recycled as soon as
-  the tick returns, which can kill a straggler thread mid-poll. Measured 2026-12-01:
-  ~21 such runs per 2 h out of ~34,000 polls (0.06 %), so healing is enough - the
-  fix is not to hold the tick open, which is exactly what the tick budget removed.
+* Poll runs stuck in 'running' when the worker recycled its process are flipped to
+  'abandoned' (not 'failed') so they stop polluting the failure rate. They appear
+  because the Celery worker can recycle its child while a straggler thread is still
+  polling. Measured 2026-12-02: ~1 % of all polls were being miscounted as failures
+  this way while real vendor failures were ~0.05 %. The r10 fix (a longer HTTP
+  timeout plus recycling only every 8 ticks) removed most of them at the source;
+  this status split makes what remains honest instead of invisible.
 * Telemetry tables are pruned on a retention window (board_poll_runs 14 days,
   crawl_runs 30 days). They grow ~96k rows/day; board freshness comes from
   ats_boards.last_ok_at, so deleting old runs loses history only, never coverage.
@@ -116,15 +117,19 @@ def main() -> int:
     print(f"[{now}] janitor start (dry_run={args.dry_run})")
     changed = 0
 
-    # 1. heal poll runs abandoned by a worker restart
+    # 1. heal poll runs abandoned when the worker recycled its process mid-poll.
+    # These are NOT vendor failures: the board itself was fine, the run just never
+    # got to write its result. Keeping them as 'failed' inflated the failure rate
+    # (measured 2026-12-02: ~1% of all polls, while real failures were ~0.05%),
+    # so they get their own terminal status and stay out of failure accounting.
     if args.dry_run:
         stale = rows(f"select count(*) from board_poll_runs where status='running' "
                      f"and started_at < now() - interval '{STALE_RUN_MINUTES} minutes'")
         print(f"  stale running rows: {stale[0][0] if stale else 0} (dry run, not touched)")
     else:
-        out = psql(f"update board_poll_runs set status='failed', "
+        out = psql(f"update board_poll_runs set status='abandoned', "
                    f"finished_at=coalesce(finished_at, now()), "
-                   f"error=coalesce(error,'janitor: worker restart') "
+                   f"error=coalesce(error,'abandoned: worker recycled mid-poll') "
                    f"where status='running' "
                    f"and started_at < now() - interval '{STALE_RUN_MINUTES} minutes' "
                    f"returning 1")
