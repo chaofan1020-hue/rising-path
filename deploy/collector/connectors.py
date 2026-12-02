@@ -996,6 +996,13 @@ class GreenhouseConnector(Connector):
 
         jobs = list(jobs_by_id.values())
         if not jobs:
+            # A board answering 200 with an empty list is a legitimate empty
+            # board (the company has no open roles today), not a failure:
+            # counting it as one paused the board forever, and nothing ever
+            # revives a paused board. Only an empty result parsed out of a
+            # NON-empty payload is a real parse failure.
+            if raw_count == 0 and invalid == 0:
+                return []
             raise ValueError("Greenhouse returned an empty job snapshot")
         official_count = len(jobs)
         duplicate = max(raw_count - official_count - invalid, 0)
@@ -4272,7 +4279,9 @@ class ShopifyCareersConnector(Connector):
     must not be treated as the job body.
     """
 
-    listing_data_url = "https://www.shopify.com/careers.data"
+    # 2026-11: /careers.data now returns the marketing page only. The job
+    # cards live on the /careers/jobs route.
+    listing_data_url = "https://www.shopify.com/careers/jobs.data"
     sitemap_url = "https://www.shopify.com/careers/sitemap.xml"
     careers_url = "https://www.shopify.com/careers"
     detail_concurrency = 3
@@ -4364,7 +4373,21 @@ class ShopifyCareersConnector(Connector):
             if not posting_id or not title:
                 return
             if "locationName" not in value or "departmentName" not in value or "isListed" not in value:
-                return
+                # Current listing cards (/careers/jobs.data) carry the same facts
+                # under different names: href + location(s) + discipline. Map them
+                # onto the legacy keys so the rest of this class works on both.
+                if "href" not in value or ("location" not in value and "locations" not in value):
+                    return
+                location = cls._clean(value.get("location"))
+                locations = value.get("locations")
+                if not location and isinstance(locations, list) and locations:
+                    location = cls._clean(locations[0])
+                value = dict(value)
+                value["locationName"] = location
+                value["departmentName"] = cls._clean(
+                    value.get("discipline") or value.get("department") or value.get("disciplineSlug"))
+                value["isListed"] = True
+                value.setdefault("status", "published")
             if value.get("isListed") is False:
                 return
             status = str(cls._clean(value.get("status")) or "")
@@ -4470,10 +4493,14 @@ class ShopifyCareersConnector(Connector):
     @classmethod
     def _canonical_url(cls, posting: dict[str, Any], sitemap: dict[str, str], source_url: str) -> str:
         posting_id = str(cls._clean(posting.get("id")) or "").lower()
-        for key in ("_canonical_url", "canonicalUrl", "url"):
+        for key in ("_canonical_url", "canonicalUrl", "url", "href"):
             value = cls._text(posting.get(key))
             if value and "/careers/" in value and posting_id and posting_id in value.lower():
-                return value.split("?")[0]
+                value = value.split("?")[0]
+                # listing cards carry a root-relative href
+                if value.startswith("/"):
+                    value = f"https://www.shopify.com{value}"
+                return value
         if posting_id and posting_id in sitemap:
             return sitemap[posting_id]
         title = cls._text(posting.get("title")) or "job"

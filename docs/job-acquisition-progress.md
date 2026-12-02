@@ -160,6 +160,58 @@
 
 ## 日志（倒序）
 
+### 2026-12-02 10:20 · 覆盖核查收尾：被反爬拦的只有 2 家；空板误判 + Shopify 解析器已修
+
+起因是核"每家采集器里的公司是不是都能采到、有没有被人机验证挡住"。结论分三层。
+
+**一、主通道干净**：5,080 块 GH/Lever/Ashby 板，7 天失败记录里 401/403/429/captcha 出现次数
+= **0**。失败构成只有 ReadTimeout（37 MB 的 spacex、54 MB 的 jobgether 这类超大板）、厂商
+502、公司撤板的 404，以及 09:50 那轮改判的 abandoned。
+
+**二、真被墙的只有 2 家（实测，不是猜）**：`citadel.com/careers`、`bain.com/careers` 返回
+403 且响应体带 `cf_chl_opt` / `Just a moment` / `Enable JavaScript`——Cloudflare 的 JS 挑战。
+在采集机上装 `curl_cffi`（impersonate=chrome / chrome124 / safari 三种指纹）与 `cloudscraper`
+逐一实测，**仍然全部 403**：TLS/JA3 伪装只解决"握手像不像浏览器"，解决不了"证明你会跑 JS"。
+同批实测 `careers.statestreet.com` 普通 urllib 就返回 200，captcha 只是它表单里的控件，
+不是墙——State Street 之前那 12 次失败属于抖动，不是被拦。GitHub 上仍可用的是真浏览器方案：
+FlareSolverr（16.4k，Docker + HTTP 接口）、Camoufox（14.1k，反检测 Firefox）、patchright（1.6k）。
+Bain 有自己的专用连接器，本来就没走这条路；真正缺口的只有 Citadel（92 个岗位，11-13 后没再更新）。
+
+**三、覆盖账**：5,233 家公司里只有 **10 家**没有任何可用来源——8 块板 404（公司自己撤了板，
+janitor 已正确禁用）+ 2 块空板。覆盖率约 **99.8 %**。
+
+**改动**
+
+- `connectors.py` · GreenhouseConnector：`raw_count == 0 and invalid == 0`（厂商明确回了空列表）
+  时返回 `[]` 而不是抛 `ValueError`。`bulk_poll` 本来就把空结果写成 `success / 204`，
+  真正拦住的只是这个异常。解析失败（payload 非空却解出 0 条）仍然抛错，安全规则不变。
+- `janitor.py`：复活遍历从 `status='disabled'` 扩到 `('disabled','paused')`。disabled 是 404
+  退役的，仍需 ≥1 岗位才复活；paused 只要探活返回 200 就复活——它此前是**只进不出**的状态，
+  r11 之前唯一入口就是空板，等于永久丢失。
+- `connectors.py` · ShopifyCareersConnector（这条与反爬无关，是解析器腐烂）：列表页从
+  `/careers.data` 搬到了 `/careers/jobs.data`（旧地址现在只返回营销页），岗位卡片字段改名
+  `locationName`→`location`、`departmentName`→`discipline`，且 `href` 是相对路径。改了三处：
+  列表 URL 指向新路由；`_listing_postings` 把新卡片归一化回旧键（`isListed` 视为 true）；
+  `_canonical_url` 接受 `href` 并补成绝对 URL。详情页 `.data` 未变，抓取路径不动。
+
+**验收**
+
+| 项 | 结果 |
+|---|---|
+| Shopify `crawl_one_company` | `discovered=113 created=28 updated=85 expected=113`，0 失败 |
+| Shopify 岗位 | 219 行 / 113 open，`last_seen` 全部刷新到 02:11 |
+| `remotecom` + `internshiplist2000` | 复活后轮询 `success / 204 / 0`，`consecutive_failures=0` |
+| 30 分钟窗口 | **8,427 成功 / 0 失败 / 0 次空板报错**（2 次 204 落在新路径上） |
+| 板子普查 | 5,080 active / 8 disabled / **0 paused** |
+
+**顺带发现的两个洞**
+
+- `worker` 与 `bulk-worker` 两个镜像里的 `connectors.py` 哈希原本**不一致**（`3ea804a0…` vs
+  `29156aad…`），说明两者是不同时间构建的。这次一起重建，现三处（宿主 + 两容器）= `b218245d…`。
+- `crawl-citadel-sitemap` 每 5 分钟调度一次，但实现只是 `_queue_named_companies({"Citadel"})`，
+  即把 Citadel 交给普通爬虫——所以它每 5 分钟产一次 403 失败，Citadel 7 天 1,773 次失败正是它。
+  函数名说的"绕开受保护 HTML 用 sitemap"并没有实现。待办：要么真按 sitemap 抓，要么先把频率降下来。
+
 ### 2026-12-02 09:50 · 指标可信化：真实失败率 0.03%，先前被"被杀轮询"虚高十倍
 
 上一轮修掉长尾后，剩下的问题是**指标本身不可信**：worker 回收进程时被杀的轮询

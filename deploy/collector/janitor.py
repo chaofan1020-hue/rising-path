@@ -15,6 +15,10 @@ Design decisions, from measuring the fleet on 2026-12-01:
 * Every disabled board is re-probed each pass: if it answers 200 with at least one
   job it is reactivated. That makes retiring safe - a company that comes back is
   picked up again within the hour instead of being lost.
+* Paused boards (5+ consecutive failures) are re-probed the same way and revived
+  on a plain 200. Before r11 the only way into `paused` was a board that went
+  empty or a dead one, and nothing ever revisited it, so an empty board was lost
+  permanently. r11 also stops an empty snapshot counting as a failure at all.
 * Poll runs stuck in 'running' when the worker recycled its process are flipped to
   'abandoned' (not 'failed') so they stop polluting the failure rate. They appear
   because the Celery worker can recycle its child while a straggler thread is still
@@ -163,20 +167,26 @@ def main() -> int:
         else:
             print(f"  KEEP   {vendor}|{tier}|{token} http={status} (not conclusive)")
 
-    # 3. revive disabled boards that came back
-    disabled = rows(
-        "select id, vendor, token, tier from ats_boards where status='disabled' order by vendor"
+    # 3. revive boards that came back. `disabled` means a live 404 retired it, so
+    # it has to prove itself with at least one job. `paused` means 5+ failures,
+    # which until r11 included boards that had simply gone empty; for those a
+    # plain 200 is enough, because "no openings today" is a legitimate state and
+    # nothing else ever revisits a paused board - it would be lost forever.
+    dormant = rows(
+        "select id, vendor, token, tier, status from ats_boards "
+        "where status in ('disabled','paused') order by status, vendor"
     )
-    for board_id, vendor, token, tier in disabled:
-        status, job_count = probe(vendor, token)
-        if status == 200 and job_count > 0:
-            print(f"  REVIVE {vendor}|{tier}|{token} http=200 jobs={job_count}")
+    for board_id, vendor, token, tier, state in dormant:
+        http_status, job_count = probe(vendor, token)
+        back = http_status == 200 and (job_count > 0 or state == "paused")
+        if back:
+            print(f"  REVIVE {state} {vendor}|{tier}|{token} http=200 jobs={job_count}")
             if not args.dry_run:
                 psql(f"update ats_boards set status='active', consecutive_failures=0, "
                      f"last_error=null, next_poll_at=now() where id = '{board_id}'")
             changed += 1
         else:
-            print(f"  STAY   {vendor}|{tier}|{token} http={status} jobs={job_count}")
+            print(f"  STAY {state} {vendor}|{tier}|{token} http={http_status} jobs={job_count}")
 
     # 4. telemetry retention
     if not args.skip_prune:

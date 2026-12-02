@@ -199,3 +199,48 @@ docker compose build bulk-worker && docker compose up -d --no-deps bulk-worker
 
 间隔与死板状态的回滚是反向 SQL（`270→300`、`disabled→active`）。抖动本身无害，
 即使不回滚也不会造成比修复前更差的结果。
+## 0.3 空板与 paused 板（r11，2026-12-02）
+
+**问题**：`200 + {"jobs": []}` 是正常空板（公司暂时没岗位），但 GreenhouseConnector 会抛
+`ValueError: Greenhouse returned an empty job snapshot`，累计 5 次后板子被置为 `paused`；
+而 janitor 只复活 `disabled`，`paused` **只进不出**，公司就永久丢了。实测 `remotecom`
+与 `internshiplist2000` 两块板卡在这里。
+
+**改法**
+
+- `connectors.py`：仅当 `raw_count == 0 and invalid == 0`（厂商确实返回空列表）时返回 `[]`；
+  payload 非空却解不出岗位仍抛错——不能把"解析坏了"伪装成"没岗位"。
+- `janitor.py`：复活遍历改为 `status in ('disabled','paused')`。disabled 需 ≥1 岗位证明存活，
+  paused 只要探活 200 即复活（空板是合法状态）。
+
+**验证**
+
+```sql
+-- 复活后的两块板应当是 success/204，且不再累加失败
+select b.token, r.status, r.http_status, r.jobs_seen
+from board_poll_runs r join ats_boards b on b.id = r.board_id
+where b.token in ('remotecom','internshiplist2000') order by r.started_at desc limit 4;
+-- 期望：0 paused
+select status, count(*) from ats_boards group by 1;
+```
+
+**回退**：`/root/connectors.py.bak-r11-empty-*`、`/root/janitor.py.bak-r11-paused-*`，
+恢复后 `docker compose build worker bulk-worker && docker compose up -d --no-deps worker bulk-worker`。
+
+## 0.4 Shopify 列表页迁移（r11，2026-12-02）
+
+Shopify 把岗位列表从 `/careers.data` 搬到了 `/careers/jobs.data`，旧地址只剩营销页，于是
+shopify 连接器连续 226 次全部失败（`191` 个岗位从 10-29 起没再更新）。
+
+字段改名：`locationName`→`location`、`departmentName`→`discipline`，卡片 `href` 是相对路径。
+`_listing_postings` 现在把新卡片归一化回旧键，`_canonical_url` 接受 `href` 并补全域名；
+详情页 `.data` 未变。另有 `https://www.shopify.com/careers/feed.xml`（113 条、含全文描述）
+可作为后备数据源。
+
+**验证**
+
+```bash
+docker exec -w /app -e PYTHONPATH=/app global-jobs-worker-1 \
+  python3 /tmp/trigger_crawl.py <shopify_company_id>
+# 期望 RESULT {'status': 'success', 'discovered': 113, ...}
+```
