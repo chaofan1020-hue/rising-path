@@ -212,6 +212,60 @@ janitor 已正确禁用）+ 2 块空板。覆盖率约 **99.8 %**。
   即把 Citadel 交给普通爬虫——所以它每 5 分钟产一次 403 失败，Citadel 7 天 1,773 次失败正是它。
   函数名说的"绕开受保护 HTML 用 sitemap"并没有实现。待办：要么真按 sitemap 抓，要么先把频率降下来。
 
+### 2026-12-02 15:10 · 方向变更：卡片是唯一载体，站内不再展示详情
+
+你明确了展示形态，这改变了投入结构，先记结论再记过程：
+
+- **站内详情页从"要打磨的展示面"变成"不该存在的展示面"**：卡片只放求职者一眼要看的几条，
+  其余点「去官网」直达企业原始岗位页。所以之前为详情页做的结构化展示投入到此为止，
+  `requirements_structured` 的价值从"拿来展示"改成"喂卡片字段"。
+- 卡片字段经你拍板：岗位名 / 公司 / 城市 / 去官网外链 + **sponsorship（三态，含未注明）**
+  + 经验年限 + 雇佣类型 + 发布时效 + 技能关键词 + 薪资区间。
+
+**sponsorship 是最大的坑，必须先说清楚**
+
+生产库 61.9 万条里，`sponsorship` 原值是 unknown **98.6%**（yes 仅 2,793、no 5,784）。
+站点里的 `detectSponsorship`（src/lib/utils.ts）是死代码（无调用点），且规则会误判：
+`'equal opportunity employer'`、`'employment authorization'` 判 yes——前者几乎印在每份美国 JD 上，
+照着跑会把大多数美国岗位标成"提供 sponsor"。所以没有复用它，按"单一事实源"重写：
+
+- 新规则 `scripts/jobs/sponsorship_rules.py`：句子级切分 + **每个模式自带否定范围**，
+  不用裸关键词。"Candidates must be authorized to work without sponsorship" 判 no，
+  "Visa sponsorship is available" 判 yes。
+- 加**通用否定守卫**：正向匹配前 70 字符内出现否定词则降级。这条是实测逼出来的——
+  第一版把 "this role is not eligible for employer sponsored immigration support" 判成了 yes。
+- 加**"relocation assistance 不是 sponsor"** 与 **"sponsored by senior leaders"（企业赞助义）** 两条排除。
+  3 万条实测中 relocation 曾占 yes 桶的约 2/3，误判率极高。
+- 三态落库：`sponsorship` 列 + `field_evidence.fields.sponsorship`（沿用既有证据 schema：
+  source/status/verified_at/evidence_url/evidence_kind，另外补 evidence_text/patterns/conflict）。
+  明确写明的记 verified，推断的记 pending_recheck，冲突的留 unknown。
+- **绝不覆盖已有非 unknown 值**：官方来源的值不能被文本启发式盖掉，冲突只统计不改写。
+
+**3 万条真实岗位的实测分布**
+
+| 状态 | 占比 |
+|---|---|
+| no（明确不 sponsor） | 3.45 % |
+| yes（明确或强推断） | 0.69 % |
+| **未注明** | **95.9 %** |
+
+结论必须直白：**大多数岗位根本不写 sponsor 与否**，卡片的常态就该是"未注明"，
+不能为了填满而猜。夹具测试 24 条全过（含 above 三条生产回归），冲突 0。
+
+**卡片数据层已落地并有测试**
+
+`src/lib/job-card.ts`：纯函数，无浏览器依赖，`buildJobCardModel(job)` 输出卡片契约。
+57 项运行时检查全过（`ALL PASSED`），覆盖实测脏值：
+
+- `employment_type` 97.9 % 可用简单规则归一（全职/兼职/合同/实习），但混着
+  `"Remote Work Available: No"`、`"Job Descr"` 这类 UI 标签垃圾，已按长度/冒号过滤。
+  `FULL_TIME` 带下划线的变体也覆盖（第一版漏了，测试抓到）。
+- **`salary_range` 混着时薪与年薪**：`$22.00 - $27.50` 与 `USD $119,800 - $234,700 per year`
+  同字段共存。不区分会把时薪渲染成天价年薪，已按显式单位 + 数值量级双重判定，
+  并统一带单位输出（`$120k–235k/年`、`$22–27.5/时`）。
+- 时效优先 `posted_at`（官方，90.7 % 覆盖），缺失退回 `first_seen_at`。
+- 缺字段一律返回 null，**卡片宁可少一枚徽章，也不猜一枚错的**。
+
 ### 2026-12-02 14:20 · 结构化回填：把"结构为空"从 14.9% 压到 2.3%，并改成持续运行
 
 按你最早的第二诉求（结构化要清楚）去核对生产库，先纠正了我自己两个错误假设：
