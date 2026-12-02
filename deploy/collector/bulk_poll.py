@@ -453,7 +453,14 @@ def poll_due_boards(limit: int = 200, max_workers: int | None = None) -> dict[st
     redis = Redis.from_url(get_settings().redis_url)
     if not BULK_BOARDS_ENABLED:
         return {"status": "disabled", "scheduled": 0}
-    global_lock = redis.lock("bulk:scheduler", timeout=5 * 60)
+    # The tick lock only has to cover a single tick (TICK_BUDGET_SECONDS, 52 s by
+    # default) plus slack. It used to be 5 minutes, so a tick that was killed
+    # mid-flight - a container recreate or a worker recycle - left the lock behind
+    # and every following minute returned already_running: measured 2026-12-02, a
+    # container recreate caused a 5-minute total blackout (1,574 boards overdue, C
+    # tier p95 28 -> 48 min) out of a 5 s event. 90 s bounds that to one lost tick.
+    GLOBAL_LOCK_SECONDS = max(60, int(TICK_BUDGET_SECONDS) + 38)
+    global_lock = redis.lock("bulk:scheduler", timeout=GLOBAL_LOCK_SECONDS)
     if not global_lock.acquire(blocking=False):
         return {"status": "already_running", "scheduled": 0}
 

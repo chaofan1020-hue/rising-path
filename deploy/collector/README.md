@@ -33,6 +33,7 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-01 15:55 | `bulk_poll.py` + `services.py` | `.bak-r8-index-20261201-155532` | `ExistingJobIndex`：一个板只查一次已有岗位，`upsert_job` 命中索引不再查库。单板全量写 31.1 s → 11.1 s |
 | 2026-12-01 16:45 | `bulk_poll.py` + `connectors.py` | `.bak-r9-etag-20261201-160*` | 0.2 条件请求：etag 存 Redis，304 直接跳过解析与写入。304 命中 75.7 %，带宽 8.6 → 约 2.1 GB/小时 |
 | 2026-12-02 09:24 | `bulk_poll.py` + `connectors.py` + `docker-compose.yml` | `.bak-r10-timeout-20261202-092417` / `docker-compose.yml.bak-r10-recycle-*` | 重板长尾修复：批量轮询超时 30 s → 120 s；bulk worker 的 `--max-tasks-per-child` 1 → 8（不再一拍结束就杀长尾） |
+| 2026-12-02 10:29 | `bulk_poll.py` | `.bak-r13-lock-20261202-102922` | 一拍全局锁 TTL 5 分钟 → 90 秒：被杀的一拍不再造成 5 分钟空转（实测一次容器重建造成 5 分钟全停摆、1,574 块板逾期） |
 
 `bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。
@@ -113,6 +114,38 @@ scp janitor.py root@<host>:/opt/global-jobs/janitor.py && chmod 755 ...
 验证办法：改前后对比该板岗位数、以及
 `select count(*) from (select company_id, external_job_id from jobs where external_job_id is not null group by 1,2 having count(*) > 1) t`
 必须为 0。
+
+## 一拍全局锁的 TTL（r13）
+
+`poll_due_boards()` 用 Redis 锁 `bulk:scheduler` 防止两拍重叠。这个锁的 TTL 原本是
+**5 分钟**，问题在于：一拍如果被中途杀掉（容器重建、worker 被回收），锁不会被释放，
+接下来 5 分钟里每一拍都直接返回 `already_running` —— 整队停摆 5 分钟。
+
+2026-12-02 实测到两次：容器在 10:09:24 和 10:14:49 被重建，每次都造成约 5 分钟的
+完全停摆，留下 1,574 块板逾期、C 档 p95 从 28 分钟涨到 48 分钟。**5 秒的事件造成了
+5 分钟的伤害**，放大系数约 60 倍。
+
+改成 `max(60, TICK_BUDGET_SECONDS + 38)` = 默认 **90 秒**，也就是"一拍预算 + 余量"，
+把最坏情况从"丢 5 拍"压到"丢 1 拍"。上线时正好借容器重建验证了一次：重建后
+`already_running` 计数为 0，下一拍立刻正常派发。
+
+**顺带记一个误判**：那两次重建我一开始怀疑有看门狗在周期性拉起容器，查了 cron、
+systemd timer、1Panel 计划任务、挂了 docker socket 的容器，之后静默观察 10 分钟
+（`docker events` 过滤 global-jobs）——**零事件**，说明没有周期性重建源，
+时间点与我自己的 `docker compose` 调用重合。教训是：先量清楚"是否还在发生"，
+再去追"是谁"，否则会在错误的方向上查很久。
+
+### 反向结论：轮询间隔不要再收紧
+
+同期试过一次"把间隔整体收紧 10%"（需求 295 → 328 板/分，tick 预算 45 → 52 秒）。
+测出来只有 249 板/分、C 档 p95 48 分钟、96 块板超过自身间隔 2 倍，于是回滚。
+**但那次测量是无效的**：5 分钟的锁停摆吃掉了 20 分钟窗口里的 25%，328 × 0.75 ≈ 246，
+正好等于实测的 249。所以"容量不够"这个结论并不成立。
+
+不过修复锁之后也不再需要那个结论了：稳态实测 **322 板/分**、304 占 **98.8 %**、
+8 分钟内 **0 失败 / 0 废置 / 0 限流**，p95 是 S 4.31 / A 5.29 / B 14.34 / C 21.21，
+全部在目标线内且 C 档比 30 分钟的目标好 30 %。当前真实天花板是一拍的
+`limit=400`（需求 295 只在它下面），再收紧 10 % 得不偿失，维持现状。
 
 ## 重板长尾修复（r10）
 
