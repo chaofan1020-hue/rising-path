@@ -135,7 +135,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             # Revalidate instead of re-downloading when the vendor supports it.
             # Keyed by board and by listing/content mode, because the URL differs.
             etag_key = f"bulk:etag:{board.id}:{1 if fetch_content else 0}"
-            conditional: dict[str, Any] = {}
+            # The state is always armed so the bulk path can use a longer HTTP
+            # timeout than the interactive 30 s: a few boards legitimately need it
+            # (greenhouse/spacex returns 3 MB in 28 s), and timing them out on every
+            # poll left them permanently stale.
+            conditional: dict[str, Any] = {"timeout": BULK_HTTP_TIMEOUT}
             if board.vendor in ETAG_VENDORS:
                 try:
                     _r = _etag_redis()
@@ -148,10 +152,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                                   ETAG_TTL_SECONDS)
                     if ETAG_FORCE_FULL_EVERY > 0 and polls % ETAG_FORCE_FULL_EVERY == 0:
                         cached = None  # forced revalidation with the full body
-                    conditional = {"if_none_match": cached or None, "etag": None,
-                                   "not_modified": False}
+                    conditional.update({"if_none_match": cached or None, "etag": None,
+                                        "not_modified": False})
                 except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
-                    conditional = {"if_none_match": None, "etag": None, "not_modified": False}
+                    conditional.update({"if_none_match": None, "etag": None,
+                                        "not_modified": False})
             conditional_token = set_conditional_get(conditional) if conditional else None
             try:
                 raw_jobs = asyncio.run(connector.fetch(source_url, config))
@@ -261,7 +266,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             board.next_poll_at = now + timedelta(
                 seconds=max(board.poll_interval_seconds, 60) * _interval_jitter())
             session.commit()
-            if conditional.get("etag"):
+            if conditional.get("etag") and board.vendor in ETAG_VENDORS:
                 try:
                     _etag_redis().set(etag_key, conditional["etag"], ex=ETAG_TTL_SECONDS)
                 except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
@@ -364,6 +369,11 @@ ETAG_TTL_SECONDS = 7 * 24 * 3600
 # served a stale etag we would go silently stale forever - this bounds that to a
 # few hours while still removing ~95% of the traffic.
 ETAG_FORCE_FULL_EVERY = int(os.getenv("BULK_ETAG_FORCE_FULL_EVERY", "") or 20)
+# Bulk polls get a longer HTTP timeout than the interactive 30 s default. A handful
+# of boards are legitimately slow - greenhouse/spacex returns 3.07 MB in ~28 s
+# (~108 KB/s) - and the 30 s ceiling timed them out on every single poll, which left
+# that board 10 hours stale and put it in a timeout/backoff loop forever.
+BULK_HTTP_TIMEOUT = float(os.getenv("BULK_HTTP_TIMEOUT", "") or 120)
 _etag_redis_client: Any = None
 
 

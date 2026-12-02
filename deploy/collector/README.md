@@ -32,6 +32,7 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-01 15:08 | `bulk_poll.py` | `.bak-r7-jitter-20261201-150838` | `next_poll_at` 加 ±`BULK_INTERVAL_JITTER`（默认 8 %）抖动，打断"同批轮询→同时到期"的惊群 |
 | 2026-12-01 15:55 | `bulk_poll.py` + `services.py` | `.bak-r8-index-20261201-155532` | `ExistingJobIndex`：一个板只查一次已有岗位，`upsert_job` 命中索引不再查库。单板全量写 31.1 s → 11.1 s |
 | 2026-12-01 16:45 | `bulk_poll.py` + `connectors.py` | `.bak-r9-etag-20261201-160*` | 0.2 条件请求：etag 存 Redis，304 直接跳过解析与写入。304 命中 75.7 %，带宽 8.6 → 约 2.1 GB/小时 |
+| 2026-12-02 09:24 | `bulk_poll.py` + `connectors.py` + `docker-compose.yml` | `.bak-r10-timeout-20261202-092417` / `docker-compose.yml.bak-r10-recycle-*` | 重板长尾修复：批量轮询超时 30 s → 120 s；bulk worker 的 `--max-tasks-per-child` 1 → 8（不再一拍结束就杀长尾） |
 
 `bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。
@@ -112,6 +113,49 @@ scp janitor.py root@<host>:/opt/global-jobs/janitor.py && chmod 755 ...
 验证办法：改前后对比该板岗位数、以及
 `select count(*) from (select company_id, external_job_id from jobs where external_job_id is not null group by 1,2 having count(*) > 1) t`
 必须为 0。
+
+## 重板长尾修复（r10）
+
+**症状**：`greenhouse/spacex` 16 小时内 140 次失败、**0 次成功**，`last_ok_at`
+停在 10 小时前；全库最差新鲜度 618 分钟。同时每夜有约 2,000 条轮询（1 %）被标成
+`janitor: worker restart` 废弃。
+
+**两个独立原因**
+
+1. **超时设得太紧**。`get_json()` 用的是交互式的 30 s 超时，而
+   `greenhouse/spacex` 的列表接口 3.07 MB 要 **28.4 秒**（约 108 KB/s，该板就是慢），
+   正好卡在边缘：每次都撞超时，于是进"超时 → 退避 → 再超时"的死循环。
+   `andurilindustries` 同接口快时 0.26 s、慢时 >30 s，也是撞这个。
+2. **tick 一结束就把长尾杀掉**。worker 用 `--max-tasks-per-child=1`，一拍 45 秒
+   预算结束、进程立刻回收，凡还在跑的轮询全被杀 → 行留在 `running`，janitor 15 分钟
+   后标成 `janitor: worker restart`。被杀的绝大多数就是上面这批慢板
+   （spacex 131、anduril 93、databricks 42、jobgether 37）。
+
+**改动**
+
+- `connectors.py`：`get_json()` 的超时改为可从条件状态读取
+  （`state["timeout"]`），默认仍是 30 s，不影响站点侧的交互抓取。
+- `bulk_poll.py`：`BULK_HTTP_TIMEOUT`（默认 120 s）写进每次轮询的状态，
+  采集侧统一放宽；非 ETag 厂商也会拿到这个状态（只是不带 `If-None-Match`）。
+- `docker-compose.yml`：**只把 bulk worker** 的 `--max-tasks-per-child` 改成 8；
+  通用 worker（`--concurrency=4`，处理其它队列）保持 1，不要把爆炸半径扩大。
+
+**效果（修复后 15 分钟）**
+
+| 指标 | 修前 | 修后 |
+|---|---|---|
+| `spacex` | 0 成功 / 140 失败，停滞 619 分钟 | 3,265 岗，86.4 s，失败 0，7 分钟前刚更新 |
+| `andurilindustries` | 112 失败，停滞 368 分钟 | 2,623 岗，54.6 s，失败 0 |
+| 全库最差新鲜度 | **618 分钟** | **8 分钟** |
+| 被杀的废弃轮询 | 0.46 % | 0.16 % 且继续下降 |
+| 304 占比 | 90.3 % | **98.5 %** |
+| 积压 | — | `due_now 235 / over5 = 0`，一拍 277 全成功 |
+
+**注意**：别用 `docker compose run` 直接调 `poll_ats_board()` 验证单板——那条路
+不拿 per-board Redis 锁，会和舰队的同板轮询并发，撞 `uq_company_external_job`
+唯一键（我踩过一次，误以为是数据 bug，实际 payload 内 3,265 个 id 无重复）。
+要单板验证就走 `_poll_locked`，或者先把该板的 `next_poll_at` 推远。
+另外 `docker compose run` 要加 `-T`，否则分配 TTY 会抓不到 stdout。
 
 ## 配套的数据库改动（不是代码）
 

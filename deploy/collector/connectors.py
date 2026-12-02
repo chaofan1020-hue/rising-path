@@ -291,7 +291,11 @@ class Connector(ABC):
         if state:
             if state.get("if_none_match"):
                 headers["If-None-Match"] = state["if_none_match"]
-        async with httpx.AsyncClient(headers=headers, timeout=30, follow_redirects=True) as client:
+        # Bulk polls can pass a longer timeout: a few boards are legitimately slow
+        # (greenhouse/spacex returns 3 MB in 28 s = ~108 KB/s), and the interactive
+        # 30 s default made those boards time out on every single poll.
+        timeout = float(state.get("timeout") or 30) if state else 30
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
             response = await client.get(url)
             if response.status_code == 304:
                 # Unchanged since the etag we sent: no body to parse. Only reachable
