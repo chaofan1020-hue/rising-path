@@ -34,6 +34,7 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-01 16:45 | `bulk_poll.py` + `connectors.py` | `.bak-r9-etag-20261201-160*` | 0.2 条件请求：etag 存 Redis，304 直接跳过解析与写入。304 命中 75.7 %，带宽 8.6 → 约 2.1 GB/小时 |
 | 2026-12-02 09:24 | `bulk_poll.py` + `connectors.py` + `docker-compose.yml` | `.bak-r10-timeout-20261202-092417` / `docker-compose.yml.bak-r10-recycle-*` | 重板长尾修复：批量轮询超时 30 s → 120 s；bulk worker 的 `--max-tasks-per-child` 1 → 8（不再一拍结束就杀长尾） |
 | 2026-12-02 10:29 | `bulk_poll.py` | `.bak-r13-lock-20261202-102922` | 一拍全局锁 TTL 5 分钟 → 90 秒：被杀的一拍不再造成 5 分钟空转（实测一次容器重建造成 5 分钟全停摆、1,574 块板逾期） |
+| 2026-12-02 11:35 | `bulk_boards.py` | `.bak-r14-tier-*` | `TIER_INTERVAL` 由 600/900/1800/3600 改为 **243/378/840/1740**，与实测调优后的 `ats_boards.poll_interval_seconds` 对齐 |
 
 `bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。
@@ -114,6 +115,37 @@ scp janitor.py root@<host>:/opt/global-jobs/janitor.py && chmod 755 ...
 验证办法：改前后对比该板岗位数、以及
 `select count(*) from (select company_id, external_job_id from jobs where external_job_id is not null group by 1,2 having count(*) > 1) t`
 必须为 0。
+
+## 轮询档位最终值（r14）
+
+| 档位 | 板数 | 间隔 | 需求 | 实测 p95 |
+|---|---|---|---|---|
+| S | 105 | **243 s**（4.1 分钟） | 25.9/分 | **4.38 分钟** |
+| A | 345 | **378 s**（6.3 分钟） | 54.8/分 | **6.39 分钟** |
+| B | 1,715 | **840 s**（14 分钟） | 122.5/分 | **13.00 分钟** |
+| C | 2,915 | **1,740 s**（29 分钟） | 100.5/分 | **23.40 分钟** |
+| 合计 | 5,080 | — | **303.7/分** | — |
+
+调优过程（都是在修复 5 分钟锁停摆之后测的干净数据）：
+
+1. **全档 ×0.90**（需求 328/分）→ S 4.78→4.45、A 7.55→5.90 变好，但 **C 28.69→29.55
+   变差**，吞吐 274.7 仍低于需求，tick 耗时 p90 47 秒、max 52.2 秒顶着 52 秒预算。
+   说明容量确实到顶，但把增量摊给长尾（B+C 占需求 68 %）是错的。
+2. **只给 S/A 提速、B/C 回原值**（需求 303.7/分）→ **四档全部变好**：
+   S −8 %、A −15 %、B −6 %、C −18 %，`over5 = 0`、超 2 倍间隔 0 块、
+   15 分钟 0 失败 / 0 废置 / 0 限流。
+
+**为什么不再往上加**：真实天花板是一拍的 `limit=400`（tick 预算 52 秒，
+p50 35 / p90 45 / max 52 秒），需求 303.7 已经在它下面不远。继续加会把 tick 推过预算，
+换来的是"丢拍"而不是"更快"。
+
+### 一个必须堵的坑：`TIER_INTERVAL`
+
+`app/bulk_boards.py` 里的 `TIER_INTERVAL` 不只用在新板子上——**重新导入板单时
+它会把已有板子的 `poll_interval_seconds` 一起覆盖回旧值**。原来写的是
+600/900/1800/3600 秒（即 10/15/30/60 分钟），一旦有人重跑导入，5,080 块板会整体
+慢 2.5–3.7 倍，而且不会有任何报错。已改成 243/378/840/1740，与生产库一致，
+以后调档位要记得**两边一起改**。
 
 ## 一拍全局锁的 TTL（r13）
 
