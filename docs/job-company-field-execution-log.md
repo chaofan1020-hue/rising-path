@@ -537,7 +537,7 @@ Repair 批次 80 后，正文≥300 为 80 / 365，未扩散到 Salesforce 或�
 
 样本 dry-run 结果：Amazon、Apple、Microsoft、Meta、Deloitte、Morgan Stanley、Goldman Sachs 页面可访问并能取得正文；Google/UBS 需要先处理响应大小限制；Jane Street 存在协议异常。所有样本均为 dry-run，没有写入。
 
-下一步按 [`job-sync-discovery-resolution-plan.md`](job-sync-discovery-resolution-plan.md) 的 3A-3H 批次实施。当前不能仅修改 `job_company_sources.status`，必须先有官方来源证据、连接器或安全通用详情解析器，再开放历史字段复核。
+下一步按 ``job-sync-discovery-resolution-plan.md``（已归档） 的 3A-3H 批次实施。当前不能仅修改 `job_company_sources.status`，必须先有官方来源证据、连接器或安全通用详情解析器，再开放历史字段复核。
 
 ### 批次 3A：Amazon Jobs 首次 dry-run
 

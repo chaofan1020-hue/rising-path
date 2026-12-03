@@ -212,6 +212,13 @@ janitor 已正确禁用）+ 2 块空板。覆盖率约 **99.8 %**。
   即把 Citadel 交给普通爬虫——所以它每 5 分钟产一次 403 失败，Citadel 7 天 1,773 次失败正是它。
   函数名说的"绕开受保护 HTML 用 sitemap"并没有实现。待办：要么真按 sitemap 抓，要么先把频率降下来。
 
+### 2026-12-03 12:55 · 计划文档整理：37 份收敛为 15 份 + 1 份总表，删掉 22 份
+
+- 新增 `docs/plans.md` 作为唯一入口：现行 6 份（逐条列未完项）、待排期 5 份、参考 4 份、归档说明 22 条。
+- 删除 22 份：v2/v3 及 v3 切换手册、v3-rebuild、next-phase/next-actions、11-24 旧总计划、scaleup（从未执行）、optimize-jd（自述 P0+P1+P2 已完成）、supabase 自建迁移两份、workday-429、upstream-collector-steady、job-sync 三份、north-america、development-roadmap、phase-2/3/4、interview-turn-latency。
+- 22 份全部是 git 跟踪文件，可用 `git show <commit>:docs/<file>` 取回，删除不产生不可逆损失。
+- 已知遗留：v3-rebuild 的 R20 压力测试（1,500 board 模拟）始终未做，已记入 plans.md 归档说明。
+- 同时修掉 5 处指向已删文档的死链（本账本、monitoring-and-drills、job-company-field-execution-log、server-storage-capacity-plan）。
 ### 2026-12-02 15:40 · 卡片界面落地：主从详情布局拆掉，改成响应式卡片网格
 
 按"卡片是唯一载体、详情跳官网"的方向改了三处，改动前先确认了现有页面结构：
@@ -1365,7 +1372,7 @@ T3 冻结 1,837 board / 25,704 帖（probe 2,056 → active 1,877 → freeze 剔
 - **24h 证据基线重置为 `2026-11-25T07:11:43Z`**（修正后的第一个干净样本），完成时间 `2026-11-26T07:11:43Z`；`scripts/jobs-v3-evidence.sh` 支持 `[log] [hours] [since]`，输出 `clean_since` / `clean_hours` / `verdict`，避免把“短窗口”误判成 PASS。前 2 个告警样本按缺陷处理，不纳入证据窗口。
 - **official_details 127 家公司原地打转**：每轮 `candidate_jobs≈100 / skipped≈99 / failed=1`，失败原因是官方页返回 HTTP 429。旧代码 `failed>0` 时“保留游标”，于是每轮重读同一批 100 条，永远到不了后面的岗位。`fca4cfa` 改为保留退避但把游标推进到本批最后处理的 job id。
 - 验证（deploy 后 `07:26:44` 批次）：Microchip `state_cursor=193702`、CIBC `197972`、Motorola `195202`，均等于 `cursor_after`，不再停在 `cursor_before`。
-- 切换手册已落到 [job-acquisition-v3-cutover-runbook.md](./job-acquisition-v3-cutover-runbook.md)：明确“只切读（现成）”与“读写都切（尚无写开关）”的差别，避免把只切读说成写入量已下降。
+- 切换手册已落到 `job-acquisition-v3-cutover-runbook.md`（已归档）：明确“只切读（现成）”与“读写都切（尚无写开关）”的差别，避免把只切读说成写入量已下降。
 - 新增不变量复核：`v3_active_only=0`、`dup_ats_keys=0`、`ats_missing_key=0`、legacy 行 `source_key` 全空、关闭行 `closure_evidence` 全覆盖。
 
 ### 2026-11-25 · DLQ 清零与重试链路修复

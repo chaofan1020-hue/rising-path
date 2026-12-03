@@ -1,0 +1,241 @@
+{
+  "findings": {
+    "desktopDefault": {
+      "tag": "desktop-default",
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docHeight": 2040,
+      "primaryButton": {
+        "top": 1361,
+        "belowFold": true
+      },
+      "iconOnlyButtons": 5,
+      "iconOnlySamples": [
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te"
+      ],
+      "sub32pxTargets": 6,
+      "clickableDivs": 5,
+      "unlabeledControls": 3,
+      "unlabeledSamples": [
+        "INPUT:file:text-foreground placeholder:text-mu",
+        "BUTTON:border-input data-[placeholder]:text-mut",
+        "BUTTON:border-input data-[placeholder]:text-mut"
+      ],
+      "h1": [
+        "ATS Resume Optimization"
+      ],
+      "headings": [
+        "H1:ATS Resume Optimization",
+        "H3:Keyword Optimization",
+        "H3:ATS-Friendly Format",
+        "H3:Content Enhancement",
+        "H4:ATS Optimization Tips"
+      ],
+      "bodyLang": "en",
+      "cards": 6
+    },
+    "afterSelect": {
+      "tag": "after-select",
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docHeight": 1913,
+      "primaryButton": {
+        "top": 667,
+        "belowFold": false
+      },
+      "iconOnlyButtons": 5,
+      "iconOnlySamples": [
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te"
+      ],
+      "sub32pxTargets": 8,
+      "clickableDivs": 5,
+      "unlabeledControls": 2,
+      "unlabeledSamples": [
+        "BUTTON:border-input data-[placeholder]:text-mut",
+        "BUTTON:border-input data-[placeholder]:text-mut"
+      ],
+      "h1": [
+        "ATS Resume Optimization"
+      ],
+      "headings": [
+        "H1:ATS Resume Optimization",
+        "H3:Keyword Optimization",
+        "H3:ATS-Friendly Format",
+        "H3:Content Enhancement",
+        "H4:ATS Optimization Tips"
+      ],
+      "bodyLang": "en",
+      "cards": 6
+    },
+    "progressText": "AI is optimizing your resume...27%",
+    "dialog": {
+      "tag": "dialog",
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docHeight": 1913,
+      "primaryButton": {
+        "top": 593,
+        "belowFold": false
+      },
+      "iconOnlyButtons": 5,
+      "iconOnlySamples": [
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te"
+      ],
+      "sub32pxTargets": 9,
+      "clickableDivs": 5,
+      "unlabeledControls": 2,
+      "unlabeledSamples": [
+        "BUTTON:border-input data-[placeholder]:text-mut",
+        "BUTTON:border-input data-[placeholder]:text-mut"
+      ],
+      "h1": [
+        "ATS Resume Optimization",
+        "Alex Chen",
+        "Alex Chen"
+      ],
+      "headings": [
+        "H1:ATS Resume Optimization",
+        "H3:Keyword Optimization",
+        "H3:ATS-Friendly Format",
+        "H3:Content Enhancement",
+        "H4:ATS Optimization Tips",
+        "H2:Resume Optimization Complete",
+        "H3:逐条审核优化变更",
+        "H4:Quantify the onboarding expe",
+        "H4:Mirror the JD keyword “subsc",
+        "H4:Add the missing experimentat",
+        "H3:Original Resume",
+        "H1:Alex Chen",
+        "H2:Summary",
+        "H2:Skills",
+        "H2:Experience",
+        "H2:Education",
+        "H2:Projects",
+        "H2:Certifications",
+        "H3:Optimized Resume",
+        "H1:Alex Chen",
+        "H2:Summary",
+        "H2:Skills",
+        "H2:Experience",
+        "H2:Education",
+        "H2:Projects",
+        "H2:Certifications"
+      ],
+      "bodyLang": "en",
+      "cards": 6
+    },
+    "dialogText": {
+      "hasCjk": true,
+      "cjkSamples": [
+        "逐条审核优化变更",
+        "确认哪些修改保留到当前优化版本",
+        "接受",
+        "拒绝",
+        "修改前",
+        "修改后",
+        "接受",
+        "拒绝",
+        "修改前",
+        "修改后",
+        "接受",
+        "拒绝"
+      ],
+      "length": 3261
+    },
+    "mobile": {
+      "tag": "mobile-default",
+      "viewport": {
+        "w": 390,
+        "h": 844
+      },
+      "docHeight": 2448,
+      "primaryButton": {
+        "top": 1342,
+        "belowFold": true
+      },
+      "iconOnlyButtons": 5,
+      "iconOnlySamples": [
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te",
+        "inline-flex items-center justify-center whitespace-nowrap te"
+      ],
+      "sub32pxTargets": 6,
+      "clickableDivs": 5,
+      "unlabeledControls": 3,
+      "unlabeledSamples": [
+        "INPUT:file:text-foreground placeholder:text-mu",
+        "BUTTON:border-input data-[placeholder]:text-mut",
+        "BUTTON:border-input data-[placeholder]:text-mut"
+      ],
+      "h1": [
+        "ATS Resume Optimization"
+      ],
+      "headings": [
+        "H1:ATS Resume Optimization",
+        "H3:Keyword Optimization",
+        "H3:ATS-Friendly Format",
+        "H3:Content Enhancement",
+        "H4:ATS Optimization Tips"
+      ],
+      "bodyLang": "en",
+      "cards": 6
+    },
+    "emptyHistory": {
+      "tag": "empty-history",
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "docHeight": 1520,
+      "primaryButton": {
+        "top": 841,
+        "belowFold": false
+      },
+      "iconOnlyButtons": 0,
+      "iconOnlySamples": [],
+      "sub32pxTargets": 1,
+      "clickableDivs": 0,
+      "unlabeledControls": 3,
+      "unlabeledSamples": [
+        "INPUT:file:text-foreground placeholder:text-mu",
+        "BUTTON:border-input data-[placeholder]:text-mut",
+        "BUTTON:border-input data-[placeholder]:text-mut"
+      ],
+      "h1": [
+        "ATS Resume Optimization"
+      ],
+      "headings": [
+        "H1:ATS Resume Optimization",
+        "H3:Keyword Optimization",
+        "H3:ATS-Friendly Format",
+        "H3:Content Enhancement",
+        "H4:ATS Optimization Tips"
+      ],
+      "bodyLang": "en",
+      "cards": 5
+    }
+  },
+  "consoleErrors": [],
+  "failedRequests": [],
+  "unmatched": []
+}
