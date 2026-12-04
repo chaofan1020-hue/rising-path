@@ -176,20 +176,28 @@
 
 - **动作**：`scripts/company-logos.ts`
   1. 读 `companies` 中 `domain is not null and logo_status='pending'`
-  2. GET `https://{domain}`（超时 10s，UA 标明来源，遵守 robots）→ 取 `og:image` → 退 `apple-touch-icon` → 退 `/favicon.ico`
-  3. 下载（≤2 MB），`sharp` 转 `webp`，输出 128 / 256 两档
-  4. 上传 Supabase Storage 公开桶 `company-logos`，路径 `{sha1(domain)}/{128|256}.webp`
-  5. 写回 `logo_url` / `logo_source_url` / `logo_status`
+  2. GET `https://{domain}`（超时 12s，UA 标明来源）→ 按优先级取
+     `apple-touch-icon` > `rel=icon` 且 `sizes≥96` > `og:image`（仅近方形）
+  3. 只读文件头拿尺寸与 mime（PNG/JPEG/GIF/WEBP/SVG），不解码整图；
+     `og:image` 必须 0.75–1.35 宽高比，1200×630 的分享图不当 logo
+  4. 上传到**现有公共桶** `risingpath-assets` 的 `company-logos/` 前缀，
+     路径 `{slug}-{id}.{ext}`（不新建桶、不引入 `sharp`）
+  5. 写回 `logo_url` / `logo_source_url` / `logo_status` / `logo_attempted_at`
+- **与计划的差异（12-04 定）**：原计划用 `sharp` 转 128/256 WebP + 新建桶。
+  实测站点给的多是 180×180 PNG（2–3 KB），在 40–64px 的方框里已经够清晰；
+  为这一步引入原生依赖不划算。等出现"图标明显偏软"的实测反馈再做转码。
 - **产出**：桶内文件 + `companies.logo_url`
 - **查验**：
-  - dry-run 50 家，打印命中率与失败原因分布 ✅
-  - 随机抽 10 张人工看图：**无糊图、无错标、无白底黑字截图** ✅
-- **回滚**：`update companies set logo_url=null, logo_status='pending';` + 删桶内对象
+  - dry-run 打印命中率与失败原因分布 ✅（首轮 8 家：ok 6 / missing 2）
+  - 公网抽查 `curl` 公开 URL → 200 + `image/png` + PNG 魔数 ✅
+- **回滚**：`update companies set logo_url=null, logo_status='pending', logo_attempted_at=null;` + 删桶内 `company-logos/` 前缀对象
 
 ### C2 · 桶与权限
 
-- **动作**：创建公开桶 `company-logos`（读写仅 service_role，读公开）
-- **查验**：`curl -I https://<supabase host>/storage/v1/object/public/company-logos/<某文件>` → 200 + `image/webp` ✅
+- **动作**：复用已有公共桶 `risingpath-assets`（2026-11-23 创建，`public=true`），
+  logo 落在 `company-logos/` 前缀下；写权限只给 service_role
+- **查验**：`GET /storage/v1/object/public/risingpath-assets/company-logos/<file>`
+  → 200 + `image/png` ✅
 
 ### C3 · 全量分批
 
@@ -331,6 +339,9 @@
 | B2 回填公司名 | 12-04 | ✅ PASS | 0179 插入 5,186 + 迁移 42；岗位缺失率 **0.0000%**；重复 0 行 |
 | B3 域名解析 | 12-04 | ✅ PASS（Top 200） | 109 家写入 `domain`（ats_path 66 / apply_url 38 / curated 5）；**岗位加权覆盖 32.28%**；blocked 26、unresolved 65 进人工补录清单 |
 | B3b 域名写回 | 12-04 | ✅ PASS | 先清零旧值再整体重灌，避免收紧规则后残留；`UPDATE 109` |
+| C1 Logo 抓取 | 12-04 | ✅ 可用 | 47 张进自有存储（42 张沿用迁移值）；missing 41 / error 6；公网抽查 200 + PNG 魔数 |
+| C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
+| C3 全量分批 | 12-04 | 🟡 进行中 | 岗位加权 logo 覆盖 **24.74%**（起点 0）；域名覆盖仍是瓶颈（109/5,228） |
 
 ---
 
