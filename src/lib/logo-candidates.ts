@@ -9,7 +9,7 @@
  * og:image 常是 1200×630 的分享大图，只接受接近方形的。
  */
 
-export type LogoCandidate = { url: string; kind: 'apple-touch' | 'icon' | 'og' };
+export type LogoCandidate = { url: string; kind: 'apple-touch' | 'icon' | 'og' | 'favicon' };
 
 const LINK_TAG = /<link\b[^>]*>/gi;
 const ATTR = (tag: string, name: string): string | null => {
@@ -59,6 +59,15 @@ export function extractLogoCandidates(html: string, pageUrl: string): LogoCandid
     html.match(/<meta[^>]+content=["'][^"']+["'][^>]+property=["']og:image["'][^>]*>/i)?.[0];
   if (og) push(ATTR(og, 'content'), 'og');
 
+  // 最后兜底：站点自己的 /favicon.ico。很多站首页只有 32px 的 rel=icon，
+  // 但 /favicon.ico 里通常打包了 48/64/128 多档，取最大那档还能用。
+  try {
+    const origin = new URL(pageUrl).origin;
+    push(`${origin}/favicon.ico`, 'favicon');
+  } catch {
+    /* pageUrl 不合法就不加兜底 */
+  }
+
   // 去重，保留优先级顺序
   const seen = new Set<string>();
   return out.filter((c) => (seen.has(c.url) ? false : (seen.add(c.url), true)));
@@ -69,6 +78,19 @@ export type ImageInfo = { mime: string; width: number; height: number; ext: stri
 /** 只看文件头，不解码整图。无法识别时返回 null。 */
 export function inspectImage(buf: Buffer): ImageInfo | null {
   if (buf.length < 16) return null;
+  // ICO：一个文件里打包多档尺寸，取最大那档（0 表示 256）
+  if (buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && buf[3] === 0) {
+    const count = buf.readUInt16LE(4);
+    if (count <= 0 || count > 64 || buf.length < 6 + count * 16) {
+      return { mime: 'image/x-icon', width: 0, height: 0, ext: 'ico' };
+    }
+    let best = 0;
+    for (let i = 0; i < count; i += 1) {
+      const width = buf[6 + i * 16] || 256;
+      if (width > best) best = width;
+    }
+    return { mime: 'image/x-icon', width: best, height: best, ext: 'ico' };
+  }
   const svgHead = buf.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
   if (svgHead.startsWith('<svg') || svgHead.startsWith('<?xml')) {
     return { mime: 'image/svg+xml', width: 0, height: 0, ext: 'svg' };
@@ -113,6 +135,10 @@ export function inspectImage(buf: Buffer): ImageInfo | null {
 /** og:image 通常是横图；方形或接近方形的才当作 logo 用。 */
 export function isUsableLogo(info: ImageInfo, kind: LogoCandidate['kind']): boolean {
   if (info.mime === 'image/svg+xml') return kind !== 'og';
+  if (kind === 'favicon') {
+    // ICO 里最大档低于 48px 就太糊了，宁可用首字母
+    return info.width >= 48 && info.width === info.height;
+  }
   if (!info.width || !info.height) return kind !== 'og';
   const ratio = info.width / info.height;
   if (kind === 'og') return ratio >= 0.75 && ratio <= 1.35 && info.width >= 120 && info.height >= 120;

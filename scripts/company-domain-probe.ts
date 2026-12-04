@@ -79,6 +79,49 @@ async function fetchText(url: string): Promise<{ status: number; html: string; f
   }
 }
 
+/**
+ * Workday 的 URL 里藏着租户名和站点名：
+ *   https://ngc.wd1.myworkdayjobs.com/Northrop_Grumman_External_Site/job/...
+ *   → ngc / northropgrumman
+ * 这里只是"候选"，仍然要过 HTTP + 标题校验才算数——Workday 没有公开接口能反查
+ * 公司官网，不给候选的话这批公司永远解析不出来。
+ */
+function workdayTokens(url: string | null | undefined): string[] {
+  const host = hostOf(url);
+  if (!host || !host.includes('myworkdayjobs.com')) return [];
+  const tenant = host.split('.')[0]?.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  let site = '';
+  try {
+    const first = new URL(url!).pathname.split('/').filter(Boolean)[0] ?? '';
+    // 站点名按分隔符拆开，再丢掉 Workday 的固定词（rec/ext/external/site…）。
+    // 直接对整段做正则替换不可靠：`_rec` 后面紧跟 `_`，\b 不成立。
+    const parts = first
+      .split(/[_\-\s]+/)
+      .filter(Boolean)
+      .filter((p) => !/^(rec|ext|external|site|careers|jobs|job|prod|gateway|us|usa|global|www|home)$/i.test(p));
+    site = parts.join('').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  } catch {
+    site = '';
+  }
+  return [tenant, site].filter((v): v is string => Boolean(v) && v.length >= 3);
+}
+
+/**
+ * 公司名的别名变体：岗位数据里常见 "RTX (Raytheon)" 这种写法，
+ * 只要页面标题命中"括号外"或"括号内"任一部分即可——但仍然是标题里的
+ * 真实词，不是猜测。
+ */
+function nameVariants(name: string): string[] {
+  const base = name.trim();
+  const withoutParens = base.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const inner = [...base.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].trim());
+  return [...new Set([base, withoutParens, ...inner].filter((v) => v.length >= 2))];
+}
+
+function titleMatches(name: string, title: string): boolean {
+  return nameVariants(name).some((variant) => looksLikeCompany(variant, title));
+}
+
 type Resolution = {
   name: string;
   domain: string;
@@ -112,9 +155,13 @@ async function resolve(
   const slug = atsSlug(applyUrl);
   const nameSlug = normalizeCompanyName(name).replace(/\s+/g, '');
   const candidates = [...new Set(
-    [slug, nameSlug, slug?.replace(/(group|global|careers|jobs|inc|llc|corp)$/, '')]
+    [slug, nameSlug, slug?.replace(/(group|global|careers|jobs|inc|llc|corp)$/, ''), ...workdayTokens(applyUrl)]
       .filter((v): v is string => Boolean(v) && /^[a-z0-9][a-z0-9-]{1,60}$/.test(v!)),
-  )].slice(0, 4);
+  )].slice(0, 6);
+
+  if (args.has('debug')) {
+    console.log(`  [debug] ${name} candidates=${JSON.stringify(candidates)} applyUrl=${applyUrl}`);
+  }
 
   for (const candidate of candidates) {
     // .com 先试；如果 .com 是 403/429/999（站点挡爬虫），不能退到 .io/.co 碰运气——
@@ -133,7 +180,7 @@ async function resolve(
     }
     if (com && com.status === 200) {
       const title = titleOf(com.html);
-      if (title && !isParkedTitle(title, comDomain) && looksLikeCompany(name, title)) {
+      if (title && !isParkedTitle(title, comDomain) && titleMatches(name, title)) {
         return {
           name,
           domain: comDomain,
@@ -152,7 +199,7 @@ async function resolve(
       const page = await fetchText(`https://${domain}`);
       if (!page || page.status !== 200) continue;
       const title = titleOf(page.html);
-      if (title && !isParkedTitle(title, domain) && looksLikeCompany(name, title)) {
+      if (title && !isParkedTitle(title, domain) && titleMatches(name, title)) {
         return {
           name,
           domain,
@@ -235,6 +282,8 @@ main().catch((error) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
+
 
 
 

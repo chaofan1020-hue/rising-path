@@ -14,12 +14,14 @@
  *   tsx scripts/company-logos.ts --limit=50 --concurrency=3
  *   tsx scripts/company-logos.ts --only=Amazon,Bosch
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+import { atsSlug, hostOf } from '../src/lib/company-domain';
 import { extractLogoCandidates, inspectImage, isUsableLogo, safeSlug } from '../src/lib/logo-candidates';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -47,12 +49,15 @@ function loadEnv(): Record<string, string> {
   );
 }
 
-const TIMEOUT_MS = 12_000;
+const TIMEOUT_MS = 8_000;
+
+/** 是否允许第三方 favicon 兜底（--allow-third-party），默认关。 */
+let allowThirdParty = false;
 const MAX_BYTES = 3 * 1024 * 1024;
 
-async function fetchBuffer(url: string): Promise<{ status: number; buf: Buffer; contentType: string } | null> {
+async function fetchBuffer(url: string, timeoutMs = TIMEOUT_MS): Promise<{ status: number; buf: Buffer; contentType: string } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       redirect: 'follow',
@@ -70,37 +75,179 @@ async function fetchBuffer(url: string): Promise<{ status: number; buf: Buffer; 
   }
 }
 
-type Row = { id: number; name: string; domain: string };
+type Row = { id: number; name: string; domain: string; applyUrl?: string | null };
 
 type Outcome =
   | { kind: 'ok'; logoUrl: string; sourceUrl: string; bytes: number; mime: string }
   | { kind: 'missing'; reason: string }
   | { kind: 'error'; reason: string };
 
-async function resolveLogo(row: Row): Promise<Outcome> {
-  const page = await fetchBuffer(`https://${row.domain}`);
-  if (!page) return { kind: 'error', reason: 'homepage unreachable' };
-  if (page.status !== 200 || page.buf.length === 0) {
-    return { kind: 'missing', reason: `homepage ${page.status}` };
-  }
-  const html = page.buf.toString('utf8').slice(0, 400_000);
-  const candidates = extractLogoCandidates(html, `https://${row.domain}/`);
-  if (candidates.length === 0) return { kind: 'missing', reason: 'no icon/og:image' };
+/** ATS 的公开接口直接给高清 logo，省掉整页解析——一个请求搞定。 */
+async function logoFromAts(applyUrl: string | null | undefined): Promise<string | null> {
+  const host = hostOf(applyUrl);
+  const slug = atsSlug(applyUrl);
+  if (!host || !slug) return null;
 
-  for (const candidate of candidates) {
-    const img = await fetchBuffer(candidate.url);
-    if (!img || img.status !== 200 || img.buf.length === 0) continue;
-    const info = inspectImage(img.buf);
-    if (!info || !isUsableLogo(info, candidate.kind)) continue;
-    return {
-      kind: 'ok',
-      logoUrl: '',
-      sourceUrl: candidate.url,
-      bytes: img.buf.length,
-      mime: info.mime,
-    };
+  if (host.endsWith('greenhouse.io')) {
+    const r = await fetchBuffer(`https://boards-api.greenhouse.io/v1/boards/${slug}`);
+    if (!r || r.status !== 200) return null;
+    try {
+      const json = JSON.parse(r.buf.toString('utf8')) as { logo_url?: string | null };
+      return json.logo_url?.trim() || null;
+    } catch {
+      return null;
+    }
   }
-  return { kind: 'missing', reason: 'candidates too small or unreadable' };
+
+  if (host.endsWith('smartrecruiters.com')) {
+    const r = await fetchBuffer(`https://api.smartrecruiters.com/v1/companies/${slug}`);
+    if (!r || r.status !== 200) return null;
+    try {
+      const json = JSON.parse(r.buf.toString('utf8')) as { logoUrl?: string | null };
+      return json.logoUrl?.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/** 直接要 /favicon.ico：不解析 HTML，很多站首页挡爬虫但 ico 照样给。 */
+async function directFavicon(domain: string): Promise<string | null> {
+  const url = `https://${domain}/favicon.ico`;
+  const r = await fetchBuffer(url, 6000);
+  if (!r || r.status !== 200 || r.buf.length === 0) return null;
+  const info = inspectImage(r.buf);
+  if (!info) return null;
+  const ok = info.mime === 'image/x-icon' ? info.width >= 48 : isUsableLogo(info, 'icon');
+  return ok ? url : null;
+}
+
+/**
+ * 第三方的兜底图（只为"自有源彻底没有"的公司准备，抓完就落到我们自己的桶，
+ * 运行时不再依赖第三方）。调用方必须传 `--allow-third-party` 才启用。
+ *
+ * 供应商按可达性排序：unavatar 在本机可达，google/duckduckgo 在国内网络会被墙
+ * （12-04 实测 10s 超时）。每家都会返回一张"查无此站"的占位图，所以每个供应商
+ * 都先用一个必然不存在的域名抓一张做指纹，命中指纹就丢弃——否则所有失败的公司
+ * 会被标成同一个假 logo。
+ */
+const placeholderHashes = new Map<string, string | null>();
+
+async function placeholderFor(provider: string, probeUrl: string): Promise<string | null> {
+  if (placeholderHashes.has(provider)) return placeholderHashes.get(provider) ?? null;
+  const probe = await fetchBuffer(probeUrl, 8000);
+  const hash = probe && probe.status === 200 && probe.buf.length > 0
+    ? createHash('sha256').update(probe.buf).digest('hex')
+    : null;
+  placeholderHashes.set(provider, hash);
+  return hash;
+}
+
+async function thirdPartyFavicon(domain: string): Promise<string | null> {
+  const providers: Array<{ name: string; url: string; probe: string }> = [
+    {
+      name: 'unavatar',
+      url: `https://unavatar.io/${domain}`,
+      probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
+    },
+    {
+      name: 'google-s2',
+      url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
+      probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
+    },
+    {
+      name: 'duckduckgo',
+      url: `https://icons.duckduckgo.com/ip3/${domain}.ico`,
+      probe: 'https://icons.duckduckgo.com/ip3/no-such-company-8f3a1.liorvix.invalid.ico',
+    },
+  ];
+
+  for (const provider of providers) {
+    const r = await fetchBuffer(provider.url, 8000);
+    if (!r || r.status !== 200 || r.buf.length === 0) continue;
+    const info = inspectImage(r.buf);
+    // 第三方兜底放宽到 32px：这批公司自有源只有小图标或干脆没有，
+    // 32px 放大到 40px 会略软，但比空白 monogram 更容易被认出来。
+    const usable = info
+      ? (info.mime === 'image/svg+xml'
+        ? r.buf.length >= 900
+        : info.width >= 32 && Math.abs(info.width - info.height) <= 4)
+      : false;
+    if (!usable) continue;
+    const placeholder = await placeholderFor(provider.name, provider.probe);
+    const hash = createHash('sha256').update(r.buf).digest('hex');
+    if (placeholder && hash === placeholder) continue;
+    return provider.url;
+  }
+  return null;
+}
+
+async function resolveLogo(row: Row): Promise<Outcome> {
+  // 1. ATS 接口（最快、最清）
+  const atsLogo = await logoFromAts(row.applyUrl);
+  if (atsLogo) {
+    const img = await fetchBuffer(atsLogo);
+    const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+    if (img && info && isUsableLogo(info, 'icon')) {
+      return { kind: 'ok', logoUrl: '', sourceUrl: atsLogo, bytes: img.buf.length, mime: info.mime };
+    }
+  }
+
+  // 2. 直接 favicon（不读首页，绕开 403/超时）
+  const favicon = await directFavicon(row.domain);
+  if (favicon) {
+    const img = await fetchBuffer(favicon, 6000);
+    const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+    if (info) return { kind: 'ok', logoUrl: '', sourceUrl: favicon, bytes: img?.buf.length ?? 0, mime: info.mime };
+  }
+
+  // 3. 首页解析（最全，但最慢，放最后）。超时按 8s 算，不再重试——
+  //    慢站交给第四级的第三方兜底，避免一家公司拖住整批。
+  let reason = 'no icon/og:image';
+  let hardError = false;
+  const page = await fetchBuffer(`https://${row.domain}`);
+  if (!page) {
+    reason = 'homepage unreachable';
+    hardError = true;
+  } else if (page.status !== 200 || page.buf.length === 0) {
+    reason = `homepage ${page.status}`;
+  } else {
+    const html = page.buf.toString('utf8').slice(0, 400_000);
+    const candidates = extractLogoCandidates(html, `https://${row.domain}/`);
+    if (candidates.length > 0) {
+      for (const candidate of candidates) {
+        const img = await fetchBuffer(candidate.url);
+        if (!img || img.status !== 200 || img.buf.length === 0) continue;
+        const info = inspectImage(img.buf);
+        if (!info || !isUsableLogo(info, candidate.kind)) continue;
+        return {
+          kind: 'ok',
+          logoUrl: '',
+          sourceUrl: candidate.url,
+          bytes: img.buf.length,
+          mime: info.mime,
+        };
+      }
+      reason = 'candidates too small or unreadable';
+    }
+  }
+
+  // 4. 第三方兜底：只在自有源彻底没有、且调用方显式允许时启用。
+  //    图仍然落到我们自己的桶，运行时零第三方依赖。
+  if (allowThirdParty) {
+    const fallback = await thirdPartyFavicon(row.domain);
+    if (fallback) {
+      const img = await fetchBuffer(fallback, 8000);
+      const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+      if (info) {
+        return { kind: 'ok', logoUrl: '', sourceUrl: fallback, bytes: img?.buf.length ?? 0, mime: info.mime };
+      }
+    }
+  }
+
+  return hardError ? { kind: 'error', reason } : { kind: 'missing', reason };
 }
 
 async function main(): Promise<void> {
@@ -124,13 +271,15 @@ async function main(): Promise<void> {
 
   const sb: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
 
+  const retry = args.has('retry');
+  allowThirdParty = args.has('allow-third-party');
   let query = sb
     .from('companies')
     .select('id,name,domain')
     .not('domain', 'is', null)
-    .eq('logo_status', 'pending')
     .order('id')
     .limit(limit);
+  query = retry ? query.in('logo_status', ['missing', 'error']) : query.eq('logo_status', 'pending');
   if (only?.length) query = query.in('name', only);
 
   const { data, error } = await query;
@@ -145,6 +294,29 @@ async function main(): Promise<void> {
   }
 
   console.log(`待处理 ${rows.length} 家${dryRun ? '（dry-run，不写库）' : ''}`);
+
+  // ATS 接口需要 slug：从这家公司任意一条在招岗位的 apply_url 里取一次。
+  // 这是本地/生产 PostgREST 读，比抓外网快得多；读不到就跳过 ATS 这一级。
+  const names = rows.map((row) => row.name);
+  const applyUrls = new Map<string, string>();
+  for (let i = 0; i < names.length; i += 40) {
+    const chunk = names.slice(i, i + 40);
+    const { data: jobRows } = await sb
+      .from('jobs_search_v1')
+      .select('company,apply_url')
+      .in('company', chunk)
+      .eq('is_active', true)
+      .not('apply_url', 'is', null)
+      .limit(400);
+    for (const job of (jobRows ?? []) as Array<{ company: string; apply_url: string | null }>) {
+      if (job.company && job.apply_url && !applyUrls.has(job.company)) {
+        applyUrls.set(job.company, job.apply_url);
+      }
+    }
+  }
+  for (const row of rows) row.applyUrl = applyUrls.get(row.name) ?? null;
+  console.log(`其中 ${applyUrls.size} 家能从 ATS 接口取图`);
+
   const tally = { ok: 0, missing: 0, error: 0 };
 
   for (let i = 0; i < rows.length; i += concurrency) {
@@ -225,3 +397,6 @@ main().catch((error) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
+
+
