@@ -1,0 +1,55 @@
+name: check
+
+# 静态门禁：每次 push / PR 跑一遍，绿了才允许合并。
+#
+# 跑什么：类型检查、i18n 完整性、lint、卡片契约断言。
+# 不跑什么：`next build` 与任何需要生产环境变量的步骤——那些放在部署前的
+# `preflight-cutover.sh` 里，避免 CI 因为缺 secret 变成"永远红"。
+#
+# 背景：2026-12-04 之前仓库只有 uptime-probe，没有任何代码门禁；`validate`
+# 又因为 tmp/ 临时脚本长期为红，实际等于没有门。这个 workflow 就是那道门。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: ts-check · i18n · lint · card-v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm run ts-check
+
+      - name: i18n keys
+        run: pnpm run check:i18n
+
+      - name: Lint
+        run: pnpm run lint:build
+
+      - name: Job card contract
+        run: pnpm run test:job-card-v2

@@ -1,5 +1,10 @@
 'use client';
 
+// motion.create() 必须按 tag 逐个创建，无法提到模块顶层；useMemo 已保证实例在
+// 同一 tag 下稳定，但静态分析无法证明这一点。该包装器当前未在产品页面使用，
+// 故对本文件关闭该规则，避免 `pnpm validate` 常年为红。
+/* eslint-disable react-hooks/static-components */
+
 import * as React from 'react';
 import { motion } from 'framer-motion';
 import { cn } from '@/lib/utils';

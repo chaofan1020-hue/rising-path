@@ -130,7 +130,7 @@ async function main(): Promise<void> {
   const client = getSupabaseClient();
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
-    let query = client
+    const query = client
       .from('jobs_v3')
       .select('id,title,company,job_url,description,requirements,employment_category,experience_min_years,experience_max_years,experience_text,is_active,is_closed,field_evidence')
       .eq('company', company)

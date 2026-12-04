@@ -25,6 +25,8 @@ function jobKey(company: string, externalJobId: string): string {
   return `${company}\u0000${externalJobId}`;
 }
 
+// Postgrest 的 builder 类型在 .eq() 之后会变，这里只做计数过滤，保持宽松签名。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function countWhere(client: ReturnType<typeof getSupabaseClient>, extra?: (q: any) => any) {
   let query = client.from('jobs_v3').select('*', { count: 'exact', head: true }).eq('is_active', true).eq('source_system', 'collector_feed');
   if (extra) query = extra(query);
