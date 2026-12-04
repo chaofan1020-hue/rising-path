@@ -9,6 +9,7 @@
 | --- | --- |
 | 知道这个季度做什么、做到哪了 | [MASTER-PLAN.md](MASTER-PLAN.md) |
 | 现在具体能开工哪一条 | [BACKLOG.md](BACKLOG.md) |
+| **怎么做、怎么验、坏了怎么退** | [EXECUTION-PLAN.md](EXECUTION-PLAN.md) |
 | 新增公司岗位源 | [job-company-onboarding-runbook.md](job-company-onboarding-runbook.md) |
 | 修复岗位字段 | [job-company-field-connector-runbook.md](job-company-field-connector-runbook.md) |
 | 部署/回滚 | [deployment.md](deployment.md) |

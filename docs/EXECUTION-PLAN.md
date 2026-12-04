@@ -1,0 +1,365 @@
+# 终版执行手册：分步计划与审验
+
+> 日期：2026-12-04 · 状态：**终版（可直接照着做）**
+> 分工：[MASTER-PLAN.md](MASTER-PLAN.md) 说**为什么做、做到什么程度**；[BACKLOG.md](BACKLOG.md) 说**有哪些事**；本文件说**怎么做、怎么验、坏了怎么退**。
+> 三者冲突时：目标看 MASTER-PLAN，范围看 BACKLOG，步骤看本文件。
+
+## 0. 三条铁律
+
+1. **三步验证制**：本地 dry-run → 生产只读核对 → 生产写入 + 复核。跳过任何一步，视为没做。
+2. **每个步骤五段式**：输入 / 动作 / 产出 / 查验 / 回滚。缺"查验"或"回滚"的步骤不许开工（与 AGENTS.md 一致）。
+3. **PASS 才进下一步**。FAIL 就停下修，不许"先跑通、验收后补"——这正是过去越做越乱的成因。
+
+判定符号：`✅ PASS` / `❌ FAIL` / `⏸ 待决策`。每周验收会只认这三样。
+
+---
+
+## 1. 交付日历（12-05 起）
+
+| 周 | 日期 | 主线程 | 后台轨 | 周五验收 |
+| --- | --- | --- | --- | --- |
+| W1 | 12-05 ~ 12-11 | 门禁 + 公司实体 + Logo 管线 | GROW-01 试跑 1 天 | 公司可查、logo 覆盖率有数 |
+| W2 | 12-12 ~ 12-18 | 公司档案 + 详情页接入 + 内容分段 | GROW-01 | 详情页公司块真实数据 |
+| W3 | 12-19 ~ 12-25 | 检索基线 + 列表轻量化 + 首页首屏 | GROW-01 | 首屏有真实岗位 |
+| W4 | 12-26 ~ 01-01 | 匿名浏览 + 公开详情 + JSON-LD | GROW-01 | 未登录可看 |
+| W5 | 01-02 ~ 01-08 | ATS 工作区 | — | 优化结果不再是弹窗 |
+| W6 | 01-09 ~ 01-15 | ATS 收尾 + 视觉 QA | GROW-02 决策 | G3 判定 |
+| W7 | 01-16 ~ 01-22 | 季度验收 + 补漏 | — | G1/G2/G3 |
+| W8 | 01-23 ~ 01-30 | 缓冲：只修不增 | — | 结项 |
+
+---
+
+## 2. 阶段 A：门禁与基线（12-05，约 4 小时）
+
+### A1 · `/preview/*` 生产门禁（ENG-02）
+
+- **输入**：`src/app/preview/**` 三个页面（含一个直连数据库的）
+- **动作**：每个 page 顶部加
+  ```ts
+  import { notFound } from 'next/navigation'
+  if (process.env.NODE_ENV === 'production') notFound()
+  ```
+- **产出**：三个文件各 2 行改动，1 个提交
+- **查验**：
+  - `pnpm run ts-check` ✅ ；`pnpm exec eslint src/app/preview` ✅
+  - 本地 `pnpm dev` 访问 `/preview/...` 仍可打开 ✅
+  - 生产构建后 `curl -s -o /dev/null -w "%{http_code}" https://<域名>/preview/<页>` → **404** ✅
+- **回滚**：`git revert <sha>`，1 分钟
+
+### A2 · 公司基线（JOB-01）
+
+- **输入**：只读代理 `127.0.0.1:5439`
+- **动作**：执行 `tmp/jobs-company-baseline.sql`（脚本见附录 A）
+- **产出**：一份数字：去重公司数、Top 200 名单、每家有若干在招
+- **查验**：输出行数 ≥5,000；Top 20 与 `tmp/top-companies.json` 前 20 名重叠 ≥15 个 ✅
+- **回滚**：只读，无需回滚
+
+### A3 · 扩量周报（GROW-12）
+
+- **动作**：写 `scripts/jobs-inventory-report.ts`，输出：活跃数 / 周新增 / 周关闭 / 净增 / 市场×职能结果量 p10
+- **查验**：跑一次，数值与今天手工测的（517,921 / 3,830）同量级 ✅
+- **回滚**：删除脚本，无副作用
+
+### A4 · 决策落定（D1/D4/D5）
+
+| 决策 | 选项 | 建议 | 判定方式 |
+| --- | --- | --- | --- |
+| D1 公司主数据 | 新表 `companies` / 扩 `company_config` | **新表**（`company_config` 是 0 行空表，扩展它等于新建） | 写进 MASTER-PLAN §8 |
+| D4 Logo 源 | og:image 为主 + 人工补 Top 50 | **og:image**（自动化，可覆盖 60%+） | 同上 |
+| D5 公司信息 | 官网 about 抽取 / 模型生成 | **抽取**，来源 URL 必填 | 同上 |
+
+- **查验**：三条写进 MASTER-PLAN 决策表，状态从"待批"变"已定" ✅
+
+---
+
+## 3. 阶段 B：公司实体（12-05 ~ 12-06）
+
+### B1 · 迁移 `0178_companies.sql`
+
+- **输入**：生产库 12 GB，`jobs_v3` 11 GB，磁盘余量 ≥5 GB
+- **动作**（DDL 要点，完整 SQL 见附录 B）：
+
+  ```sql
+  create table public.companies (
+    id            bigserial primary key,
+    name          text not null,                    -- 岗位里的原始公司名
+    display_name  text,
+    domain        text,
+    domain_source text check (domain_source in ('apply_url','ats_path','curated','manual')),
+    website       text,
+    logo_url      text,
+    logo_source_url text,
+    logo_status   text default 'pending',           -- pending|ok|missing|error
+    industry      text, size_band text, hq_country text,
+    description   text, profile_source_url text,
+    created_at    timestamptz not null default now(),
+    updated_at    timestamptz not null default now()
+  );
+  create unique index companies_name_lower_key on public.companies (lower(btrim(name)));
+
+  -- 现存 42 行 company_logos 迁入后，该表转为只读
+  alter table public.companies enable row level security;
+  create policy companies_public_read on public.companies for select using (true);
+  ```
+
+- **应用仪式**（沿用 0173 手册，一条不改）：
+  1. `ssh -i secrets/正式发布服务器密钥.pem ubuntu@43.172.117.125`
+  2. `sudo docker exec -i liorvix-supabase-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f -` ← 把 DDL 从 stdin 送入
+  3. 事务包裹，失败自动回滚
+- **产出**：新表 + 索引 + 策略
+- **查验**（附录 B 的 verify SQL）：
+  - `select count(*) from public.companies` = 0 ✅
+  - `select indexname from pg_indexes where tablename='companies'` 含唯一索引 ✅
+  - `select count(*) from pg_policies where tablename='companies'` = 1 ✅
+- **回滚**：`drop table public.companies;`（10 秒，无数据风险）
+
+### B2 · 回填公司名
+
+- **输入**：`jobs_v3` 里 51.8 万在招岗位
+- **动作**：`scripts/backfill-companies.ts`
+  ```
+  pnpm exec tsx scripts/backfill-companies.ts --limit=1000        # dry-run，打印将插入的行与冲突
+  pnpm exec tsx scripts/backfill-companies.ts --apply --batch=500 # 分批 upsert
+  ```
+  脚本纪律（沿用 `backfill-salary.ts`）：默认 dry-run、拒绝 loopback 写、`--apply` 才写、`--batch` 控制事务大小。
+- **产出**：`companies` 行数 = `jobs_v3` 去重公司名数
+- **查验**：
+  ```sql
+  -- 1. 覆盖率：每个在招岗位的公司名都能在 companies 找到
+  select count(*) filter (where c.id is null)::float / count(*) as missing_ratio
+  from jobs_v3 j left join public.companies c on lower(btrim(j.company)) = lower(btrim(c.name))
+  where j.is_active and j.display_status in ('listed','enriched');
+  -- 期望 missing_ratio = 0 ✅
+
+  -- 2. 重复：不应存在同名不同行
+  select lower(btrim(name)), count(*) from public.companies group by 1 having count(*)>1;
+  -- 期望 0 行 ✅
+  ```
+- **回滚**：`truncate public.companies;` 重跑即可（幂等）
+
+### B3 · 域名解析阶梯
+
+- **动作**：脚本内按顺序取，**每级都写 `domain_source`**：
+  1. `jobs.apply_url` 的 host，且不在 ATS 黑名单
+     （`greenhouse.io` `lever.co` `ashbyhq.com` `myworkdayjobs.com` `taleo.net` `icims.com` `smartrecruiters.com` `workable.com` `breezy.hr` `recruitee.com` `teamtailor.com`）
+  2. ATS 路径里的 slug（`boards.greenhouse.io/acme` → `acme`），拼候选域名后**必须 HTTP 校验**：GET 200 且 `<title>` 或 `og:site_name` 与公司名相似度 ≥0.5（归一化后包含或编辑距离）
+  3. 现有 `src/lib/company-logo.ts` 的 `COMPANY_DOMAINS` 映射
+  4. 都不中 → `null`（**禁止** `{slug}.com` 猜测）
+- **产出**：`companies.domain` + `domain_source` 分布
+- **查验**：
+  ```sql
+  select domain_source, count(*) from public.companies group by 1 order by 2 desc;
+  -- 期望：apply_url 40%+、ats_path 20%+、curated 5%+、null 剩余 ✅
+  -- 且不存在 domain 里含 'greenhouse.io' 等 ATS 域 ✅
+  ```
+- **回滚**：`update public.companies set domain=null, domain_source=null;`
+
+### B4 · 前端接入（feature flag）
+
+- **动作**：`CompanyPanel`（`src/components/job-detail/job-detail-ui.tsx:373`）与 `EmployerMark` 的 logo 来源改为「先查 `companies`，查不到回落现有逻辑」；用 `NEXT_PUBLIC_COMPANY_TABLE=1` 开关
+- **产出**：详情页公司块显示真实 logo 与档案字段
+- **查验**：
+  - 抽 5 家公司（Amazon / Micron / Jobgether / 一家长尾 / 一家无 logo），详情页肉眼确认 ✅
+  - 关闭 flag 后行为与今天完全一致 ✅（对比截图）
+- **回滚**：关 flag
+
+---
+
+## 4. 阶段 C：Logo 管线（12-07 ~ 12-09）
+
+### C1 · 抓取器
+
+- **动作**：`scripts/company-logos.ts`
+  1. 读 `companies` 中 `domain is not null and logo_status='pending'`
+  2. GET `https://{domain}`（超时 10s，UA 标明来源，遵守 robots）→ 取 `og:image` → 退 `apple-touch-icon` → 退 `/favicon.ico`
+  3. 下载（≤2 MB），`sharp` 转 `webp`，输出 128 / 256 两档
+  4. 上传 Supabase Storage 公开桶 `company-logos`，路径 `{sha1(domain)}/{128|256}.webp`
+  5. 写回 `logo_url` / `logo_source_url` / `logo_status`
+- **产出**：桶内文件 + `companies.logo_url`
+- **查验**：
+  - dry-run 50 家，打印命中率与失败原因分布 ✅
+  - 随机抽 10 张人工看图：**无糊图、无错标、无白底黑字截图** ✅
+- **回滚**：`update companies set logo_url=null, logo_status='pending';` + 删桶内对象
+
+### C2 · 桶与权限
+
+- **动作**：创建公开桶 `company-logos`（读写仅 service_role，读公开）
+- **查验**：`curl -I https://<supabase host>/storage/v1/object/public/company-logos/<某文件>` → 200 + `image/webp` ✅
+
+### C3 · 全量分批
+
+- **动作**：`--apply --batch=500 --concurrency=4`，每批后打印成功/失败/耗时
+- **查验**：
+  ```sql
+  -- 岗位加权覆盖率（不是公司数覆盖率）
+  select
+    count(*) filter (where c.logo_url is not null)::float / count(*) as covered
+  from jobs_v3 j join public.companies c on lower(btrim(j.company))=lower(btrim(c.name))
+  where j.is_active and j.display_status in ('listed','enriched');
+  -- 目标 ≥0.60 ✅（Top 500 覆盖 52.3%，加长尾头部可达 60%+）
+  ```
+- **回滚**：同 C1
+
+### C4 · 失败兜底
+
+- **动作**：`logo_status='error'` 且 `attempted_at` 超过 30 天的行不再重试；`missing` 直接落 monogram
+- **查验**：`select logo_status, count(*) from companies group by 1` 三个状态都有数 ✅
+
+---
+
+## 5. 阶段 D：公司档案（12-10 ~ 12-11）
+
+### D1 · 抽取器
+
+- **动作**：`scripts/company-profiles.ts`：只对 `logo_status='ok'` 且有 domain 的公司，抓 `/about` `/company` `/careers`，抽取 industry / size / HQ / 一句话描述；**每条必存 `profile_source_url`**
+- **产出**：`companies.industry/size_band/hq_country/description`
+- **查验**：抽 20 家人工核对，字段正确率 ≥90% ✅；无来源 URL 的行数 = 0 ✅
+- **回滚**：`update companies set industry=null, size_band=null, hq_country=null, description=null, profile_source_url=null;`
+
+### D2 · 低置信队列
+
+- **动作**：抽取值与公司名无共词、或长度异常（<10 字/>300 字）的进 `profile_status='review'`
+- **查验**：队列行数 <10% ✅；后台可见（暂用 SQL，不做页面）
+
+### D3 · 详情页公司块
+
+- **动作**：`CompanyPanel` 读档案字段；缺字段显示「未提供」（不许留空）
+- **查验**：5 家头部 + 5 家长尾，肉眼确认无空行、无 `undefined` ✅
+
+---
+
+## 6. 阶段 E：公开页与 SEO（12-26 起，需 D2 拍板）
+
+| 步 | 动作 | 查验 | 回滚 |
+| --- | --- | --- | --- |
+| E1 | `/jobs/[id]` 公开（去掉登录门禁），限流 10 req/min/IP | 未登录 curl 200；限流第 11 次 429 | 恢复门禁（flag） |
+| E2 | 注入 `JobPosting` JSON-LD + OG 图 | 富媒体测试工具通过；`view-source` 可见 JSON-LD | 删组件 |
+| E3 | `sitemap.xml` 分片（岗位 5 万/片，公司 1 万/片） | Search Console 可提交；抓取无 5xx | 移除 sitemap 条目 |
+| E4 | 验收 | 未登录可看详情；LCP <2.5s；索引页数 ≥1 万 | — |
+
+---
+
+## 7. 阶段 F：ATS 工作区（01-02 ~ 01-15）
+
+| 步 | 动作 | 查验 | 回滚 |
+| --- | --- | --- | --- |
+| F1 | `/optimize` 新建 + `/optimize/[id]` 工作区，结果落库 | 刷新可恢复；同一简历不重复扣分 | flag 回旧页 |
+| F2 | 评分绑定 `resume_version` | 换简历后标"需重评" | 去掉版本校验 |
+| F3 | 12 项回归清单（断网/双击/切语言/空 body/导出） | 清单全勾 | — |
+
+---
+
+## 8. 阶段 G：首页与匿名（12-19 起）
+
+| 步 | 动作 | 查验 | 回滚 |
+| --- | --- | --- | --- |
+| G1 | 首页首屏：今日可投 N + 3 张真实卡 | LCP <2.5s；数据来自 `jobs_search_v1` 实时 count | 回静态文案 |
+| G2 | 匿名浏览 20 条 | 未登录可看列表 20 条，第 21 条提示登录 | flag |
+| G3 | 公开定价页 | 三档价格与 `/billing` 一致 | 隐藏路由 |
+
+---
+
+## 9. 每周验收会（周五 30 分钟）
+
+只问四句，答不上来就是没完成：
+
+1. 本周哪几张任务卡从"待开工"变成"已完成"？（给 ID）
+2. **证据在哪**？（命令输出 / SQL 结果 / 截图，贴进 BACKLOG 行内备注）
+3. `pnpm run validate` 绿吗？（ts-check / i18n / lint 三项）
+4. 下周 WIP 是否 ≤2？
+
+**证据格式**（贴在 BACKLOG 对应行末尾）：
+```
+[12-11 验收] 覆盖率 63.4%（SQL 输出见 tmp/verify-1211.txt）；抽检 10 张 logo 无糊图（截图 tmp/logo-1211.png）
+```
+
+---
+
+## 10. 季度验收（01-22）
+
+| 目标 | 判定口径 | 通过线 |
+| --- | --- | --- |
+| G1 岗位信息可信 | 岗位加权：logo ≥60%、公司行 ≥60%、详情六段齐备 ≥85% | 三条全过 |
+| G2 公开面 | 未登录可看列表+详情；索引页 ≥1 万 | 两条全过 |
+| G3 ATS | 工作区可用、结果可恢复、12 项回归全勾 | 三条全过 |
+| 工程 | validate 绿、CI 四道门、无 >400 行新增页面 | 三条全过 |
+
+任何一条不过 → 该目标顺延一个季度，**不许用"部分完成"记账**。
+
+---
+
+## 11. 回滚总表
+
+| 变更 | 回滚动作 | 耗时 | 数据风险 |
+| --- | --- | --- | --- |
+| 0178 建表 | `drop table companies` | 10s | 无（新表） |
+| 公司名回填 | `truncate companies` | 1s | 无（可重跑） |
+| 域名/档案 | 置 null | 1s | 无 |
+| Logo 桶 | 删对象 + `logo_url=null` | 5min | 无 |
+| 前端接入 | 关 flag | 1min | 无 |
+| 公开页 | 关 flag 恢复门禁 | 1min | 无 |
+| ATS 工作区 | 回旧路由 | 1min | 用户草稿留在旧表 |
+
+**唯一不可逆操作**：没有。这也是先做公司层的原因之一——它全是加法。
+
+---
+
+## 12. 停止条件（任一条命中，当天停手）
+
+- 磁盘余量 <4 GB（11-28 教训）
+- 采集板成功率 <98%
+- 列表 P95 比基线退化 >20%
+- 5xx 比例 >1%
+- 任一迁移出现 `ON_ERROR_STOP` 中断且原因未明
+
+---
+
+## 附录 A · 公司基线 SQL
+
+```sql
+-- 去重公司数
+select count(distinct lower(btrim(company))) from jobs_v3
+where is_active and display_status in ('listed','enriched');
+
+-- Top 200 及在招数
+select btrim(company) as company, count(*) as jobs
+from jobs_v3
+where is_active and display_status in ('listed','enriched')
+group by 1 order by 2 desc limit 200;
+```
+
+## 附录 B · 0178 DDL 与 verify
+
+```sql
+begin;
+create table public.companies ( /* 字段见 §3 B1 */ );
+create unique index companies_name_lower_key on public.companies (lower(btrim(name)));
+alter table public.companies enable row level security;
+create policy companies_public_read on public.companies for select using (true);
+grant select on public.companies to anon, authenticated;
+grant all on public.companies to service_role;
+commit;
+```
+
+```sql
+-- verify
+select count(*) from public.companies;                                  -- 0
+select count(*) from pg_policies where tablename='companies';           -- 1
+select count(*) from pg_indexes where tablename='companies' and indexname like '%lower'; -- 1
+```
+
+---
+
+## 附录 C · 与 BACKLOG 的映射
+
+| 阶段 | 覆盖任务 | 备注 |
+| --- | --- | --- |
+| A | ENG-02、JOB-01、GROW-12 | 半天 |
+| B | JOB-10 | 2 天 |
+| C | JOB-11 | 2–3 天 |
+| D | JOB-12 | 2 天 |
+| E | JOB-13、JOB-14、SITE-02 | 需 D2 |
+| F | ATS-01~05 | 10 天 |
+| G | SITE-01、SITE-02 | 5 天 |
+
+六组暂停项（PAY/INT/APPLY/ADM/OPS）不在本手册内；恢复时另开手册。

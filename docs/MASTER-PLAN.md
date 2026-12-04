@@ -343,7 +343,7 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 
 | 类别 | 文档 |
 | --- | --- |
-| A 总纲 | **MASTER-PLAN.md（本文）**、README.md、**BACKLOG.md（任务池）** |
+| A 总纲 | **MASTER-PLAN.md（本文）**、README.md、**BACKLOG.md（任务池）**、**EXECUTION-PLAN.md（分步审验手册）** |
 | B 手册 | deployment、job-company-onboarding-runbook、job-company-field-connector-runbook、job-freshness-and-link-reliability-solution、local-dev、ops/* |
 | C 报告 | job-filter-benchmark / logic / baseline、job-information-benchmark-jobright、frontend-backend-audit、ats-optimize-audit、jobs-search-design-review、job-filter-s6/s7-dryrun |
 | D 日志 | job-acquisition-progress（169KB）、job-company-field-execution-log（182KB）、incidents/* |
