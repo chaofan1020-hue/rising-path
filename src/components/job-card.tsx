@@ -1,20 +1,24 @@
 'use client';
 
 /**
- * The job card: the site's primary surface since 2026-12-02.
+ * The job card row: the site's primary surface since 2026-12-02.
  *
- * Everything the seeker needs at a glance lives here; everything else lives on the
- * company's own posting, so the card's call to action is an outbound link rather
- * than an in-site detail page. Field formatting is delegated to src/lib/job-card.ts
- * so the "what to show" rules stay unit tested and out of JSX.
+ * Rows live inside one bordered panel separated by hairlines (see JobCardList),
+ * so a page of postings reads as an editorial index rather than a stack of boxes.
+ *
+ * Colours come from the product's own theme tokens (`--card`, `--border`,
+ * `--foreground`, `--muted`) instead of hard-coded greys, so the row inherits the
+ * app's warm near-black text and warm hairline borders automatically. Hierarchy is
+ * carried by type scale and weight, with exactly one strong accent: the solid
+ * black "可 Sponsor" pill.
+ *
+ * The whole row is the primary action (open the company's own posting). Saving and
+ * adding to applications are demoted to icons revealed on hover/focus.
  */
 
-import { Briefcase, Clock, ExternalLink, Heart, Loader2, MapPin, Plus, Check } from 'lucide-react';
+import { ArrowUpRight, Check, Heart, Loader2, Plus } from 'lucide-react';
 
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import type { JobCardModel, EmploymentKind, SponsorshipState } from '@/lib/job-card';
+import type { EmploymentKind, JobCardModel, SponsorshipState } from '@/lib/job-card';
 import { cn } from '@/lib/utils';
 
 const EMPLOYMENT_LABEL: Record<EmploymentKind, { zh: string; en: string }> = {
@@ -26,11 +30,25 @@ const EMPLOYMENT_LABEL: Record<EmploymentKind, { zh: string; en: string }> = {
 
 const SPONSOR_LABEL: Record<SponsorshipState, { zh: string; en: string }> = {
   yes: { zh: '可 Sponsor', en: 'Sponsors' },
-  no: { zh: '不 Sponsor', en: 'No sponsorship' },
-  unknown: { zh: 'Sponsor 未注明', en: 'Sponsorship n/a' },
+  no: { zh: '不 Sponsor', en: 'No sponsor' },
+  unknown: { zh: 'Sponsor 未注明', en: 'Sponsor n/a' },
 };
 
-function EmployerLogo({ company, logoUrl, fallbackUrl }: {
+/**
+ * Only real signals get a pill. "未注明" is ~96% of the catalogue, so giving it the
+ * same body as the two informative states made every row one box heavier.
+ */
+const SPONSOR_TONE: Record<SponsorshipState, string> = {
+  yes: 'bg-foreground text-background px-2 py-[3px] rounded-full font-medium',
+  no: 'bg-muted text-muted-foreground px-2 py-[3px] rounded-full font-medium',
+  unknown: 'text-muted-foreground',
+};
+
+function Dot() {
+  return <span aria-hidden className="text-border">·</span>;
+}
+
+function EmployerMark({ company, logoUrl, fallbackUrl }: {
   company: string;
   logoUrl?: string | null;
   fallbackUrl?: string | null;
@@ -42,13 +60,13 @@ function EmployerLogo({ company, logoUrl, fallbackUrl }: {
       <img
         src={source}
         alt=""
-        className="h-8 w-8 shrink-0 rounded-lg border border-zinc-200 object-contain dark:border-zinc-800"
         loading="lazy"
+        className="h-9 w-9 shrink-0 rounded-lg bg-card object-contain ring-1 ring-border"
       />
     );
   }
   return (
-    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-[12px] font-semibold text-muted-foreground">
       {company.trim().slice(0, 1).toUpperCase() || '?'}
     </div>
   );
@@ -83,157 +101,154 @@ export function JobCard({
 }: JobCardProps) {
   const en = locale === 'en';
   const sponsorship = card.sponsorship;
-  const sponsorshipText = SPONSOR_LABEL[sponsorship.state][en ? 'en' : 'zh'];
+  const salary = card.salary ?? null;
+  // "USD 120k–235k/年" -> amount + unit, so the unit never competes with the number
+  const slash = salary ? salary.lastIndexOf('/') : -1;
+  const salaryAmount = salary && slash > 0 ? salary.slice(0, slash) : salary;
+  const salaryUnit = salary && slash > 0 ? salary.slice(slash) : null;
+  const facts = [
+    card.experience,
+    card.employment && EMPLOYMENT_LABEL[card.employment][en ? 'en' : 'zh'],
+  ].filter((value): value is string => Boolean(value));
 
   return (
-    <Card className={cn(
-      'group relative flex h-full flex-col rounded-xl border-zinc-200 bg-white shadow-none transition-colors',
-      'hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-700',
-      !isActive && 'opacity-60',
-    )}>
-      <CardContent className="flex flex-1 flex-col gap-2.5 p-3.5">
-        {/* head: logo + title + company/location */}
-        <div className="flex items-start gap-2.5">
-          <EmployerLogo company={card.company} logoUrl={logoUrl} fallbackUrl={logoFallbackUrl} />
-          <div className="min-w-0 flex-1">
-            <h3 className="truncate text-sm font-semibold leading-tight tracking-tight text-zinc-900 dark:text-zinc-50">
+    <div
+      className={cn(
+        'group relative flex items-center gap-2.5 px-3.5 py-3 transition-colors duration-150 hover:bg-muted/50 sm:gap-3 sm:px-4 sm:py-3.5',
+        !isActive && 'opacity-55',
+      )}
+    >
+      {/* the one accent stroke, revealed on hover */}
+      <span
+        aria-hidden
+        className="absolute left-0 top-1/2 h-8 w-[2px] -translate-y-1/2 rounded-full bg-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+      />
+
+      <EmployerMark company={card.company} logoUrl={logoUrl} fallbackUrl={logoFallbackUrl} />
+
+      <div className="min-w-0 flex-1">
+        <h3 className="truncate text-[14.5px] font-semibold leading-tight tracking-[-0.011em] text-foreground sm:text-[15px]">
+          {card.applyUrl ? (
+            <a
+              href={card.applyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="outline-none after:absolute after:inset-0 after:content-[''] focus-visible:underline focus-visible:decoration-muted-foreground focus-visible:underline-offset-2"
+            >
               {card.title}
-            </h3>
-            <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-              <span className="truncate font-medium">{card.company}</span>
-              {card.location && (
-                <>
-                  <span aria-hidden className="text-zinc-300 dark:text-zinc-600">·</span>
-                  <MapPin className="h-3 w-3 shrink-0" aria-hidden />
-                  <span className="truncate">{card.location}</span>
-                </>
-              )}
-            </p>
-          </div>
+            </a>
+          ) : (
+            card.title
+          )}
+        </h3>
 
-          <div className="flex shrink-0 items-center gap-0.5">
-            {onFavorite && (
-              <button
-                type="button"
-                onClick={onFavorite}
-                disabled={favoriteLoading}
-                aria-label={isFavorite ? (en ? 'Remove favourite' : '取消收藏') : (en ? 'Save job' : '收藏岗位')}
-                className={cn(
-                  'rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700',
-                  'dark:hover:bg-zinc-800 dark:hover:text-zinc-200',
-                  isFavorite && 'text-rose-500 hover:text-rose-600',
-                )}
-              >
-                {favoriteLoading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Heart className={cn('h-3.5 w-3.5', isFavorite && 'fill-current')} />
-                )}
-              </button>
-            )}
-            {onAdd && isActive && (
-              <button
-                type="button"
-                onClick={onAdd}
-                disabled={adding || added}
-                aria-label={added ? (en ? 'Added' : '已加入网申') : (en ? 'Add to applications' : '加入网申')}
-                className={cn(
-                  'rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700',
-                  'dark:hover:bg-zinc-800 dark:hover:text-zinc-200',
-                  added && 'text-emerald-600 dark:text-emerald-500',
-                )}
-              >
-                {adding ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : added ? (
-                  <Check className="h-3.5 w-3.5" />
-                ) : (
-                  <Plus className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-          </div>
-        </div>
+        <p className="mt-1 flex min-w-0 items-center gap-1.5 truncate text-[12px] text-muted-foreground sm:text-[12.5px]">
+          <span className="truncate font-medium text-foreground/85">{card.company}</span>
+          {card.location && (
+            <>
+              <Dot />
+              <span className="truncate">{card.location}</span>
+            </>
+          )}
+          {facts.map((fact) => (
+            <span key={fact} className="flex shrink-0 items-center gap-1.5">
+              <Dot />
+              <span className="tabular-nums">{fact}</span>
+            </span>
+          ))}
+          {card.posted && (
+            <span className="flex shrink-0 items-center gap-1.5">
+              <Dot />
+              <span className="tabular-nums">{card.posted}</span>
+            </span>
+          )}
+        </p>
 
-        {/* the facts: sponsorship is always present, in three states */}
-        <div className="flex flex-wrap items-center gap-1">
-          <Badge
-            variant="outline"
-            className={cn(
-              'rounded-md border px-1.5 py-0 text-[11px] font-medium',
-              sponsorship.state === 'yes' && 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-400',
-              sponsorship.state === 'no' && 'border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400',
-              sponsorship.state === 'unknown' && 'border-dashed border-zinc-300 bg-transparent text-zinc-400 dark:border-zinc-700 dark:text-zinc-500',
-            )}
+        <p className="mt-1.5 flex min-w-0 items-center gap-2 truncate text-[11.5px] leading-none">
+          <span
+            className={cn('shrink-0', SPONSOR_TONE[sponsorship.state])}
             title={sponsorship.inferred
-              ? (en ? 'Inferred from the posting text, not stated outright' : '由岗位正文推断，非原文明确声明')
+              ? (en ? 'Inferred from the posting text' : '由岗位正文推断，非原文明确声明')
               : undefined}
           >
-            {sponsorshipText}
-            {sponsorship.inferred && <span aria-hidden className="ml-0.5">~</span>}
-          </Badge>
-
-          {card.experience && (
-            <Badge variant="outline" className="rounded-md border-zinc-200 px-1.5 py-0 text-[11px] font-normal text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
-              {card.experience}
-            </Badge>
-          )}
-
-          {card.employment && (
-            <Badge variant="outline" className="rounded-md border-zinc-200 px-1.5 py-0 text-[11px] font-normal text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
-              <Briefcase className="mr-0.5 h-2.5 w-2.5" aria-hidden />
-              {EMPLOYMENT_LABEL[card.employment][en ? 'en' : 'zh']}
-            </Badge>
-          )}
-
-          {card.posted && (
-            <Badge variant="outline" className="rounded-md border-zinc-200 px-1.5 py-0 text-[11px] font-normal text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-              <Clock className="mr-0.5 h-2.5 w-2.5" aria-hidden />
-              {card.posted}
-            </Badge>
-          )}
-        </div>
-
-        {/* skills: the only free-text row, capped at three */}
-        {card.skills.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {card.skills.map((skill) => (
-              <span
-                key={skill}
-                className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800/80 dark:text-zinc-300"
-              >
-                {skill}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* footer: salary if we actually know it, then the outbound link */}
-        <div className="mt-auto flex items-end justify-between gap-2 pt-0.5">
-          <span className={cn(
-            'truncate text-xs font-medium',
-            card.salary ? 'text-zinc-700 dark:text-zinc-200' : 'text-transparent select-none',
-          )}>
-            {card.salary ?? '—'}
+            {SPONSOR_LABEL[sponsorship.state][en ? 'en' : 'zh']}
+            {sponsorship.inferred && '~'}
           </span>
-          {card.applyUrl ? (
-            <Button
-              asChild
-              size="sm"
-              variant="ghost"
-              className="h-7 shrink-0 rounded-md px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-50"
-            >
-              <a href={card.applyUrl} target="_blank" rel="noopener noreferrer">
-                {en ? 'View posting' : '去官网'}
-                <ExternalLink className="ml-1 h-3 w-3" aria-hidden />
-              </a>
-            </Button>
-          ) : (
-            <span className="text-[11px] text-zinc-400">{en ? 'No link' : '暂无链接'}</span>
+          {card.skills.length > 0 && (
+            <span className="truncate text-[12px] text-muted-foreground">{card.skills.join(' · ')}</span>
           )}
+          {card.salary && (
+            <span className="ml-auto shrink-0 text-[13px] font-semibold tabular-nums tracking-[-0.01em] text-foreground sm:hidden">
+              {salaryAmount}
+              {salaryUnit && <span className="text-[11px] font-normal text-muted-foreground">{salaryUnit}</span>}
+            </span>
+          )}
+        </p>
+      </div>
+
+      {card.salary && (
+        <div className="hidden shrink-0 items-baseline text-right sm:flex">
+          <span className="text-[14px] font-semibold tabular-nums tracking-[-0.01em] text-foreground">
+            {salaryAmount}
+          </span>
+          {salaryUnit && <span className="ml-0.5 text-[11px] font-normal text-muted-foreground">{salaryUnit}</span>}
         </div>
-      </CardContent>
-    </Card>
+      )}
+
+      {/* hover/focus affordances sit above the stretched link; on touch they stay visible */}
+      <div className="relative z-10 flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity duration-150 md:opacity-0 md:focus-within:opacity-100 md:group-hover:opacity-100">
+        {onFavorite && (
+          <button
+            type="button"
+            onClick={onFavorite}
+            disabled={favoriteLoading}
+            aria-label={isFavorite ? (en ? 'Remove favourite' : '取消收藏') : (en ? 'Save job' : '收藏岗位')}
+            className={cn(
+              'rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+              isFavorite && 'text-foreground',
+            )}
+          >
+            {favoriteLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Heart className={cn('h-3.5 w-3.5', isFavorite && 'fill-current')} />}
+          </button>
+        )}
+        {onAdd && isActive && (
+          <button
+            type="button"
+            onClick={onAdd}
+            disabled={adding || added}
+            aria-label={added ? (en ? 'Added' : '已加入网申') : (en ? 'Add to applications' : '加入网申')}
+            className={cn(
+              'hidden rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:inline-flex',
+              added && 'text-foreground',
+            )}
+          >
+            {adding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : added ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+          </button>
+        )}
+      </div>
+
+      <span
+        aria-hidden
+        className={cn(
+          'hidden h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-all duration-150 sm:flex',
+          'group-hover:bg-foreground group-hover:text-background',
+        )}
+      >
+        <ArrowUpRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-px group-hover:-translate-y-px" />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The panel the rows sit in: one border for the whole index, hairlines between
+ * entries. Keeps the page from turning into a wall of individual boxes.
+ */
+export function JobCardList({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <div className={cn('divide-y divide-border overflow-hidden rounded-xl border border-border bg-card', className)}>
+      {children}
+    </div>
   );
 }
 

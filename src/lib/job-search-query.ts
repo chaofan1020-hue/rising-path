@@ -1,0 +1,76 @@
+/**
+ * Apply the filter contract (job-filter-params) to a PostgREST query.
+ *
+ * Kept separate from the route so the translation is testable without a database
+ * and so the legacy `/api/jobs` handler only has to call one function once
+ * migration 0173 is live. Nothing here knows about jobs_v3 vs jobs_search_v1 —
+ * callers pass the table/view they are allowed to read.
+ */
+
+import type { FilterDescriptor, JobFilters } from '@/lib/job-filter-params';
+import { toFilterDescriptors } from '@/lib/job-filter-params';
+
+/** The subset of the supabase-js builder we rely on. */
+export interface JobQueryBuilder {
+  eq(column: string, value: unknown): JobQueryBuilder;
+  in(column: string, values: readonly unknown[]): JobQueryBuilder;
+  gte(column: string, value: unknown): JobQueryBuilder;
+  or(filters: string): JobQueryBuilder;
+  order(column: string, options?: { ascending?: boolean; nullsFirst?: boolean }): JobQueryBuilder;
+  range(from: number, to: number): JobQueryBuilder;
+}
+
+/** PostgREST treats `,` `(` `)` and `%` as syntax inside `or(...)`. */
+export function escapePostgrestValue(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/[(),]/g, (character) => `\\${character}`)
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_');
+}
+
+export function descriptorToPostgrest(descriptor: FilterDescriptor): string | null {
+  switch (descriptor.op) {
+    case 'text': {
+      const term = escapePostgrestValue(descriptor.value);
+      return descriptor.columns.map((column) => `${column}.ilike.%${term}%`).join(',');
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Mutates nothing: returns the same builder with predicates applied, so callers
+ * can keep composing (`count`, `select`, …).
+ *
+ * Sorting: `posted_at desc nulls last, id desc` mirrors the S0 baseline. The
+ * `id desc` tiebreak matters — a page boundary that falls inside one timestamp
+ * would otherwise repeat or skip rows.
+ */
+export function applyJobFilters<T extends JobQueryBuilder>(
+  query: T,
+  filters: JobFilters,
+  now: Date = new Date(),
+): T {
+  let next: JobQueryBuilder = query;
+
+  for (const descriptor of toFilterDescriptors(filters, now)) {
+    if (descriptor.op === 'in') {
+      next = next.in(descriptor.column, descriptor.values);
+    } else if (descriptor.op === 'eq') {
+      next = next.eq(descriptor.column, descriptor.value);
+    } else if (descriptor.op === 'gte') {
+      next = next.gte(descriptor.column, descriptor.value);
+    } else {
+      const clause = descriptorToPostgrest(descriptor);
+      if (clause) next = next.or(clause);
+    }
+  }
+
+  next = next.order('posted_at', { ascending: false, nullsFirst: false });
+  next = next.order('id', { ascending: false });
+
+  const from = filters.page * filters.limit;
+  return next.range(from, from + filters.limit - 1) as T;
+}

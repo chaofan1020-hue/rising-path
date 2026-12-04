@@ -6,8 +6,9 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
-import { JobCard } from '@/components/job-card';
-import { buildJobCardModel, type JobCardModel } from '@/lib/job-card';
+import { JobCardV2, JobCardListV2 } from '@/components/job-card-v2';
+import type { JobCardModel } from '@/lib/job-card';
+import { buildJobCardV2, type JobCardV2Model } from '@/lib/job-card-v2';
 import {
   Sheet,
   SheetContent,
@@ -23,6 +24,10 @@ import { AuthGuard } from '@/components/auth-guard';
 import { apiFetch } from '@/lib/api-client';
 import { Header1 } from '@/components/header1';
 import { JobGeoFilter, type JobFilterFacets } from '@/components/job-geo-filter';
+import { ActiveFilterChips, BrowseRail, FilterSelect, JobsSearchInput, ResultsCount } from '@/components/jobs-v2/jobs-browse';
+import { FUNCTION_VALUES } from '@/lib/job-filter-params';
+import { facetCountMap, useJobFacets } from '@/hooks/use-job-facets';
+import { browseSearchMatches, browseStateToFilters, buildBrowseUrl, readBrowseState } from '@/lib/job-filter-url';
 import { useLanguage } from '@/lib/language-context';
 import { getJobDeadlineRemaining } from '@/lib/job-deadline';
 import { formatLocationDisplay, localizeJobEnum } from '@/lib/job-display';
@@ -55,6 +60,8 @@ interface Job {
   updated_at?: string;
   /** Computed server-side in /api/jobs; the listing renders this, not raw columns. */
   card?: JobCardModel;
+  /** Refined contract: company context + seniority + work model. */
+  card_v2?: JobCardV2Model;
 }
 
 function getDeadlineDate(value: string | null | undefined): Date | null {
@@ -839,6 +846,9 @@ function JobsContent() {
   const [selectedContinents, setSelectedContinents] = useState<string[]>([]);
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [selectedDirections, setSelectedDirections] = useState<string[]>([]);
+  // job_function (0175). The rail is single-select, so this is a string, not an
+  // array, even though the URL contract allows several.
+  const [selectedFunction, setSelectedFunction] = useState('');
   const [selectedJobType, setSelectedJobType] = useState('');
   const [selectedSponsorship, setSelectedSponsorship] = useState('');
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
@@ -861,6 +871,65 @@ function JobsContent() {
   const [deadlineNow, setDeadlineNow] = useState(0);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+
+  // The list is statically rendered, so the query string is read in an effect
+  // rather than through useSearchParams (which would force a Suspense boundary
+  // around the whole page). `urlReady` gates the writer below: without it the
+  // first write would race the seeded state and blank the shared link.
+  const [urlReady, setUrlReady] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const seeded = readBrowseState(params);
+    if (seeded.q) setSearchTerm(seeded.q);
+    if (seeded.functions.length > 0) setSelectedFunction(seeded.functions[0]);
+    if (seeded.kinds.length > 0) setSelectedJobType(seeded.kinds[0]);
+    if (seeded.sponsors.length > 0) setSelectedSponsorship(seeded.sponsors[0]);
+    if (seeded.countries.length > 0) setSelectedCountries(seeded.countries);
+    if (seeded.continents.length > 0) setSelectedContinents(seeded.continents);
+    if (seeded.page > 0) setPage(seeded.page);
+    // Deep link from a job page's employer panel: /jobs?company=Acme pre-selects
+    // that employer.
+    const company = params.get('company')?.trim();
+    if (company) {
+      setSelectedCompanies([company]);
+      setDraftCompanies([company]);
+    }
+    setUrlReady(true);
+  }, []);
+
+  // Keep the address bar in step with the filters: a copied link reproduces the
+  // exact list, and Back returns to the previous filter set instead of the bare
+  // page. `replaceState` (not `pushState`) keeps typing in the search box from
+  // flooding the history stack.
+  useEffect(() => {
+    if (!urlReady) return;
+    const filters = browseStateToFilters({
+      q: searchTerm,
+      functions: selectedFunction ? [selectedFunction] : [],
+      kinds: selectedJobType ? [selectedJobType] : [],
+      sponsors: selectedSponsorship ? [selectedSponsorship] : [],
+      countries: selectedCountries,
+      continents: selectedContinents,
+      page,
+    });
+    if (browseSearchMatches(window.location.search, filters)) return;
+    window.history.replaceState(null, '', buildBrowseUrl(window.location.pathname, filters, window.location.search));
+  }, [urlReady, searchTerm, selectedFunction, selectedJobType, selectedSponsorship, selectedCountries, selectedContinents, page]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const seeded = readBrowseState(window.location.search);
+      setSearchTerm(seeded.q);
+      setSelectedJobType(seeded.kinds[0] ?? '');
+      setSelectedSponsorship(seeded.sponsors[0] ?? '');
+      setSelectedCountries(seeded.countries);
+      setSelectedContinents(seeded.continents);
+      setPage(seeded.page);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   
   // 动态配置
   const [configs, setConfigs] = useState<{
@@ -874,7 +943,7 @@ function JobsContent() {
   const jobsFetchedAtRef = useRef(0);
   const previousFilterKeyRef = useRef<string | null>(null);
 
-  const { t, locale } = useLanguage();
+  const { t } = useLanguage();
 
   useEffect(() => {
     setDeadlineNow(Date.now());
@@ -899,6 +968,7 @@ function JobsContent() {
     setSelectedContinents([]);
     setSelectedCountries([]);
     setSelectedDirections([]);
+    setSelectedFunction('');
     setSelectedJobType('');
     setSelectedSponsorship('');
     setSelectedCompanies([]);
@@ -989,6 +1059,7 @@ function JobsContent() {
       } else if (selectedCountries.length > 0) {
         selectedCountries.forEach(c => params.append('country', c));
       }
+      if (selectedFunction) params.append('function', selectedFunction);
       if (selectedDirections.length > 0) {
         selectedDirections.forEach(d => params.append('direction', d));
       }
@@ -1030,7 +1101,7 @@ function JobsContent() {
     } finally {
       if (requestId === jobsRequestIdRef.current) setLoading(false);
     }
-  }, [page, pageSize, debouncedSearchTerm, selectedRegions, selectedContinents, selectedCountries, selectedDirections, selectedCompanies, selectedJobType, selectedSponsorship]);
+  }, [page, pageSize, debouncedSearchTerm, selectedRegions, selectedContinents, selectedCountries, selectedDirections, selectedFunction, selectedCompanies, selectedJobType, selectedSponsorship]);
 
   const activeFilterKey = JSON.stringify([
     debouncedSearchTerm,
@@ -1292,10 +1363,134 @@ function JobsContent() {
     detailScrollRef.current?.scrollTo({ top: 0 });
   }, [selectedJobId]);
 
+  // S3: catalogue-wide facet counts, precomputed by refresh_job_facets() and
+  // served from job_facet_counts in ~0.2 ms. They answer "how many openings have
+  // this attribute", not "how many the current filter would leave" — the latter
+  // would need a GROUP BY per interaction.
+  const facets = useJobFacets();
+  const kindCounts = facetCountMap(facets, 'employment_kind');
+  const sponsorshipCounts = facetCountMap(facets, 'sponsorship');
+  const functionCounts = facetCountMap(facets, 'job_function');
+
+  // Only functions that actually have openings, in the canonical order rather
+  // than by count: a rail that reorders itself as the catalogue shifts is hard
+  // to use. The active one stays visible even if its count drops to zero.
+  //
+  // When the counts are unavailable the full vocabulary is shown without badges
+  // instead of an empty rail — otherwise a missing facets table would look like
+  // "this catalogue has no functions".
+  const functionRailItems = functionCounts
+    ? FUNCTION_VALUES
+      .map((value) => ({
+        key: value,
+        label: t(`jobs.function.${value}`),
+        count: functionCounts[value] ?? null,
+      }))
+      .filter((item) => item.key === selectedFunction || (item.count ?? 0) > 0)
+    : FUNCTION_VALUES.map((value) => ({
+      key: value,
+      label: t(`jobs.function.${value}`),
+      count: null,
+    }));
+
+  const railGroups = [
+    {
+      key: 'function',
+      label: t('jobs.function'),
+      items: [{ key: '', label: t('jobs.anyFunctions') }, ...functionRailItems],
+    },
+    {
+      key: 'region',
+      label: t('jobs.region'),
+      items: [
+        { key: '', label: t('jobs.anyRegions') },
+        ...(configs.region ?? []).map((item) => ({ key: item.config_value, label: item.config_value })),
+      ],
+    },
+  ];
+
+  // Every condition the user can see and remove, in the order they were added.
+  // Keeping this as one list means the chips row and the empty state cannot
+  // disagree about which filters are active.
+  const removeFilter = (apply: () => void) => {
+    apply();
+    setPage(0);
+  };
+
+  const activeFilterChips = [
+    searchTerm.trim() ? { id: 'q', label: `“${searchTerm.trim()}”`, onRemove: () => removeFilter(() => setSearchTerm('')) } : null,
+    selectedFunction ? { id: 'function', label: t(`jobs.function.${selectedFunction}`), onRemove: () => removeFilter(() => setSelectedFunction('')) } : null,
+    selectedJobType ? { id: 'jobType', label: localizeJobEnum(selectedJobType, t), onRemove: () => removeFilter(() => setSelectedJobType('')) } : null,
+    selectedSponsorship
+      ? {
+        id: 'sponsorship',
+        label: selectedSponsorship === 'yes'
+          ? t('jobs.sponsorshipYes')
+          : selectedSponsorship === 'no'
+            ? t('jobs.sponsorshipNo')
+            : t('jobs.sponsorshipUnknown'),
+        onRemove: () => removeFilter(() => setSelectedSponsorship('')),
+      }
+      : null,
+    ...selectedRegions.map((region) => ({
+      id: `region-${region}`,
+      label: region,
+      onRemove: () => removeFilter(() => setSelectedRegions((prev) => prev.filter((value) => value !== region))),
+    })),
+    ...selectedContinents.map((continent) => ({
+      id: `continent-${continent}`,
+      label: geoFacets?.continents.find((entry) => entry.value === continent)?.label ?? continent,
+      onRemove: () => removeFilter(() => setSelectedContinents((prev) => prev.filter((value) => value !== continent))),
+    })),
+    ...selectedCountries.map((code) => ({
+      id: `country-${code}`,
+      label: geoFacets?.countries.find((entry) => entry.code === code)?.name ?? code,
+      onRemove: () => removeFilter(() => setSelectedCountries((prev) => prev.filter((value) => value !== code))),
+    })),
+    ...selectedDirections.map((direction) => ({
+      id: `direction-${direction}`,
+      label: localizeJobEnum(direction, t),
+      onRemove: () => removeFilter(() => setSelectedDirections((prev) => prev.filter((value) => value !== direction))),
+    })),
+    ...selectedCompanies.map((company) => ({
+      id: `company-${company}`,
+      label: company,
+      onRemove: () => removeFilter(() => setSelectedCompanies((prev) => prev.filter((value) => value !== company))),
+    })),
+  ].filter((chip): chip is { id: string; label: string; onRemove: () => void } => chip !== null);
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setSelectedJobType('');
+    setSelectedSponsorship('');
+    setSelectedRegions([]);
+    setSelectedContinents([]);
+    setSelectedCountries([]);
+    setSelectedDirections([]);
+    setSelectedFunction('');
+    setSelectedCompanies([]);
+    setPage(0);
+  };
+
+  const railActive = selectedFunction || selectedDirections[0] || selectedRegions[0] || '';
+
+  const handleRailSelect = (groupKey: string, itemKey: string) => {
+    if (groupKey === 'function') {
+      setSelectedFunction(itemKey);
+    } else if (groupKey === 'direction') {
+      setSelectedDirections(itemKey ? [itemKey] : []);
+    } else {
+      setSelectedRegions(itemKey ? [itemKey] : []);
+      setSelectedContinents([]);
+      setSelectedCountries([]);
+    }
+    setPage(0);
+  };
+
   return (
-    <div className="min-h-screen bg-white dark:bg-white">
+    <div className="min-h-screen bg-[#faf7f2] dark:bg-zinc-950">
       <Header1 />
-      <main className="light-scope relative container mx-auto px-4 pt-20 pb-12 sm:px-6 md:pb-16">
+      <main className="light-scope relative mx-auto w-full max-w-[1200px] px-4 pb-12 pt-[5.5rem] sm:px-6 md:pb-16">
         {/* 深色模式顶部琥珀氛围光 */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 hidden h-80 bg-[radial-gradient(60%_60%_at_50%_0%,rgba(255,255,255,0.05),transparent_70%)] dark:block" />
         {/* Hero：单行紧凑头部 */}
@@ -1311,21 +1506,62 @@ function JobsContent() {
           </Link>
         </div>
 
+        <div className="grid gap-5 lg:grid-cols-[248px_minmax(0,1fr)] lg:items-start">
+          <aside className="hidden lg:sticky lg:top-20 lg:block">
+            <BrowseRail
+              railTitle={t('jobs.railTitle')}
+              railSubtitle={t('jobs.railSubtitle')}
+              groups={railGroups}
+              activeKey={railActive}
+              onSelect={handleRailSelect}
+            />
+          </aside>
+
+          <div className="min-w-0">
         {/* Filters */}
-        <Card className="relative mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none bg-white dark:bg-zinc-950">
+        <Card className="relative mb-0 rounded-[18px] border-[#efe7dc] shadow-[0_1px_2px_rgba(36,26,16,0.04)] bg-white dark:border-white/10 dark:bg-white/[0.04]">
           <CardContent className="py-3">
             <div className="flex flex-wrap items-center gap-2 md:gap-3">
               {/* 搜索框 */}
-              <div className="relative w-full sm:w-64">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-                <Input
-                  placeholder={t('jobs.searchPlaceholder')}
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 h-8 border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs focus-visible:ring-zinc-300 dark:focus-visible:ring-zinc-600"
-                />
-              </div>
+              <JobsSearchInput
+                value={searchTerm}
+                onChange={setSearchTerm}
+                placeholder={t('jobs.searchPlaceholder')}
+                className="sm:max-w-[340px]"
+              />
               
+              <FilterSelect
+                label={t('jobs.jobType')}
+                value={selectedJobType}
+                options={jobTypeOptions.map((item) => ({
+                  value: item.config_value,
+                  label: localizeJobEnum(item.config_value, t),
+                  count: kindCounts?.[item.config_value] ?? null,
+                }))}
+                onChange={(value) => {
+                  setSelectedJobType(value);
+                  setPage(0);
+                }}
+                anyLabel={t('jobs.all')}
+                width="w-[150px]"
+              />
+
+              <FilterSelect
+                label={t('jobs.sponsorship')}
+                value={selectedSponsorship}
+                options={[
+                  { value: 'yes', label: t('jobs.sponsorshipYes'), count: sponsorshipCounts?.yes ?? null },
+                  { value: 'no', label: t('jobs.sponsorshipNo'), count: sponsorshipCounts?.no ?? null },
+                  { value: 'unknown', label: t('jobs.sponsorshipUnknown'), count: sponsorshipCounts?.unknown ?? null },
+                ]}
+                onChange={(value) => {
+                  setSelectedSponsorship(value);
+                  setPage(0);
+                }}
+                anyLabel={t('jobs.all')}
+                width="w-[168px]"
+              />
+
               {/* 集中筛选入口：草稿条件在点击应用前不会触发请求 */}
               <div className="flex flex-wrap items-center gap-2 md:gap-3">
                 <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
@@ -1409,8 +1645,24 @@ function JobsContent() {
           </CardContent>
         </Card>
 
+        {activeFilterChips.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <ActiveFilterChips
+              filters={activeFilterChips}
+              onClearAll={clearAllFilters}
+              clearAllLabel={t('jobs.clearAll')}
+              removeFilterLabel={t('jobs.removeFilter')}
+            />
+          </div>
+        )}
+
         {/* Results */}
         <div className="relative">
+          <ResultsCount
+            count={totalJobs}
+            noun={t('jobs.jobsUnit')}
+            loading={loading}
+          />
           {loading ? (
             <div className="text-center py-12 text-zinc-400">
               <Loader2 className="h-8 w-8 animate-spin mx-auto mb-2" />
@@ -1432,22 +1684,37 @@ function JobsContent() {
               </Button>
             </div>
           ) : filteredJobs.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-800 py-14 text-center text-zinc-400">
-              <Briefcase className="h-10 w-10 mx-auto mb-3 opacity-40" />
-              <p className="text-sm">{t('jobs.noJobs')}</p>
+            <div className="rounded-2xl border border-dashed border-zinc-200 py-14 text-center dark:border-zinc-800">
+              <Briefcase className="mx-auto mb-3 h-10 w-10 text-zinc-400 opacity-40" />
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('jobs.noJobs')}</p>
+              {activeFilterChips.length > 0 && (
+                <div className="mt-5">
+                  {/* An empty page is a dead end unless it names the condition to drop. */}
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('jobs.emptySuggestion')}</p>
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                    {activeFilterChips.slice(0, 3).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={chip.onRemove}
+                        className="rounded text-xs font-semibold text-[#a9633f] underline decoration-[#d6c9b6] underline-offset-4 transition-colors hover:text-[#12100e] hover:decoration-[#12100e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c46a4a]/40 dark:text-amber-300 dark:hover:text-white"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <>
-              {/* 岗位卡片网格：卡片是唯一展示面，详情一律跳企业官网（2026-12-02 方向）。 */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {filteredJobs.map((job) => (
-                  <JobCard
+              {/* 岗位索引：整行进入站内岗位页，右侧箭头才是企业原页。 */}
+              <JobCardListV2 className="max-w-[880px]">
+                {filteredJobs.map((job, index) => (
+                  <JobCardV2
                     key={job.id}
-                    card={job.card ?? buildJobCardModel(job)}
-                    locale={locale}
-                    logoUrl={job.logo_url}
-                    logoFallbackUrl={job.logo_fallback_url}
-                    isActive={job.is_active !== false}
+                    card={job.card_v2 ?? buildJobCardV2(job)}
+                    priority={index < 6}
                     isFavorite={favoriteJobIds.has(job.id)}
                     favoriteLoading={favoriteLoadingJobId === job.id}
                     adding={applyingJobId === job.id}
@@ -1456,7 +1723,7 @@ function JobsContent() {
                     onAdd={() => handleAdd(job.id)}
                   />
                 ))}
-              </div>
+              </JobCardListV2>
               <JobsPagination
                 page={page}
                 totalJobs={totalJobs}
@@ -1470,6 +1737,8 @@ function JobsContent() {
               />
             </>
           )}
+        </div>
+          </div>
         </div>
       </main>
     </div>

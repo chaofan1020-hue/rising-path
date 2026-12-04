@@ -6,6 +6,11 @@
   font-family: 'Ma Shan Zheng', cursive;
 }
 
+/* 展示字体：与首页同一套 Outfit（在 app/layout.tsx 里预加载），用于岗位标题与数字 */
+.font-display {
+  font-family: 'Outfit', var(--font-sans);
+}
+
 /* 主题变量 - 默认浅色模式 */
 :root {
   --background: 0 0% 100%;

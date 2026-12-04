@@ -124,8 +124,14 @@ function intervalFromText(text: string, max: number): 'year' | 'month' | 'hour' 
   return max <= 500 ? 'hour' : 'year';
 }
 
+function salaryNumbers(segment: string): number[] {
+  return Array.from(segment.matchAll(/(\d[\d,.]*)/g))
+    .map((match) => Number(match[1].replace(/,/g, '')))
+    .filter((value) => Number.isFinite(value) && value >= 1);
+}
+
 export function parseSalaryRange(raw: string | null | undefined): SalaryRange | null {
-  const text = (raw ?? '').trim();
+  let text = (raw ?? '').trim();
   if (!text) return null;
 
   // Structured flavour: "min: 200000; max: 350000; currency: USD; interval: per-year-"
@@ -142,10 +148,18 @@ export function parseSalaryRange(raw: string | null | undefined): SalaryRange | 
     return { min: lo, max: hi, currency, interval };
   }
 
+  // Pay bands are sometimes listed per level in one cell:
+  // "$145,311 - $196,597; $158,931 - $215,025". Taking the min and max of the
+  // whole string invents a range nobody posted, so keep the first band.
+  const bands = text
+    .split(/[;；]/)
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+    .filter((segment) => salaryNumbers(segment).length >= 2);
+  if (bands.length >= 2) text = bands[0];
+
   // Common flavour: "USD $119,800 - $234,700 per year", "$22.00 - $27.50"
-  const numbers = Array.from(text.matchAll(/(\d[\d,.]*)/g))
-    .map((match) => Number(match[1].replace(/,/g, '')))
-    .filter((value) => Number.isFinite(value) && value >= 1);
+  const numbers = salaryNumbers(text);
   if (numbers.length === 0) return null;
   // "per year" mentions and years such as 2025 must not be read as an amount.
   const plausible = numbers.filter((value) => !(value >= 1900 && value <= 2100 && Number.isInteger(value)));
@@ -231,7 +245,7 @@ const SKILL_ACRONYMS = new Set([
   'sso', 'db', 'dba', 'php', 'k8s', 'aws', 'gcp', 'hris', 'gdpr', 'soc2', 'iso',
 ]);
 
-function titleCaseSkill(skill: string): string {
+export function titleCaseSkill(skill: string): string {
   // The facet extractor emits canonical keys such as "machine_learning"; on a card
   // that must read as "Machine Learning".
   const spaced = skill.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();

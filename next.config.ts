@@ -3,6 +3,10 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   turbopack: {},
   transpilePackages: ['altcha'],
+  // 本地开发用 `127.0.0.1:5200` 打开时，Next 16 会把 `/_next/webpack-hmr` 当作跨域
+  // dev 资源拦截，导致客户端 chunk 不执行、`'use client'` 页面（/jobs、/dashboard 等）
+  // 停在 AuthGuard 的加载动画上（表现为整页白屏）。显式放行本机调试来源。
+  allowedDevOrigins: ['localhost', '127.0.0.1'],
   // `next build` type-checks the whole project, including scripts/ fixtures that
   // reference dev-only deps (playwright-core) and carry pre-existing type
   // errors. Those must not block a production release; run `pnpm run ts-check`

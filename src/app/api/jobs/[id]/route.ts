@@ -8,6 +8,7 @@ import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-f
 import { looksLikeBlockedPage, looksLikeClosedJobPage } from '@/lib/job-maintenance';
 import { nextLinkFailureCount, shouldCloseAfterLinkFailure } from '@/lib/job-link-health';
 import { isVerifiedField } from '@/lib/job-field-provenance';
+import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
@@ -223,8 +224,17 @@ export async function GET(
       || !isDisplayableJobDeadline(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null, deadlineSourceType)) sanitized.valid_through = null;
     if (!isVerifiedField(sanitized.salary_range, typeof sanitized.salary_source === 'string' ? sanitized.salary_source : null)) sanitized.salary_range = null;
     if (!isVerifiedField(sanitized.region, typeof sanitized.location_source === 'string' ? sanitized.location_source : null)) sanitized.region = '未注明';
+    // Only when the posting itself has no salary: a labelled peer statistic, never
+    // a substitute for the job's own number.
+    const salaryBenchmark = sanitized.salary_range
+      ? null
+      : await loadSalaryBenchmark(client, {
+          direction: typeof sanitized.direction === 'string' ? sanitized.direction : null,
+          country_code: typeof sanitized.country_code === 'string' ? sanitized.country_code : null,
+          experience_min_years: sanitized.experience_min_years,
+        });
     return NextResponse.json({
-      job: sanitized,
+      job: { ...sanitized, salary_benchmark: salaryBenchmark },
       linkCheck,
     });
   } catch (error) {

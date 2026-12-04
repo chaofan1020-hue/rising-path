@@ -41,6 +41,8 @@ export interface JobFeedRunResult extends JobsFeedSyncResult {
   duration_ms: number;
   stop_reason: 'page_budget' | 'time_budget' | null;
   reconciliation?: { missing: number; closed: number };
+  /** Time spent rebuilding facet counts at the end of the run, when it ran. */
+  facets_refreshed_ms?: number;
 }
 
 export function shouldHoldJobFeedCursor(result: Pick<JobsFeedSyncResult, 'fatal_failures'>): boolean {
@@ -564,6 +566,22 @@ export async function runJobFeedSync(options: {
       write_duration_ms: aggregate.write_duration_ms,
       stop_reason: aggregate.stop_reason,
     });
+
+    // Facet counts are precomputed (migration 0173) and read by /api/jobs/facets;
+    // they go stale the moment the catalogue moves, so they are rebuilt once per
+    // run that actually changed something. Best-effort on purpose: a missing
+    // function means the database predates 0173, and that must not fail a sync
+    // that already wrote its rows.
+    if (aggregate.upserted > 0 || aggregate.closed > 0) {
+      const facetStartedAt = Date.now();
+      const { error: facetError } = await client.rpc('refresh_job_facets');
+      if (facetError) {
+        console.warn('refresh_job_facets 失败，计数将保持旧值直到下次同步', facetError.message);
+      } else {
+        aggregate.facets_refreshed_ms = Date.now() - facetStartedAt;
+      }
+    }
+
     return aggregate;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

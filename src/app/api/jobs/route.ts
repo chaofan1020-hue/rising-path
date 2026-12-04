@@ -9,7 +9,9 @@ import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { buildJobCardModel } from '@/lib/job-card';
+import { buildJobCardV2 } from '@/lib/job-card-v2';
 import { requireJobAccess } from '@/lib/job-access';
+import { POSTED_INTERVAL_MS, parseJobFilters } from '@/lib/job-filter-params';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
 
@@ -185,6 +187,8 @@ function isEntryLevelJobCompatible(job: Record<string, unknown>): boolean {
 }
 
 type ListingQueryOptions = {
+  /** Use jobs_search_v1 (canonical vocabulary); set false after a downgrade. */
+  canonical: boolean;
   listingView: boolean;
   regionIndex: boolean;
   targetIndex: boolean;
@@ -273,6 +277,21 @@ export async function GET(request: NextRequest) {
     const requestedOffset = Number.parseInt(offsetParam || '0', 10);
     const offset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
 
+    // S2: canonical filter vocabulary (0173/0174). The browse UI writes
+    // `kind`/`mode`/`band`/`salary`/`posted`; the legacy `job_type` is folded
+    // into the same predicate so both spellings hit one index instead of two
+    // different code paths drifting apart.
+    const canonical = parseJobFilters(searchParams);
+    const canonicalKinds = canonical.kinds.length > 0
+      ? canonical.kinds
+      : (jobType && ['实习', '校招', '社招', '兼职', '合同'].includes(jobType) ? [jobType] : []);
+    const wantsCanonical = canonicalKinds.length > 0
+      || canonical.functions.length > 0
+      || canonical.modes.length > 0
+      || canonical.bands.length > 0
+      || canonical.hasSalary
+      || canonical.posted !== null;
+
     const company = searchParams.get('company')?.trim() || '';
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
     const entryLevelFilter = jobType === '实习' || jobType === '校招';
@@ -307,8 +326,16 @@ export async function GET(request: NextRequest) {
       // the two tables dual-write, so the archive no longer needs to bypass the
       // read switch. Until 0163 landed this branch read public.jobs directly;
       // keeping it would now split the catalogue across two tables again.
+      // Canonical predicates only exist on jobs_search_v1 (0174), so that view
+      // replaces the listing projection whenever one of them is requested.
+      const useCanonical = options.canonical && wantsCanonical;
+      const source = useCanonical
+        ? 'jobs_search_v1'
+        : options.listingView
+          ? jobListingReadTable()
+          : jobReadTable();
       let query = client
-        .from(options.listingView ? jobListingReadTable() : jobReadTable())
+        .from(source)
         .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
 
       if (diverseFeed) {
@@ -331,6 +358,21 @@ export async function GET(request: NextRequest) {
       if (audience && audience !== '全部') query = query.eq('audience', audience);
       if (jobType && jobType !== '全部') query = query.eq('job_type', jobType);
       if (sponsorship && sponsorship !== '全部') query = query.eq('sponsorship', sponsorship);
+
+      // Canonical vocabulary: equality on derived columns, which are covered by
+      // jobs_v3_active_{kind,mode,band,country_kind}_posted_idx. Measured 0.3 ms
+      // for country+kind versus 312 ms for the old ILIKE form.
+      if (useCanonical) {
+        if (canonical.functions.length > 0) query = query.in('job_function', canonical.functions);
+        if (canonicalKinds.length > 0) query = query.in('employment_kind', canonicalKinds);
+        if (canonical.modes.length > 0) query = query.in('workplace_mode', canonical.modes);
+        if (canonical.bands.length > 0) query = query.in('experience_band', canonical.bands);
+        if (canonical.hasSalary) query = query.eq('has_salary', true);
+        if (canonical.posted) {
+          const since = new Date(Date.now() - POSTED_INTERVAL_MS[canonical.posted]).toISOString();
+          query = query.gte('posted_at', since);
+        }
+      }
       if (exactCompanies.length > 0) query = query.in('company', exactCompanies);
       if (company) query = query.ilike('company', `%${escapePostgrestSearchTerm(company)}%`);
 
@@ -378,6 +420,7 @@ export async function GET(request: NextRequest) {
     };
 
     const options: ListingQueryOptions = {
+      canonical: wantsCanonical,
       listingView: Date.now() >= listingViewRetryAt,
       regionIndex: Date.now() >= regionListingRetryAt,
       targetIndex: Date.now() >= targetRegionRetryAt,
@@ -400,6 +443,13 @@ export async function GET(request: NextRequest) {
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      // Before giving up on the listing view, drop only the canonical predicates:
+      // a rollback of 0174 should degrade to legacy filtering, not to an error.
+      if (options.canonical) {
+        options.canonical = false;
+        result = await buildQuery(options);
+        continue;
+      }
       if (missing === 'view' && options.listingView) {
         listingViewRetryAt = retryAt;
         options.listingView = false;
@@ -431,7 +481,8 @@ export async function GET(request: NextRequest) {
       console.error('Jobs listing query failed', {
         code: error.code,
         message: error.message,
-        filters: { regions, directions, jobType, sponsorship, status, countries, continents, hasSearch: Boolean(search), offset },
+        filters: { regions, directions, functions: canonical.functions, jobType, sponsorship, status, countries, continents, hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
+        canonical: options.canonical,
         indexes: {
           listingView: options.listingView,
           regionIndex: options.regionIndex,
@@ -492,6 +543,24 @@ export async function GET(request: NextRequest) {
         if (row.logo_url) localLogosCache[row.company_name] = row.logo_url;
       }
     }
+    // Employer context for the refined card: one extra batched read per page.
+    // A missing row only leaves the company line bare — it never breaks the card.
+    const companyMeta = new Map<string, { short_desc: string | null; industry: string | null; headquarters: string | null }>();
+    if (companies.length > 0) {
+      const { data: metaRows } = await client
+        .from('company_config')
+        .select('company_name, short_desc, industry, headquarters')
+        .in('company_name', companies);
+      for (const row of (metaRows || []) as Array<{
+        company_name: string;
+        short_desc: string | null;
+        industry: string | null;
+        headquarters: string | null;
+      }>) {
+        companyMeta.set(row.company_name, row);
+      }
+    }
+
     const jobsWithLogo = filteredJobs.map((job) => {
       const sanitizedJob = sanitizeJobContent(job);
       if (!isDisplayableJobDescription(sanitizedJob.description)) sanitizedJob.description = null;
@@ -549,20 +618,53 @@ export async function GET(request: NextRequest) {
         field_evidence: cardSource.field_evidence,
       });
       const { requirements_structured: _rawStructured, ...jobWithoutRawStructure } = sanitizedJob;
+      const logos = resolveDisplayLogoUrls(
+        job.company,
+        typeof job.job_url === 'string' ? job.job_url : null,
+        localLogosCache[job.company] || null,
+      );
+      const meta = companyMeta.get(String(job.company ?? ''));
+      const cardV2 = buildJobCardV2({
+        id: cardSource.id,
+        title: cardSource.title,
+        company: cardSource.company,
+        region: visibleLocation ? sanitizedJob.region : null,
+        sponsorship: cardSource.sponsorship,
+        employment_type: cardSource.employment_type,
+        employment_category: cardSource.employment_category,
+        experience_min_years: cardSource.experience_min_years,
+        experience_max_years: cardSource.experience_max_years,
+        salary_range: visibleSalary ? cardSource.salary_range : null,
+        posted_at: cardSource.posted_at,
+        first_seen_at: cardSource.first_seen_at,
+        created_at: cardSource.created_at,
+        job_url: cardSource.job_url,
+        apply_url: cardSource.apply_url,
+        source_url: cardSource.source_url,
+        requirements_structured: cardSource.requirements_structured,
+        field_evidence: cardSource.field_evidence,
+        workplace_type: (sanitizedJob as { workplace_type?: string | null }).workplace_type ?? null,
+        is_active: sanitizedJob.is_active !== false,
+        company_meta: {
+          name: String(job.company ?? ''),
+          short_desc: meta?.short_desc ?? null,
+          industry: meta?.industry ?? null,
+          headquarters: meta?.headquarters ?? null,
+          logo_url: logos.logo_url,
+          logo_fallback_url: logos.logo_fallback_url,
+        },
+      });
       return {
         ...jobWithoutRawStructure,
         card,
+        card_v2: cardV2,
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? sanitizedJob.region : '未注明',
         ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
         region_category: visibleLocation ? getRegionCategory(job.region) : '未注明',
         direction_category: getDirectionCategory(job.direction),
-        ...resolveDisplayLogoUrls(
-          job.company,
-          typeof job.job_url === 'string' ? job.job_url : null,
-          localLogosCache[job.company] || null,
-        ),
+        ...logos,
       };
     });
 
