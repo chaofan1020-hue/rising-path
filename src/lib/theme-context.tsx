@@ -22,7 +22,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    document.documentElement.classList.remove("dark", "light");
+    // 之前这里只 remove 不 add，导致 dark 类从未被挂上，深色模式实际失效
+    // （见 docs/frontend-backend-audit-2026-11-26.md §3.1）。
+    const root = document.documentElement;
+    root.classList.remove("dark", "light");
+    root.classList.add(theme);
     localStorage.setItem("theme", theme);
   }, [theme]);
 
