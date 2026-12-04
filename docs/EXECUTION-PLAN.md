@@ -60,15 +60,15 @@
 - **查验**：跑一次，数值与今天手工测的（517,921 / 3,830）同量级 ✅
 - **回滚**：删除脚本，无副作用
 
-### A4 · 决策落定（D1/D4/D5）
+### A4 · 决策落定（D1/D8/D9）
 
-| 决策 | 选项 | 建议 | 判定方式 |
+| 决策 | 选项 | 结论 | 判定方式 |
 | --- | --- | --- | --- |
-| D1 公司主数据 | 新表 `companies` / 扩 `company_config` | **新表**（`company_config` 是 0 行空表，扩展它等于新建） | 写进 MASTER-PLAN §8 |
-| D4 Logo 源 | og:image 为主 + 人工补 Top 50 | **og:image**（自动化，可覆盖 60%+） | 同上 |
-| D5 公司信息 | 官网 about 抽取 / 模型生成 | **抽取**，来源 URL 必填 | 同上 |
+| D1 公司主数据 | 新表 `companies` / 扩 `company_config` | **已定：新表**（`company_config` 是 0 行空表，扩展它等于新建） | 已写进 MASTER-PLAN §8 |
+| D8 Logo 源 | og:image 为主 + 人工补头部 500 | **已定：og:image**（自动化，可覆盖 60%+） | 同上 |
+| D9 公司信息 | 官网 about 抽取 / 模型生成 | **已定：抽取**，`profile_source_url` 必填 | 同上 |
 
-- **查验**：三条写进 MASTER-PLAN 决策表，状态从"待批"变"已定" ✅
+- **查验**：三条在 MASTER-PLAN §8 状态均为"已定（12-04）" ✅
 
 ---
 
@@ -196,7 +196,7 @@
     count(*) filter (where c.logo_url is not null)::float / count(*) as covered
   from jobs_v3 j join public.companies c on lower(btrim(j.company))=lower(btrim(c.name))
   where j.is_active and j.display_status in ('listed','enriched');
-  -- 目标 ≥0.60 ✅（Top 500 覆盖 52.3%，加长尾头部可达 60%+）
+  -- 目标 ≥0.60 ✅（全表实测：Top 300 ≈63%、Top 500=71.3%、Top 1,000=80.5%）
   ```
 - **回滚**：同 C1
 
@@ -314,6 +314,18 @@
 
 ---
 
+## 13. 执行记录
+
+| 步 | 日期 | 结果 | 证据 |
+| --- | --- | --- | --- |
+| A1 preview 门禁 | 12-04 | ✅ PASS | `src/app/preview/layout.tsx`；ts-check / eslint 通过；生产 404 待发版确认 |
+| A2 公司基线 | 12-04 | ✅ PASS | 去重 **5,228** 家；Top 200 已出；大小写冲突 **0**；全表集中度见 BACKLOG §1 |
+| A3 扩量周报 | 12-04 | ✅ PASS | 活跃 518,910 / 关闭 3,826 / 40 组 p10=392 / 结论"无触发"；`scripts/jobs-inventory-report.ts` |
+| A4 决策 | 12-04 | ✅ PASS | D1/D5/D8/D9 已定，写入 MASTER-PLAN §8 |
+| B1 建表 | — | 待做 | — |
+
+---
+
 ## 附录 A · 公司基线 SQL
 
 ```sql
@@ -351,7 +363,6 @@ select count(*) from pg_indexes where tablename='companies' and indexname like '
 ---
 
 ## 附录 C · 与 BACKLOG 的映射
-
 | 阶段 | 覆盖任务 | 备注 |
 | --- | --- | --- |
 | A | ENG-02、JOB-01、GROW-12 | 半天 |
