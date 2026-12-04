@@ -188,6 +188,17 @@
 - **网络注记（12-04 实测）**：`google.com/s2` 与 `icons.duckduckgo.com` 在本机
   网络不可达（10s 超时），`unavatar.io` 可用；`logo.clearbit.com` DNS 解析失败。
   第三方只用于"自有源确实没有"的公司，不改变运行时零第三方依赖的前提。
+- **生产机迁移（12-04 晚）**：抓取器挪到 `43.172.117.125`（`/tmp/logo-crawl`，
+  `node_modules` 软链到 `/opt/liorvix`）后，google-s2（301 → gstatic）、
+  duckduckgo、unavatar 三家全通；未知域名 google/ddg 返回 **404**，不会返回
+  "查无此站"占位图。第三方顺序随之改为 google-s2（`sz=128`）→ unavatar →
+  duckduckgo：本机跑时前两家超时会自动落到 unavatar，生产机则先拿 128px。
+- **候选解析修复（12-04 晚）**：实测大量 "candidates too small" 并不是站点没图，
+  而是解析层漏了三种写法——`rel=icon` 不写 `sizes`（welbehealth 的 288px PNG）、
+  `rel="shortcut icon"`（bannerbank）、属性里的 `&amp;` 没还原（bannerbank 的
+  带 query 图标 404）。另外 `mask-icon`（单色 SVG）必须排除，`data-href` 不能被
+  当成 `href`。ICO 在候选阶段同样按"最大档 ≥48px"判定，与直取 `/favicon.ico`
+  保持一致。回归用例见 `scripts/test-logo-candidates.ts`。
 - **与计划的差异（12-04 定）**：原计划用 `sharp` 转 128/256 WebP + 新建桶。
   实测站点给的多是 180×180 PNG（2–3 KB），在 40–64px 的方框里已经够清晰；
   为这一步引入原生依赖不划算。等出现"图标明显偏软"的实测反馈再做转码。
@@ -214,9 +225,13 @@
     count(*) filter (where c.logo_url is not null)::float / count(*) as covered
   from jobs_v3 j join public.companies c on lower(btrim(j.company))=lower(btrim(c.name))
   where j.is_active and j.display_status in ('listed','enriched');
-  -- 目标 ≥0.60 ✅（全表实测：Top 300 ≈63%、Top 500=71.3%、Top 1,000=80.5%）
+  -- 目标 ≥0.60（12-04 实测：Top 200=60.5%、Top 1,000=54.3%、全库 47.49%）
   ```
 - **回滚**：同 C1
+- **12-04 收口结论**：C3 的 60% 目标差的不是 logo 管线，是域名覆盖——头部 200 家里
+  **88 家根本没有 `domain`**，logo 的天花板就是域名覆盖率。再往上抬要先回 B3 补域名
+  （尤其 `careers.blackrock.com` / `higher.gs.com` 这类拿到招聘子域却没用官网的）。
+  已抓到的 548 家先按现状交付，缺图落 monogram。
 
 ### C4 · 失败兜底
 
@@ -345,8 +360,10 @@
 | B3 域名解析 | 12-04 | ✅ PASS（Top 200） | 109 家写入 `domain`（ats_path 66 / apply_url 38 / curated 5）；**岗位加权覆盖 32.28%**；blocked 26、unresolved 65 进人工补录清单 |
 | B3b 域名写回 | 12-04 | ✅ PASS | 先清零旧值再整体重灌，避免收紧规则后残留；`UPDATE 109` |
 | C1 Logo 抓取 | 12-04 | ✅ 可用 | 47 张进自有存储（42 张沿用迁移值）；missing 41 / error 6；公网抽查 200 + PNG 魔数 |
+| C1b 候选解析修复 | 12-04 | ✅ PASS | 无 `sizes` 的 icon、`shortcut icon`、`&amp;`、`mask-icon` 四类写法修复；`scripts/test-logo-candidates.ts` 通过 |
 | C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
-| C3 全量分批 | 12-04 | 🟡 进行中 | 岗位加权 **域名 45.51% / logo 41.19%**（起点 0）；Top 1000 口径 56.51% / 51.10%；自有存储 369 张 |
+| C3 全量分批 | 12-04 | 🟡 执行完毕，目标未达 | 重试队列 149 家 → ok **121** / missing 23 / error 1；累计 ok **548**（存储 506 张，65 张来自 google-s2 兜底）；岗位加权 logo **47.49%**（域名 45.50%）、Top 200 **60.5%**、Top 1000 **54.3%**；60% 目标未达，瓶颈是域名覆盖 |
+| C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
 
 ---
 
