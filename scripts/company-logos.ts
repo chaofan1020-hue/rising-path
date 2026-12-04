@@ -13,6 +13,7 @@
  *   tsx scripts/company-logos.ts --dry-run --limit=10
  *   tsx scripts/company-logos.ts --limit=50 --concurrency=3
  *   tsx scripts/company-logos.ts --only=Amazon,Bosch
+ *   tsx scripts/company-logos.ts --ats-only --limit=500   # 没有域名、只从 ATS 公开接口取图
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -75,7 +76,7 @@ async function fetchBuffer(url: string, timeoutMs = TIMEOUT_MS): Promise<{ statu
   }
 }
 
-type Row = { id: number; name: string; domain: string; applyUrl?: string | null };
+type Row = { id: number; name: string; domain: string | null; applyUrl?: string | null };
 
 type Outcome =
   | { kind: 'ok'; logoUrl: string; sourceUrl: string; bytes: number; mime: string }
@@ -196,8 +197,12 @@ async function resolveLogo(row: Row): Promise<Outcome> {
     }
   }
 
+  // --ats-only 模式：没有域名时只能靠 ATS 接口，拿不到就如实记 missing
+  const domain = row.domain?.trim();
+  if (!domain) return { kind: 'missing', reason: 'no domain (ats only)' };
+
   // 2. 直接 favicon（不读首页，绕开 403/超时）
-  const favicon = await directFavicon(row.domain);
+  const favicon = await directFavicon(domain);
   if (favicon) {
     const img = await fetchBuffer(favicon, 6000);
     const info = img && img.status === 200 ? inspectImage(img.buf) : null;
@@ -208,7 +213,7 @@ async function resolveLogo(row: Row): Promise<Outcome> {
   //    慢站交给第四级的第三方兜底，避免一家公司拖住整批。
   let reason = 'no icon/og:image';
   let hardError = false;
-  const page = await fetchBuffer(`https://${row.domain}`);
+  const page = await fetchBuffer(`https://${domain}`);
   if (!page) {
     reason = 'homepage unreachable';
     hardError = true;
@@ -216,7 +221,7 @@ async function resolveLogo(row: Row): Promise<Outcome> {
     reason = `homepage ${page.status}`;
   } else {
     const html = page.buf.toString('utf8').slice(0, 400_000);
-    const candidates = extractLogoCandidates(html, `https://${row.domain}/`);
+    const candidates = extractLogoCandidates(html, `https://${domain}/`);
     if (candidates.length > 0) {
       for (const candidate of candidates) {
         const img = await fetchBuffer(candidate.url);
@@ -238,7 +243,7 @@ async function resolveLogo(row: Row): Promise<Outcome> {
   // 4. 第三方兜底：只在自有源彻底没有、且调用方显式允许时启用。
   //    图仍然落到我们自己的桶，运行时零第三方依赖。
   if (allowThirdParty) {
-    const fallback = await thirdPartyFavicon(row.domain);
+    const fallback = await thirdPartyFavicon(domain);
     if (fallback) {
       const img = await fetchBuffer(fallback, 8000);
       const info = img && img.status === 200 ? inspectImage(img.buf) : null;
@@ -273,13 +278,17 @@ async function main(): Promise<void> {
   const sb: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
 
   const retry = args.has('retry');
+  // --ats-only：只处理没有域名、但能拿到 ATS slug 的公司。
+  // 域名缺口还很大，Top 200 里有一批站点直接封了服务器 IP，
+  // 但这些公司在 Greenhouse/SmartRecruiters 上的 logo 是高清且可直接拿的。
+  const atsOnly = args.has('ats-only');
   allowThirdParty = args.has('allow-third-party');
   let query = sb
     .from('companies')
     .select('id,name,domain')
-    .not('domain', 'is', null)
     .order('id')
     .limit(limit);
+  query = atsOnly ? query.is('domain', null) : query.not('domain', 'is', null);
   query = retry ? query.in('logo_status', ['missing', 'error']) : query.eq('logo_status', 'pending');
   if (only?.length) query = query.in('name', only);
 
@@ -290,7 +299,7 @@ async function main(): Promise<void> {
   }
   const rows = (data ?? []) as Row[];
   if (rows.length === 0) {
-    console.log('没有待处理的公司（logo_status=pending 且 domain 非空）');
+    console.log(atsOnly ? '没有待处理的公司（logo_status=pending 且 domain 为空）' : '没有待处理的公司（logo_status=pending 且 domain 非空）');
     return;
   }
 
@@ -318,10 +327,19 @@ async function main(): Promise<void> {
   for (const row of rows) row.applyUrl = applyUrls.get(row.name) ?? null;
   console.log(`其中 ${applyUrls.size} 家能从 ATS 接口取图`);
 
+  // 没域名的公司只能靠 ATS；连 apply_url 都没有的直接跳过，不写库
+  // （写了 missing 会让后面补域名时的 pending 流程看不出差别）
+  const pending = atsOnly ? rows.filter((row) => Boolean(row.applyUrl)) : rows;
+  if (atsOnly && pending.length === 0) {
+    console.log('没有能通过 ATS 取图的公司');
+    return;
+  }
+  if (atsOnly) console.log(`ats-only：实际处理 ${pending.length} 家（其余 ${rows.length - pending.length} 家无 apply_url，跳过）`);
+
   const tally = { ok: 0, missing: 0, error: 0 };
 
-  for (let i = 0; i < rows.length; i += concurrency) {
-    const slice = rows.slice(i, i + concurrency);
+  for (let i = 0; i < pending.length; i += concurrency) {
+    const slice = pending.slice(i, i + concurrency);
     const outcomes = await Promise.all(slice.map(async (row) => ({ row, outcome: await resolveLogo(row) })));
 
     for (const { row, outcome } of outcomes) {
@@ -388,7 +406,7 @@ async function main(): Promise<void> {
       tally.ok += 1;
       console.log(`  ✓ ${row.name} (${row.domain}) — ${info.width}×${info.height} ${info.mime} → ${publicUrl}`);
     }
-    console.log(`  进度 ${Math.min(i + concurrency, rows.length)}/${rows.length}`);
+    console.log(`  进度 ${Math.min(i + concurrency, pending.length)}/${pending.length}`);
   }
 
   console.log(`\n完成：ok ${tally.ok} / missing ${tally.missing} / error ${tally.error}`);
