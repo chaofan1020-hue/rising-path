@@ -61,6 +61,23 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
   return null;
 }
 
+// 公司档案（阶段 D）：companies 表里由官网抽取的行业/规模/总部/一句话描述。
+// 与下面 logo 查询同一条 name 精确匹配——companies.name 就是岗位 company 的原值。
+async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
+  try {
+    const { data } = await getSupabaseClient()
+      .from('companies')
+      .select('name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url')
+      .eq('name', company)
+      .maybeSingle();
+    if (!data || data.profile_status === 'missing') return null;
+    return data;
+  } catch {
+    // 迁移未落地时详情页照常，不因档案缺失报错
+    return null;
+  }
+}
+
 // 刷新 logo 缓存
 async function refreshLogoCache(): Promise<void> {
   try {
@@ -225,6 +242,8 @@ export async function GET(
       ? resolveDisplayLogoUrls(data.company, data.job_url, storedLogo)
       : { logo_url: null, logo_fallback_url: null };
 
+    const companyProfile = data.company ? await getCompanyProfile(data.company) : null;
+
     const sanitized = sanitizeJobContent({
       ...data,
       logo_url,
@@ -251,7 +270,7 @@ export async function GET(
           experience_min_years: sanitized.experience_min_years,
         });
     return NextResponse.json({
-      job: { ...sanitized, salary_benchmark: salaryBenchmark },
+      job: { ...sanitized, salary_benchmark: salaryBenchmark, company_profile: companyProfile },
       linkCheck,
     });
   } catch (error) {

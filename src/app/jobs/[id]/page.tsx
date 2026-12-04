@@ -116,6 +116,16 @@ interface Job {
     headquarters?: string;
     industry?: string;
   };
+  // 公司档案（companies 表，官网抽取；缺失时字段为 null）
+  company_profile?: {
+    name: string;
+    domain: string | null;
+    description: string | null;
+    industry: string | null;
+    size_band: string | null;
+    hq_country: string | null;
+    profile_source_url?: string | null;
+  } | null;
 }
 
 function getDeadlineDate(value: string | null | undefined): Date | null {
@@ -496,7 +506,10 @@ function JobDetailContent() {
   const deadlineRemaining = formatDeadlineRemaining(deadlineValue, deadlineNow, t);
   const experienceRequirement = formatExperienceRequirement(job, t);
   const skills = readSkillSignals(job.requirements_structured, 8);
-  const companyIndustry = readIndustry(job.company_info?.industry ?? null, 4);
+  const companyIndustry = readIndustry(
+    job.company_profile?.industry ?? job.company_info?.industry ?? null,
+    4,
+  );
 
   // `jobs.overview` is empty for essentially every feed row, so the page would
   // open with no summary. Fall back to the employer's own opening paragraph:
@@ -978,20 +991,21 @@ function JobDetailContent() {
               </div>
             </RailCard>
 
-            {/* Employer. `company_config` is still an empty table, so most jobs
-                have no profile at all — but the catalogue itself always knows how
-                many openings this employer has, which is the honest half of the
-                Jobright company block. */}
-            {(job.company_info || job.company) && (
+            {/* Employer. Profile facts come from the company's own site
+                (`companies` 表，阶段 D)：一句话、总部、行业、规模都带
+                profile_source_url 可复核；抽不到就显示「未提供」而不是猜。
+                `company_config` 仍是空表，company_info 只做旧数据的兜底。 */}
+            {(job.company_profile || job.company_info || job.company) && (
               <RailCard>
                 <CompanyPanel
                   name={job.company_info?.company_name || job.company}
                   logoUrl={job.logo_url}
                   fallbackLogoUrl={job.logo_fallback_url}
-                  oneLiner={job.company_info?.short_desc ?? null}
-                  headquarters={job.company_info?.headquarters ?? null}
+                  oneLiner={job.company_profile?.description ?? job.company_info?.short_desc ?? null}
+                  headquarters={job.company_profile?.hq_country ?? job.company_info?.headquarters ?? null}
                   industry={companyIndustry}
-                  website={null}
+                  employeeRange={job.company_profile?.size_band ?? null}
+                  website={job.company_profile?.domain ? `https://${job.company_profile.domain}` : null}
                   careersHref={job.company_info?.careers_page ?? null}
                   openRoles={companyOpenRoles}
                   jobsHref={job.company ? `/jobs?company=${encodeURIComponent(job.company)}` : null}

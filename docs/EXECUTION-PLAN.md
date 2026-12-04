@@ -244,20 +244,37 @@
 
 ### D1 · 抽取器
 
-- **动作**：`scripts/company-profiles.ts`：只对 `logo_status='ok'` 且有 domain 的公司，抓 `/about` `/company` `/careers`，抽取 industry / size / HQ / 一句话描述；**每条必存 `profile_source_url`**
-- **产出**：`companies.industry/size_band/hq_country/description`
-- **查验**：抽 20 家人工核对，字段正确率 ≥90% ✅；无来源 URL 的行数 = 0 ✅
-- **回滚**：`update companies set industry=null, size_band=null, hq_country=null, description=null, profile_source_url=null;`
+- **动作**：`scripts/company-profiles.ts`：只对 `logo_status='ok'` 且有 domain 的公司，抓首页 + 最多 3 个 about/company/facts 页，抽取 industry / size / HQ / 一句话描述；**每条必存 `profile_source_url`**，只补空字段
+- **产出**：`companies.industry/size_band/hq_country/description/profile_source_url/profile_status`
+- **查验**：抽 20+20 家人工核对，描述 40/40、总部 6/6、规模 4/4、行业 13/13 ✅（修规则后）；无来源 URL 的行数 = 0 ✅
+- **回滚**：`update companies set industry=null, size_band=null, hq_country=null, description=null, profile_source_url=null, profile_status='pending';`
+
+> **12-04 实测（526 家 = 有 domain 且 logo ok）**
+>
+> | 项 | 值 |
+> | --- | --- |
+> | 状态 | `ok` **409** / `review` **38** / `missing` **79** |
+> | 字段覆盖 | 描述 446（84.8%）· 总部 110（20.9%）· 规模 31（5.9%）· 行业 168（31.9%） |
+> | 岗位加权 | 描述 34.16% · 总部 7.12% · 规模 2.83% · 行业 11.09% |
+> | 无来源 URL 的行 | **0** |
+>
+> 口径与边界：
+> - 行业只从"公司怎么介绍自己"里取（JSON-LD `industry` 或 meta/JSON-LD 描述），about 页正文里"服务医疗客户""业务板块 A/B/C"不参与，避免 Bosch→Consumer Goods、Databricks→Nonprofit、Plaid→Banking 这类误判。
+> - 总部只认结构化 `PostalAddress` 或 "headquartered in / global headquarters in" 显式措辞，区域总部（European/regional）排除；官网不写就留空。
+> - 规模只认 `numberOfEmployees` 或"employs 400,000 associates"这类显式人数；官网很少写，所以覆盖率天然低——这是证据约束，不是解析缺陷。
+> - **域名错配会带错档案**：`genscript.io`（YouTube 脚本工具）不是 GenScript 生物、`headway.com` 不是 Headway 心理健康，标题校验能过但公司是另一家。这类属于 B3 域名质量问题，D 阶段不猜、只如实抽取。
 
 ### D2 · 低置信队列
 
-- **动作**：抽取值与公司名无共词、或长度异常（<10 字/>300 字）的进 `profile_status='review'`
-- **查验**：队列行数 <10% ✅；后台可见（暂用 SQL，不做页面）
+- **动作**：标题/`og:site_name` 无法确认是这家公司，或没有可用描述 → `profile_status='review'`；描述 <20 字直接丢弃、>300 字按句号截断（长度异常不会进库）
+- **查验**：队列 **38 行（7.2% < 10%）** ✅；`select name, profile_source_url from companies where profile_status='review'` 可查
+- **回滚**：`update companies set profile_status='pending' where profile_status='review';`
 
 ### D3 · 详情页公司块
 
-- **动作**：`CompanyPanel` 读档案字段；缺字段显示「未提供」（不许留空）
-- **查验**：5 家头部 + 5 家长尾，肉眼确认无空行、无 `undefined` ✅
+- **动作**：`/api/jobs/[id]` 增加 `company_profile`（按 `company` 精确匹配 `companies`，`missing` 不返回）；`CompanyPanel` 读一句话 / 总部 / 行业 / 规模 / 官网，缺字段不渲染该行
+- **查验**：ts-check + eslint 通过；发版后 5 家头部 + 5 家长尾肉眼确认无空行、无 `undefined`
+- **回滚**：删 `company_profile` 字段与面板取值（纯前端，1 分钟）
 
 ---
 
@@ -364,6 +381,9 @@
 | C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
 | C3 全量分批 | 12-04 | 🟡 执行完毕，目标未达 | 重试队列 149 家 → ok **121** / missing 23 / error 1；累计 ok **548**（存储 506 张，65 张来自 google-s2 兜底）；岗位加权 logo **47.49%**（域名 45.50%）、Top 200 **60.5%**、Top 1000 **54.3%**；60% 目标未达，瓶颈是域名覆盖 |
 | C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
+| D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
+| D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |
+| D3 详情页公司块 | 12-04 | 🟡 代码完成，待发版肉眼验收 | API `company_profile` + `CompanyPanel` 接线；ts-check / eslint 通过 |
 
 ---
 
