@@ -74,6 +74,11 @@
 
 ## 3. 阶段 B：公司实体（12-05 ~ 12-06）
 
+> **写入通道（12-04 实测）**：生产 PostgREST 用 `secrets/Supabase正式环境配置.txt` 里的
+> `sb_secret_…` 调 `https://supabase.liorvix.com` 与 `*.supabase.co` **均返回 401**（新版
+> secret key 未被该 PostgREST 接受）。因此本阶段的写操作一律走
+> `scp 文件 → ssh → docker cp → docker exec psql -f`；脚本只负责抓取与出 TSV，不直接写库。
+
 ### B1 · 迁移 `0178_companies.sql`
 
 - **输入**：生产库 12 GB，`jobs_v3` 11 GB，磁盘余量 ≥5 GB
@@ -322,7 +327,9 @@
 | A2 公司基线 | 12-04 | ✅ PASS | 去重 **5,228** 家；Top 200 已出；大小写冲突 **0**；全表集中度见 BACKLOG §1 |
 | A3 扩量周报 | 12-04 | ✅ PASS | 活跃 518,910 / 关闭 3,826 / 40 组 p10=392 / 结论"无触发"；`scripts/jobs-inventory-report.ts` |
 | A4 决策 | 12-04 | ✅ PASS | D1/D5/D8/D9 已定，写入 MASTER-PLAN §8 |
-| B1 建表 | — | 待做 | — |
+| B1 建表 | 12-04 | ✅ PASS | `companies` 5,228 行；RLS 仅 SELECT；索引 3 个；anon 只有 SELECT |
+| B2 回填公司名 | 12-04 | ✅ PASS | 0179 插入 5,186 + 迁移 42；岗位缺失率 **0.0000%**；重复 0 行 |
+| B3 域名解析 | 12-04 | 🟡 阶梯可用 | Top 20 冒烟 16 家有候选域（apply_url 5 / ats_path 10 / curated 1）；全量 5,228 家待跑，blocked 5 家待人工 |
 
 ---
 
