@@ -255,12 +255,12 @@
     count(*) filter (where c.logo_url is not null)::float / count(*) as covered
   from jobs_v3 j join public.companies c on lower(btrim(j.company))=lower(btrim(c.name))
   where j.is_active and j.display_status in ('listed','enriched');
-  -- 目标 ≥0.60（12-04 收口实测：Top 200=78.0%、Top 1,000=69.5%、全库 66.79%）
+  -- 目标 ≥0.60（12-04 收口实测：Top 200=86.0%、Top 1,000=69.5%、全库 71.44%）
   ```
 - **回滚**：同 C1
 - **12-04 收口结论**：C3 的 60% 目标差的不是 logo 管线，是域名覆盖——头部 200 家里
   **88 家根本没有 `domain`**，logo 的天花板就是域名覆盖率。已于当晚走完 B3c 全量域名
-  回填（+475 域），logo 60% 目标达成；剩余缺口集中在 403/429 的大站（Abbott、J&J、
+  回填（+475 域 + 头部人工补 26 域），logo 60% 目标达成（Top 200 86%）；剩余缺口集中在官网封 IP、第三方只给 16px 的大站（statestreet、amd、dell、
   Blue Origin、Samsung、Zscaler 等），需要人工补录或换更强的渲染通道，不再阻塞交付。
 
 ### C4 · 失败兜底
@@ -411,7 +411,9 @@
 | C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
 | C3 全量分批 | 12-04 | 🟡 执行完毕，目标未达 | 重试队列 149 家 → ok **121** / missing 23 / error 1；累计 ok **548**（存储 506 张，65 张来自 google-s2 兜底）；岗位加权 logo **47.49%**（域名 45.50%）、Top 200 **60.5%**、Top 1000 **54.3%**；60% 目标未达，瓶颈是域名覆盖 |
 | B3c 全量域名回填 | 12-04 晚 | ✅ PASS | 900 家缺口探测 → 新写 **475** 域（`name_probe` 为主，含 11 家 blocked-exact 人工复核）；岗位加权域名 **45.50% → 68.60%**，Top 200 **80.5%**，Top 1000 **73.1%**；`0180` 迁移已应用 |
+| B3d 头部人工补录 | 12-04 晚 | ✅ PASS | Top 200 剩余 39 家无域名：39 个都试过搜索引擎（DuckDuckGo 前 3 条正常、之后 202 反爬；Bing 时好时坏；Workday 招聘站是 JS 壳，页面里没有官网链接），最后按「DNS 可解析 + 首页可访问（403/302 也算活） + 已知官网」人工补 **26** 家（Abbott/State Street/J&J/KLA/RBC/Samsung/Shield AI/Harvey/Agoda/Prolific/EoS…），`domain_source='manual'`；岗位加权域名 **68.61% → 75.67%**，Top 200 **93.5%** |
 | C3c 新域补 logo | 12-04 晚 | ✅ PASS | 新域 475 家 → 新增 ok **441** / missing **19** / error **6**（其余 9 家原有 logo）；累计 ok **989**；岗位加权 logo **47.49% → 66.79%**，Top 200 **60.5% → 78.0%**，Top 1000 **54.3% → 69.5%**；**60% 目标达成** |
+| C3e 头部补 logo | 12-04 晚 | 🟡 部分达成 | 人工补录的 26 家 → ok **23** / missing 2 / error 1；累计 ok **1005**；岗位加权 logo **66.79% → 71.44%**，Top 200 **78.0% → 86.0%**（90% 未达）。剩余 28 家 Top 200 缺口：官网封 IP + 第三方只有 16px 图（statestreet/amd/aogarcia 等），再抬要人工提供高清图 |
 | C3d 无域名 ATS 取图 | 12-04 晚 | ❌ 无效，不采用 | `--ats-only` 跑 178 家 → ok **0**；无域名公司的 apply_url 集中在 Lever/Ashby/Workday，这几家没有公开 logo 接口，Greenhouse 的 `logo_url` 也多为空。结论：logo 覆盖仍要靠域名，不在这条路上继续投入 |
 | C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
 | D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
