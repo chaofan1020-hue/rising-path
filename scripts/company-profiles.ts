@@ -14,6 +14,7 @@
  *   tsx scripts/company-profiles.ts --dry-run --limit=20
  *   tsx scripts/company-profiles.ts --limit=100 --concurrency=4
  *   tsx scripts/company-profiles.ts --retry --only=Asana,Stripe
+ *   tsx scripts/company-profiles.ts --logo-any --limit=120
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -198,7 +199,11 @@ async function main(): Promise<void> {
   const dryRun = args.has('dry-run');
   const limit = Number(args.get('limit') ?? 50);
   const concurrency = Number(args.get('concurrency') ?? 4);
-  const only = args.get('only')?.split(',').map((s) => s.trim()).filter(Boolean);
+  // 同 company-logos：公司名里可能带逗号，精确指定时用 --only-file（一行一个）
+  const onlyFile = args.get('only-file');
+  const only = onlyFile
+    ? fs.readFileSync(onlyFile, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    : args.get('only')?.split(',').map((s) => s.trim()).filter(Boolean);
   const retry = args.has('retry');
 
   if (!url || !key) {

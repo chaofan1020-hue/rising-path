@@ -13,6 +13,7 @@
  *   tsx scripts/company-logos.ts --dry-run --limit=10
  *   tsx scripts/company-logos.ts --limit=50 --concurrency=3
  *   tsx scripts/company-logos.ts --only=Amazon,Bosch
+ *   tsx scripts/company-logos.ts --only-file=/tmp/names.txt   # 名字里带逗号时用
  *   tsx scripts/company-logos.ts --ats-only --limit=500   # 没有域名、只从 ATS 公开接口取图
  */
 import { createHash } from 'node:crypto';
@@ -264,7 +265,12 @@ async function main(): Promise<void> {
   const dryRun = args.has('dry-run');
   const limit = Number(args.get('limit') ?? 20);
   const concurrency = Number(args.get('concurrency') ?? 3);
-  const only = args.get('only')?.split(',').map((s) => s.trim()).filter(Boolean);
+  // 公司名里常有逗号（"Morgan & Morgan, P.A."），--only 的逗号分隔会把它切断，
+  // 需要精确指定时用 --only-file（一行一个公司名）。
+  const onlyFile = args.get('only-file');
+  const only = onlyFile
+    ? fs.readFileSync(onlyFile, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    : args.get('only')?.split(',').map((s) => s.trim()).filter(Boolean);
 
   if (!url || !key) {
     console.error('缺少 UPSTREAM_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY');
