@@ -13,10 +13,24 @@ export type LogoCandidate = { url: string; kind: 'apple-touch' | 'icon' | 'og' |
 
 const LINK_TAG = /<link\b[^>]*>/gi;
 const ATTR = (tag: string, name: string): string | null => {
-  const re = new RegExp(`${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i');
+  // 前置边界必须有：否则 href= 会命中 data-href= / xlink:href=
+  const re = new RegExp(`(?:^|[\\s"'])${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i');
   const m = tag.match(re);
   return m ? (m[2] ?? m[3] ?? m[4] ?? null) : null;
 };
+
+const ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+
+/** HTML 属性里的 &amp; 不还原，带 query 的图标 URL 就会 404（bannerbank 实测）。 */
+function decodeEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (raw, code: string) => {
+    if (code.startsWith('#')) {
+      const num = code[1]?.toLowerCase() === 'x' ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
+      return Number.isFinite(num) && num > 0 && num <= 0x10ffff ? String.fromCodePoint(num) : raw;
+    }
+    return ENTITIES[code.toLowerCase()] ?? raw;
+  });
+}
 
 function relOf(tag: string): string {
   return (ATTR(tag, 'rel') ?? '').toLowerCase();
@@ -35,7 +49,7 @@ export function extractLogoCandidates(html: string, pageUrl: string): LogoCandid
   const out: LogoCandidate[] = [];
   const push = (href: string | null, kind: LogoCandidate['kind']) => {
     if (!href) return;
-    const trimmed = href.trim();
+    const trimmed = decodeEntities(href).trim();
     if (!trimmed || trimmed.startsWith('data:')) return;
     try {
       out.push({ url: new URL(trimmed, pageUrl).toString(), kind });
@@ -45,15 +59,28 @@ export function extractLogoCandidates(html: string, pageUrl: string): LogoCandid
   };
 
   const links = html.match(LINK_TAG) ?? [];
+  const appleTouch: string[] = [];
+  const sizedIcons: string[] = [];
+  const plainIcons: string[] = [];
   for (const tag of links) {
     const rel = relOf(tag);
-    if (rel.includes('apple-touch-icon')) push(ATTR(tag, 'href'), 'apple-touch');
+    const href = ATTR(tag, 'href');
+    if (!href) continue;
+    if (rel.includes('apple-touch-icon')) {
+      appleTouch.push(href);
+      continue;
+    }
+    // mask-icon 是固定到固定标签页的单色 SVG，当公司 logo 用会变成黑块
+    if (!rel.includes('icon') || rel.includes('mask-icon')) continue;
+    const sizes = sizesOf(tag);
+    if (sizes >= 96) sizedIcons.push(href);
+    else if (sizes === 0) plainIcons.push(href);
+    // sizes 明确写着 32/48 的多半不如 /favicon.ico 里的最大档，交给后面的兜底
   }
-  for (const tag of links) {
-    const rel = relOf(tag);
-    if (!rel.includes('icon') || rel.includes('apple-touch')) continue;
-    if (sizesOf(tag) >= 96) push(ATTR(tag, 'href'), 'icon');
-  }
+  for (const href of appleTouch) push(href, 'apple-touch');
+  for (const href of sizedIcons) push(href, 'icon');
+  for (const href of plainIcons) push(href, 'icon');
+
   const og =
     html.match(/<meta[^>]+property=["']og:image["'][^>]*>/i)?.[0] ??
     html.match(/<meta[^>]+content=["'][^"']+["'][^>]+property=["']og:image["'][^>]*>/i)?.[0];
@@ -135,6 +162,8 @@ export function inspectImage(buf: Buffer): ImageInfo | null {
 /** og:image 通常是横图；方形或接近方形的才当作 logo 用。 */
 export function isUsableLogo(info: ImageInfo, kind: LogoCandidate['kind']): boolean {
   if (info.mime === 'image/svg+xml') return kind !== 'og';
+  // ICO 和直取 /favicon.ico 的判定保持一致：最大档 ≥48px 才算可用
+  if (info.mime === 'image/x-icon') return info.width >= 48 && info.width === info.height;
   if (kind === 'favicon') {
     // ICO 里最大档低于 48px 就太糊了，宁可用首字母
     return info.width >= 48 && info.width === info.height;
