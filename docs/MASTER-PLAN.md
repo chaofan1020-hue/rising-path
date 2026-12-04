@@ -136,6 +136,7 @@
 | **W3** | 前端入口 | 首页首屏、匿名浏览、设计语言统一；这是 G2 |
 | **W4** | AI 选岗 | 质量基线 + Phase 1 收尾；不升级架构 |
 | **W5** | ATS 优化 | 工作区 IA + 版本绑定 + 导出闭环；这是 G3 |
+| **W6** | 采集扩量（后台轨） | E4 长尾并行推进；E5 新适配器待决策；**不占主线程** |
 
 ### 4.2 八周日历
 
@@ -151,6 +152,7 @@
 | 8 | 01-19 ~ 01-30 | **收口** | 缓冲、发布候选、季度复盘 | 三目标验收 |
 
 **关键路径**：W1a（公司数据）是 W1b、W3 详情、AI 选岗"资格判断"的共同前置。**它不能延后。**
+**后台轨**：W6（采集扩量 E4）每周固定 1 天，不占主线程；E5 新适配器需单独决策。
 **缓冲**：第 8 周整周留白，只修不增。任何延期先砍第 7 周的非核心项，不许挤压第 8 周。
 
 ### 4.3 对标矩阵（Jobright vs 我们）
@@ -285,7 +287,8 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 - [x] `pnpm run validate` 已转绿（ts-check + i18n + lint 全过）
 - [x] 新增 `.github/workflows/check.yml`：ts-check / i18n / lint / card-v2 四道门
 - [x] 本文件 + `docs/README.md` 上线；`docs/plans.md` 降级为指针
-- [x] 建立 [BACKLOG.md](BACKLOG.md)：36 条任务，带依赖、规模、验收
+- [x] 建立 [BACKLOG.md](BACKLOG.md)：全站任务台账（JOB/GROW/SITE/AI/ATS/INT/APPLY/PAY/ADM/ENG/OPS 共 11 组）
+- [x] 修深色模式（此前只 remove 不 add，dark 从未生效）— SITE-04
 - [x] 实测岗位字段覆盖（生产只读）：517,921 在招 / 薪资 14.2% / 赞助明示 7.9% / 公司档案 0 行 — 见 §2.1
 - [ ] `/preview/*` 三个页面加生产门禁（`NODE_ENV === 'production' → notFound()`）— 待确认是否对外保留
 - [ ] 把今天这批改动按主题拆成 2–3 个提交（文档 / 门禁 / 脚本 lint）
