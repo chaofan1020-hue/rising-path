@@ -329,7 +329,8 @@
 | A4 决策 | 12-04 | ✅ PASS | D1/D5/D8/D9 已定，写入 MASTER-PLAN §8 |
 | B1 建表 | 12-04 | ✅ PASS | `companies` 5,228 行；RLS 仅 SELECT；索引 3 个；anon 只有 SELECT |
 | B2 回填公司名 | 12-04 | ✅ PASS | 0179 插入 5,186 + 迁移 42；岗位缺失率 **0.0000%**；重复 0 行 |
-| B3 域名解析 | 12-04 | 🟡 阶梯可用 | Top 20 冒烟 16 家有候选域（apply_url 5 / ats_path 10 / curated 1）；全量 5,228 家待跑，blocked 5 家待人工 |
+| B3 域名解析 | 12-04 | ✅ PASS（Top 200） | 109 家写入 `domain`（ats_path 66 / apply_url 38 / curated 5）；**岗位加权覆盖 32.28%**；blocked 26、unresolved 65 进人工补录清单 |
+| B3b 域名写回 | 12-04 | ✅ PASS | 先清零旧值再整体重灌，避免收紧规则后残留；`UPDATE 109` |
 
 ---
 
