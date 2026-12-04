@@ -81,15 +81,23 @@ export function normalizeCompanyName(value: string): string {
 
 /**
  * 判定一个页面的 title / og:site_name 是否"就是这个公司"。
- * 规则：归一化后，公司名的主要 token 至少命中一半，且最短 token 长度 ≥3。
+ *
+ * 12-04 的教训：只要求"命中一半 token"会把 Shield AI 匹配到 shield.com
+ * （另一家公司）。规则改成：
+ *   - 长度 ≥4 的 token 必须作为子串出现；
+ *   - 长度 2–3 的 token 必须整词出现（避免 "ai" 命中 "careers"）；
+ *   - 至少有一个长度 ≥3 的 token。
+ *
  * 宁可判否（漏），不可判是（错标）——错标的 logo 比没有 logo 更伤信任。
+ * 漏掉的走 D8 的人工补录清单。
  */
 export function looksLikeCompany(company: string, pageText: string): boolean {
-  const companyTokens = normalizeCompanyName(company).split(' ').filter((t) => t.length >= 3);
-  if (companyTokens.length === 0) return false;
+  const tokens = [...new Set(normalizeCompanyName(company).split(' ').filter((t) => t.length >= 2))];
+  if (tokens.length === 0) return false;
+  if (Math.max(...tokens.map((t) => t.length)) < 3) return false;
+
   const page = ` ${normalizeCompanyName(pageText)} `;
-  const hits = companyTokens.filter((t) => page.includes(` ${t} `) || page.includes(t)).length;
-  return hits / companyTokens.length >= 0.5;
+  return tokens.every((t) => (t.length <= 3 ? page.includes(` ${t} `) : page.includes(t)));
 }
 
 export function titleOf(html: string): string | null {

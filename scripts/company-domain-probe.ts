@@ -138,7 +138,7 @@ async function resolve(
           name,
           domain: comDomain,
           source: 'ats_path',
-          evidence: `${applyUrl?.slice(0, 60)} -> ${title.slice(0, 50)}`,
+          evidence: `${applyUrl?.slice(0, 60)} -> ${title.slice(0, 120)}`,
           status: 'verified',
         };
       }
@@ -157,7 +157,7 @@ async function resolve(
           name,
           domain,
           source: 'ats_path',
-          evidence: `${applyUrl?.slice(0, 60)} -> ${title.slice(0, 50)}`,
+          evidence: `${applyUrl?.slice(0, 60)} -> ${title.slice(0, 120)}`,
           status: 'verified',
         };
       }
@@ -235,6 +235,7 @@ main().catch((error) => {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 });
+
 
 
 
