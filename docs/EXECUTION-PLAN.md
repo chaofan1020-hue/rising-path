@@ -159,6 +159,36 @@
   ```
 - **回滚**：`update public.companies set domain=null, domain_source=null;`
 
+### B3c · 全量域名回填（12-04 晚）
+
+- **背景**：Top 200 仍有 88 家没有 `domain`，logo 覆盖率的天花板就是域名覆盖率；
+  原来的逐家探测脚本每家一次 DB 查询 + 一轮候选，跑 900 家太慢。
+- **脚本**：`scripts/company-domain-backfill.ts --input=<name\tjobs\tapply_url|...>`
+  一次读入全部缺口公司，按岗位数排序，分组并发探测；候选来源：
+  1. `apply_url` 直连域（非 ATS/招聘站）
+  2. ATS slug 拼 `.com`（Greenhouse/Lever/Ashby/Workday/Oracle/…）
+  3. Workday/Oracle 的 tenant/site 段
+  4. 公司名 slug（全名连写 → 去后缀连写 → 前两词 → 首词 → 缩写）
+- **DNS 三态**：`yes / no / unknown`。`unknown`（本机 DNS 被污染）不继续换 TLD，
+  避免把 `.ai` 之类当成 `.com` 的替代。
+- **HTTP 复核**：403/429/超时 → `r.jina.ai` 渲染；title 命中公司名，或正文前 6KB
+  命中全名且域名标签是全名连写/名字 token。**只对 `.com` 做名派生猜测**。
+- **实测踩过的坑**（都已写进代码/测试）：
+  - `northropgrumman.ai` 冒充 Northrop Grumman → 名派生只试 `.com`
+  - `pls.com` 实际跳 `greenhouse.io` → 终态是 ATS/招聘站一律拒绝
+  - Workday 路径段 `external` 被当 slug → `external.io`；`atsSlug` 加路径段黑名单
+  - 停放页 `this domain is for sale` / `resources and information` / `premium domain`
+  - 大站 title 只写营销语（Jobgether / BoxLunch / Oracle）→ 正文全名匹配兜底
+- **结果**：前 600 家 + Top200 补探 → 新写入 **287** 个域名（`name_probe` 为主），
+  岗位加权域名覆盖 **45.50% → 66.72%**，Top 200 **56% → 80.5%**，Top 1000 **54.6% → 73.1%**。
+  其中 11 家 403/429 的 exact-slug `.com`（delltechnologies.com / blueorigin.com /
+  astrazeneca.com / doordash.com / gopuff.com / andurilindustries.com / rocketlab.com /
+  hrtechx.com / privateequityinsights.com / luminishealth.com / illinoistoolworks.com）
+  按 `blocked-exact` 单独人工复核后接受，证据强度低于 HTTP 200 组。
+- **产出**：`tmp/domain-gap.tsv`（4,677 家缺口）、`tmp/domain-backfill-*.tsv`、
+  迁移 `0180_company_domain_source_name_probe.sql`（`domain_source` 白名单加 `name_probe`）。
+- **回滚**：按批次 TSV 反查公司名 `update companies set domain=null, domain_source=null, logo_status='pending' where name in (...)`。
+
 ### B4 · 前端接入（feature flag）
 
 - **动作**：`CompanyPanel`（`src/components/job-detail/job-detail-ui.tsx:373`）与 `EmployerMark` 的 logo 来源改为「先查 `companies`，查不到回落现有逻辑」；用 `NEXT_PUBLIC_COMPANY_TABLE=1` 开关
@@ -225,13 +255,13 @@
     count(*) filter (where c.logo_url is not null)::float / count(*) as covered
   from jobs_v3 j join public.companies c on lower(btrim(j.company))=lower(btrim(c.name))
   where j.is_active and j.display_status in ('listed','enriched');
-  -- 目标 ≥0.60（12-04 实测：Top 200=60.5%、Top 1,000=54.3%、全库 47.49%）
+  -- 目标 ≥0.60（12-04 收口实测：Top 200=78.0%、Top 1,000=69.5%、全库 64.93%）
   ```
 - **回滚**：同 C1
 - **12-04 收口结论**：C3 的 60% 目标差的不是 logo 管线，是域名覆盖——头部 200 家里
-  **88 家根本没有 `domain`**，logo 的天花板就是域名覆盖率。再往上抬要先回 B3 补域名
-  （尤其 `careers.blackrock.com` / `higher.gs.com` 这类拿到招聘子域却没用官网的）。
-  已抓到的 548 家先按现状交付，缺图落 monogram。
+  **88 家根本没有 `domain`**，logo 的天花板就是域名覆盖率。已于当晚走完 B3c 全量域名
+  回填（+287 域），logo 60% 目标达成；剩余缺口集中在 403/429 的大站（Abbott、J&J、
+  Blue Origin、Samsung、Zscaler 等），需要人工补录或换更强的渲染通道，不再阻塞交付。
 
 ### C4 · 失败兜底
 
@@ -380,6 +410,8 @@
 | C1b 候选解析修复 | 12-04 | ✅ PASS | 无 `sizes` 的 icon、`shortcut icon`、`&amp;`、`mask-icon` 四类写法修复；`scripts/test-logo-candidates.ts` 通过 |
 | C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
 | C3 全量分批 | 12-04 | 🟡 执行完毕，目标未达 | 重试队列 149 家 → ok **121** / missing 23 / error 1；累计 ok **548**（存储 506 张，65 张来自 google-s2 兜底）；岗位加权 logo **47.49%**（域名 45.50%）、Top 200 **60.5%**、Top 1000 **54.3%**；60% 目标未达，瓶颈是域名覆盖 |
+| B3c 全量域名回填 | 12-04 晚 | ✅ PASS | 900 家缺口探测 → 新写 **287** 域（`name_probe` 为主，含 11 家 blocked-exact 人工复核）；岗位加权域名 **45.50% → 66.72%**，Top 200 **80.5%**，Top 1000 **73.1%**；`0180` 迁移已应用 |
+| C3c 新域补 logo | 12-04 晚 | ✅ PASS | 新域 287 家 → 新增 ok **256** / missing 16 / error 7（少数原有 logo）；累计 ok **804**；岗位加权 logo **47.49% → 64.93%**，Top 200 **60.5% → 78.0%**，Top 1000 **54.3% → 69.5%**；**60% 目标达成** |
 | C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
 | D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
 | D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |

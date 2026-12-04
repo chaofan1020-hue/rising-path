@@ -32,6 +32,7 @@ export const ATS_HOSTS = [
   'jobright.ai',
   'linkedin.com',
   'indeed.com',
+  'grnh.se',
 ] as const;
 
 export function hostOf(url: string | null | undefined): string | null {
@@ -55,13 +56,20 @@ export function isAtsHost(host: string | null): boolean {
  *   job-boards.eu.greenhouse.io/acme/jobs/1 -> acme
  *   jobs.lever.co/acme/abc-123              -> acme
  *   jobs.ashbyhq.com/acme/abc               -> acme
+ *
+ * Workday / Oracle Cloud 的路径段是系统词（external、hcmUI…），不是公司 slug，
+ * 必须返回 null 交给调用方的 workdayTokens 处理；否则会造出 external.com。
  */
 export function atsSlug(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
-    const segments = new URL(url).pathname.split('/').filter(Boolean);
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('myworkdayjobs.com') || host.includes('oraclecloud.com')) return null;
+    const segments = parsed.pathname.split('/').filter(Boolean);
     const first = segments[0]?.toLowerCase();
-    if (!first || first === 'jobs' || first === 'job' || first === 'careers') return null;
+    if (!first) return null;
+    if (/^(jobs?|careers?|external|ext|embed|hcmui|candidateexperience|sites?|home|login|search)$/.test(first)) return null;
     if (!/^[a-z0-9][a-z0-9-]{1,60}$/.test(first)) return null;
     return first;
   } catch {
@@ -77,6 +85,67 @@ export function normalizeCompanyName(value: string): string {
     .replace(/\b(inc|llc|ltd|limited|corp|corporation|company|co|group|holdings|plc|gmbh|sa|ag|bv|nv|pty)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** 数据里常见的"公司名噪声"：招聘页标题、列表页后缀。 */
+const NAME_NOISE = /^(careers?|jobs?|hiring|recruiting|recruitment|talent|opportunities|open|positions?|join|our|team|linkedin|page|site|official|home|working|work|at|explore|discover)$/i;
+const LEGAL_SUFFIX = new Set([
+  'inc', 'incorporated', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'co', 'company',
+  'plc', 'gmbh', 'ag', 'sa', 'bv', 'nv', 'pty', 'lp', 'llp', 'the',
+]);
+const GEO_SUFFIX = new Set([
+  'america', 'americas', 'usa', 'us', 'united', 'states', 'global', 'international', 'worldwide',
+  'emea', 'apac', 'canada', 'uk', 'europe', 'australia', 'india', 'singapore', 'group', 'holdings',
+]);
+
+/**
+ * 从公司名生成"候选"域名标签。**只是候选**：调用方必须过 HTTP + 标题校验，
+ * 校验不过就丢弃（`Shield AI` → shield.com 这类同名不同公司靠校验挡住）。
+ *
+ * 生成顺序按"最可能是官网"排：去后缀拼接 > 前两词 > 全词 > 首词 > 缩写。
+ * 同时给出剥掉 technologies/solutions/llc 之类尾巴的变体。
+ */
+export function nameSlugs(name: string): string[] {
+  const base = name
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[-–—|,]/g, ' ')
+    .replace(/&/g, ' ')
+    .replace(/[^A-Za-z0-9' ]+/g, ' ')
+    .trim();
+  const words = base.split(/\s+/).filter((word) => word && !NAME_NOISE.test(word));
+  if (words.length === 0) return [];
+  const clean = words.filter((word) => !LEGAL_SUFFIX.has(word.toLowerCase()) && !GEO_SUFFIX.has(word.toLowerCase()));
+  const core = clean.length > 0 ? clean : words;
+  const joined = core.join('').toLowerCase();
+  const full = words.join('').toLowerCase();
+  const first = core[0]?.toLowerCase() ?? '';
+  const firstTwo = core.length >= 2 ? core.slice(0, 2).join('').toLowerCase() : '';
+  const acronym = core.length >= 2 ? core.map((word) => (/^[A-Z]/.test(word) ? word[0] : '')).join('').toLowerCase() : '';
+
+  const ordered = [full, joined, firstTwo, first, acronym];
+  const out: string[] = [];
+  for (const slug of ordered) {
+    if (!/^[a-z][a-z0-9]{2,40}$/.test(slug)) continue;
+    for (const variant of [slug, slug.replace(/(llc|inc|corp|ltd|limited|group|holdings|technologies|technology|solutions|services|systems)$/, '')]) {
+      if (variant.length >= 3 && !out.includes(variant)) out.push(variant);
+    }
+  }
+  return out.slice(0, 5);
+}
+
+const MULTI_PART_SUFFIX = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'co.kr',
+  'com.cn', 'com.br', 'com.mx', 'co.in', 'com.sg', 'com.hk', 'com.tr', 'com.tw', 'com.my', 'co.th',
+]);
+
+/** 取可注册域（eTLD+1 的近似）：careers.blackrock.com → blackrock.com。 */
+export function registrableDomain(host: string): string {
+  const clean = host.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  const parts = clean.split('.');
+  if (parts.length <= 2) return clean;
+  const lastTwo = parts.slice(-2).join('.');
+  if (MULTI_PART_SUFFIX.has(lastTwo)) return parts.slice(-3).join('.');
+  return lastTwo;
 }
 
 /**
@@ -108,15 +177,42 @@ export function titleOf(html: string): string | null {
 }
 
 /**
- * 停放域名（parked domain）识别：标题就是域名本身、或短于 4 个字符。
- * 12-04 实测：northropgrumman.io 的标题就是 "northropgrumman.io"，而公司名
- * “Northrop Grumman” 恰好能被它命中——不加这条会把停放站当成官网。
+ * 公司名的"可验证变体"：多品牌名（BoxLunch & Hot Topic）、带括号别名
+ * （RTX (Raytheon)）都要能分别拿去校验，否则官网标题只提其中一个品牌时会漏。
+ * 只拆 & / 以及括号；拆出来的部分必须自身能过长 token 检查。
+ */
+export function companyNameVariants(name: string): string[] {
+  const base = name.replace(/\s+/g, ' ').trim();
+  const parts: string[] = [base];
+  const parenthetical = [...base.matchAll(/\(([^)]{2,60})\)/g)].map((m) => m[1].trim());
+  parts.push(...parenthetical);
+  for (const chunk of base.replace(/\([^)]*\)/g, ' ').split(/\s*(?:&|\/|\band\b)\s*/i)) {
+    if (chunk.trim().length >= 3) parts.push(chunk.trim());
+  }
+  const seen = new Set<string>();
+  return parts.filter((part) => {
+    const key = part.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return /[A-Za-z]{2}/.test(part);
+  });
+}
+
+/**
+ * 停放域名（parked domain）识别。
+ *
+ * 12-04 的 northropgrumman.io 标题就是 "northropgrumman.io"，而公司名恰好能被它命中；
+ * 但要小心反向误判：官网标题常常就是公司名本身（spacex.com → "SpaceX"），
+ * 不能把"标题==域名标签"当停放。只有标题带上 TLD（"spacex.com" / "spacex com"）
+ * 或出现停放/出售话术时才算。
  */
 export function isParkedTitle(title: string | null, domain: string): boolean {
   if (!title) return false;
-  const bare = domain.replace(/\.[a-z]+$/i, '').replace(/[^a-z0-9]/g, '');
-  const t = normalizeCompanyName(title)
-    .replace(/\s+/g, '')
-    .replace(/(com|net|org|io|co|ai|app|site)$/, '');
-  return t === bare || t.length < 4;
+  if (title.trim().length < 4) return true;
+  const clean = domain.toLowerCase();
+  const bare = clean.replace(/\.[a-z.]+$/, '').replace(/[^a-z0-9]/g, '');
+  const tld = clean.split('.').pop() ?? '';
+  const compact = normalizeCompanyName(title).replace(/\s+/g, '');
+  if (bare && tld && compact === `${bare}${tld}`) return true;
+  return /\b(for sale|buy this domain|domain for sale|parked domain|this domain is parked|coming soon|under construction|future home|resources and information|premium domain|strategic-grade domain|domain names? for)\b/i.test(title);
 }
