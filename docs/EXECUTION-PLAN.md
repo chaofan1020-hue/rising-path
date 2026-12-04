@@ -175,14 +175,19 @@
 ### C1 · 抓取器
 
 - **动作**：`scripts/company-logos.ts`
-  1. 读 `companies` 中 `domain is not null and logo_status='pending'`
-  2. GET `https://{domain}`（超时 12s，UA 标明来源）→ 按优先级取
-     `apple-touch-icon` > `rel=icon` 且 `sizes≥96` > `og:image`（仅近方形）
-  3. 只读文件头拿尺寸与 mime（PNG/JPEG/GIF/WEBP/SVG），不解码整图；
-     `og:image` 必须 0.75–1.35 宽高比，1200×630 的分享图不当 logo
-  4. 上传到**现有公共桶** `risingpath-assets` 的 `company-logos/` 前缀，
-     路径 `{slug}-{id}.{ext}`（不新建桶、不引入 `sharp`）
-  5. 写回 `logo_url` / `logo_source_url` / `logo_status` / `logo_attempted_at`
+  1. 读 `companies` 中 `domain is not null and logo_status='pending'`（`--retry` 只处理 `missing`/`error`）
+  2. **ATS 优先**：从该公司的任一在招岗位取 `apply_url`，若是 Greenhouse /
+     SmartRecruiters，直接调它们的公开接口拿高清 logo（1 个请求，不解析 HTML）
+  3. 其次直接请求 `https://{domain}/favicon.ico`（绕开首页 403 与慢连接，
+     ICO 解析取最大档，≥48px 才用）
+  4. 再次解析首页：`apple-touch-icon` > `rel=icon` 且 `sizes≥96` > `og:image`（仅近方形）
+  5. 最后 `--allow-third-party`（默认关）：按 unavatar → google-s2 → duckduckgo
+     顺序兜底；每家先用"必然不存在"的域名抓一张占位图做指纹，命中即丢弃
+  6. 上传到现有公共桶 `risingpath-assets` 的 `company-logos/` 前缀，
+     写回 `logo_url` / `logo_source_url` / `logo_status` / `logo_attempted_at`
+- **网络注记（12-04 实测）**：`google.com/s2` 与 `icons.duckduckgo.com` 在本机
+  网络不可达（10s 超时），`unavatar.io` 可用；`logo.clearbit.com` DNS 解析失败。
+  第三方只用于"自有源确实没有"的公司，不改变运行时零第三方依赖的前提。
 - **与计划的差异（12-04 定）**：原计划用 `sharp` 转 128/256 WebP + 新建桶。
   实测站点给的多是 180×180 PNG（2–3 KB），在 40–64px 的方框里已经够清晰；
   为这一步引入原生依赖不划算。等出现"图标明显偏软"的实测反馈再做转码。
@@ -341,7 +346,7 @@
 | B3b 域名写回 | 12-04 | ✅ PASS | 先清零旧值再整体重灌，避免收紧规则后残留；`UPDATE 109` |
 | C1 Logo 抓取 | 12-04 | ✅ 可用 | 47 张进自有存储（42 张沿用迁移值）；missing 41 / error 6；公网抽查 200 + PNG 魔数 |
 | C2 桶与权限 | 12-04 | ✅ PASS | 复用公共桶 `risingpath-assets` 的 `company-logos/` 前缀，不新建桶、不引 `sharp` |
-| C3 全量分批 | 12-04 | 🟡 进行中 | 岗位加权 logo 覆盖 **24.74%**（起点 0）；域名覆盖仍是瓶颈（109/5,228） |
+| C3 全量分批 | 12-04 | 🟡 进行中 | 岗位加权 **域名 45.51% / logo 41.19%**（起点 0）；Top 1000 口径 56.51% / 51.10%；自有存储 369 张 |
 
 ---
 
