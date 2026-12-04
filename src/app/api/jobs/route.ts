@@ -6,6 +6,7 @@ import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-conte
 import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
+import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { buildJobCardModel } from '@/lib/job-card';
@@ -535,12 +536,10 @@ export async function GET(request: NextRequest) {
     const companies = [...new Set(filteredJobs.map((job) => String((job as { company?: unknown }).company || '')).filter(Boolean))];
     const missingCompanies = companies.filter((company) => !localLogosCache[company]);
     if (missingCompanies.length > 0) {
-      const { data: logoRows } = await client
-        .from('company_logos')
-        .select('company_name, logo_url')
-        .in('company_name', missingCompanies);
-      for (const row of logoRows || []) {
-        if (row.logo_url) localLogosCache[row.company_name] = row.logo_url;
+      // company_logos（人工/迁移）+ companies（抓取管线）一起读，前者优先。
+      const stored = await fetchStoredCompanyLogos(client, missingCompanies);
+      for (const [companyName, logoUrl] of stored) {
+        if (!localLogosCache[companyName]) localLogosCache[companyName] = logoUrl;
       }
     }
     // Employer context for the refined card: one extra batched read per page.

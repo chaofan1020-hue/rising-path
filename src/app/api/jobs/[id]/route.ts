@@ -41,6 +41,23 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
     // Ignore lookup failures and use the deterministic remote fallback.
   }
 
+  // company_logos 只有人工/迁移的几十条；抓取管线的结果在 companies 表里。
+  try {
+    const { data } = await getSupabaseClient()
+      .from('companies')
+      .select('logo_url')
+      .eq('name', company)
+      .eq('logo_status', 'ok')
+      .not('logo_url', 'is', null)
+      .maybeSingle();
+    if (data?.logo_url) {
+      localLogosCache[company] = data.logo_url;
+      return data.logo_url;
+    }
+  } catch {
+    // 新表不存在时静默跳过，详情页照常回落 favicon。
+  }
+
   return null;
 }
 
