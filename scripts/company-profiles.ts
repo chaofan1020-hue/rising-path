@@ -212,13 +212,16 @@ async function main(): Promise<void> {
 
   const sb: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
 
+  // --logo-any：logo 没拿到不代表站点不可达（大站常把图标挡掉），
+  // 这批公司域名已验证，档案照样可以抽；抓不到页面会自然记 missing。
+  const logoAny = args.has('logo-any');
   let query = sb
     .from('companies')
     .select('id,name,domain,industry,size_band,hq_country,description')
     .not('domain', 'is', null)
-    .eq('logo_status', 'ok')
     .order('id')
     .limit(limit);
+  if (!logoAny) query = query.eq('logo_status', 'ok');
   query = retry
     ? query.in('profile_status', ['missing', 'review'])
     : query.eq('profile_status', 'pending');
