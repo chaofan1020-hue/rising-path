@@ -128,10 +128,11 @@ async function directFavicon(domain: string): Promise<string | null> {
  * 第三方的兜底图（只为"自有源彻底没有"的公司准备，抓完就落到我们自己的桶，
  * 运行时不再依赖第三方）。调用方必须传 `--allow-third-party` 才启用。
  *
- * 供应商按可达性排序：unavatar 在本机可达，google/duckduckgo 在国内网络会被墙
- * （12-04 实测 10s 超时）。每家都会返回一张"查无此站"的占位图，所以每个供应商
- * 都先用一个必然不存在的域名抓一张做指纹，命中指纹就丢弃——否则所有失败的公司
- * 会被标成同一个假 logo。
+ * 供应商顺序按"能给出的最大尺寸"排：google s2 直接要 sz=128（站点只有 32px
+ * 时会原样返回 32px，但不会放大造假图），其次 unavatar，最后 duckduckgo。
+ * 12-04 实测：国内本机 google/duckduckgo 超时、unavatar 可达；香港生产机三家
+ * 全通（google 会 301 到 gstatic，fetch 默认跟随；未知域名返回 404，不会给
+ * 占位图）。所以"自有源没有"的公司应当放到生产机上重试，而不是在国内网络硬等。
  */
 const placeholderHashes = new Map<string, string | null>();
 
@@ -148,14 +149,14 @@ async function placeholderFor(provider: string, probeUrl: string): Promise<strin
 async function thirdPartyFavicon(domain: string): Promise<string | null> {
   const providers: Array<{ name: string; url: string; probe: string }> = [
     {
-      name: 'unavatar',
-      url: `https://unavatar.io/${domain}`,
-      probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
-    },
-    {
       name: 'google-s2',
       url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
       probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
+    },
+    {
+      name: 'unavatar',
+      url: `https://unavatar.io/${domain}`,
+      probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
     },
     {
       name: 'duckduckgo',
