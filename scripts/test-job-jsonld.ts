@@ -60,7 +60,7 @@ assert.equal(remote.hiringOrganization.sameAs, undefined);
 // 没有地点、没有描述也不能崩
 const bare = buildJobPostingJsonLd({ id: 3, title: 'Job', company: 'ACME' });
 assert.equal(bare.jobLocation, undefined);
-assert.equal(bare.description, '');
+assert.equal(bare.description, 'Job · ACME');
 assert.equal(bare.employmentType, undefined);
 
 // 每种合同类型
@@ -81,6 +81,7 @@ const long = jobSeoDescription({ id: 4, title: 't', company: 'Xero', description
 assert.ok(long.length <= 160, `摘要应 ≤160，实际 ${long.length}`);
 assert.ok(long.endsWith('…'));
 assert.equal(jobSeoDescription({ id: 5, title: 't', company: 'Xero', region: 'AU', description: 'A\n\nB   C' }), 'A B C');
-assert.equal(jobSeoDescription({ id: 6, title: 't', company: 'Xero' }), 'Xero 在 Liorvix 的岗位。');
+assert.equal(jobSeoDescription({ id: 6, title: 'Job', company: 'Xero' }), 'Job · Xero — Liorvix 岗位详情');
+assert.equal(jobSeoDescription({ id: 7, title: 'Job', company: 'Xero', region: 'AU' }), 'Job · Xero · AU — Liorvix 岗位详情');
 
 console.log('job json-ld tests passed');
