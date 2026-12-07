@@ -134,7 +134,11 @@
           location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
           throw new Error('登录已过期');
         }
-        if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + path);
+        if (!response.ok) {
+          var error = new Error('HTTP ' + response.status + ' ' + path);
+          error.status = response.status;
+          throw error;
+        }
         return response;
       }
     );
@@ -232,6 +236,64 @@
     };
   }
 
+  function refreshSavedKeys() {
+    var keys = new Set();
+    var ids = window.LXR.favoriteIds || new Set();
+    (window.LXR.jobs || []).forEach(function (job) {
+      if (ids.has(String(job.id))) keys.add(job.c + '|' + job.title);
+    });
+    window.LXR.savedKeys = keys;
+  }
+
+  function refreshIndex() {
+    var idByKey = new Map();
+    (window.LXR.jobs || []).forEach(function (job) {
+      idByKey.set(job.c + '|' + job.title, job.id);
+    });
+    window.LXR.idByKey = idByKey;
+    refreshSavedKeys();
+  }
+
+  function loadFavorites() {
+    return api('/api/favorites')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var ids = new Set(
+          (data.favorites || []).map(function (favorite) {
+            return String(favorite.job_id);
+          })
+        );
+        window.LXR.favoriteIds = ids;
+        window.LXR.favoritesReady = true;
+        refreshSavedKeys();
+        return ids;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] favorites unavailable', error);
+        window.LXR.favoriteIds = window.LXR.favoriteIds || new Set();
+        refreshSavedKeys();
+        return window.LXR.favoriteIds;
+      });
+  }
+
+  function toggleFavorite(jobId, on) {
+    return api('/api/favorites', {
+      method: on ? 'POST' : 'DELETE',
+      body: JSON.stringify({ job_id: Number(jobId) }),
+    })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function () {
+        if (on) window.LXR.favoriteIds.add(String(jobId));
+        else window.LXR.favoriteIds.delete(String(jobId));
+        refreshSavedKeys();
+        return true;
+      });
+  }
+
   function loadJobs(query) {
     var params = new URLSearchParams();
     params.set('page', '1');
@@ -251,6 +313,7 @@
         window.LXR.pagination = data.pagination || null;
         window.LXR.total = data.pagination ? data.pagination.total : jobs.length;
         window.LXR.query = query || '';
+        refreshIndex();
         return { jobs: jobs, total: window.LXR.total };
       });
   }
@@ -271,7 +334,7 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    loadJobs('')
+    Promise.all([loadJobs(''), loadFavorites()])
       .then(function () {
         loadApp();
       })
@@ -283,6 +346,12 @@
     token: token,
     mapJob: mapJob,
     searchJobs: searchJobs,
+    toggleFavorite: toggleFavorite,
+    favorites: loadFavorites,
+    favoriteIds: new Set(),
+    favoritesReady: false,
+    savedKeys: new Set(),
+    idByKey: new Map(),
     jobs: null,
     raw: null,
     pagination: null,

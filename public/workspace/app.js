@@ -114,6 +114,15 @@
 
   var QUE = {ats: lsGet(K_ATS,[]), mock: lsGet(K_MOCK,[])};
   var saved = new Set(lsGet(K_SAVED,[]));
+  /* 服务端收藏是准绳；本地只读模式下保留本机收藏，避免刷新丢失 */
+  if(window.LXR && LXR.favoritesReady){
+    if(location.hostname === 'localhost' || location.hostname === '127.0.0.1'){
+      (LXR.savedKeys || new Set()).forEach(function(k){ saved.add(k); });
+    } else {
+      saved = new Set(LXR.savedKeys || []);
+    }
+    lsSet(K_SAVED, Array.from(saved));
+  }
   var opt = new Set(lsGet(K_OPT,[]));
   var mres = lsGet(K_MRES,{}) || {};
   /* 下线岗位：真实环境由岗位源同步；这里种两条演示数据 */
@@ -813,6 +822,7 @@
   }
   /* 看某个岗位是不是已收藏 / 已优化（同样走归一化比对，历史数据也能认出来） */
   function isSaved(k){
+    if(window.LXR && LXR.savedKeys && LXR.savedKeys.has(k)) return true;
     if(saved.has(k)) return true;
     var hit = false;
     saved.forEach(function(s){ if(!hit && sameFavJob(s, k)) hit = true; });
@@ -3180,23 +3190,42 @@
     var save = e.target.closest('[data-save]');
     if(save){
       var k = save.dataset.save;
-      var held = [];
-      saved.forEach(function(s){ if(sameFavJob(s, k)) held.push(s); });
-      if(held.length){
-        held.forEach(function(s){ saved.delete(s); });
-        var dr = dropFavQueue(k);
-        toast(dr.hit
-          ? (dr.kept ? '已取消收藏，待办已移除，跑过的记录保留' : '已取消收藏，待办已同步移除')
-          : (dr.kept ? '已取消收藏，跑过的记录保留' : '已取消收藏'));
+      var addFav = !isSaved(k);
+      var applyLocal = function(next, note){
+        var held = [];
+        saved.forEach(function(s){ if(sameFavJob(s, k)) held.push(s); });
+        if(next){
+          saved.add(k);
+          addQueue('ats', k, 'wait', 'fav');
+          addQueue('mock', k, 'wait', 'fav');
+          toast(note || '已收藏，并同步到 ATS 与 AI Mock 队列');
+        } else {
+          held.forEach(function(s){ saved.delete(s); });
+          var dr = dropFavQueue(k);
+          toast(note || (dr.hit
+            ? (dr.kept ? '已取消收藏，待办已移除，跑过的记录保留' : '已取消收藏，待办已同步移除')
+            : (dr.kept ? '已取消收藏，跑过的记录保留' : '已取消收藏')));
+        }
+        lsSet(K_SAVED,Array.from(saved));
+        renderQueue('ats'); renderQueue('mock');
+        paintBadges(); renderJobs();
+      };
+      var favId = (window.LXR && LXR.idByKey) ? LXR.idByKey.get(k) : null;
+      if(favId && window.LXR && LXR.toggleFavorite){
+        LXR.toggleFavorite(favId, addFav).then(function(){
+          applyLocal(addFav);
+        }).catch(function(err){
+          var localDev = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+          if(err && (err.status===403 || err.status===405 || err.status===501 || (localDev && err.status===500))){
+            applyLocal(addFav, addFav ? '本地只读：收藏仅保存在本机' : '本地只读：已从本机移除收藏');
+          } else {
+            toast('收藏同步失败，请重试');
+          }
+        });
       } else {
-        saved.add(k);
-        addQueue('ats', k, 'wait', 'fav');
-        addQueue('mock', k, 'wait', 'fav');
-        toast('已收藏，并同步到 ATS 与 AI Mock 队列');
+        applyLocal(addFav);
       }
-      lsSet(K_SAVED,Array.from(saved));
-      renderQueue('ats'); renderQueue('mock');
-      paintBadges(); renderJobs(); return;
+      return;
     }
 
     var ats = e.target.closest('[data-ats]');

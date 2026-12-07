@@ -155,7 +155,7 @@
 | WIRE-02 | 拆出 `app.js` / `style.css` | 已完成（12-07） | M | WIRE-01 | 拆前后视觉一致；`node --check` 通过 |
 | WIRE-03 | 桥接层 `LXR`（token/api/mapJob/boot） | 已完成（12-07） | M | WIRE-02 | 本地无 token 取数；401 跳登录 |
 | WIRE-04 | 岗位列表接真数据 | 进行中（首屏 100 条 + 服务端搜索已接；分页/维度筛选待接） | M | WIRE-03 | 真实岗位/分页；无演示常量 |
-| WIRE-05 | 筛选/收藏/已投 | 本地假实现 | M | WIRE-04 | 筛选结果与旧站一致；收藏落库 |
+| WIRE-05 | 筛选/收藏/已投 | 进行中（收藏已接 `/api/favorites`；筛选待接；原型无“已投”入口） | M | WIRE-04 | 收藏落库、取消同步；筛选走服务端参数 |
 | WIRE-06 | 简历视图 | `ME_DEF` | M | WIRE-03 | 列表/上传/删除；空态 |
 | WIRE-07 | ATS 视图 | `ATS_KW` | L | WIRE-03 | 评分来自 `/api/ai/optimize` |
 | WIRE-08 | Mock 视图 | `MOCK_W` | L | WIRE-03 | 流式对话/报告 |
