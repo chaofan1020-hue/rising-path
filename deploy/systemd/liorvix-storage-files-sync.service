@@ -1,0 +1,16 @@
+[Unit]
+Description=Liorvix Supabase Storage files incremental backup to Tencent COS (append-only)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/liorvix
+EnvironmentFile=-/etc/liorvix/cos.env
+Environment=DRY_RUN=0
+Environment=MAIL_ON_FAIL=1
+ExecStart=/usr/bin/env bash /opt/liorvix/scripts/storage/storage-files-sync.sh
+TimeoutStartSec=900
+Nice=15
+IOSchedulingClass=idle

@@ -131,13 +131,35 @@ export function nextLinkFailureCount(
 export type UpstreamCloseVerdict = 'open' | 'absent' | 'unknown';
 
 /**
- * A 404/410 is a link signal, not a lifecycle verdict. The upstream feed owns
- * the lifecycle, so a link check may only close a job when upstream agrees the
- * record is gone. If upstream still lists it OPEN, or cannot be reached, the
- * job stays active: LinkedIn/Deloitte/BCG serve anti-bot 404s and 410s for
- * roles that are still live, and closing on that hides real openings
- * (2026-11-25: 25 legacy rows were closed this way while upstream had them OPEN).
+ * A 404/410 is a link signal, not automatically a lifecycle verdict. The
+ * upstream feed normally owns the lifecycle, so the link check only closes a
+ * record when upstream agrees it is gone.
+ *
+ * Two exceptions are stronger than a stale upstream "OPEN" row:
+ *   - an explicit closed-page signal ("this job has expired"): the official
+ *     posting page itself says the role is over;
+ *   - ATS-lane rows (`source_key` present): the collector has no close event,
+ *     but two consecutive 404s / a 410 from the official posting URL is
+ *     definitive. If the role reappears, the next feed upsert restores it.
+ *
+ * Legacy rows keep the veto on purpose: the 2026-11-25 false-close incident
+ * (25 legacy rows restored while upstream still listed them OPEN) came from
+ * that lane, and legacy rows are not re-upserted when they reappear.
  */
-export function allowsLinkClose(shouldClose: boolean, verdict: UpstreamCloseVerdict): boolean {
-  return shouldClose && verdict === 'absent';
+export type LinkClosePolicy = {
+  /** The official page itself says the posting is closed/expired. */
+  explicitClosedPage?: boolean;
+  /** Row belongs to the ATS collector lane (has a stable source_key). */
+  atsLane?: boolean;
+};
+
+export function allowsLinkClose(
+  shouldClose: boolean,
+  verdict: UpstreamCloseVerdict,
+  policy: LinkClosePolicy = {},
+): boolean {
+  if (!shouldClose) return false;
+  if (policy.explicitClosedPage) return true;
+  if (policy.atsLane) return true;
+  return verdict === 'absent';
 }

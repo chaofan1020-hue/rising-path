@@ -160,11 +160,16 @@ export default function LoginPage() {
   }, [feedback, locale, router]);
 
   useEffect(() => {
-    // Begin downloading the 3D success card while the auth form is visible.
-    // Registration mode keeps this warm; starting on mount also covers users
-    // who switch to sign-up and submit quickly.
-    preloadRegistrationSuccess();
-  }, []);
+    // The 3D success card is only reachable after a signup. Warming it on every
+    // login visit used to pull a ~290 KB (brotli) Three/Rapier bundle plus
+    // `card.glb` and `lanyard.png` on the critical path of a page whose default
+    // mode is a plain password sign-in — pure competition for bandwidth and main
+    // thread on the exact screen that already felt slow. Start the download when
+    // the visitor actually enters sign-up mode instead; filling in the email,
+    // passing the captcha and waiting for the mailed code still gives it far more
+    // time than a cold dynamic import needs.
+    if (mode === 'signup') preloadRegistrationSuccess();
+  }, [mode]);
 
   const handleLogin = async (email: string, password: string) => {
     setLoading(true);

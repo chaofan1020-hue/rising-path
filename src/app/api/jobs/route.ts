@@ -351,7 +351,13 @@ export async function GET(request: NextRequest) {
       }
 
       if (status === 'closed') query = query.eq('is_active', false);
-      else if (status !== 'all') query = query.eq('is_active', true);
+      else if (status !== 'all') {
+        query = query.eq('is_active', true);
+        // Belt and braces: a row can be marked closed without its is_active
+        // flag being flipped by an older write path. Never show it in the
+        // default catalog; the detail route still serves it for audit.
+        query = query.or('is_closed.is.null,is_closed.eq.false');
+      }
       // Stale is a display state, not a lifecycle state. Hide it from the
       // default catalog while keeping the row (and detail page) reachable.
       if (status !== 'all') query = query.in('display_status', ['listed', 'enriched']);
@@ -544,19 +550,61 @@ export async function GET(request: NextRequest) {
     }
     // Employer context for the refined card: one extra batched read per page.
     // A missing row only leaves the company line bare — it never breaks the card.
-    const companyMeta = new Map<string, { short_desc: string | null; industry: string | null; headquarters: string | null }>();
+    //
+    // Source order matters: `companies` is the canonical master (0178) and holds
+    // the extracted one-liner / industry / size; `company_config` is the legacy
+    // admin table, which stays as an override for hand-curated rows. Reading only
+    // company_config left every card's company line empty (that table has 0 rows),
+    // even though 826 companies already had a description.
+    type CompanyMetaRow = {
+      short_desc: string | null;
+      industry: string | null;
+      headquarters: string | null;
+      employee_range: string | null;
+    };
+    const companyMeta = new Map<string, CompanyMetaRow>();
     if (companies.length > 0) {
-      const { data: metaRows } = await client
-        .from('company_config')
-        .select('company_name, short_desc, industry, headquarters')
-        .in('company_name', companies);
-      for (const row of (metaRows || []) as Array<{
+      const [masters, curated] = await Promise.all([
+        client
+          .from('companies')
+          .select('name, description, industry, size_band, hq_country, profile_status')
+          .in('name', companies),
+        client
+          .from('company_config')
+          .select('company_name, short_desc, industry, headquarters')
+          .in('company_name', companies),
+      ]);
+      for (const row of (masters.data || []) as Array<{
+        name: string;
+        description: string | null;
+        industry: string | null;
+        size_band: string | null;
+        hq_country: string | null;
+        profile_status: string | null;
+      }>) {
+        if (!row.name) continue;
+        companyMeta.set(row.name, {
+          short_desc: row.description?.trim() || null,
+          industry: row.industry?.trim() || null,
+          headquarters: row.hq_country?.trim() || null,
+          employee_range: row.size_band?.trim() || null,
+        });
+      }
+      for (const row of (curated.data || []) as Array<{
         company_name: string;
         short_desc: string | null;
         industry: string | null;
         headquarters: string | null;
       }>) {
-        companyMeta.set(row.company_name, row);
+        if (!row.company_name) continue;
+        const current = companyMeta.get(row.company_name);
+        // Curated values win where they exist; extracted values fill the blanks.
+        companyMeta.set(row.company_name, {
+          short_desc: row.short_desc?.trim() || current?.short_desc || null,
+          industry: row.industry?.trim() || current?.industry || null,
+          headquarters: row.headquarters?.trim() || current?.headquarters || null,
+          employee_range: current?.employee_range ?? null,
+        });
       }
     }
 
@@ -649,6 +697,7 @@ export async function GET(request: NextRequest) {
           short_desc: meta?.short_desc ?? null,
           industry: meta?.industry ?? null,
           headquarters: meta?.headquarters ?? null,
+          employee_range: meta?.employee_range ?? null,
           logo_url: logos.logo_url,
           logo_fallback_url: logos.logo_fallback_url,
         },

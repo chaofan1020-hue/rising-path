@@ -50,17 +50,24 @@
 | 认证服务 | `https://supabase.liorvix.com/auth/v1/health` = 200 | 非 200 | — |
 | 同步进程 | `job_sync_runs` 最新记录年龄 | > 45 分钟 | > 20 分钟 |
 | 同步失败数 | 近 1 小时 `status='failed'` | ≥ 5 次 | > 0 次 |
-| 岗位写入 | `jobs.updated_at` 最新年龄 | > 180 分钟 | > 90 分钟 |
+| 岗位写入 | `jobs_v3.updated_at` 最新年龄 | > 180 分钟 | > 90 分钟 |
 | 应用 5xx | 近 10 分钟 nginx access | ≥ 5 条或占比 > 2% | > 0 条 |
 | Supabase 网关 5xx | 近 10 分钟 supabase.access | ≥ 30 条 | ≥ 5 条 |
 | TLS 证书 | 剩余天数 | < 14 天 | < 30 天 |
 | 演练报告 | 最近 `restore-drill-*.json` | > 120 天 | 缺报告或 > 60 天 |
 | 外部拨测新鲜度 | nginx 访问日志里 `cron-job.org` 探测的最新记录年龄 | 无记录，或 > 50 分钟 | > 25 分钟 |
+| 异地备份新鲜度（2026-12-03 加入） | `/var/lib/liorvix-storage/*-status.json` 的 `ok` 与 `checked_at` | 最近一次失败，或数据库冷备 > 40 小时 / 简历图片同步 > 60 分钟没有成功记录 | — |
+| systemd 单元（2026-12-04 加入） | `systemctl --failed` | 任意单元处于 failed | — |
 
-最后一项（2026-11-24 加入）是"监控的监控"：cron-job.org 的作业如果被禁用/删除，站点本身还活着，
+外部拨测一项（2026-11-24 加入）是"监控的监控"：cron-job.org 的作业如果被禁用/删除，站点本身还活着，
 但"整机失联"这一层就静默失效了；本机巡检每 3 分钟扫一次访问日志确认它的探测还在按 10 分钟节奏出现。
 对应变量：`EXTERNAL_PROBE_UA`、`EXTERNAL_PROBE_WARN_MIN`（默认 25）、`EXTERNAL_PROBE_FAIL_MIN`（默认 50），
 巡检应答里会写进 `metrics.external_probe_age_min`。
+
+systemd 单元一项是另一类"静默失败"的兜底：定时任务自己失败不会发信，只会把单元留在 failed 状态。
+2026-12-01 恢复演练因脚本查了已删除的 `jobs` 表而 FAIL、2026-12-04 logrotate 因配置重复声明而 exit 1，
+两次都是这样挂着的，当时的巡检都报 OK。现在任意单元 failed 都会告警；处理完用
+`systemctl reset-failed <单元>` 清掉状态，否则会一直报。
 
 阈值都能用环境变量覆盖（见 `deploy/monitor.env.example`），改完下一次巡检生效。
 
@@ -258,8 +265,9 @@ cat /opt/liorvix-backups/drills/restore-drill-<最新>.md
 - 数据库操作一律走**容器内**的 `psql` / `pg_restore`（`docker exec` + `docker cp` dump）：
   宿主机的 `pg_hba` 只对 `postgres` 库配了免密，连其它库会弹 `Password for user supabase_admin`，
   在无人值守脚本里就是永久挂起（2026-11-24 首次实跑就卡在这里，已改为容器内执行）；
-- 峰值磁盘约 +3.5 GB；当前 50 GB 盘、使用率 67%，够用。如果长期吃紧，先加盘或把
-  `BACKUP_DIR` 挪到大盘；
+- 峰值磁盘约 +12 GB（临时库）；2026-12-03 起 PGDATA 与备份都在数据盘 `/data`（70 GB，
+  剩余约 50 G），演练不再受系统盘余量限制。注意 2026-12-01 的演练报告 FAIL 是脚本
+  还在查已删除的 `public.jobs`（检查项过期），不是备份坏了，已改查 `jobs_v3`；
 - 脚本会用 `DROP DATABASE ... WITH (FORCE)` 清掉同名遗留库（只匹配 `liorvix_drill_*`
   和历史的 `liorvix_restore_drill`，不碰其它库）。
 

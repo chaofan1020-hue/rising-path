@@ -1580,6 +1580,7 @@
     .rname{overflow-wrap:anywhere}
     .plogfoot{padding:12px 16px 14px}
     .pts-bal b{font-size:36px}
+    .snav{gap:1px}
   }
 
   @media (max-width:380px){

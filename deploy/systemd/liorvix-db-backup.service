@@ -11,7 +11,10 @@ User=root
 WorkingDirectory=/opt/liorvix
 Environment=BACKUP_DB_URL=postgresql://supabase_admin@127.0.0.1:5432/postgres
 Environment=OUT_DIR=/opt/liorvix-backups
-Environment=RETENTION_DAYS=7
+# 本地只留 3 天热备；7 天/月度等长周期历史交给 COS（liorvix-cos-offload.timer）。
+Environment=RETENTION_DAYS=3
+# 盘上剩余不足 5 GiB 时拒绝备份，避免把磁盘写满拖垮数据库
+Environment=MIN_FREE_GIB=5
 ExecStart=/usr/bin/env bash /opt/liorvix/scripts/migrate/db-backup.sh
 Nice=10
 IOSchedulingClass=best-effort

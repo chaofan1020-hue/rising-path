@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Liorvix storage capacity audit
+
+[Timer]
+# 04:20 冷备上云之后采样，快照反映当天清理后的真实水位
+OnCalendar=*-*-* 05:10:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

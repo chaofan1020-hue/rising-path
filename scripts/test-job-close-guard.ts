@@ -4,24 +4,51 @@ import path from 'node:path';
 import { allowsLinkClose, shouldCloseAfterLinkFailure } from '../src/lib/job-link-health';
 
 /**
- * A link check must never own the lifecycle on its own.
+ * Link evidence may close a job without upstream consent only in two cases:
+ *   - the official page itself says the posting is closed/expired;
+ *   - the row belongs to the ATS lane (stable source_key), where two 404s or a
+ *     410 from the official posting URL are definitive and the next feed
+ *     upsert can restore a false close.
  *
- * 2026-11-25: the link-health worker closed 1,914 legacy collector rows after
- * 404/410 responses. Checking every one against the upstream database showed
- * 25 that upstream still listed as OPEN (LinkedIn/Deloitte seed 404s, BCG/Bosch
- * 410s). Those closes were reverted and this gate was added: the link signal
- * alone is never enough, upstream has to agree the record is gone.
+ * Legacy rows keep the upstream veto. The 2026-11-25 incident (1,914 link
+ * closes, 25 of them still OPEN upstream) came from the legacy lane, and those
+ * rows are not re-upserted when they reappear.
  */
 assert.equal(allowsLinkClose(false, 'absent'), false, 'no link signal -> no close');
 assert.equal(allowsLinkClose(false, 'open'), false);
 assert.equal(allowsLinkClose(false, 'unknown'), false);
-assert.equal(allowsLinkClose(true, 'open'), false, 'upstream still OPEN must veto the close');
-assert.equal(allowsLinkClose(true, 'unknown'), false, 'unverifiable upstream must not close');
+assert.equal(
+  allowsLinkClose(true, 'open'),
+  false,
+  'legacy row: upstream still OPEN must veto the close',
+);
+assert.equal(allowsLinkClose(true, 'unknown'), false, 'legacy row: unverifiable upstream must not close');
 assert.equal(allowsLinkClose(true, 'absent'), true, 'upstream no longer lists it -> close is consistent');
+assert.equal(
+  allowsLinkClose(true, 'open', { atsLane: true }),
+  true,
+  'ATS row: repeated 404/410 is definitive even while a stale upstream row says OPEN',
+);
+assert.equal(
+  allowsLinkClose(true, 'unknown', { atsLane: true }),
+  true,
+  'ATS row close does not depend on an extra upstream round trip',
+);
+assert.equal(
+  allowsLinkClose(true, 'open', { explicitClosedPage: true }),
+  true,
+  'official page says expired -> close regardless of lane',
+);
+assert.equal(
+  allowsLinkClose(true, 'open', { explicitClosedPage: true, atsLane: true }),
+  true,
+);
 
 /** The gate is only meaningful if the worker actually calls it. */
 const maintenance = fs.readFileSync(path.join(process.cwd(), 'src/lib/job-maintenance.ts'), 'utf8');
-assert.match(maintenance, /allowsLinkClose\(shouldClose, verdict\)/);
+assert.match(maintenance, /allowsLinkClose\(shouldClose, verdict, \{/);
+assert.match(maintenance, /explicitClosedPage/);
+assert.match(maintenance, /atsLane: Boolean\(job\.source_key\)/);
 assert.match(maintenance, /fetchJobForSyncRetry\(/);
 assert.match(maintenance, /if \(allowedToClose\) \{/);
 assert.ok(

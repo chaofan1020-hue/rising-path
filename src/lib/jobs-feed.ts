@@ -426,6 +426,22 @@ function companyObservation(
 
 type CloseMatchField = 'external_job_id' | 'source_url' | 'job_url';
 
+/**
+ * A close event may only close rows in its own lane:
+ *   - an ATS event (`source_key` present) matches only that exact source lane;
+ *   - a legacy event (`source_key` null) matches only rows that also have no
+ *     source_key.
+ * The old code skipped legacy close events entirely, so Workday-style rows kept
+ * `is_active = true` long after the collector emitted `status=closed` (2026-12-07:
+ * ASML and other legacy rows were still listed while upstream said closed).
+ */
+function applyCloseLane(
+  query: ReturnType<ReturnType<SupabaseClient['from']>['update']>,
+  sourceKey: string,
+) {
+  return sourceKey ? query.eq('source_key', sourceKey) : query.is('source_key', null);
+}
+
 async function closeJobsByField(
   client: SupabaseClient,
   company: string,
@@ -438,15 +454,14 @@ async function closeJobsByField(
   const closedIds: number[] = [];
   const failures: JobSyncFailureInput[] = [];
   for (const batch of chunks([...new Set(values)], 100)) {
-    const { data, error } = await client
+    const baseQuery = client
       .from(jobWriteTable())
       .update(closePayload)
       .eq('source_system', JOBS_FEED_SOURCE)
       .eq('company', company)
-      .eq('source_key', sourceKey)
       .eq('is_active', true)
-      .in(field, batch)
-      .select('id');
+      .in(field, batch);
+    const { data, error } = await applyCloseLane(baseQuery, sourceKey).select('id');
     if (!error) {
       for (const job of (data || []) as Array<{ id: number }>) closedIds.push(job.id);
       continue;
@@ -457,15 +472,14 @@ async function closeJobsByField(
     // the rows that still fail.
     for (const value of batch) {
       try {
-        const single = await client
+        const baseSingle = client
           .from(jobWriteTable())
           .update(closePayload)
           .eq('source_system', JOBS_FEED_SOURCE)
           .eq('company', company)
-          .eq('source_key', sourceKey)
           .eq('is_active', true)
-          .eq(field, value)
-          .select('id');
+          .eq(field, value);
+        const single = await applyCloseLane(baseSingle, sourceKey).select('id');
         if (single.error) {
           failures.push(buildJobSyncFailure({
             source_system: JOBS_FEED_SOURCE,
@@ -537,10 +551,6 @@ function extractExperience(item: JobsFeedItem): { min: number | null; max: numbe
     item.qualifications,
     item.required_skills,
   ], item.level);
-}
-
-export function shouldSkipClosedLegacyItem(item: JobsFeedItem): boolean {
-  return JOBS_FEED_V2_CLIENT_ENABLED && !text(item.source_key);
 }
 
 export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
@@ -1023,15 +1033,9 @@ export async function syncJobsFeed(
     const closeGroups = new Map<string, CloseGroup>();
     for (const item of items) {
       if (isClosedItem(item)) {
-        // v2 ATS feed owns only ATS lifecycle. Legacy rows have no source_key
-        // and are one-time imported into their own lane; letting an ATS close
-        // event touch them would re-create cross-lane closures.
-        if (shouldSkipClosedLegacyItem(item)) {
-          incrementSkipReason(result, 'not_ats_source');
-          const observed = companyObservation(result, text(item.company_name));
-          if (observed) observed.skipped += 1;
-          continue;
-        }
+        // The collector is authoritative for both lanes. A legacy close event
+        // may close legacy rows only; an ATS close event may close rows with
+        // the same source_key only. Cross-lane closures remain impossible.
         const observed = companyObservation(result, text(item.company_name));
         const sourceUrl = text(item.source_url);
         const externalJobId = text(item.external_job_id) || text(item.id);
@@ -1042,8 +1046,8 @@ export async function syncJobsFeed(
           if (observed) observed.skipped += 1;
           continue;
         }
-        if (!company || !sourceKey) {
-          incrementSkipReason(result, 'not_ats_source');
+        if (!company) {
+          incrementSkipReason(result, 'closed_without_company');
           if (observed) observed.skipped += 1;
           continue;
         }
@@ -1074,9 +1078,9 @@ export async function syncJobsFeed(
     };
     const closedJobIds = new Set<number>();
     const closeFailures: JobSyncFailureInput[] = [];
-    // A close event may only close rows in its own ATS lane. Without the
-    // source_key predicate, a close for (company, external_id) can hit a
-    // legacy row that shares the same company and ID.
+    // A close event may only close rows in its own lane. Without the lane
+    // predicate, a close for (company, external_id) can hit a row from the
+    // other lane that shares the same company and ID.
     for (const group of closeGroups.values()) {
       if (group.externalIds.length > 0) {
         const outcome = await closeJobsByField(client, group.company, group.sourceKey, group.externalIds, 'external_job_id', closePayload, 'close');

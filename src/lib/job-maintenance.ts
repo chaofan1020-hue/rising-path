@@ -16,6 +16,7 @@ interface LinkCandidate {
   job_url: string;
   source_url: string | null;
   external_job_id: string | null;
+  source_key: string | null;
   valid_through: string | null;
   source_system: string | null;
   field_evidence: Record<string, unknown> | null;
@@ -47,6 +48,20 @@ export function looksLikeBlockedPage(title: string, content: string): boolean {
   // public. Only classify an actual challenge/access page as blocked; the
   // bare word "captcha" is not evidence of a failed fetch.
   return /(?:access denied|forbidden|verify you are human|unusual traffic|enable javascript to continue|checking your browser|security verification|captcha\s+(?:verification|challenge|required))/i.test(sample);
+}
+
+/**
+ * The official page loaded successfully but its own content says the posting
+ * is over. This is stronger evidence than a stale upstream "OPEN" row, so it
+ * may close both ATS and legacy records. Keep the error type distinct from a
+ * real HTTP 410: mixed-up statuses made audits look like 1,300 real HTTP 410s
+ * when most were page-level "this job has expired" signals.
+ */
+class ExplicitClosedPageError extends ExternalFetchError {
+  constructor() {
+    super('目标页面显示岗位已关闭', 422, 410);
+    this.name = 'ExplicitClosedPageError';
+  }
 }
 
 function classifyFetchFailure(error: unknown): {
@@ -142,13 +157,12 @@ function chunks<T>(values: T[], size: number): T[][] {
 
 /**
  * A 404/410 from the official page is a link signal, not a lifecycle verdict.
- * The upstream feed remains authoritative for collector jobs, so before a link
+ * ATS-lane rows and explicit closed-page signals are handled before this call;
+ * for legacy rows the upstream feed remains authoritative, so before a link
  * check is allowed to close one we ask upstream for that exact record:
  *   true  -> upstream still lists the role as OPEN, keep it active
  *   false -> upstream no longer lists it, the close is consistent
  *   null  -> upstream could not be verified, never close on uncertainty
- * Legacy rows are excluded by callers: they are not part of the ATS feed and
- * must not be closed from a link signal at all.
  */
 async function upstreamVerdict(job: LinkCandidate): Promise<UpstreamCloseVerdict> {
   if (job.source_system !== JOBS_FEED_SOURCE) return 'absent';
@@ -263,7 +277,7 @@ export async function maintainJobLifecycle(options: {
     ? { data: [], error: null }
     : await client
       .from(jobWriteTable())
-      .select('id,company,job_url,source_url,external_job_id,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
+      .select('id,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
       .in('id', jobIds)
       .eq('is_active', true)
       .not('job_url', 'is', null);
@@ -274,6 +288,7 @@ export async function maintainJobLifecycle(options: {
     job_url: job.job_url,
     source_url: job.source_url,
     external_job_id: job.external_job_id,
+    source_key: job.source_key,
     valid_through: job.valid_through,
     link_check_failures: stateByJobId.get(job.id)?.link_check_failures || 0,
     description: job.description,
@@ -295,7 +310,7 @@ export async function maintainJobLifecycle(options: {
         if (looksLikeClosedJobPage(page.title, page.content)
           && !isRegisteredPhenomJobUrl(job.company, job.job_url)
           && !hasMatchingPhenomDetailPayload(job.job_url, page.content)) {
-          throw new ExternalFetchError('目标页面显示岗位已关闭', 422, 410);
+          throw new ExplicitClosedPageError();
         }
         if (looksLikeBlockedPage(page.title, page.content) && officialDetails?.source !== 'official_structured_data') {
           throw new ExternalFetchError('目标页面需要浏览器验证，暂不判定岗位状态', 422);
@@ -414,11 +429,17 @@ export async function maintainJobLifecycle(options: {
           httpStatus: upstreamStatus,
           previousFailures: job.link_check_failures,
         });
-        // The link signal alone never closes a collector job: upstream must
-        // agree (or be silent). A 404 from LinkedIn/Deloitte/BCG is often
-        // geo/anti-bot, and closing on it hides roles upstream still lists.
-        const verdict = shouldClose ? await upstreamVerdict(job) : 'absent';
-        const allowedToClose = allowsLinkClose(shouldClose, verdict);
+        // A page-level "closed/expired" signal and ATS-lane rows may close on
+        // their own evidence. Only legacy 404/410 closes still need the
+        // upstream to agree, which avoids repeating the 2026-11-25 incident.
+        const explicitClosedPage = requestError instanceof ExplicitClosedPageError;
+        const verdict = shouldClose && !explicitClosedPage && !job.source_key
+          ? await upstreamVerdict(job)
+          : 'absent';
+        const allowedToClose = allowsLinkClose(shouldClose, verdict, {
+          explicitClosedPage,
+          atsLane: Boolean(job.source_key),
+        });
         const vetoedByUpstream = shouldClose && !allowedToClose;
         const persistedClassification = ashbyHtmlUnverifiable || vetoedByUpstream
           ? { availabilityStatus: 'unknown' as const, linkHealth: 'unknown' as const }

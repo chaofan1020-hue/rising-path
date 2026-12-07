@@ -51,29 +51,34 @@ export async function GET(request: NextRequest) {
     if (from) query = query.gte('created_at', from);
     if (to) query = query.lt('created_at', to);
 
-    const { data, error, count } = await query;
+    // One page of events, its summary and the per-feature breakdown are three
+    // independent reads that used to be awaited one by one. That made this
+    // endpoint pay three serial database round trips before it could answer.
+    const [eventsResult, summaryQuery, featureSummaryQuery] = await Promise.all([
+      query,
+      client.rpc('get_ai_usage_summary_v3', {
+        p_user_id: userId,
+        p_feature: feature,
+        p_provider: provider,
+        p_status: status,
+        p_usage_source: usageSource,
+        p_from: from,
+        p_to: to,
+      }),
+      client.rpc('get_ai_usage_feature_summary_v3', {
+        p_user_id: userId,
+        p_feature: feature,
+        p_provider: provider,
+        p_status: status,
+        p_usage_source: usageSource,
+        p_from: from,
+        p_to: to,
+      }),
+    ]);
+
+    const { data, error, count } = eventsResult;
     if (error) throw new Error(error.message);
-
-    const summaryQuery = await client.rpc('get_ai_usage_summary_v3', {
-      p_user_id: userId,
-      p_feature: feature,
-      p_provider: provider,
-      p_status: status,
-      p_usage_source: usageSource,
-      p_from: from,
-      p_to: to,
-    });
     if (summaryQuery.error) throw new Error(summaryQuery.error.message);
-
-    const featureSummaryQuery = await client.rpc('get_ai_usage_feature_summary_v3', {
-      p_user_id: userId,
-      p_feature: feature,
-      p_provider: provider,
-      p_status: status,
-      p_usage_source: usageSource,
-      p_from: from,
-      p_to: to,
-    });
     if (featureSummaryQuery.error) throw new Error(featureSummaryQuery.error.message);
 
     return NextResponse.json({

@@ -17,6 +17,14 @@ COMPOSE="docker compose -f ${SUPABASE_DIR}/docker-compose.yml --env-file ${SUPAB
 BACKUP_DIR="${BACKUP_DIR:-/opt/liorvix-backups}"
 APP_HEALTH_URL="${APP_HEALTH_URL:-http://127.0.0.1:5000/api/health}"
 DISK_THRESHOLD="${DISK_THRESHOLD:-85}"
+# 绝对余量红线：50 GB 盘上「85% 已用」等于只剩 7.5 G，比百分比更贴近真实风险。
+# 低于 FAIL 直接报警；低于 WARN 只在人读输出里提示（不触发邮件，避免噪音）。
+DISK_FREE_FAIL_GIB="${DISK_FREE_FAIL_GIB:-6}"
+DISK_FREE_WARN_GIB="${DISK_FREE_WARN_GIB:-12}"
+# 数据盘 /data（2026-12-03 起）：PGDATA、备份、Storage 文件都迁到了这块 70 GB 盘上，
+# 数据库每天还在增长，所以用独立阈值，比系统盘更早报警。
+DATA_FREE_FAIL_GIB="${DATA_FREE_FAIL_GIB:-10}"
+DATA_FREE_WARN_GIB="${DATA_FREE_WARN_GIB:-20}"
 BACKUP_MAX_AGE_H="${BACKUP_MAX_AGE_H:-36}"
 
 FAIL=0
@@ -62,7 +70,30 @@ while read -r pct mount; do
   else
     good "磁盘 ${mount} ${pct}%"
   fi
-done < <(df -P / /opt 2>/dev/null | awk 'NR>1 {print $5, $6}' | sort -u)
+done < <(df -P / /opt /data 2>/dev/null | awk 'NR>1 { print $(NF-1), $NF }' | sort -u)
+
+note "[3b] 磁盘绝对余量"
+while read -r avail mount; do
+  gib=$(( ${avail:-0} / 1024 / 1024 ))
+  fail_gib="${DISK_FREE_FAIL_GIB}"; warn_gib="${DISK_FREE_WARN_GIB}"
+  [ "$mount" = "/data" ] && { fail_gib="${DATA_FREE_FAIL_GIB}"; warn_gib="${DATA_FREE_WARN_GIB}"; }
+  if [ "$gib" -lt "$fail_gib" ]; then
+    bad "磁盘 ${mount} 仅剩 ${gib} GiB（低于 ${fail_gib} GiB 红线）"
+  elif [ "$gib" -lt "$warn_gib" ]; then
+    note "  [warn] 磁盘 ${mount} 剩 ${gib} GiB（低于 ${warn_gib} GiB，按 docs/server-storage-capacity-plan.md §6 处置）"
+  else
+    good "磁盘 ${mount} 剩 ${gib} GiB"
+  fi
+done < <(df -Pk / /opt /data 2>/dev/null | awk 'NR>1 && !seen[$NF]++ {print $(NF-2), $NF}')
+
+note "[3c] 数据卷位置"
+# 2026-12-03 起 PGDATA 是 /data 上的 bind mount；旧的 named volume 仍留在系统盘作回滚副本。
+# 如果有人把 compose 切回旧卷，站点会静默地跑在一份过期数据上——这里直接判失败。
+PGDATA_SOURCE="$(docker inspect liorvix-supabase-db --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' 2>/dev/null)"
+case "${PGDATA_SOURCE}" in
+  /data/*) good "PGDATA 位于数据盘：${PGDATA_SOURCE}" ;;
+  *)       bad "PGDATA 不在 /data 上（当前：${PGDATA_SOURCE:-读不到}），数据库可能跑在过期的旧数据卷上" ;;
+esac
 
 note "[4] 数据库"
 DB_Q=$($COMPOSE exec -T db psql -U supabase_admin -h 127.0.0.1 -d postgres -tAc "

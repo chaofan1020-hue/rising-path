@@ -5,7 +5,8 @@
 #   * healthcheck.sh  = 基础设施体检（容器 / 端口 / 磁盘 / 连接数 / 备份新鲜度），只返回退出码，
 #                       没人盯着看就等于没有；
 #   * health-alert.sh = 在它之上补"用户可见"的指标（公网可达、岗位同步是否还在动、5xx 比例、
-#                       证书剩余天数、恢复演练报告是否过期），并把异常真的发到邮箱。
+#                       证书剩余天数、恢复演练报告是否过期、异地备份新鲜度、failed 的 systemd 单元），
+#                       并把异常真的发到邮箱。
 #
 # 防轰炸：状态写在 /var/lib/liorvix-monitor/state.json。
 #   * 正常 → 异常：立刻发告警；
@@ -276,6 +277,60 @@ elif [ "$PROBE_AGE" -gt "$EXTERNAL_PROBE_WARN_MIN" ]; then
 else
   note "外部拨测 ${PROBE_AGE} 分钟前还在打（cron-job.org，10 分钟一次）"
 fi
+section "[9] 异地备份（腾讯云 COS）"
+# 2026-12-03 起本机只剩一份热备，更长的历史都在 COS。冷备 / 文件同步失败时本机不会报任何错，
+# 只有这两个状态文件知道——所以在这里盯住"最近一次是否成功、是否过期"。
+STORAGE_STATE_DIR="${STORAGE_STATE_DIR:-/var/lib/liorvix-storage}"
+COS_OFFLOAD_MAX_AGE_H="${COS_OFFLOAD_MAX_AGE_H:-40}"        # 每日一次，留足一次失败的余量
+STORAGE_SYNC_MAX_AGE_MIN="${STORAGE_SYNC_MAX_AGE_MIN:-60}"   # 每 15 分钟一次
+json_field() { [ -r "$1" ] || { printf ''; return 0; }; jq -r "$2 // empty" "$1" 2>/dev/null | tr -d '\r\n'; }
+age_sec() {  # ISO 时间戳 -> 距今秒数；解析不了输出 -1
+  local epoch
+  epoch=$(date -d "$1" +%s 2>/dev/null) || { printf -- '-1'; return 0; }
+  printf '%s' $(( $(date +%s) - epoch ))
+}
+check_state_file() {  # $1=文件 $2=名称 $3=最大年龄(秒) $4=年龄单位换算后的展示函数名(时/分)
+  local file="$1" label="$2" max="$3" unit="$4" ok at age shown max_shown
+  if [ ! -r "$file" ]; then
+    fail "${label}：没有状态文件（$(basename "$file")），对应 timer 是否启用？"
+    return 0
+  fi
+  ok=$(json_field "$file" '.ok'); at=$(json_field "$file" '.checked_at')
+  age=$(age_sec "$at")
+  if [ "$ok" != "true" ]; then
+    fail "${label}：最近一次失败（$(json_field "$file" '.message')）"
+  elif [ "$age" -lt 0 ]; then
+    fail "${label}：状态时间戳无法解析（${at:-空}）"
+  elif [ "$age" -gt "$max" ]; then
+    if [ "$unit" = "min" ]; then shown=$(( age / 60 )); max_shown=$(( max / 60 )); else shown=$(( age / 3600 )); max_shown=$(( max / 3600 )); fi
+    fail "${label}：最近一次成功在 ${shown} ${unit} 前（超过 ${max_shown} ${unit} 没有成功记录）"
+  else
+    if [ "$unit" = "min" ]; then shown=$(( age / 60 )); else shown=$(( age / 3600 )); fi
+    note "${label}：${shown} ${unit} 前成功"
+  fi
+}
+age_display() {  # $1=状态文件 $2=除数 $3=单位；只用于邮件正文的一句话摘要
+  local age
+  [ -r "$1" ] || { printf '无状态文件'; return 0; }
+  age=$(age_sec "$(json_field "$1" '.checked_at')")
+  [ "$age" -ge 0 ] || { printf '时间未知'; return 0; }
+  [ "$(json_field "$1" '.ok')" = "true" ] || { printf '最近一次失败'; return 0; }
+  printf '%s %s前成功' "$(( age / $2 ))" "$3"
+}
+check_state_file "${STORAGE_STATE_DIR}/cos-offload-status.json" "数据库异地备份" $(( COS_OFFLOAD_MAX_AGE_H * 3600 )) "h"
+check_state_file "${STORAGE_STATE_DIR}/storage-files-sync-status.json" "简历/图片文件异地备份" $(( STORAGE_SYNC_MAX_AGE_MIN * 60 )) "min"
+
+section "[10] systemd 单元状态"
+# 定时任务失败不会自己发信，只会把单元留在 failed 状态：演练脚本查了已删除的表（12-01）、
+# logrotate 配置重复声明（12-04）都是这样静默挂了好几天。这里统一兜住。
+FAILED_UNITS=$(systemctl --failed --no-legend --no-pager --plain 2>/dev/null </dev/null \
+  | sed 's/^[^A-Za-z0-9_.@-]*//' | awk 'NF { print $1 }' | tr '\n' ' ')
+if [ -n "${FAILED_UNITS// /}" ]; then
+  fail "systemd 单元处于 failed：${FAILED_UNITS%( )}（systemctl status <单元> 看原因；处理后 systemctl reset-failed <单元>）"
+else
+  note "没有 failed 状态的 systemd 单元"
+fi
+
 # ---- 状态机与发信 ----
 STATUS="ok"
 [ "${#FAILS[@]}" -gt 0 ] && STATUS="fail"
@@ -308,7 +363,7 @@ elif [ "$STATUS" = "ok" ] && [ "$PREV_STATUS" = "fail" ]; then
 fi
 
 
-section "[9] 结论"
+section "[11] 结论"
 if [ "$STATUS" = "ok" ]; then
   printf '  OK：0 项失败，%d 项提醒\n' "${#WARNS[@]}"
 else
@@ -337,6 +392,7 @@ if [ -n "$MAIL_KIND" ]; then
     printf '  - 岗位数据最后更新：%s 分钟前\n' "$WRITE_AGE"
     printf '  - 近 10 分钟 5xx：应用 %s/%s，Supabase 网关 %s/%s\n' "$APP_ERR" "$APP_TOTAL" "$SUPA_ERR" "$SUPA_TOTAL"
     printf '  - 外部拨测（cron-job.org）：%s\n' "$([ "${PROBE_AGE:-0}" -lt 0 ] && printf '日志中无记录' || printf '%s 分钟前' "$PROBE_AGE")"
+    printf '  - 异地备份（COS）：数据库冷备 %s，简历/图片同步 %s\n' "$(age_display "${STORAGE_STATE_DIR}/cos-offload-status.json" 3600 '小时')" "$(age_display "${STORAGE_STATE_DIR}/storage-files-sync-status.json" 60 '分钟')"
     printf '\n【排查入口】\n'
     printf '  - 人读巡检：bash %s\n' "$0"
     printf '  - 应用状态：systemctl status liorvix；日志：journalctl -u liorvix -n 200\n'

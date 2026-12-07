@@ -231,8 +231,10 @@ check_count auth.identities "select count(*) from auth.identities" 1
 check_count profiles "select count(*) from public.profiles" 1
 check_count resumes "select count(*) from public.resumes" 1
 check_count ai_matches "select count(*) from public.ai_matches" 1
-check_count jobs "select count(*) from public.jobs" 1
-check_count jobs_active "select count(*) from public.jobs where is_active" 1
+# C6/C7（2026-11-30）：public.jobs 已归档并 drop，岗位目录只在 jobs_v3。旧表不存在后
+# 下面两行若仍查 public.jobs，演练必然报「恢复为空」——那是检查项过期，不是备份坏了。
+check_count jobs "select count(*) from public.jobs_v3" 1
+check_count jobs_active "select count(*) from public.jobs_v3 where is_active" 1
 check_count applications "select count(*) from public.applications"
 check_count interview_sessions "select count(*) from public.interview_sessions"
 check_count company_dna "select count(*) from public.company_dna"
@@ -255,10 +257,13 @@ fidelity() {
 
 fidelity "pg_trgm 在 public 下" \
   "select count(*) from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'pg_trgm' and n.nspname = 'public'" 1
-fidelity "jobs 开启 RLS" \
-  "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'jobs' and c.relrowsecurity" 1
-fidelity "jobs 至少 1 条策略" \
-  "select case when count(*) >= 1 then 1 else 0 end from pg_policies where schemaname = 'public' and tablename = 'jobs'" 1
+fidelity "jobs_v3 开启 RLS" \
+  "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'jobs_v3' and c.relrowsecurity" 1
+fidelity "jobs_v3 至少 1 条策略" \
+  "select case when count(*) >= 1 then 1 else 0 end from pg_policies where schemaname = 'public' and tablename = 'jobs_v3'" 1
+# storage schema 自 2026-12-03 起随 dump 一起导出；老 dump 没有它，所以只做提示不做判定。
+STORAGE_OBJECTS=$(psql_db "$DRILL_DB" "select count(*) from storage.objects")
+case "$STORAGE_OBJECTS" in ''|*[!0-9]*) CHECK_LINES="${CHECK_LINES}storage.objects：dump 不含 storage schema（旧格式备份）"$'\n' ;; *) CHECK_LINES="${CHECK_LINES}storage.objects：${STORAGE_OBJECTS}"$'\n' ;; esac
 fidelity "AI 选岗检索函数存在" \
   "select case when count(*) >= 1 then 1 else 0 end from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'search_ai_match_candidates_v7'" 1
 fidelity "auth.users 属主为 supabase_auth_admin" \

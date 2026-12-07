@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily offload of Liorvix database backups to Tencent COS
+
+[Timer]
+# 03:20 备份（带 10 分钟随机延迟）→ 04:20 上云，留足导出时间
+OnCalendar=*-*-* 04:20:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

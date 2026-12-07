@@ -1,0 +1,23 @@
+[Unit]
+Description=Liorvix backup offload to Tencent COS
+Documentation=file:///opt/liorvix/docs/server-storage-capacity-plan.md
+# 在每日数据库备份之后跑；即使备份失败也允许本单元启动并明确报错。
+After=liorvix-db-backup.service
+Wants=liorvix-db-backup.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/liorvix
+# 密钥只从 600 的文件读，不进 unit、不进命令行
+EnvironmentFile=-/etc/liorvix/cos.env
+# 显式开启真实执行（脚本默认 dry-run，防止误跑）
+Environment=DRY_RUN=0
+# 本地保留 2 份，历史交给 COS（配合版本控制/生命周期）
+Environment=RETAIN_LOCAL=2
+Environment=MAIL_ON_FAIL=1
+ExecStart=/usr/bin/env bash /opt/liorvix/scripts/storage/cos-offload.sh
+# 上传 1~2 GB 备份 + 重试，给足时间
+TimeoutStartSec=3600
+Nice=15
+IOSchedulingClass=idle

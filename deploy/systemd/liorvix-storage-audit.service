@@ -1,0 +1,20 @@
+[Unit]
+Description=Liorvix storage capacity audit (read-only)
+Documentation=file:///opt/liorvix/docs/server-storage-capacity-plan.md
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/liorvix
+Environment=STATE_DIR=/var/lib/liorvix-storage
+# 系统盘（50 GB）与数据盘（70 GB，PGDATA / 备份 / Storage 文件）各自的绝对余量警戒线
+Environment=WARN_FREE_GIB=12
+Environment=DATA_WARN_FREE_GIB=20
+ExecStart=/usr/bin/env bash /opt/liorvix/scripts/storage/storage-audit.sh
+# 低于警戒线时脚本退出 1，systemd 记为 failed，`systemctl --failed` 一眼可见；
+# 真正的人工告警仍由 liorvix-monitor（绝对余量红线）负责。
+TimeoutStartSec=120
+Nice=15
+IOSchedulingClass=idle

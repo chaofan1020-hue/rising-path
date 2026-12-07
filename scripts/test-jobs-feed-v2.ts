@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { jobContentHash } from '@/lib/job-sync';
-import { normalizeFeedItem, normalizeSkipReason, shouldSkipClosedLegacyItem, type JobsFeedItem } from '@/lib/jobs-feed';
+import { normalizeFeedItem, normalizeSkipReason, type JobsFeedItem } from '@/lib/jobs-feed';
 
 function item(overrides: Partial<JobsFeedItem> = {}): JobsFeedItem {
   return {
@@ -50,8 +52,15 @@ async function main() {
   assert.equal(normalizeSkipReason(item({ source_key: null })), 'not_ats_source');
   assert.equal(normalizeSkipReason(item({ title: '' })), 'missing_title');
   assert.equal(normalizeFeedItem(item({ source_key: null })), null);
-  assert.equal(shouldSkipClosedLegacyItem(item({ source_key: null })), true);
-  assert.equal(shouldSkipClosedLegacyItem(item()), false);
+
+  // Legacy close events are authoritative too; they must close only legacy
+  // rows. The lane filter in closeJobsByField is the cross-lane guard.
+  const feedSource = fs.readFileSync(path.join(process.cwd(), 'src/lib/jobs-feed.ts'), 'utf8');
+  assert.ok(
+    !/shouldSkipClosedLegacyItem/.test(feedSource),
+    'legacy close events must not be skipped wholesale',
+  );
+  assert.match(feedSource, /sourceKey \? query\.eq\('source_key', sourceKey\) : query\.is\('source_key', null\)/);
 
   // The legacy lane is opt-in. The same row is dropped on the ATS-only path and
   // accepted once JOBS_FEED_ALLOW_LEGACY grants it; `source_key` stays null so

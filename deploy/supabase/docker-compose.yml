@@ -72,7 +72,11 @@ services:
       POSTGRES_DB: postgres
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
     volumes:
-      - db-data:/var/lib/postgresql/data
+      # PGDATA 落在独立数据盘 /data（2026-12-03 起，见 docs/server-storage-capacity-plan.md）。
+      # 原 named volume liorvix-supabase-db-data 保留作回滚副本，稳定运行后再删除。
+      # 宿主机 docker.service 声明了 RequiresMountsFor=/data：/data 未挂载时 docker 不会启动，
+      # 避免 Postgres 在空目录上 initdb 出一个空库并被当成生产库。
+      - /data/supabase/db-data:/var/lib/postgresql/data
       # 注意：**不要**挂到 /docker-entrypoint-initdb.d —— 那会把镜像自带的初始化脚本
       # （schema/角色/pgsodium 等）整目录盖掉。我们的脚本改为显式执行一次（见 README 第 4 步），
       # 既保留镜像默认初始化，又能在"已有数据目录"时重复执行。
@@ -239,7 +243,9 @@ services:
       DB_INSTALL_ROLES: 'false'
       LOG_LEVEL: ${STORAGE_LOG_LEVEL:-info}
     volumes:
-      - storage-data:/var/lib/storage
+      # 简历 / 头像 / Logo 的文件卷，同样落在数据盘；由 scripts/storage/storage-files-sync.sh
+      # 每 15 分钟增量复制到 COS（见 docs/server-storage-capacity-plan.md）。
+      - /data/supabase/storage:/var/lib/storage
     ports:
       - 127.0.0.1:5100:5000
     healthcheck:
@@ -264,7 +270,7 @@ services:
       IMGPROXY_KEY: ${IMGPROXY_KEY:?IMGPROXY_KEY is required}
       IMGPROXY_SALT: ${IMGPROXY_SALT:?IMGPROXY_SALT is required}
     volumes:
-      - storage-data:/var/lib/storage:ro
+      - /data/supabase/storage:/var/lib/storage:ro
     ports:
       - 127.0.0.1:5101:5101
     healthcheck:
@@ -317,11 +323,9 @@ services:
     networks:
       - supabase
 
-volumes:
-  db-data:
-    name: liorvix-supabase-db-data
-  storage-data:
-    name: liorvix-supabase-storage-data
+# 有状态数据不再使用 named volume：db-data 与 storage-data 均为 /data 上的 bind mount
+# （见各服务的 volumes）。旧的 liorvix-supabase-db-data / liorvix-supabase-storage-data
+# 两个 named volume 在迁移验证通过前不要删除，它们是整盘级的回滚副本。
 
 networks:
   supabase:

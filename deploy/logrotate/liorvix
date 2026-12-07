@@ -1,0 +1,28 @@
+# =============================================================================
+# Liorvix · 文件日志轮转
+# =============================================================================
+# 安装位置：/etc/logrotate.d/liorvix
+#   sudo cp deploy/logrotate/liorvix /etc/logrotate.d/liorvix
+#   sudo logrotate -d /etc/logrotate.conf 2>&1 | grep -i error   # 对整份配置预演
+#
+# 企业级要点：按天轮转 + 单文件上限 + 压缩 + 固定保留份数，容量可预期。
+#
+# ⚠️ 这里不要声明 /var/log/nginx/*.log。发行版自带的 /etc/logrotate.d/nginx 已经管了
+#    （daily / rotate 14 / compress / create 0640 www-data adm / USR1 重开日志）。
+#    logrotate 不允许同一个日志出现在两个配置里：重复声明会让它整段跳过 nginx 的配置，
+#    并以 exit 1 结束（2026-12-04 00:00 生产实测：duplicate log entry for access.log）。
+#    只对单个片段 `logrotate -d /etc/logrotate.d/liorvix` 预演是发现不了的，必须跑整份配置。
+#    nginx 访问日志约 1.5 MB/天、supabase.access.log 约 130 MB/天，按天轮转足够封顶。
+# =============================================================================
+
+# 应用若把日志写到文件（而不是 journald），同样纳入轮转
+/var/log/liorvix/*.log {
+    daily
+    rotate 14
+    maxsize 100M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

@@ -197,7 +197,8 @@ ls -lh /opt/liorvix-backups/ && tail -3 /opt/liorvix-backups/backup.log
 | `auth` 容器反复重启（其它原因） | `docker compose logs auth` | `GOTRUE_SMTP_*` 缺失、`auth.schema_migrations` 落后（→ 升 `GOTRUE_VERSION=v2.198.0`） |
 | `rest` 起不来 | `docker compose logs rest` | `PGRST_JWT_SECRET` 与 GoTrue 不一致、`authenticator` 角色缺 `set role` 授权 |
 | 上传 500 | `docker compose logs storage` | `GLOBAL_S3_BUCKET`/`TENANT_ID` 为空、imgproxy key/salt 不匹配 |
-| 图片 404 | `docker compose logs imgproxy` | `storage-data` 卷未共享给 imgproxy（两边必须同一卷） |
+| 图片 404 | `docker compose logs imgproxy` | storage 目录未共享给 imgproxy（两边必须挂同一个 `/data/supabase/storage`，见 docker-compose.yml） |
+| 直调 `/render/image/...` 回 400 `Image transformation request was rejected` | 请求是否带了签名 | imgproxy 配了 `IMGPROXY_KEY`/`IMGPROXY_SALT`，未签名的转换请求本来就会被拒；这不是故障，页面走的是 storage-api 签名后的路径 |
 | 恢复时报 `gin_trgm_ops does not exist` | bootstrap 是否跑过 | `pg_trgm` 没被重定位到 `public`（注意：变量名不能叫 `current_schema`，本机演练踩过这个坑） |
 | 恢复报 `role "dashboard_user"/"supabase_admin" does not exist` | 是否跑了 bootstrap | Cloud 专有角色没建；bootstrap 已幂等创建 |
 | 恢复后 anon 能直接调 v7 RPC | `role_routine_grants` 里是否出现 anon | 没过滤 dump 的 `DEFAULT ACL` 条目（Cloud 默认权限会给 anon 授 ALL） |

@@ -14,12 +14,15 @@ import {
 
 type LanyardModule = typeof import('@/components/Lanyard');
 
-// Start the 3D chunk as soon as the auth page imports this client component.
-// The same promise is reused by the modal, so opening it does not trigger a
-// second module request after registration completes.
-const lanyardModulePromise: Promise<LanyardModule> = import('@/components/Lanyard');
+// Start the 3D chunk only when the signup flow asks for it, then reuse the same
+// promise so opening the modal never triggers a second module request.
+// This used to be a module-level `import(...)`, which meant that *importing*
+// this file — `/login` does so statically — pulled the Three/Rapier chunk on the
+// first paint of a plain password sign-in page.
+let lanyardModulePromise: Promise<LanyardModule> | null = null;
 
 function loadLanyardModule(): Promise<LanyardModule> {
+  lanyardModulePromise ??= import('@/components/Lanyard');
   return lanyardModulePromise;
 }
 

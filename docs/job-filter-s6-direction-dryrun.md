@@ -326,3 +326,56 @@ PASS  period_guessed recorded                    46558 rows
   序列化、chips 和 clear-all。
 - API `/api/jobs`：只有 `?function=` 的请求也会走 canonical 路径（否则谓词被静默丢弃）。
 - 副本页与 URL 自检脚本同步更新；`tsc`、`eslint`、三语 i18n 全绿。
+
+## 上线记录
+
+| 项 | 内容 |
+|---|---|
+| 提交 | `217ad4d` feat(jobs): 岗位筛选数据层——职能归一 + 薪资数值化（58 个文件） |
+| 推送 | `origin/feat/bulk-p0` |
+| 部署 | `liorvix-deploy 217ad4d`：`fa29faf` → `217ad4d`，构建通过，冒烟 `health=200 login_form=1 admin=307 analytics_unauth=401` |
+| 回滚点 | `sudo liorvix-rollback fa29fafd5ad056a9ff002b40f586a6b93fff15a9` |
+| 产物证据 | 线上 `/jobs` 引用的 chunk `2ove04_sbkab0.js` 里能找到 `jobs.function.engineering` |
+
+### 部署时发现的服务器状态
+
+`/opt/liorvix` 有 8 个未提交文件（监控脚本、`jobs-v3-reconcile.sh`、
+`jobs/[id]/page.tsx`、`language-context.tsx`）。已先 `git diff` 存成
+`tmp/server-patch/liorvix-server-dirty-20261204.patch`（服务器上另一份在 `/tmp`），
+再逐文件对比 md5：
+
+- 6 个文件与本地工作区**逐字节相同**（本地未提交的同一批改动）
+- 2 个文件服务器版本较旧，相关键（`jobDetail.physicalRequirements` 等）本地已包含
+
+因此判定为本地已有超集，丢弃服务器改动不会丢工作。以后再遇到同样情况，先比 md5 再决定。
+
+## 入库时的派生字段（补 S6 A.7 的缺口）
+
+回填只修历史。新岗位每分钟都在入库，如果 ingest 不写这两组字段，左栏计数和薪资覆盖率会
+在没有报错的情况下慢慢漂回去。所以加了 `src/lib/job-derived-fields.ts`，在
+`toJobPayload()` 里对每一行写入算好的字段。
+
+**默认关闭**（`JOBS_DERIVE_FIELDS` 未设置时 payload 与改动前逐字节一致）。
+原因很实际：0175 的列不存在时，写入未知列会让**整行**失败，看起来像抓取挂了。
+迁移已应用，但开关留给部署时再打开。
+
+```
+JOBS_DERIVE_FIELDS=1   # 部署 0175/0176 之后才打开
+```
+
+写入的字段：`job_function` / `job_function_confidence` / `job_function_reason`、
+`salary_min|max|currency|period|annual_min|annual_max|period_guessed|period_inferred`。
+
+一个刻意的取舍：**没有薪资字符串时，整个薪资分支的键都不写**，而不是写 null。
+“来源没提薪资”不等于“薪资被删了”，写 null 会覆盖掉上一轮已经验证过的值。
+测试里有一条断言专门看这个（`no salary -> no salary_min key`）。
+
+货币推断（S7 Q3）在 ingest 这条路上暂时不做：feed 记录到这一步还没有 `country_code`，
+凭空按国家猜货币就是编数据。它继续只作为回填时的决定。
+
+测试：`scripts/test-job-derived-fields.ts`，35 条断言，并做了两个变异：
+
+- 开关恒为 true → 3 条失败（`flag off by default` 等）
+- 时薪年化 2080 → 2000 → 2 条失败（`hourly annual min` 期望 41600 实得 40000）
+
+两个变异都被抓到，改回后 35 条全过。

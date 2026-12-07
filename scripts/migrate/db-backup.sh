@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 自托管数据库备份：public + auth 全量 custom dump，原子落盘 + 可读性校验 + 保留期清理。
+# 自托管数据库备份：public + auth + storage 全量 custom dump，原子落盘 + 可读性校验 + 保留期清理。
 #
 # 用法：
 #   BACKUP_DB_URL='postgresql://postgres@127.0.0.1:5432/postgres' \
@@ -18,6 +18,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 : "${BACKUP_DB_URL:?BACKUP_DB_URL is required, e.g. postgresql://postgres@127.0.0.1:5432/postgres}"
 OUT_DIR="${OUT_DIR:-/opt/liorvix-backups}"
+# /opt/liorvix-backups 是指向 /data/backups 的软链接（2026-12-03 起）。下面的保留期清理用 find，
+# 而 find 不跟随软链接——不解析成真实路径的话，旧 dump 永远不会被清理，直到堆满数据盘。
+OUT_DIR="$(readlink -f "${OUT_DIR}" 2>/dev/null || printf '%s' "${OUT_DIR}")"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 PG_BIN="${PG_BIN:-}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -46,15 +49,29 @@ cleanup_partial() {
 }
 trap cleanup_partial EXIT
 
+# 空间闸门：dump 峰值约为库大小的 1 倍，盘快满时硬备份会把库一起写崩。
+# 剩余空间不足时直接失败（巡检会报「备份过期」），而不是把磁盘写满。
+MIN_FREE_GIB="${MIN_FREE_GIB:-5}"
+AVAIL_GIB=$(df -Pk "${OUT_DIR}" 2>/dev/null | awk 'NR==2 { print int($(NF-2) / 1048576) }')
+: "${AVAIL_GIB:=0}"
+[ "${AVAIL_GIB}" -ge "${MIN_FREE_GIB}" ] || \
+  die "剩余空间 ${AVAIL_GIB} GiB < ${MIN_FREE_GIB} GiB，拒绝备份（先按 docs/server-storage-capacity-plan.md §6 清理/扩盘）"
+
 log "starting: ${FINAL}"
 START=$(date +%s)
 
 set +e
+# storage schema 一并导出（2026-12-03 起）：它是简历 / 头像 / Logo 对象的元数据
+# （storage.buckets / storage.objects 及其 RLS 策略）。文件本体由
+# scripts/storage/storage-files-sync.sh 复制到 COS；没有这份元数据，恢复后对象虽然
+# 还在，却无法再通过 storage-api 按原路径访问。恢复到"由 storage-api 自建过 schema"
+# 的实例时要配合 --clean --if-exists，并在恢复后重启 storage 容器。
 pg_dump "${BACKUP_DB_URL}" \
   --format=custom \
   --compress=6 \
   --schema=public \
   --schema=auth \
+  --schema=storage \
   --no-publications \
   --no-subscriptions \
   --file="${TMP}" 2>>"${LOG}"
