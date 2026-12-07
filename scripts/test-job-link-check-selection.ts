@@ -15,7 +15,8 @@ import path from 'node:path';
  */
 const maintenance = fs.readFileSync(path.join(process.cwd(), 'src/lib/job-maintenance.ts'), 'utf8');
 assert.match(maintenance, /\.from\('job_sync_records'\)/);
-assert.match(maintenance, /jobs!inner\(id\)/);
+// 岗位表已切到 jobs_v3（写入侧），内连接别名写成 jobs:jobs_v3!inner(id)。
+assert.match(maintenance, /jobs(?::jobs_v3)?!inner\(id\)/);
 assert.match(maintenance, /\.eq\('jobs\.is_active', true\)/);
 assert.match(maintenance, /\.order\('last_link_checked_at', \{ ascending: true, nullsFirst: true \}\)/);
 assert.ok(
