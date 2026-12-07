@@ -735,6 +735,24 @@
     return true;
   }
 
+  function renderMore(){
+    var pg = $('#pager'); if(!pg) return;
+    var box = $('#lxrMore');
+    if(!box){
+      box = document.createElement('div');
+      box.id = 'lxrMore';
+      box.style.cssText = 'display:flex;justify-content:center;padding:14px 0 4px';
+      pg.parentNode.insertBefore(box, pg.nextSibling);
+    }
+    var total = (window.LXR && LXR.total) || 0;
+    if(total > JOBS.length && window.LXR && LXR.loadMore){
+      box.hidden = false;
+      box.innerHTML = '<button class="pg" data-more type="button">加载更多（已显示 '+JOBS.length.toLocaleString()+' / 共 '+total.toLocaleString()+'）</button>';
+    } else {
+      box.hidden = true; box.innerHTML = '';
+    }
+  }
+
   function renderJobs(){
     var l = jobFiltered();
     var sig = filterSig();
@@ -775,6 +793,7 @@
     renderFilterBar(l.length);
     renderAutoBar();
     saveFilters();
+    renderMore();
     if($('#fdrawer') && $('#fdrawer').classList.contains('on') && $('#fBody')) renderFilterBody();
     var fc = $('#fCount'); if(fc) fc.textContent = l.length;
     var smBtn = $('#sortMatch');
@@ -3186,6 +3205,21 @@
 
     var t = e.target.closest('[data-go]');
     if(t){ e.preventDefault(); go(t.dataset.go); return; }
+
+    var more = e.target.closest('[data-more]');
+    if(more){
+      if(more.disabled) return;
+      more.disabled = true;
+      more.textContent = '加载中…';
+      LXR.loadMore().then(function(res){
+        if(!res || !res.added) toast('没有更多岗位了');
+        renderJobs();
+      }).catch(function(){
+        toast('加载失败，请重试');
+        renderJobs();
+      });
+      return;
+    }
 
     var save = e.target.closest('[data-save]');
     if(save){

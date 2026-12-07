@@ -294,6 +294,41 @@
       });
   }
 
+  function loadMore() {
+    var current = window.LXR.jobs || [];
+    var total = window.LXR.total || 0;
+    if (current.length > 0 && current.length >= total) {
+      return Promise.resolve({ added: 0, total: total });
+    }
+    var params = new URLSearchParams();
+    params.set('page', '1');
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(current.length));
+    params.set('summary', '1');
+    if (window.LXR.query) params.set('search', window.LXR.query);
+    return api('/api/jobs?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var incoming = (data.jobs || []).map(mapJob).filter(Boolean);
+        var seen = new Set(current.map(function (job) { return job.id; }));
+        var added = incoming.filter(function (job) {
+          if (seen.has(job.id)) return false;
+          seen.add(job.id);
+          return true;
+        });
+        Array.prototype.push.apply(current, added);
+        if (incoming.length < PAGE_SIZE) {
+          window.LXR.total = current.length;
+        } else if (data.pagination) {
+          window.LXR.total = data.pagination.total;
+        }
+        refreshIndex();
+        return { added: added.length, total: window.LXR.total };
+      });
+  }
+
   function loadJobs(query) {
     var params = new URLSearchParams();
     params.set('page', '1');
@@ -346,6 +381,7 @@
     token: token,
     mapJob: mapJob,
     searchJobs: searchJobs,
+    loadMore: loadMore,
     toggleFavorite: toggleFavorite,
     favorites: loadFavorites,
     favoriteIds: new Set(),
