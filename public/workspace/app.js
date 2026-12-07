@@ -3012,8 +3012,18 @@
       $('#upDone').hidden = false;
     }
 
-    /* 上传 → 本地解析 → 写入资料 → 重算筛选与匹配度 */
+    /* 上传入口：优先真实上传解析，服务端不可用（本地只读）时回退本机解析 */
     function upRun(name, file, demo){
+      if(meBusy) return;
+      if(!demo && file && window.LXR && LXR.uploadResume){
+        upRunServer(name, file);
+        return;
+      }
+      upRunLocal(name, file, demo);
+    }
+
+    /* 上传 → 本地解析 → 写入资料 → 重算筛选与匹配度 */
+    function upRunLocal(name, file, demo){
       if(meBusy) return;
       meBusy = true;
       var low = String(name || '');
@@ -3059,6 +3069,72 @@
         parsed = {name:nameFromFile(name), count:0, weak:true, roles:[], stack:[]};
         if(animDone) apply();
       });
+    }
+
+    /* 真实上传：POST /api/resume → 轮询解析状态 → 写回资料 */
+    function upRunServer(name, file){
+      meBusy = true;
+      var ext = /\.docx$/i.test(name) ? 'DOCX' : (/\.doc$/i.test(name) ? 'DOC' : (/\.txt$/i.test(name) ? 'TXT' : 'PDF'));
+      $('#upAct').hidden = true;
+      $('#upDone').hidden = true;
+      $('#upSteps').hidden = false;
+      var steps = $$('#upSteps .stp');
+      steps.forEach(function(s){ s.className = 'stp'; });
+      var t0 = Date.now();
+      function stepOn(i){
+        steps.forEach(function(s, idx){ if(idx < i) s.className = 'stp done'; });
+        if(steps[i]) steps[i].className = 'stp on';
+      }
+      stepOn(0);
+      LXR.uploadResume(file).then(function(resume){
+        stepOn(1);
+        return LXR.waitForResume(resume.id, function(status){
+          if(status === 'extracting_profile') stepOn(2);
+          else if(status === 'deriving_segmentation' || status === 'needs_confirmation') stepOn(3);
+        });
+      }).then(function(resume){
+        var r = LXR.mapResumeFacts(resume);
+        meState = {
+          parsed:true, name:name, at:Date.now(),
+          fields:{ name:r.name||'', mail:r.mail||'', school:r.school||'', major:r.major||'',
+                   cohort:r.cohort||'', visa:r.visa||'', loc:r.loc||'', type:r.type||'', salary:'' },
+          roles:(r.roles||[]).slice(), stack:(r.stack||[]).slice(),
+          fieldsCount:r.count||0, upd:'刚刚从简历更新'
+        };
+        lsSet(K_ME, meState);
+        steps.forEach(function(s){ s.className = 'stp done'; });
+        $('#upSteps').hidden = true;
+        $('#upAct').hidden = false;
+        upShowDone(name, ext, ((Date.now() - t0) / 1000).toFixed(1), r.count || 0, false);
+        paintMe();
+        applyResumeFilters(meData());
+        reloadResumeList();
+        meBusy = false;
+        toast('简历已上传并解析完成');
+      }).catch(function(error){
+        meBusy = false;
+        var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+        if(isLocal && error.status === 500){
+          toast('本地只读：已改用本机解析');
+          upRunLocal(name, file);
+          return;
+        }
+        $('#upSteps').hidden = true;
+        $('#upAct').hidden = false;
+        toast('上传失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
+      });
+    }
+
+    function reloadResumeList(){
+      if(!window.LXR || !LXR.resumes) return;
+      LXR.resumes().then(function(items){
+        resData = { folders:[{id:'f0',name:'默认'}], items:items };
+        if(!resData.items.some(function(it){ return it.id === resCur; })){
+          resCur = resData.items.length ? resData.items[0].id : '';
+        }
+        lsSet(K_RES, resData); lsSet(K_RES_CUR, resCur);
+        renderRes();
+      }).catch(function(){});
     }
 
   function initMe(){

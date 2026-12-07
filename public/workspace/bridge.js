@@ -290,7 +290,7 @@
     return labels[String(value).toLowerCase()] || String(value).replace(/_/g, ' ');
   }
 
-  function mapMeProfile(resume) {
+  function resumeFacts(resume) {
     var info = resume.user_info || {};
     var profile = resume.profile || {};
     var education = (profile.education && profile.education[0]) || {};
@@ -336,9 +336,66 @@
       type: 'Full-time',
       roles: (intent.roles || []).slice(0, 3),
       stack: skills.slice(0, 8),
-      fieldsCount: Object.keys(info).length,
+      count: Object.keys(info).length,
+    };
+  }
+
+  function mapMeProfile(resume) {
+    var facts = resumeFacts(resume);
+    return {
+      name: facts.name,
+      mail: facts.mail,
+      school: facts.school,
+      major: facts.major,
+      cohort: facts.cohort,
+      visa: facts.visa,
+      loc: facts.loc,
+      type: facts.type,
+      roles: facts.roles,
+      stack: facts.stack,
+      fieldsCount: facts.count,
       upd: '来自简历',
     };
+  }
+
+  function uploadResume(file) {
+    var form = new FormData();
+    form.append('file', file, file.name);
+    return api('/api/resume', { method: 'POST', body: form })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        var resume = payload && payload.resume ? payload.resume : payload;
+        if (!resume || !resume.id) throw new Error('上传接口未返回简历');
+        return resume;
+      });
+  }
+
+  function waitForResume(id, onStatus) {
+    var deadline = Date.now() + 120000;
+    function poll() {
+      return api('/api/resume')
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (data) {
+          var list = data.resumes || [];
+          var resume = list.filter(function (item) {
+            return String(item.id) === String(id);
+          })[0];
+          if (!resume) throw new Error('未找到刚上传的简历');
+          var status = resume.processing_status || '';
+          if (onStatus) onStatus(status);
+          if (status === 'ready' || status === 'needs_confirmation') return resume;
+          if (status === 'failed') throw new Error(resume.processing_error || '简历解析失败');
+          if (Date.now() > deadline) throw new Error('简历解析超时');
+          return new Promise(function (resolve) {
+            setTimeout(resolve, 1500);
+          }).then(poll);
+        });
+    }
+    return poll();
   }
 
   function loadCredits() {
@@ -573,6 +630,9 @@
     toggleFavorite: toggleFavorite,
     favorites: loadFavorites,
     resumes: loadResumes,
+    uploadResume: uploadResume,
+    waitForResume: waitForResume,
+    mapResumeFacts: resumeFacts,
     resumeItems: [],
     resumesReady: false,
     profile: null,
