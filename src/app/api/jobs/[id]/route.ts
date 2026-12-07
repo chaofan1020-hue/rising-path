@@ -1,28 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
-import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
+import { sanitizeJobContent } from '@/lib/job-content';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
-import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-fetch';
-import { looksLikeBlockedPage, looksLikeClosedJobPage } from '@/lib/job-maintenance';
-import { nextLinkFailureCount, shouldCloseAfterLinkFailure } from '@/lib/job-link-health';
-import { isVerifiedField } from '@/lib/job-field-provenance';
 import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
-import { isDisplayableJobDeadline } from '@/lib/job-deadline';
-import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
-import { parseFeedPostedAt } from '@/lib/jobs-feed';
-import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { requireJobAccess } from '@/lib/job-access';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
 import { jobDeleteTables, jobWriteTable } from '@/lib/job-write-source';
+import {
+  JOB_DETAIL_COLUMNS,
+  JOB_DETAIL_COMPANY_JOIN,
+  buildJobDetailPayload,
+} from '@/lib/job-detail-payload';
+import {
+  detailLinkCheckMaxAgeHours,
+  isJobDetailVerifyOnGetEnabled,
+  readJobLinkCheckSummary,
+  verifyJobLink,
+  type JobLinkCheckSummary,
+  type JobLinkVerifyTarget,
+} from '@/lib/job-link-verify';
 
-// 本地 logo 缓存
-let localLogosCache: Record<string, string> = {};
-let lastCacheTime = 0;
-const CACHE_DURATION = 5 * 60 * 1000; // 5 分钟
+// 本地 logo 缓存：只缓存查到的结果，正查不到时不缓存，避免新入库的公司一直被漏掉。
+const localLogosCache: Record<string, string> = {};
 
 async function getStoredCompanyLogo(company: string): Promise<string | null> {
   if (localLogosCache[company]) return localLogosCache[company];
@@ -64,7 +67,7 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
 }
 
 // 公司档案（阶段 D）：companies 表里由官网抽取的行业/规模/总部/一句话描述。
-// 与下面 logo 查询同一条 name 精确匹配——companies.name 就是岗位 company 的原值。
+// 与上面 logo 查询同一条 name 精确匹配——companies.name 就是岗位 company 的原值。
 async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
   try {
     const { data } = await getSupabaseClient()
@@ -80,22 +83,19 @@ async function getCompanyProfile(company: string): Promise<Record<string, unknow
   }
 }
 
-// 刷新 logo 缓存
-async function refreshLogoCache(): Promise<void> {
-  try {
-    const supabase = getSupabaseClient();
-    const { data } = await supabase.from('company_logos').select('company_name, logo_url');
-    
-    if (data) {
-      localLogosCache = {};
-      for (const item of data) {
-        localLogosCache[item.company_name] = item.logo_url;
-      }
-      lastCacheTime = Date.now();
-    }
-  } catch (error) {
-    console.error('Error refreshing logo cache:', error);
-  }
+function summaryFromVerify(result: Awaited<ReturnType<typeof verifyJobLink>>): JobLinkCheckSummary {
+  return {
+    status: result.httpStatus,
+    checkedAt: result.checkedAt,
+    stale: result.stale,
+    availability: result.availability,
+    health: result.health,
+    failures: result.failures,
+  };
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 export async function GET(
@@ -117,168 +117,92 @@ export async function GET(
       return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
     }
 
+    // 显式列白名单：不再 `select('*')`。原来单条 20 KB，其中 ai_match_search
+    // 一条检索串就占 6.9 KB，前端一个字段都用不到。
+    // 列串是运行时拼的，Widen 成 string 让 supabase 的 select 解析器不要实例化行类型；
+    // 返回行按 Record 处理（与 /api/jobs 的写法一致）。
+    const columns: string = `${JOB_DETAIL_COLUMNS}, ${JOB_DETAIL_COMPANY_JOIN}`;
     const { data, error } = await client
       .from(jobReadTable())
-      .select('*, company_info:company_config(id, company_name, careers_page, logo_url, short_desc, full_desc, headquarters, industry)')
+      .select(columns)
       .eq('id', id)
       .eq('is_active', true)
       .single();
 
-    if (error) {
+    if (error || !data) {
       return NextResponse.json(
         { error: '岗位不存在' },
         { status: 404 }
       );
     }
 
-    // Feed data can become stale between list render and a user's click.
-    // Recheck old links at the detail boundary before allowing auto-apply.
-    let linkCheck: { status: number | null; checkedAt: string; stale: boolean } | null = null;
-    if (data.source_system === 'collector_feed' && data.job_url) {
-      const { data: syncRecord } = await client
-        .from('job_sync_records')
-        .select('last_link_checked_at,last_link_status,link_check_failures,availability_status,link_health')
-        .eq('job_id', Number(id))
-        .maybeSingle();
-      const maxAgeHours = Math.min(Math.max(Number(process.env.JOBS_DETAIL_LINK_CHECK_MAX_AGE_HOURS) || 6, 1), 168);
-      const lastCheckedAt = syncRecord?.last_link_checked_at ? Date.parse(syncRecord.last_link_checked_at) : NaN;
-      // Invalid/legacy descriptions need a detail fetch even when the link
-      // health timestamp is fresh; otherwise the detail page stays blank until
-      // the next maintenance cycle.
-      const contentNeedsRefresh = !isDisplayableJobDescription(data.description) || isJobContentShell(data.description);
-      const stale = contentNeedsRefresh || !Number.isFinite(lastCheckedAt) || Date.now() - lastCheckedAt >= maxAgeHours * 3_600_000;
-      if (stale) {
-        const checkedAt = new Date().toISOString();
-        try {
-          const page = await fetchSafeExternalPage(officialEvercoreDetailUrl(data.job_url) || data.job_url);
-          if (looksLikeClosedJobPage(page.title, page.content)
-            && !isRegisteredPhenomJobUrl(data.company, data.job_url)
-            && !hasMatchingPhenomDetailPayload(data.job_url, page.content)) {
-            throw new ExternalFetchError('目标页面显示岗位已关闭', 422, 410);
-          }
-          const officialDetails = extractOfficialJobDetails(page);
-          if (looksLikeBlockedPage(page.title, page.content) && officialDetails?.source !== 'official_structured_data') {
-            throw new ExternalFetchError('目标页面需要浏览器验证，暂不判定岗位状态', 422);
-          }
-          const detailPatch: Record<string, unknown> = {};
-          if (officialDetails?.description && officialDetails.description.length >= 160 && contentNeedsRefresh) {
-            detailPatch.description = officialDetails.description;
-          }
-          if (officialDetails?.requirements && !data.requirements) detailPatch.requirements = officialDetails.requirements;
-          if (officialDetails?.responsibilities && !data.responsibilities) detailPatch.responsibilities = officialDetails.responsibilities;
-          if (officialDetails?.experience && data.experience_min_years == null && data.experience_max_years == null && !data.experience_text) {
-            detailPatch.experience_text = officialDetails.experience;
-          }
-          if (officialDetails?.location && (!data.region || data.region === '未注明')) {
-            detailPatch.region = officialDetails.location.slice(0, 100);
-            detailPatch.location_source = 'official_link_structured_field';
-          }
-          if (!data.posted_at && officialDetails?.postedAt) {
-            const postedAt = parseFeedPostedAt(officialDetails.postedAt);
-            if (postedAt) detailPatch.posted_at = postedAt;
-          }
-          if (Object.keys(detailPatch).length > 0) {
-            detailPatch.updated_at = checkedAt;
-            const { error: detailUpdateError } = await client
-              .from(jobWriteTable())
-              .update(detailPatch)
-              .eq('id', Number(id))
-              .eq('is_active', true);
-            if (detailUpdateError) throw detailUpdateError;
-            Object.assign(data, detailPatch);
-          }
-          await client
-            .from('job_sync_records')
-            .update({
-              last_link_checked_at: checkedAt,
-              last_link_status: page.httpStatus,
-              last_link_http_status: page.httpStatus,
-              link_check_failures: 0,
-              last_link_error: null,
-              availability_status: 'valid',
-              link_health: 'healthy',
-              availability_checked_at: checkedAt,
-              updated_at: checkedAt,
-            })
-            .eq('job_id', Number(id));
-          linkCheck = { status: page.httpStatus, checkedAt, stale: false };
-        } catch (linkError) {
-          const upstreamStatus = linkError instanceof ExternalFetchError ? linkError.upstreamStatus : undefined;
-          const failures = nextLinkFailureCount(upstreamStatus, syncRecord?.link_check_failures);
-          const isClosed = shouldCloseAfterLinkFailure({
-            httpStatus: upstreamStatus,
-            previousFailures: syncRecord?.link_check_failures,
-          });
-          const blocked = upstreamStatus === 401 || upstreamStatus === 403 || upstreamStatus === 429;
-          const timeout = upstreamStatus === 408 || upstreamStatus === 524;
-          await client
-            .from('job_sync_records')
-            .update({
-              last_link_checked_at: checkedAt,
-              last_link_status: upstreamStatus || null,
-              last_link_http_status: upstreamStatus || null,
-              link_check_failures: failures,
-              last_link_error: linkError instanceof Error ? linkError.message.slice(0, 2_000) : String(linkError).slice(0, 2_000),
-              availability_status: isClosed ? 'closed' : blocked ? 'blocked' : timeout ? 'timeout' : 'unknown',
-              link_health: isClosed ? 'closed' : blocked ? 'blocked' : timeout ? 'timeout' : 'unknown',
-              availability_checked_at: checkedAt,
-              updated_at: checkedAt,
-            })
-            .eq('job_id', Number(id));
-          if (isClosed) {
-            await client
-              .from(jobWriteTable())
-              .update({ is_active: false, is_closed: true, updated_at: checkedAt })
-              .eq('id', Number(id))
-              .eq('is_active', true);
-            return NextResponse.json({ error: '该岗位已下架或官网链接已失效', stale: true }, { status: 410 });
-          }
-          linkCheck = { status: upstreamStatus || null, checkedAt, stale: true };
+    const jobRow = data as unknown as Record<string, unknown>;
+    const companyInfo = jobRow.company_info as { logo_url?: string | null } | null | undefined;
+    let linkCheck: JobLinkCheckSummary | null = null;
+
+    // Feed data can become stale between list render and a user's click. The
+    // check used to run inside this GET (external fetch + writes to jobs /
+    // job_sync_records, and it could take the posting down). It now lives on
+    // POST /api/jobs/[id]/verify; GET only reads the last recorded verdict.
+    // `JOBS_DETAIL_VERIFY_ON_GET=1` restores the legacy side effect for the
+    // cutover window, default off.
+    if (jobRow.source_system === 'collector_feed') {
+      if (isJobDetailVerifyOnGetEnabled()) {
+        const result = await verifyJobLink(
+          client,
+          jobRow as unknown as JobLinkVerifyTarget,
+          {
+            minIntervalMs: detailLinkCheckMaxAgeHours() * 3_600_000,
+            refreshWhenContentInvalid: true,
+          },
+        );
+        if (result.jobClosed) {
+          return NextResponse.json(
+            { error: '该岗位已下架或官网链接已失效', stale: true },
+            { status: 410 },
+          );
         }
+        if (Object.keys(result.detailPatch).length > 0) Object.assign(jobRow, result.detailPatch);
+        linkCheck = summaryFromVerify(result);
+      } else {
+        linkCheck = await readJobLinkCheckSummary(client, Number(id), jobRow.description);
       }
     }
 
-    // 检查是否需要刷新缓存
-    if (Date.now() - lastCacheTime > CACHE_DURATION) {
-      await refreshLogoCache();
-    }
+    const job = buildJobDetailPayload(jobRow);
+    const company = typeof job.company === 'string' ? job.company : '';
+    const configuredLogo = companyInfo?.logo_url || null;
 
-    const configuredLogo = data.company_info?.logo_url || null;
-    const storedLogo = configuredLogo || (data.company ? await getStoredCompanyLogo(data.company) : null);
-    const { logo_url, logo_fallback_url } = data.company
-      ? resolveDisplayLogoUrls(data.company, data.job_url, storedLogo)
+    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 参考薪资并行。
+    // 以前是串行的 company_logos → companies → salary_benchmarks，TTFB 被拖到 2.8s。
+    const [storedLogo, companyProfile, salaryBenchmark] = await Promise.all([
+      configuredLogo || !company ? Promise.resolve(null) : getStoredCompanyLogo(company),
+      company ? getCompanyProfile(company) : Promise.resolve(null),
+      job.salary_range
+        ? Promise.resolve(null)
+        : loadSalaryBenchmark(client, {
+          direction: textOrNull(job.direction),
+          country_code: textOrNull(job.country_code),
+          experience_min_years: job.experience_min_years,
+        }),
+    ]);
+
+    const { logo_url, logo_fallback_url } = company
+      ? resolveDisplayLogoUrls(company, textOrNull(job.job_url), configuredLogo || storedLogo)
       : { logo_url: null, logo_fallback_url: null };
 
-    const companyProfile = data.company ? await getCompanyProfile(data.company) : null;
-
-    const sanitized = sanitizeJobContent({
-      ...data,
-      logo_url,
-      logo_fallback_url,
-    }) as Record<string, unknown>;
-    if (!isDisplayableJobDescription(sanitized.description)) sanitized.description = null;
-    // Apply the same field gate as the list endpoint at the detail boundary;
-    // a direct URL must never reveal quarantined legacy values.
-    const deadlineSourceType: string | null = sanitized.field_evidence && typeof sanitized.field_evidence === 'object' && !Array.isArray(sanitized.field_evidence)
-      && typeof (sanitized.field_evidence as Record<string, unknown>).source_type === 'string'
-      ? (sanitized.field_evidence as Record<string, unknown>).source_type as string
-      : null;
-    if (!isVerifiedField(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null)
-      || !isDisplayableJobDeadline(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null, deadlineSourceType)) sanitized.valid_through = null;
-    if (!isVerifiedField(sanitized.salary_range, typeof sanitized.salary_source === 'string' ? sanitized.salary_source : null)) sanitized.salary_range = null;
-    if (!isVerifiedField(sanitized.region, typeof sanitized.location_source === 'string' ? sanitized.location_source : null)) sanitized.region = '未注明';
-    // Only when the posting itself has no salary: a labelled peer statistic, never
-    // a substitute for the job's own number.
-    const salaryBenchmark = sanitized.salary_range
-      ? null
-      : await loadSalaryBenchmark(client, {
-          direction: typeof sanitized.direction === 'string' ? sanitized.direction : null,
-          country_code: typeof sanitized.country_code === 'string' ? sanitized.country_code : null,
-          experience_min_years: sanitized.experience_min_years,
-        });
     return NextResponse.json({
-      job: { ...sanitized, salary_benchmark: salaryBenchmark, company_profile: companyProfile },
+      job: {
+        ...job,
+        logo_url,
+        logo_fallback_url,
+        salary_benchmark: salaryBenchmark,
+        company_profile: companyProfile,
+      },
       linkCheck,
+    }, {
+      // 登录后的私有响应：允许浏览器缓存 60s，分享/爬虫拿不到共享缓存。
+      headers: { 'Cache-Control': 'private, max-age=60' },
     });
   } catch (error) {
     console.error('Error fetching job:', error);

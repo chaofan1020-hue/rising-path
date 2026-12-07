@@ -56,6 +56,7 @@
     "test:phase4": "tsx scripts/test-phase4.ts",
     "test:requirements-structure": "tsx scripts/test-requirements-structure.ts",
     "test:job-card-v2": "tsx scripts/test-job-card-v2.ts",
+    "test:job-detail-payload": "tsx scripts/test-job-detail-payload.ts",
     "test:job-derived-fields": "tsx scripts/test-job-derived-fields.ts",
     "audit:jobs-fields": "tsx scripts/audit-jobs-fields.ts",
     "bench:salary": "tsx scripts/build-salary-benchmarks.ts",

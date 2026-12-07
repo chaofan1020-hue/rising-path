@@ -1,16 +1,15 @@
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { jobReadTable } from '@/lib/job-read-source';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
-import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
-import { isVerifiedField } from '@/lib/job-field-provenance';
-import { isDisplayableJobDeadline } from '@/lib/job-deadline';
+import { JOB_DETAIL_COLUMNS, JOB_DETAIL_COMPANY_JOIN, buildJobDetailPayload } from '@/lib/job-detail-payload';
 
 /**
  * 详情页首屏数据（E4b）：服务端先把岗位渲染出来，客户端不用等 /api/jobs 回来才有内容。
  *
- * 字段处理必须和 /api/jobs/[id] 的 GET 保持一致（logo 解析 + 字段门禁），
- * 否则 SSR 的内容和接口回来的内容会打架；那边改动时这里要同步。
- * 刻意不做链接健康检查（会外网抓取、拖慢 TTFB），那个仍由接口负责。
+ * 字段处理必须和 /api/jobs/[id] 的 GET 保持一致（logo 解析 + 字段门禁 + 瘦身），
+ * 两边现在共用 `buildJobDetailPayload`——以前各写一套，出现过「SSR 有薪资、接口
+ * 回来变 null」的打架。刻意不做链接健康检查（会外网抓取、拖慢 TTFB），那个由
+ * `POST /api/jobs/[id]/verify` 负责。
  *
  * 性能（E4b-TTFB）：主查询之后，logo/公司档案/同公司岗位全部并行，
  * 公司档案与 logo 合并成一次 companies 查询——串行查询会把 TTFB 拖到 2.8s。
@@ -113,7 +112,7 @@ export async function loadJobDetailSeed(id: string): Promise<JobDetailSeed | nul
   const client = getSupabaseClient();
   const { data, error } = await client
     .from(jobReadTable())
-    .select('*, company_info:company_config(id, company_name, careers_page, logo_url, short_desc, full_desc, headquarters, industry)')
+    .select(`${JOB_DETAIL_COLUMNS}, ${JOB_DETAIL_COMPANY_JOIN}`)
     .eq('id', id)
     .eq('is_active', true)
     .maybeSingle();
@@ -122,40 +121,29 @@ export async function loadJobDetailSeed(id: string): Promise<JobDetailSeed | nul
     return null;
   }
 
-  const company = typeof data.company === 'string' ? data.company : '';
-  const configuredLogo = (data.company_info as { logo_url?: string | null } | null)?.logo_url || null;
+  const row = data as unknown as Record<string, unknown>;
+  const company = typeof row.company === 'string' ? row.company : '';
+  const configuredLogo = (row.company_info as { logo_url?: string | null } | null)?.logo_url || null;
 
   // 主查询之后只等一轮：logo/档案/同公司岗位并发
   const [{ storedLogo, profile }, related] = await Promise.all([
     company ? loadCompanySeed(client, company) : Promise.resolve({ storedLogo: null, profile: null }),
-    company ? loadRelatedJobs(client, company, Number(data.id)) : Promise.resolve({ relatedJobs: [], companyOpenRoles: null }),
+    company ? loadRelatedJobs(client, company, Number(row.id)) : Promise.resolve({ relatedJobs: [], companyOpenRoles: null }),
   ]);
 
   const logoSource = configuredLogo || storedLogo;
   const { logo_url, logo_fallback_url } = company
-    ? resolveDisplayLogoUrls(company, data.job_url, logoSource)
+    ? resolveDisplayLogoUrls(company, typeof row.job_url === 'string' ? row.job_url : null, logoSource)
     : { logo_url: null, logo_fallback_url: null };
 
-  const sanitized = sanitizeJobContent({ ...data, logo_url, logo_fallback_url }) as Record<string, unknown>;
-  if (!isDisplayableJobDescription(sanitized.description)) sanitized.description = null;
-
-  const evidence = sanitized.field_evidence;
-  const deadlineSourceType = evidence && typeof evidence === 'object' && !Array.isArray(evidence)
-    && typeof (evidence as Record<string, unknown>).source_type === 'string'
-    ? (evidence as Record<string, unknown>).source_type as string
-    : null;
-  if (!isVerifiedField(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null)
-    || !isDisplayableJobDeadline(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null, deadlineSourceType)) {
-    sanitized.valid_through = null;
-  }
-  if (!isVerifiedField(sanitized.salary_range, typeof sanitized.salary_source === 'string' ? sanitized.salary_source : null)) sanitized.salary_range = null;
-  if (!isVerifiedField(sanitized.region, typeof sanitized.location_source === 'string' ? sanitized.location_source : null)) sanitized.region = '未注明';
+  // 门禁 + 瘦身与详情接口同一实现：这里不一致，SSR 和接口回来的内容就会打架。
+  const job = buildJobDetailPayload({ ...row, logo_url, logo_fallback_url });
 
   const seed: JobDetailSeed = {
-    id: Number(sanitized.id),
-    title: String(sanitized.title ?? ''),
-    company: String(sanitized.company ?? ''),
-    job: { ...sanitized, company_profile: profile },
+    id: Number(job.id),
+    title: String(job.title ?? ''),
+    company: String(job.company ?? ''),
+    job: { ...job, company_profile: profile },
     relatedJobs: related.relatedJobs,
     companyOpenRoles: related.companyOpenRoles,
   };
