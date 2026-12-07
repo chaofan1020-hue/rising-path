@@ -21,12 +21,14 @@ assert.equal(isPublicJobDetailEnabled(), true);
 process.env.NEXT_PUBLIC_PUBLIC_JOB_DETAIL = '0';
 assert.equal(isPublicJobDetailEnabled(), false);
 
-// 取 IP：X-Real-IP 由 nginx 覆盖写，优先；否则取 XFF 最后一跳，防伪造
+// 取 IP：与登录限流一致，XFF 第一跳是真实客户端（Cloudflare 覆写），
+// X-Real-IP 只是边缘节点地址，不能作为 key。
 function requestWith(headers: Record<string, string>): NextRequest {
   return new NextRequest('https://liorvix.com/api/jobs/1', { headers });
 }
-assert.equal(publicJobClientIp(requestWith({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '1.2.3.4' })), '9.9.9.9');
-assert.equal(publicJobClientIp(requestWith({ 'x-forwarded-for': '1.2.3.4, 9.9.9.9' })), '9.9.9.9');
+assert.equal(publicJobClientIp(requestWith({ 'x-forwarded-for': '1.2.3.4, 9.9.9.9', 'x-real-ip': '9.9.9.9' })), '1.2.3.4');
+assert.equal(publicJobClientIp(requestWith({ 'x-real-ip': '9.9.9.9' })), '9.9.9.9');
+assert.equal(publicJobClientIp(requestWith({ 'x-real-ip': '127.0.0.1' })), 'unknown');
 assert.equal(publicJobClientIp(requestWith({})), 'unknown');
 
 // 限流：同一 IP 前 10 次放行，第 11 次拒绝；另一个 IP 不受影响

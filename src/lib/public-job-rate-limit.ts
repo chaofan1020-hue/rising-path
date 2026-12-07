@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
+import { getClientIp } from '@/lib/auth-server';
 import { consumeAuthRateLimit } from '@/lib/auth-security';
 
 /**
@@ -15,19 +16,10 @@ const PUBLIC_JOB_WINDOW_SECONDS = 60;
 const PUBLIC_JOB_BLOCK_SECONDS = 60;
 
 export function publicJobClientIp(request: NextRequest): string {
-  // nginx 用 $remote_addr 覆盖写 X-Real-IP，客户端伪造不了，优先用它。
-  const real = request.headers.get('x-real-ip')?.trim();
-  if (real) return real;
-  // 没有 X-Real-IP 时取 X-Forwarded-For 的**最后**一跳：前面的值是客户端
-  // 自己带的，取第一段等于把限流 key 交给调用方随便伪造。
-  const forwarded = request.headers.get('x-forwarded-for') ?? '';
-  const hops = forwarded
-    .split(',')
-    .map((hop) => hop.trim())
-    .filter(Boolean);
-  const lastHop = hops[hops.length - 1];
-  if (lastHop) return lastHop;
-  return 'unknown';
+  // 与登录/注册限流同一口径。站点在 Cloudflare 后面：CF 把 X-Forwarded-For
+  // 覆写成真实客户端 IP，nginx 再追加自己看到的地址，所以第一跳才是用户；
+  // X-Real-IP 拿到的是 Cloudflare 边缘节点（节点各不相同，按它限流等于没限）。
+  return getClientIp(request);
 }
 
 export async function enforcePublicJobRateLimit(request: NextRequest): Promise<NextResponse | null> {
