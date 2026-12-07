@@ -3789,7 +3789,21 @@
     }
   });
 
-  $('#dropZone').addEventListener('click', function(){ toast('示例页面：上传接口接入后可用'); });
+  var dz = $('#dropZone');
+  if(dz){
+    dz.addEventListener('click', function(){ $('#upFile').click(); });
+    ['dragenter','dragover'].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.add('drop'); });
+    });
+    ['dragleave','dragend'].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.remove('drop'); });
+    });
+    dz.addEventListener('drop', function(e){
+      e.preventDefault(); dz.classList.remove('drop');
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if(f) upRun(f.name, f);
+    });
+  }
   $('#pvDl').addEventListener('click', function(){ toast('示例页面：导出 PDF 接口接入后可用'); });
   $('#pvMask').addEventListener('click', function(e){ if(e.target===this) closePv(); });
   $('#btnLogout').addEventListener('click', function(){ toast('示例页面：接入登录后即可退出'); });
