@@ -715,4 +715,5 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
   会导致登录态读不到，OAuth/邮件链接也会各自锚定自己的域。
 - 上线前在目标机执行 `sudo nginx -t` 与部署 README §8 的 5 条验证命令；本仓库开发机没有
   docker/systemd，`docker build` 与 systemd 启动未执行。nginx 配置已用官方 nginx 1.26.3
-  跑过 `nginx -t`，并用 `node server.mjs`（5310）做过静态/反代/SSE 冒烟。
+  跑过 `nginx -t` 并做了静态白名单/反代/SSE 冒烟，`node server.mjs`（5310）也单独做过
+  静态与反代冒烟。
