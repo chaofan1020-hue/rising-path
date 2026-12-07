@@ -144,27 +144,51 @@
 | SITE-07 | 移动端 QA（390×844） | 未系统做 | M | — | 首屏 CTA 可见、无横向截断 |
 | SITE-08 | 视觉质量清单（对比度/焦点/空态文案） | 无 | M | — | 清单全过 |
 
-### WIRE · 工作台 HTML 跑通（new_front 原地接线）
+### WIRE · 工作台 HTML 跑通（new_front → 独立站 `workspace-app/`）
 
 > 2026-12-07 路线调整：从"组件移植"改为"HTML 原地接线"。执行计划、函数清单与上线标准见 [new-frontend-port-plan.md](new-frontend-port-plan.md)。
-> 原 PORT-01~17（组件移植路线）作废，保留编号仅作历史引用。
+> 同日再调整架构：工作台从旧站 `public/workspace/` **迁出为独立项目 `workspace-app/`**（`node server.mjs`，默认 5300，
+> 自服务静态 + 反代 `/api` `/login` `/_next` 到旧站），旧站只留 API 与老页面，**生产同域反代**（`46915a6`）。
+> 能力矩阵、验证命令与上线前剩余清单见 [workspace-app-status.md](workspace-app-status.md)；部署/回滚见 [workspace-app-deploy.md](workspace-app-deploy.md)。
+> 原 PORT-01~17（组件移植路线）作废，保留编号仅作历史引用；`public/workspace/` 与 `/workspace/` 路径**已废弃**。
 
 | ID | 任务 | 现状 | 规模 | 依赖 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| WIRE-01 | 静态托管 + 体检 | 已完成（12-07；12-07 晚迁出为独立项目 `workspace-app/`，5300 自服务 + 反代 API） | S | — | `workspace-app/` 在 5300 可开；8 视图可切；0 报错 |
+| WIRE-01 | 静态托管 + 体检 | 已完成（12-07；12-07 晚迁出为独立项目 `workspace-app/`，5300 自服务 + 反代 API，旧 `/workspace` 已 404） | S | — | `workspace-app/` 在 5300 可开；8 视图可切；0 报错 |
 | WIRE-02 | 拆出 `app.js` / `style.css` | 已完成（12-07） | M | WIRE-01 | 拆前后视觉一致；`node --check` 通过 |
 | WIRE-03 | 桥接层 `LXR`（token/api/mapJob/boot） | 已完成（12-07） | M | WIRE-02 | 本地无 token 取数；401 跳登录 |
-| WIRE-04 | 岗位列表接真数据 | 已完成（首屏 + 服务端搜索 + 增量加载；维度筛选并入 WIRE-05） | M | WIRE-03 | 真实岗位/分页；无演示常量 |
-| WIRE-05 | 筛选/收藏/已投 | 进行中（地区/职能/签证走服务端；届别/方式/薪资/技能仍本地；收藏已接；原型无“已投”入口） | M | WIRE-04 | 收藏落库、取消同步；筛选走服务端参数 |
+| WIRE-04 | 岗位列表接真数据 | 已完成（首屏 + 服务端搜索 + 增量加载；维度筛选并入 WIRE-05；列表 API 瘦身到 220KB + `q`/`sponsor`/`page`/`sort` 修复，`acba18f`） | M | WIRE-03 | 真实岗位/分页；无演示常量 |
+| WIRE-05 | 筛选/收藏/已投 | 进行中（地区/职能/签证走服务端；届别/方式/薪资/技能仍本地；收藏已接；原型无“已投”入口，`applications` 未接） | M | WIRE-04 | 收藏落库、取消同步；筛选走服务端参数 |
 | WIRE-06 | 简历视图 | 已完成（列表 + 上传/解析 + 删除；本地只读回退本机解析/移除） | M | WIRE-03 | 列表/上传/删除；空态 |
-| WIRE-07 | ATS 视图 | 进行中（真实优化/左右对比/PATCH 保存+跳过回退已接；评分仍本地估算，结果按岗位缓存） | L | WIRE-03 | 评分来自 `/api/ai/optimize` |
-| WIRE-08 | Mock 视图 | 进行中（真实 AI 面试入口已接 `/api/interview/chat` SSE：开场/逐题回答/结束都走流式；`/api/interview/summary` 报告已渲染 grade/6 维雷达/行动建议；原 25 分钟演示模拟保留；gauntlet、语音与真实度反馈未接） | L | WIRE-03 | 流式对话/报告 |
-| WIRE-09 | 积分/账号/消息/设置 | 进行中（账号、简历画像、积分余额与流水已接，真实操作后自动刷新；演示身份与样例简历入口已移除；消息为空态；设置页邮箱真实、开关本地持久化） | M | WIRE-03 | 真数据；msg 空态；set 本地 |
-| WIRE-10 | 空态/错误/加载统一 | 进行中（个人资料/简历预览/简历列表空态已补，无画像时不再显示演示身份；岗位源错误态待做） | S | WIRE-05~09 | 失败可重试；无假延迟 |
-| WIRE-11 | 鉴权与安全 | 进行中（安全头已补，静态服务也带上同一组；CSP 待做；工作台 `window.WORKSPACE_CONFIG` 已支持 apiBase/loginBase 分离部署） | M | WIRE-03 | 未登录跳转；`innerHTML` 全转义 |
+| WIRE-07 | ATS 视图 | 进行中（真实优化/左右对比/PATCH 保存+跳过回退已接；**评分仍本地估算**，结果按岗位缓存） | L | WIRE-03 | 评分来自 `/api/ai/optimize` |
+| WIRE-08 | Mock 视图 | 进行中（真实 AI 面试已接 `/api/interview/chat` SSE：开场/逐题/结束；`/api/interview/summary` 报告渲染 grade/6 维雷达/行动建议；原 25 分钟演示模拟保留；gauntlet、语音与真实度反馈未接） | L | WIRE-03 | 流式对话/报告 |
+| WIRE-09 | 积分/账号/消息/设置 | 已完成（账号、简历画像、积分余额与流水已接，真实操作后自动刷新；假身份与样例简历入口已移除；消息为空态；设置页邮箱真实、开关本地持久化。消息暂无服务端接口） | M | WIRE-03 | 真数据；msg 空态；set 本地 |
+| WIRE-10 | 空态/错误/加载统一 | 进行中（个人资料/简历预览/简历列表/消息空态已补；详情抽屉有骨架与错误重试；**岗位源错误态待做**，做完才能删 `JOBS_DEMO` 兜底） | S | WIRE-05~09 | 失败可重试；无假延迟 |
+| WIRE-11 | 鉴权与安全 | 进行中（基础安全头已补 `36e45d4`，静态服务同组；XSS 审计全通；**CSP、`poweredByHeader` 未做**；`window.WORKSPACE_CONFIG` 已支持 apiBase/loginBase 分离） | M | WIRE-03 | 未登录跳转；`innerHTML` 全转义 |
 | WIRE-12 | 主题/语言/响应式 | 进行中（亮暗可切；360–1440 无横向溢出；积分/简历/导航移动端已修；焦点环与跳转链接已加；英文按钮已隐藏待 i18n） | M | WIRE-02 | 亮暗/中英/390–1440 全过 |
-| WIRE-13 | 性能与可访问性 | 进行中（FCP 404ms；200 条岗位客户端仅 +29 节点；本地 LCP 受 jobs API 延迟影响；跳转链接/焦点环/键盘导航已过） | S | WIRE-12 | LCP <2.5s；键盘可走通 |
-| WIRE-14 | 切入口 + 冒烟 | 进行中（独立项目已就位：`workspace-app/` 5300 自服务、`/api/*` 与 `/login*` 反代 5200；旧站 `/workspace` rewrite 已删并 404；切正式入口与 5 条冒烟未做） | S | WIRE-10~13 | 旧入口 308；5 条冒烟通过 |
+| WIRE-13 | 性能与可访问性 | 进行中（FCP 404ms；200 条岗位客户端仅 +29 节点；**真实网络 LCP 被 `app.js` 串行在 4 个 API 之后拖垮，唯一硬阻断**；触控目标 51/53 <40px、dialog 可访问名、对比度 4 处未过） | S | WIRE-12 | LCP <2.5s；键盘可走通 |
+| WIRE-14 | 切入口 + 冒烟 | 进行中（独立项目已就位：`workspace-app/` 5300 自服务、`/api/*`/`/login*`/`/_next/*` 反代；旧站 `/workspace` rewrite 已删并 404；**切正式入口与 5 条冒烟未做**） | S | WIRE-10~13 | 旧入口 308；5 条冒烟通过 |
+| **WIRE-15** | **workspace-app 独立部署**（生产同域反代） | 未开工（方案与验收已写完：nginx `/`→5300、`/api`/`/login`/`/_next`→Next、systemd 托管、`.bak` 回滚；等域名与登录/OAuth 批次决策） | S | WIRE-14、D13 | 部署文档 §8 五条全过；旧站 `/`、`/login`、`/api/jobs` 不受影响 |
+| **WIRE-16** | **AI 选岗视图 `#match`** | 已完成（12-07 晚：SSE 流式批量选岗 + 懒解释，列表本地匹配分已移除） | L | WIRE-04、AI 后端 | 批量/流式/限流/解释可跑；分数来自服务端 |
+
+**WIRE-15 任务卡（按 §6.2 模板）**
+
+```
+【任务】把 workspace-app 以同域反代方式部署上线，并把生产入口切过去
+【目标】服务 G2（访客/用户可达）；影响北极星"周有效投递"入口可达性
+【范围】主机新增 nginx server 段 + systemd unit + DNS/证书；不改 src/ 业务代码
+【验收】workspace-app-deploy.md §8 五条全过：静态 200+no-store / /_next 资源 200 /
+        SSE 逐条到达 / 登录回跳回原路径 / 旧站三个入口正常 + 可回滚
+【回滚】cp liorvix-app.conf.bak 回位 + nginx -t + reload（秒级）→
+        systemctl disable --now liorvix-workspace.service → git checkout <上一版> -- workspace-app
+        旧站/数据库/Supabase/OAuth 全程不动
+【文档】workspace-app-status.md（能力矩阵 + 剩余清单）、MASTER-PLAN §4.1 W3
+```
+
+> **AI 选岗前端已合并（12-07 晚，WIRE-16）**：`#match` 视图 + `LXR.matchJobs()` 走
+> `POST /api/ai/match`（SSE、批量 `jobIds`、幂等窗口、429 限流），懒解释走 `POST /api/ai/match/explain`
+> （`46e5ea2`、`1d50f7f`、`9b0ccdb`）；列表上的本地 `matchOf()` 估算分已按同一次提交移除，
+> 详情抽屉另有单条「服务端匹配分」（`738ddf0`）。
 
 ### AI · 选岗
 
@@ -174,6 +198,10 @@
 | AI-02 | 可投性统一校验 | 恢复报告不校验 | S | — | `is_active`/可见/截止三查 |
 | AI-03 | 三态区分（降级/无结果/解释未完成） | 混在一起 | S | — | UI 与 API 都能区分 |
 | AI-04 | 候选检索表 + 三路上限（Phase 2） | 未做 | L | AI-01 | 候选 200–300 → 精排 20–30 → 解释 ≤8 |
+
+> **12-07 已交付（不进本组验收）**：`POST /api/ai/match` 补上批量 `jobIds`、`reportLimit` / `explainLimit`、
+> 幂等窗口与 SSE 流式输出（`46e5ea2`），并新增按需解释接口 `POST /api/ai/match/explain`（`1d50f7f`）；
+> 工作台 `#match` 视图已合并（`9b0ccdb`）。AI 选岗的**质量基线（AI-01）**仍未做。
 
 ### ATS · 简历优化
 
@@ -247,7 +275,7 @@
 | --- | --- | --- |
 | **P0 本周** | 修坏掉的东西 / 解锁后续 | SITE-04、ENG-02、JOB-01、JOB-02、JOB-04、JOB-05、OPS-02、WIRE-01、WIRE-02 |
 | **P1 本月** | 岗位信息与可见性 | JOB-10、JOB-11、JOB-12、JOB-03、SITE-01、SITE-02、PAY-01 |
-| **P1 前端移植** | 工作台 HTML 原地接线，2 周内跑通；计划见 [new-frontend-port-plan.md](new-frontend-port-plan.md) | WIRE-01~WIRE-14 |
+| **P1 前端上线** | 工作台已独立成 `workspace-app/`，收口到能上线（详见 [workspace-app-status.md](workspace-app-status.md) §4） | WIRE-10、WIRE-11、WIRE-13、WIRE-14、WIRE-15 |
 | **P1 后台并行** | 不占主线程，每周 1 天 | GROW-01、GROW-03、GROW-08、GROW-11 |
 | **P2 下季度** | 今年不做 | GROW-02、JOB-14、ATS-01~05、INT-02、APPLY-02/03、PAY-04、OPS-05 |
 
@@ -285,8 +313,9 @@ GROW-01（E4）→ GROW-02（E5，需决策）
 | D8 | Logo 来源：og:image 底座 + 人工补头部 500 | **已定 12-04** | JOB-11 |
 | D9 | 公司信息：官网抽取，来源 URL 必填 | **已定 12-04** | JOB-12 |
 | D10 | 首页基准取 `liorvix-home-fructus.html` | 待批（默认 fructus） | 后续首页任务 |
-| D11 | 工作台 IA 合一（8 视图一壳） | 待批（默认按建议） | WIRE-01 |
-| D12 | 前端换代：原地替换，不新建前端工程 | 待批（默认按建议） | WIRE-01~14 |
+| D11 | 工作台 IA 合一（8 视图一壳） | **已执行**（12-07 按建议落地；迁移后仍是一壳多视图） | WIRE-01 |
+| D12 | 前端换代：**不新建 React 工程**，HTML 原地接线；12-07 修订为「抽成独立静态项目 `workspace-app/`，旧站只留 API」 | **已定（12-07 修订）** | WIRE-01~15 |
+| D13 | 新站域名 + 是否把 OAuth/邮件链接迁到新域（同域反代是前提） | 待批 | WIRE-15 |
 
 ---
 
@@ -315,6 +344,7 @@ GROW-01（E4）→ GROW-02（E5，需决策）
 | 后台管理 P1（09-15） | ~60% | staging 验证、角色矩阵、额度工作台 | ADM-01~03 |
 | 服务器存储（12-03） | 100%（P0/P1） | 旧卷、COS 收权、快照、PITR | OPS-01~05 |
 | 全公司字段完善（09-15） | ~70% | 受限来源 3 家 | 并入 JOB-12 |
+| **新前端移植（12-07，独立站）** | 9 视图 + 详情 + 选岗接线完成，收口未完 | 首屏加载顺序、CSP、a11y、演示数据批次 2/3、相似岗位前端、部署切换 | WIRE-10~16 |
 
 ---
 

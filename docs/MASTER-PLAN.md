@@ -1,7 +1,7 @@
 # Liorvix 总纲（唯一入口 · 2026 Q4 换代）
 
 > **这是唯一入口。** 与其它文档冲突时，以本文件为准；本文件没登记的"计划"一律视为笔记，不排期、不验收。
-> 校准日期：2026-12-04 · 覆盖周期：2026-12-05 → 2027-01-30 · 下一次强制重估：2026-12-31
+> 校准日期：2026-12-04（**前端架构与 W3/W4 部分 2026-12-07 校准**）· 覆盖周期：2026-12-05 → 2027-01-30 · 下一次强制重估：2026-12-31
 >
 > 标注约定：`[实测]` 我在本机核对过代码/数据/文档；`[文档]` 来自既有文档记载；`[推断]` 我的判断，需你确认。
 
@@ -34,7 +34,7 @@
 
 - ❌ 语义检索 / 向量库（AI 选岗先做质量基线，不做架构升级）
 - ❌ 公司页、融资、投资人、新闻（数据成本高、过期快）
-- ❌ 模拟面试新功能（现状可用，只做稳定性）
+- ❌ 模拟面试新功能（现状可用，只做稳定性。**12-07 已例外一次**：工作台接入了真实 AI 面试 SSE（`c1a4b0a`），属 WIRE-08 接线范围，不新增面试功能）
 - ❌ 支付/结算改动（11 月已验收，锁死）
 - ❌ 移动端 App / 小程序
 - ❌ 第二个第三方数据源（先把官方 ATS 源做厚）
@@ -57,7 +57,7 @@
 | 层 | 指标 | 用途 | 现状 |
 | --- | --- | --- | --- |
 | 漏斗 | 列表曝光 → 详情打开 → 收藏 → 申请点击 → 台账建行 | 定位断点 | **未采集** [实测: 无任何分析 SDK] |
-| 护栏 | 首屏 LCP < 2.5s（4G） | 体验 | 未测 |
+| 护栏 | 首屏 LCP < 2.5s（4G） | 体验 | **🔴 新前端实测 52.4s** [实测: workspace-perf-a11y-audit]，根因 `app.js` 串行在 API 之后 |
 | 护栏 | 列表接口 P95 < 500ms | 性能 | 筛选已达标 [实测: 谓词 0.31ms / facet 0.19ms] |
 | 护栏 | `pnpm validate` 绿 | 工程 | **常红** [实测: lint 因 tmp/ 报废] |
 | 护栏 | i18n 缺失 = 0 | 一致性 | 当前 ✅ [实测: 800 key × 3 语齐全] |
@@ -80,14 +80,14 @@
 | Logo | 🔴 坏 | 猜 `{slug}.com` → favicon（32px）→ 2× 屏放大 2–4 倍 [实测] | 全部 |
 | 赞助信息 | 🔴 只有两态 | 明示仅 **7.9%**；`company_sponsorship_history` 无调用方 [实测] | DOL 历史 |
 | 薪资 | 🟡 覆盖低 | 原文 14.2% / 结构化 14.1% [实测] | 抽取与分桶 |
-| AI 选岗 | 🟡 半成品 | 主召回已修（v7 走 jobs_v3）[文档]；无端到端 P95、无质量夹具 | 基线 + Phase 2 |
+| AI 选岗 | 🟡 半成品 | 主召回已修（v7 走 jobs_v3）[文档]；12-07 补批量/SSE/懒解释（`46e5ea2`、`1d50f7f`）与工作台 `#match` 视图（`9b0ccdb`）[实测]；无端到端 P95、无质量夹具 | 基线 + Phase 2 |
 | 简历/画像 | 🟢 可用 | 解析 + 分层 + 确认卡 [实测] | — |
 | ATS 优化 | 🟡 黑盒 | 单页 95KB [实测]，重构计划 11-25 只到设计 [文档] | 工作区 IA |
-| 模拟面试 | 🟢 可用（重） | 单页 208KB [实测] | 拆分与稳定性 |
+| 模拟面试 | 🟢 可用（重） | 单页 208KB [实测]；新前端已接真实 AI 面试 SSE [实测: c1a4b0a] | 拆分与稳定性 |
 | 网申/自动网申 | 🟡 部分 | agent + extension [文档] | next-gen 未做 |
-| 前端体系 | 🔴 分裂 | DESIGN.md 并存"品牌暖色"与"简历/面试/岗位页黑白灰"两套语言 [实测] | 统一 token |
+| 前端体系 | 🟡 已拆出独立站 | 新前端已从 `public/workspace/` 迁出为独立项目 `workspace-app/`（5300 自服务 + 反代 API，`46915a6`）[实测]；两套设计语言仍并存 | 统一 token + 上线收口 |
 | 工程底座 | 🔴 无门禁 | CI 只有 uptime probe [实测]；无单测框架；lint 常红 | 门禁 + 拆分 |
-| 文档 | 🟡 过载 | 64 份 / 1.15 MB；`plans.md` 未登记最新两条轨道 [实测] | 单一入口 |
+| 文档 | 🟡 过载 | 86 份 / 1.54 MB [实测 12-07]；`plans.md` 已降级为指针，前端相关已收敛到 status/deploy/plan 三份 [实测] | 单一入口 |
 | 指标 | 🔴 无 | 全站无埋点 [实测] | 事件表 |
 
 ### 2.1 岗位字段覆盖（2026-12-04 生产实测，任务级拆分见 [BACKLOG.md](BACKLOG.md)）
@@ -136,12 +136,18 @@
 | **W0** | 工程底座 | 门禁绿 + CI + 文档单一入口 + 埋点最小集 + 页面拆分起步 |
 | **W1** | 岗位信息可信 | W1a 分段与字段（JOB-01~08）→ W1b 公司层（JOB-10~14）→ W1c 数据工程（JOB-20~25）；这是 G1 |
 | **W2** | 检索与筛选 | **已完成**（12-04），本季度只做维护与回归 |
-| **W3** | 前端入口 | 首页首屏、匿名浏览、设计语言统一；这是 G2 |
-| **W4** | AI 选岗 | 质量基线 + Phase 1 收尾；不升级架构 |
+| **W3** | 前端入口 | **载体是独立项目 `workspace-app/`**（旧站只留 API）；首页首屏、匿名浏览、设计语言统一；这是 G2 |
+| **W4** | AI 选岗 | 质量基线 + Phase 1 收尾；不升级架构。12-07 后端已补批量入口/SSE/懒解释（`46e5ea2`、`1d50f7f`），前端 `#match` 已合并（`9b0ccdb`），仍缺 20 画像夹具与端到端 P95 |
 | **W5** | ATS 优化 | 工作区 IA + 版本绑定 + 导出闭环；这是 G3 |
 | **W6** | 采集扩量（后台轨） | E4 长尾并行推进；E5 新适配器待决策；**不占主线程** |
 
-> **W3a 前端移植**：`new_front` 原型 → 线上站。**12-07 路线调整为 HTML 原地接线**（`liorvix-jobs.html` 直接托管、桥接现有 API），任务卡见 [new-frontend-port-plan.md](new-frontend-port-plan.md)（WIRE-01~14）。不占 W1a 主线程。
+> **W3a 前端移植（架构已定）**：工作台 = **独立项目 `workspace-app/`**（零依赖 `node server.mjs`，默认 5300，自服务静态并把
+> `/api/*`、`/login*`、`/_next/*` 反代旧站，`46915a6`）。**旧站只留 API 与老页面**，生产用**同域反代**拼成一个域名
+> （`/` → 5300，`/api` `/login` `/_next` → Next），登录态同 origin 天然共用。旧路径 `public/workspace/`、`/workspace/` **已废弃**（404）。
+> 任务卡 [new-frontend-port-plan.md](new-frontend-port-plan.md)（WIRE-01~15）；**能力矩阵、验证命令、上线前剩余清单**见
+> [workspace-app-status.md](workspace-app-status.md)；部署/回滚见 [workspace-app-deploy.md](workspace-app-deploy.md)。
+> 12-07 已交付：独立服务、详情抽屉（`738ddf0`）、列表/详情 API 瘦身（`acba18f`/`972c282`）、AI 选岗后端批量入口（`46e5ea2`）与前端 `#match` 视图（`9b0ccdb`、懒解释 `1d50f7f`）、
+> 真实 AI 面试（`c1a4b0a`）、登录白名单回跳（`dca352b`）、基础安全头（`36e45d4`）。不占 W1a 主线程。
 
 ### 4.2 八周日历
 
@@ -149,7 +155,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | 12-05 ~ 12-07 | **W0** | 门禁绿、CI、本文件上线、事件表 v1 | `pnpm validate` 绿；CI 跑通；能查到一条真实事件 |
 | 2 | 12-08 ~ 12-14 | **W1a** | JOB-01~08：公司基线、分段抽取、检索基线、截止/经验覆盖；D1/D4 批了就并行启动 JOB-10/11 | benefits ≥30%、preferred ≥50%、经验 ≥70% |
-| 3 | 12-15 ~ 12-21 | **W3** | 首页首屏"今日可投"、匿名 20 条、设计 token | 访客可看岗；LCP < 2.5s |
+| 3 | 12-15 ~ 12-21 | **W3** | 首页首屏"今日可投"、匿名 20 条、设计 token；**`workspace-app/` 切正式入口**（WIRE-14/15） | 访客可看岗；LCP < 2.5s；独立站部署文档 §8 五条全过 |
 | 4 | 12-22 ~ 12-28 | **W5a** | `/optimize` 新建 + `/optimize/[id]` 工作区 | 评分绑定简历版本 |
 | 5 | 12-29 ~ 01-04 | **W4** | AI 选岗 20 画像夹具 + 端到端 P95 | Recall@24 ≥ 90%，P95 < 8s |
 | 6 | 01-05 ~ 01-11 | **W1b** | 详情富化（赞助/公司块）+ JSON-LD + 公司落地页 v1 | 六段齐备 ≥85%；结构化数据 100% |
@@ -192,6 +198,11 @@
 | **W3** | ① 未登录可看 20 条且不跳登录 ② 首页首屏含 3 条真实岗位 ③ 设计 token 单一来源（删除页面级覆盖）④ LCP < 2.5s |
 | **W4** | ① 20 个画像夹具落库 ② Recall@24 ≥90%，端到端 P95 <8s ③ 降级/无结果/失败三态可区分 |
 | **W5** | ① `/optimize/[id]` 存在且刷新可恢复 ② 评分记录绑定简历版本号 ③ 导出闭环 ④ 进度是真实进度 |
+
+> **W3 的载体说明**：W3 的交付物仍按上表四条验收，但**载体已从旧站页面改为独立项目 `workspace-app/`**
+> （旧站只留 API，生产同域反代，见 §4.1 W3a）。W3 上线前另需通过
+> [workspace-app-deploy.md](workspace-app-deploy.md) §8 的五条部署验收与
+> [workspace-app-status.md](workspace-app-status.md) §4 的 P0 清单。
 
 **验收命令（每个 PR 必跑）**
 
@@ -285,6 +296,19 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 
 ## 7. 今天与本周的清单
 
+### 今天（12-07，前端架构日）
+
+- [x] 工作台抽成独立项目 `workspace-app/`：`server.mjs` 自服务 + 反代 `/api` `/login` `/_next`；旧站 `/workspace` rewrite 删除（`46915a6`）
+- [x] 岗位详情抽屉接真实接口 + 服务端匹配分（`738ddf0`）
+- [x] 列表 API 瘦身到 220KB 并修复 `q`/`sponsor`/`page`/`sort`/`filters`（`acba18f`）；详情 API 瘦身、拆 `verify`、新增相似岗位（`972c282`）
+- [x] AI 选岗后端补批量 `jobIds`、`reportLimit`/`explainLimit`、幂等频控与 SSE（`46e5ea2`）；懒解释接口（`1d50f7f`）
+- [x] 真实 AI 面试 SSE 接入工作台（`c1a4b0a`）；假身份/假下线岗位清理（`aad6ee3`）
+- [x] AI 选岗前端 `#match` 视图合并（`9b0ccdb`），列表本地匹配分移除
+- [x] 全站基础安全响应头（`36e45d4`）；登录白名单 `next` 回跳（`dca352b`）；登录资源反代（`3a02545`）
+- [x] 三份审计 + 详情/选岗调研落文档；新增 [workspace-app-status.md](workspace-app-status.md) 与 [workspace-app-deploy.md](workspace-app-deploy.md)
+- [ ] 首屏加载顺序（LCP 硬阻断）、CSP、演示数据批次 2/3、a11y 收口 — 见 [workspace-app-status.md](workspace-app-status.md) §4
+- [ ] AI 选岗质量基线（20 画像夹具 / Recall@24 / P95）；独立站切正式入口（WIRE-14/15，等 D13）
+
 ### 今天（12-04）
 
 - [x] `tmp/`、`.tmp/` 加入 `eslint.config.mjs` 的 globalIgnores；修 `product-packs-utils/timeline-animation.tsx` 的规则冲突
@@ -320,8 +344,9 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 | D8 | Logo 来源：og:image 为底座 + 人工补头部 500 家 | **已定（12-04）** | 决定 JOB-11 的抓取顺序 |
 | D9 | 公司信息：官网 about 抽取，`profile_source_url` 必填，禁止模型生成 | **已定（12-04）** | 决定 JOB-12 的可信度 |
 | D10 | 首页基准取 `new_front/liorvix-home-fructus.html`（graphite 仅备选） | 待批（默认 fructus） | 后续首页任务，不在 WIRE 内 |
-| D11 | 工作台 IA 合一：8 视图一个壳，`/applications` 并入 jobs「已投」tab | 待批（默认按建议） | 由原型固定，见 WIRE-01 |
-| D12 | 前端换代方式：原地替换，不新建前端工程 | 待批（默认按建议） | 决定整个 WIRE 组；见计划 §2/§10 |
+| D11 | 工作台 IA 合一：8 视图一个壳，`/applications` 并入 jobs「已投」tab | **已执行（12-07 按建议落地）**；「已投」入口仍未建（原型没有），见 WIRE-05 | 由原型固定，见 WIRE-01 |
+| D12 | 前端换代方式：~~原地替换，不新建前端工程~~ → **12-07 修订**：HTML 原地接线不变，但工作台抽成**独立静态项目 `workspace-app/`**，旧站只留 API，生产同域反代 | **已定（12-07 修订）** | 决定整个 WIRE 组；见计划 §2/§3 与 [workspace-app-deploy.md](workspace-app-deploy.md) |
+| D13 | 新站域名（`app.liorvix.com`?）+ 是否把 OAuth / 邮件链接迁到新域 | 待批（阻塞 WIRE-15） | 决定上线形态；不迁则新站只能邮箱密码登录 |
 
 > 决策只有两种状态：**待批 / 已定**。"再看看"不算状态，超过 3 天未批的决策，默认按建议执行并记录。
 
@@ -351,8 +376,8 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 | 类别 | 文档 |
 | --- | --- |
 | A 总纲 | **MASTER-PLAN.md（本文）**、README.md、**BACKLOG.md（任务池）**、**EXECUTION-PLAN.md（分步审验手册）** |
-| B 手册 | deployment、job-company-onboarding-runbook、job-company-field-connector-runbook、job-freshness-and-link-reliability-solution、local-dev、new-frontend-port-plan、ops/* |
-| C 报告 | job-filter-benchmark / logic / baseline、job-information-benchmark-jobright、frontend-backend-audit、ats-optimize-audit、jobs-search-design-review、job-filter-s6/s7-dryrun |
+| B 手册 | deployment、job-company-onboarding-runbook、job-company-field-connector-runbook、job-freshness-and-link-reliability-solution、local-dev、new-frontend-port-plan、**workspace-app-status（独立站状态页）**、**workspace-app-deploy（同域反代部署/回滚）**、ops/* |
+| C 报告 | job-filter-benchmark / logic / baseline、job-information-benchmark-jobright、frontend-backend-audit、ats-optimize-audit、jobs-search-design-review、job-filter-s6/s7-dryrun、**workspace-security / demo-data / perf-a11y 三份审计、job-detail-ai-match-plan（调研）** |
 | D 日志 | job-acquisition-progress（169KB）、job-company-field-execution-log（182KB）、incidents/* |
 
 > 那两份 170KB+ 的账本不要删，它们是审计证据；但也**不是计划**，不要从里面读"下一步"。
@@ -386,3 +411,5 @@ W__（日期）：本周交付 ___；未达标 ___；流程改动 ___
 ```
 
 - W49（12-04）：建立总纲与门禁；筛选 S0–S7 完成；未达标=无 CI、lint 红。
+- W50（12-07）：工作台抽成独立项目 `workspace-app/`（旧站只留 API）；详情抽屉 + 列表/详情 API 瘦身 + AI 选岗后端批量入口 + 真实 AI 面试 SSE 落地；
+  未达标=首屏加载顺序（LCP 硬阻断）、CSP、演示数据批次 2/3、AI 选岗前端未合并、独立站未切入口。

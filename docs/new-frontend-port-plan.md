@@ -3,34 +3,59 @@
 > **类型**：B 手册（执行计划）
 > **上级文档**：[MASTER-PLAN.md](MASTER-PLAN.md) §4.1 W3「前端入口」
 > **失效日期**：2027-01-31（季度结束归档）
-> **日期**：2026-12-07 · **状态**：执行中（WIRE-01/02/03 已完成，WIRE-04 进行中）
+> **日期**：2026-12-07 · **状态**：执行中（WIRE-01/02/03/04/06 已完成 · WIRE-11 基础安全头已完成、CSP 未做 · WIRE-07/08/09/10/12/13/14 进行中 · WIRE-15 独立部署待开工）
+> **状态页**：[workspace-app-status.md](workspace-app-status.md)（能力矩阵 · 验证命令 · 上线前剩余清单 P0/P1）
+> **部署手册**：[workspace-app-deploy.md](workspace-app-deploy.md)（同域反代、nginx/systemd、回滚、验收 5 条）
+
+## 架构（2026-12-07 起，以此为准）
+
+**新前端是独立项目 `workspace-app/`，不是旧站里的一个目录。**
+
+1. **独立服务**：`node server.mjs`（零依赖，默认 `:5300`）自己服务 `index.html` /
+   `app.js` / `bridge.js` / `config.js` / `style.css` / `assets/**`；白名单之外一律 404，
+   静态资源 `no-store`，图片字体 `max-age=3600`。
+2. **旧站只留 API**：`/api/*`、`/login*`、`/_next/*` 由 `server.mjs` 反代到旧 Next 站
+   （本地默认 `:5200`，生产以 `liorvix.service` 为准）。旧站不再托管工作台。
+3. **生产同域反代**：`https://<新域>/` → `:5300`，`/api`、`/login`、`/_next` → Next；
+   登录态（Supabase 会话在 `localStorage`）同 origin 天然共用，不需要 CORS、不需要 token 交接。
+
+> **路径状态**：`public/workspace/`、`/workspace/` 与 `next.config.ts` 的 `/workspace` rewrite
+> **已废弃**（旧路径 404）。本节以下（§1、§2、§3、附录 A）凡出现这些路径的都是**迁移前历史描述**，
+> 保留仅为对照，不要照着它去访问或改动。现役入口：<http://127.0.0.1:5300/>。
 >
-> **12-07 拆分**：工作台已从 `public/workspace/` 迁出为**独立项目** `workspace-app/`
-> （`node server.mjs`，默认 5300），自己做静态服务并把 `/api/*`、`/login*` 反代到旧站
-> （默认 5200）。旧站 `next.config.ts` 的 `/workspace` rewrite 与其 Cache-Control 已删除，
-> 旧站只剩 API 与原有页面。下文凡涉及 `public/workspace/`、`/workspace/` 的路径均为
-> 拆分前的历史描述，当前入口是 <http://127.0.0.1:5300/>；详见 `workspace-app/README.md`。
->
-> **进展**：`/workspace/` 已可本地打开，8 视图正常、控制台 0 报错；`index.html` 42KB + `style.css` 101KB + `app.js` 185KB。桥接层已接通 `/api/jobs`：首屏 100 条真实岗位、真实总数 51 万+，演示数据不再出现。**搜索已走服务端**（`engineer` → 107,904 条）；**列表可增量加载**（100 → 200，按 `offset` 追加）；**地区/职能/签证筛选已走服务端**（美国 167,012 → 美国+SDE 41,602 → 再加 sponsor 409；刷新后条件与结果都保留）；**收藏已接 `/api/favorites`**（GET 回填，POST/DELETE 同步；本地只读代理下回退本机并提示）；**简历列表已接 `/api/resume`**；**简历上传已接**（POST `/api/resume` → 轮询 `processing_status` 到 `needs_confirmation` → 写回资料与列表；本地只读代理下自动回退本机解析）；**简历删除已接**（DELETE `/api/resume/[id]`，404/本地只读时从本机移除）；**ATS 优化已接**（POST `/api/ai/optimize` → `change_items` 左右对比 → PATCH 保存采纳结果；本地只读回退演示优化）；**账号与简历画像已接**（姓名/School/Major/届别/签证/意向角色从真实简历来，演示身份“李同学”不再出现，岗位卡显示匹配度）；**积分余额与流水已接**（余额 268、6 条流水、累计扣 32 分）；**消息中心改为空态**、**设置页邮箱接真实账号**；**移动端全视图已修**（360–1440 无横向溢出；积分流水与简历操作在 390 宽重排；底部导航徽标不再挤占；安全区内边距）；**可访问性**（跳到主内容、键盘焦点环、toast `aria-live`、导航可用键盘进入、装饰图标 `aria-hidden`）。剩余届别/方式/薪资/技能仍为本地过滤；AI Mock 待接。
-> **目标文件**：`new_front/liorvix-jobs.html`（6,029 行、8 个视图：jobs / ats / mock / pts / me / resume / msg / set）
-> **本地环境**：[local-dev.md](local-dev.md)（http://localhost:5200，只读代理 5439，dev-auth 自动登录）
+> **进展（12-07 收盘）**：8 视图 + 新增 `#match` 选岗视图本地正常、控制台 0 报错（`workspace-app/` 当前工作区 45KB 级 `index.html` + 131KB `style.css` + 282KB `app.js`，已含详情抽屉与选岗视图）。
+> 桥接层接通 `/api/jobs`：首屏 100 条真实岗位、真实总数 51 万+，演示数据不再出现；**搜索已走服务端**（`engineer` → 10 万+）；
+> **列表可增量加载**（100 → 200，按 `offset` 追加）；**地区/职能/签证筛选已走服务端**（美国 16.7 万 → 美国+SDE 4.1 万 → 再加 sponsor 409；刷新后条件与结果都保留）；
+> **收藏已接 `/api/favorites`**（GET 回填，POST/DELETE 同步）；**简历列表/上传/删除已接**（`/api/resume`、`/api/resume/[id]`，轮询 `processing_status`，本地只读代理下回退本机）；
+> **ATS 优化已接**（`POST /api/ai/optimize` → `change_items` 左右对比 → PATCH 保存；跳过项回退原文）；**账号与简历画像已接**（假身份「李同学」已移除，`aad6ee3`）；
+> **积分余额与流水已接**；**消息中心为空态**、**设置页邮箱接真实账号**；**移动端 360–1440 无横向溢出**；
+> **可访问性起步**（跳到主内容、键盘焦点环、toast `aria-live`、装饰图标 `aria-hidden`）。
+> **12-07 新增交付**：岗位详情抽屉接真实接口（`738ddf0`，含服务端匹配分）；列表 API 瘦身到 220KB 并修复 `q`/`sponsor`/`page`/`sort`/`filters`（`acba18f`）；
+> 详情 API 瘦身 + 拆出 `verify` + 新增相似岗位（`972c282`）；AI 选岗后端批量入口与 SSE（`46e5ea2`）、懒解释接口与前端 `#match` 视图（`1d50f7f`、`9b0ccdb`）；真实 AI 面试 SSE（`c1a4b0a`）；全站基础安全响应头（`36e45d4`）；登录白名单 `next` 回跳（`dca352b`）。
+> **未完成**：演示数据清理（批次 2/3）、首屏加载顺序（性能硬阻断）、a11y 收口、CSP、相似岗位前端、独立站切正式入口、AI 选岗质量基线。
+> 逐项状态与优先级见 [workspace-app-status.md](workspace-app-status.md)。
+> **目标文件**：现役 `workspace-app/index.html`（迁移前原型为 `new_front/liorvix-jobs.html`，6,029 行、8 个视图：jobs / ats / mock / pts / me / resume / msg / set；迁移后新增详情抽屉与 `#match` 选岗视图，共 9 个视图）
+> **本地环境**：[local-dev.md](local-dev.md)（旧站 http://localhost:5200 只作 API 来源，只读代理 5439，dev-auth 自动登录）
 
 ---
 
 ## 0. 目标（先写死验收）
 
-**本地** `http://localhost:5200/workspace/` 打开这个工作台，做到：
+**本地** `http://127.0.0.1:5300/`（`workspace-app` 独立服务，API 反代到 `:5200`）打开这个工作台，做到：
 
-1. 8 个视图都能切换，页面不白屏、控制台无报错。
+1. 9 个视图（8 原有 + `#match`）都能切换，页面不白屏、控制台无报错。
 2. 所有数据来自现有接口：岗位、简历、ATS、面试、积分、账号——**没有 `JOBS_DEMO` / `ME_DEF` / `ATS_KW` 这类演示常量**。
-3. 登录态复用现有系统：本地 dev-auth 直接进；生产未登录跳 `/login`，401 回登录。
+3. 登录态复用现有系统：本地 dev-auth 直接进；生产未登录跳 `/login`，401 回登录，**登录后回到工作台原路径**。
 4. 空态、错误态、加载态都有，不是"转圈到底"或"假成功"。
 5. 手机 390、桌面 1440、亮/暗、中/英都不破版。
-6. 达到上线标准清单（§6），可以替换旧工作台入口。
+6. 达到上线标准清单（§6），可以切正式入口（同域反代）。
 
 ---
 
-## 1. 为什么现在跑不通（证据）
+## 1. 为什么当初跑不通（证据，迁移前诊断）
+
+> 以下是 2026-12-07 迁移前对 `public/workspace/`（**已废弃路径**）的诊断，保留作历史；
+> 现在这些结论已不再成立，逐条修在哪见 §4 状态总表。
 
 | 现象 | 证据 |
 | --- | --- |
@@ -47,55 +72,104 @@
 
 ## 2. 方案：HTML 原地接线（不重写 React）
 
+**现役形态（迁移后）**
+
 ```
-现有 Next 应用
-├─ public/workspace/           ← 新前端（HTML + CSS + JS，原样保留观感）
-│   ├─ index.html             结构 + 样式（从原型拆出）
-│   ├─ app.js                 原型交互逻辑（从内联脚本抽出，便于编辑）
-│   └─ assets/                字体、图片
-├─ /api/*                     现有 127 个接口，一行不改
-└─ next.config.ts             /workspace 重写 + no-store
+新前端（独立项目）
+├─ workspace-app/                 ← node server.mjs，默认 :5300，零依赖
+│   ├─ index.html                 结构（8 视图 section + 详情抽屉）
+│   ├─ app.js                     视图交互逻辑
+│   ├─ bridge.js                  LXR 桥接层（唯一的数据入口）
+│   ├─ config.js                  apiBase / loginBase（同域时留空）
+│   ├─ style.css                  样式
+│   ├─ assets/                    字体、图片
+│   └─ server.mjs                 白名单静态 + /api /login /_next 反代 + 安全头
+└─ 旧 Next 站（src/）              /api/* 127 个接口、/login、老页面、/admin
 ```
 
-三条原则：
+**迁移前形态（已废弃，仅作对照）**
+
+```
+现有 Next 应用
+├─ public/workspace/           ← 已废弃：新前端曾放在旧站 public/ 下
+├─ /api/*                     现有 127 个接口，一行不改
+└─ next.config.ts             /workspace rewrite + no-store（已删除）
+```
+
+三条原则（仍然有效）：
 
 1. **UI 不动**：HTML 结构、CSS、视觉全部保留；只换数据来源。
 2. **只改数据函数**：206 个函数里真正要动的约 20 个（附录 A 有清单），其余不碰。
 3. **接口不动**：全部复用现有 API；同源调用，不需要 CORS、不需要新服务。
 
-> 这条路 2 周左右能上线；后续若想 React 化，可以逐视图替换，不阻塞上线（§10）。
+> 这条路的「拆出来自己托管」已经完成（`46915a6`）；后续若要 React 化，仍可逐视图替换，不阻塞上线（§10）。
 
 ---
 
 ## 3. 托管与登录（先解决"跑起来"）
 
-- 文件放 `public/workspace/`，访问路径 `/workspace/index.html`；`next.config.ts` 加 rewrite：`/workspace` → `/workspace/index.html`。
-- 同源，所以 `fetch('/api/jobs')` 直接可用。
-- **本地**：`NODE_ENV !== 'production'` 且 `LOCAL_DEV_AUTH !== 'false'` 时，服务端接受无 token 请求并注入开发用户——本地桥接层可以完全不处理登录。
-- **生产**：会话存在 `localStorage['liorvix.auth.session.v1']`，桥接层读出 `access_token` 放进 `Authorization: Bearer`；遇到 401 清会话并跳 `/login`。
-- 原型已支持 hash 路由（`#ats`、`#mock`），深链可用；不需要额外路由改造。
-- `next.config.ts` 的 `headers()` 把 `/workspace` 加进 `privatePages`（`private, no-store`）。
+**托管（迁移后，以此为准）**
+
+- 目录 `workspace-app/`，由 `node server.mjs` 自己服务；静态层是白名单，`server.mjs` / `package.json` / `.env` 一律 404。
+- 本地两进程：旧站 `pnpm dev`（:5200）+ `cd workspace-app && pnpm start`（:5300）。
+- 生产同域反代：`/` → 5300，`/api` `/login` `/_next` → Next（端口以 `liorvix.service` 为准）。细节见 [workspace-app-deploy.md](workspace-app-deploy.md)。
+- 旧站 `next.config.ts` 里的 `/workspace` rewrite 与对应 `Cache-Control` 已删除；旧站 `/workspace` 现在 404。
+
+**登录**
+
+- **本地**：`NODE_ENV !== 'production'` 且 `LOCAL_DEV_AUTH !== 'false'` 时，服务端接受无 token 请求并注入开发用户——本地桥接层可以不处理登录。
+- **生产**：会话存在 `localStorage['liorvix.auth.session.v1']`，桥接层读出 `access_token` 放进 `Authorization: Bearer`；401 清会话并跳 `/login?next=...`。
+- **回跳**：旧站登录页已支持白名单 `next`（`dca352b`，`src/lib/auth-return-to.ts` 唯一校验实现，含单测）。**仍缺**：`bridge.js` 只传相对 `next`，跨 origin 时回不来；同域部署下这条自然消失。
+- **原型**支持 hash 路由（`#ats`、`#mock`），深链可用；新增视图要同时改 HTML section、导航、`go()`、hash 恢复。
+
+**迁移前做法（已废弃）**：文件放 `public/workspace/`，访问 `/workspace/index.html`，`next.config.ts` 加 rewrite 并放进 `privatePages`。不要再照做。
 
 ---
 
-## 4. 阶段与任务卡（WIRE-01 ~ WIRE-14）
+## 4. 阶段与任务卡（WIRE-01 ~ WIRE-15）
+
+### 4.0 状态总表（2026-12-07）
+
+| 卡 | 事项 | 状态 | 证据 / 剩余 |
+| --- | --- | --- | --- |
+| WIRE-01 | 静态托管 + 体检 | ✅ 已完成（后迁出为独立项目） | `46915a6`；旧 `/workspace` 404 |
+| WIRE-02 | 拆 `app.js` / `style.css` | ✅ 已完成 | `node --check` 通过 |
+| WIRE-03 | 桥接层 `LXR` | ✅ 已完成 | `bridge.js`（api/token/mapJob/boot） |
+| WIRE-04 | 列表接真数据 | ✅ 已完成 | 首屏 100 条 + 服务端搜索 + 增量加载；`acba18f` |
+| WIRE-05 | 筛选 / 收藏 / 已投 | 🟡 进行中 | 地区/职能/签证走服务端、收藏已落库；届别/方式/薪资/技能仍本地；原型无「已投」入口 |
+| WIRE-06 | 简历视图 | ✅ 已完成 | 列表 + 上传/解析 + 删除；`fe55db2`、`ed6cf4d` |
+| WIRE-07 | ATS 视图 | 🟡 进行中 | 真实优化/左右对比/PATCH 保存/跳过回退已通；**评分仍本地估算**；`5ca6dd4`、`33aa192` |
+| WIRE-08 | Mock 视图 | 🟡 进行中 | 真实 AI 面试 SSE + 报告已通（`c1a4b0a`）；gauntlet、语音、真实度反馈未接 |
+| WIRE-09 | 积分 / 账号 / 消息 / 设置 | ✅ 已完成 | 积分与流水、账号画像、消息空态、设置本地持久化；`b46a3f6`、`dc78453`、`b1fe4b4` |
+| WIRE-10 | 空态 / 错误 / 加载统一 | 🟡 进行中 | 个人资料/简历列表/预览空态已补；**岗位源错误态未做**（与「删 JOBS_DEMO」绑定） |
+| WIRE-11 | 鉴权与安全 | 🟡 进行中 | 基础安全头已上（`36e45d4`，静态服务也带同一组）；**CSP、`poweredByHeader` 未做**；`innerHTML` 已审计（XSS 全通） |
+| WIRE-12 | 主题 / 语言 / 响应式 | 🟡 进行中 | 亮暗可切、360–1440 无溢出、焦点环与跳转链接已加；**英文按钮仍隐藏（i18n 未接）** |
+| WIRE-13 | 性能与可访问性 | 🟡 进行中 | FCP 404ms、200 条岗位仅 +29 节点；**真实 LCP 被 `app.js` 串行加载拖垮（唯一硬阻断）**；触控目标/对比度未收 |
+| WIRE-14 | 切入口 + 冒烟 | 🟡 进行中 | 独立项目已就位、旧 rewrite 已删；**正式入口切换与 5 条冒烟未做** |
+| WIRE-15 | **独立站部署与切换**（新增） | ⬜ 未开工 | 需要域名 + 登录/OAuth 批次决策；方案见 [workspace-app-deploy.md](workspace-app-deploy.md) |
+| WIRE-16 | **AI 选岗视图 `#match`**（新增） | ✅ 已完成（12-07 晚合并） | 流式 + 批量 + 懒解释已接（`46e5ea2`、`1d50f7f`、`9b0ccdb`）；质量基线仍属 AI-01 |
+
+> **AI 选岗（已合并，12-07 晚）**：`#match` 视图 + `LXR.matchJobs()` 走 `POST /api/ai/match`
+> （SSE 流式、批量 `jobIds`、`reportLimit`/`explainLimit`、幂等窗口、429 限流），懒解释走
+> `POST /api/ai/match/explain`（`1d50f7f`、`9b0ccdb`）；列表上的本地 `matchOf()` 估算分已移除。
+> 剩余：质量基线（20 画像夹具 / Recall@24 / 端到端 P95）与评分口径复查。
 
 ### P0 托管与拆文件（1.5 天）——先看到"原样能跑"
 
-**WIRE-01 · 静态托管（0.5d）**
-- 动作：复制 HTML + assets 到 `public/workspace/`；加 rewrite；删掉两个不存在的 `<script src>`（内联演示数据可先保留，保证不白屏）。
-- 验收：`/workspace/` 能打开；8 个视图可切换；主题切换正常；控制台 0 个 404/报错。
-- 回滚：删目录 + 删 rewrite。
+**WIRE-01 · 静态托管（0.5d）** ✅ 已完成（`46915a6` 后形态变更为独立项目 `workspace-app/`）
+- 动作：~~复制 HTML + assets 到 `public/workspace/`；加 rewrite~~ → 现为：目录迁到 `workspace-app/`，资源路径去掉 `/workspace` 前缀，由 `server.mjs` 自己服务。
+- 验收：5300 能打开；8 个视图可切换；主题切换正常；控制台 0 个 404/报错。
+- 回滚：`git checkout <上一版> -- workspace-app`（详见 [workspace-app-deploy.md](workspace-app-deploy.md) §7）。
 
-**WIRE-02 · 拆出 app.js / style.css（1d）**
+**WIRE-02 · 拆出 app.js / style.css（1d）** ✅ 已完成
 - 动作：把内联 `<script>` 抽成 `app.js`、`<style>` 抽成 `style.css`（纯机械搬运，不改逻辑）；`node --check app.js` 通过。
 - 验收：页面与拆前逐像素一致；8 视图正常；`app.js` 可被格式化与检索。
 - 回滚：恢复单文件（git revert）。
 
 ### P1 桥接层与岗位数据（3 天）——第一口真数据
 
-**WIRE-03 · 桥接基座（1.5d）**
-- 新增 `public/workspace/bridge.js`，在 `app.js` 之前加载，暴露 `window.LXR`：
+**WIRE-03 · 桥接基座（1.5d）** ✅ 已完成（文件现位于 `workspace-app/bridge.js`，`public/workspace/` 为已废弃路径）
+- 新增 `bridge.js`，在 `app.js` 之前加载，暴露 `window.LXR`：
   - `LXR.api(path, opts)`：加 `Authorization`、`Content-Type`、`cache: 'no-store'`；非 2xx 抛错；401 跳登录。
   - `LXR.token()`：本地返回 `null`；生产解析 `liorvix.auth.session.v1`。
   - `LXR.mapJob(card)`：把接口的 `card_v2` 映射成原型字段（`c/title/city/region/fn/level/pay/payText/ago/visa/tags` + `id/url`）。
@@ -128,23 +202,40 @@
 
 ### P3 上线硬化（2.5 天）
 
-**WIRE-10 · 状态与错误统一（0.5d）**：所有接口调用走 `LXR.api`，统一 toast + 重试；去掉假延迟（`setTimeout` 模拟）。
-**WIRE-11 · 鉴权与安全（1d）**：
-- 生产：无会话跳 `/login`；401 清 `liorvix.auth.session.v1`。
-- XSS：审计所有 `innerHTML` 插值，必须经过已有的 `esc()`（公司名、标题、JD、标签）；外链加 `rel="noopener noreferrer"`。
-- `next.config.ts` 加 `/workspace` no-store；必要时加 CSP。
-**WIRE-12 · 主题/语言/响应式（0.5d）**：
-- 主题：原型用 `lrx_theme` + `data-theme`，现有应用用 `theme` + `.dark`；桥接层双向同步，避免两个页面主题不一致。
-- 语言：复用原型自己的中英切换；刷新保持。
-- 390/768/1440 走查，触控目标 ≥44px。
-**WIRE-13 · 性能与可访问性（0.5d）**：列表分批渲染、图片懒加载、LCP < 2.5s；键盘可操作、焦点可见、对比度 AA。
+**WIRE-10 · 状态与错误统一（0.5d）** 🟡 进行中：所有接口调用走 `LXR.api`，统一 toast + 重试；去掉假延迟（`setTimeout` 模拟）。
+- 已做：个人资料 / 简历列表 / 简历预览 / 消息中心有空态；详情抽屉有骨架、错误态与重试。
+- 未做：**岗位源错误态**（`JOBS_DEMO` 兜底还在，数据源故障时会静默显示 22 条假岗位）。
+
+**WIRE-11 · 鉴权与安全（1d）** 🟡 进行中
+- ~~`next.config.ts` 加 `/workspace` no-store~~（迁移后由 `server.mjs` 对静态文件统一 `Cache-Control: no-store`）。
+- ✅ 基础安全头：`X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` / `Permissions-Policy`（`36e45d4`，`server.mjs` 与旧站同组）。
+- ✅ 鉴权：生产无会话跳 `/login`；401 清 `liorvix.auth.session.v1`；XSS 审计通过（`docs/workspace-security-audit.md` §1.1，`innerHTML` 插值全走 `esc()`）。
+- ⬜ **CSP 未启用**（需要 nonce/hash 配合内联脚本，单独一轮）；`poweredByHeader:false` 未做。
+- 部署侧必查：生产 `NODE_ENV=production`（或 `LOCAL_DEV_AUTH=false`），否则 dev-auth 兜底会把匿名请求当真实用户。
+
+**WIRE-12 · 主题/语言/响应式（0.5d）** 🟡 进行中
+- 主题：原型用 `lrx_theme` + `data-theme`，旧站用 `theme` + `.dark`；⚠️ 独立站后两者不再同页共存，双向同步退化为「各自记自己的」。
+- 语言：复用原型自己的中英切换；刷新保持；**英文文案尚未补齐（按钮先隐藏）**。
+- 390/768/1440 走查：无横向溢出；触控目标仍偏小（见 WIRE-13）。
+
+**WIRE-13 · 性能与可访问性（0.5d）** 🟡 进行中
+- 已做：列表分批渲染、200 条岗位只 +29 节点、FCP 404ms、`prefers-reduced-motion` 生效、跳转链接与焦点环。
+- **阻断项**：`app.js` 由 `bridge.js` 在 4 个 API 成功后注入 → 真实网络 LCP 被 API 串行拖到几十秒（`docs/workspace-perf-a11y-audit.md` 一、结论摘要）。
+- 未做：触控目标 ≥40px（390 宽 53 个交互元素中 51 个不足）、dialog 可访问名、浅色次要文字对比度。
 
 ### P4 切换与回归（1 天）
 
-**WIRE-14 · 切入口与冒烟**
-- `next.config.ts` 把旧入口 308 到 `/workspace/#jobs`（`/jobs`、`/resume`、`/optimize`、`/mock-interview`、`/account`、`/account/credits`）。
-- 冒烟 5 条：打开工作台、切 8 视图、列表筛选、收藏、退出再登录。
-- 回滚：删 redirect，旧页仍在。
+**WIRE-14 · 切入口与冒烟** 🟡 进行中
+- ✅ 独立项目就位：`workspace-app/` 5300 自服务，`/api/*`、`/login*`、`/_next/*` 反代旧站。
+- ✅ 旧站 `next.config.ts` 的 `/workspace` rewrite 与 `Cache-Control` 已删除，旧 `/workspace` 现在 404。
+- ⬜ 正式入口切换（`/` 落 5300 + 旧入口 308）与 5 条冒烟。
+- 回滚：nginx 切回 `.bak`；旧站与数据库全程不动。
+
+**WIRE-15 · 独立站部署与切换（新增，0.5–1d）** ⬜ 未开工
+- 动作：域名 + 证书 + `WORKSPACE_ALLOWED_ORIGINS` → nginx 同域反代（`/` → 5300，`/api` `/login` `/_next` → Next）→ systemd 托管 `node server.mjs` → 开关式切入口。
+- 验收：`docs/workspace-app-deploy.md` §8 五条全过（静态 200 + no-store、`/_next` 资源 200、SSE 逐条到达、登录回跳回原路径、旧站不受影响）。
+- 回滚：`sudo cp …/liorvix-app.conf.bak … && nginx -t && systemctl reload nginx` → `systemctl disable --now liorvix-workspace.service` → `git checkout <上一版> -- workspace-app`；数据/登录态不受影响（详见部署文档 §7）。
+- 依赖决策：新站域名、OAuth/邮件链接是否迁域（`MASTER-PLAN §8 D13`）。
 
 ---
 
@@ -152,37 +243,49 @@
 
 | 原型函数 | 现在 | 改成 |
 | --- | --- | --- |
-| `baseList()` | 读 `JOBS_DEMO` | `LXR.jobs`（`GET /api/jobs`） |
-| `loadFilters()` | 本地常量 | `GET /api/jobs/filters` |
-| `renderJobs()` / `renderPager()` | 内存过滤 + 本地分页 | 接口分页/总数 |
-| `sameFavJob()` / `isSaved()` | localStorage 假收藏 | `GET/POST /api/favorites` |
-| `apply()` / `applyMini()` / `inQueue()` | 本地队列 | `GET/POST /api/applications` |
-| `renderRes()` / `upRun()` / `doRemove()` | `ME_DEF` | `GET/POST/DELETE /api/resume` |
-| `startOpt()` / `optScore()` / `renderAts()` | `ATS_KW` 假评分 | `POST /api/ai/optimize` |
-| `startSim()` / `say()` / `finishSim()` | `MOCK_W` 假对话 | `POST /api/interview/chat` |
-| `renderPoints()` / `spendPoints()` | `PTS_COST` | `GET /api/credits` |
-| `initMe()` / `paintMe()` / `setMeField()` | `ME_DEF` | `GET/PATCH /api/account/profile` |
+| `baseList()` | 读 `JOBS_DEMO` | `LXR.jobs`（`GET /api/jobs`）✅ |
+| `loadFilters()` | 本地常量 | 选项仍来自本地常量表；筛选参数已走服务端（`/api/jobs/facets` 未接）🟡 |
+| `renderJobs()` / `renderPager()` | 内存过滤 + 本地分页 | 接口分页/总数 ✅（`offset` 增量加载） |
+| `sameFavJob()` / `isSaved()` | localStorage 假收藏 | `GET/POST/DELETE /api/favorites` ✅ |
+| `apply()` / `applyMini()` / `inQueue()` | 本地队列 | 未接 `/api/applications`（原型无「已投」入口）⬜ |
+| `renderRes()` / `upRun()` / `doRemove()` | `ME_DEF` | `GET/POST/DELETE /api/resume` ✅ |
+| `startOpt()` / `optScore()` / `renderAts()` | `ATS_KW` 假评分 | 优化与保存已走 `POST/PATCH /api/ai/optimize` ✅；**评分仍本地估算** 🟡 |
+| `startSim()` / `say()` / `finishSim()` | `MOCK_W` 假对话 | 真实面试走 `POST /api/interview/chat` SSE + `/summary` ✅；gauntlet/语音未接 🟡 |
+| `renderPoints()` / `spendPoints()` | `PTS_COST` | `GET /api/credits` ✅ |
+| `initMe()` / `paintMe()` / `setMeField()` | `ME_DEF` | `GET/PATCH /api/account/profile` ✅ |
 
 > 以上函数名来自原型源码；接线时只改这些函数的内部实现，不动它们的调用方和 DOM 结构。
+
+**迁移后新增、原表没有的接线**
+
+| 能力 | 函数 / 入口 | 接口 | 状态 |
+| --- | --- | --- | --- |
+| 岗位详情抽屉 | `openJob()`、`jobDetailHTML()`、`loadJobMatch()` | `GET /api/jobs/{id}` + `POST /api/ai/match`（单条） | ✅ `738ddf0` |
+| 相似岗位 / 链接检查 | 无前端调用 | `GET /api/jobs/{id}/similar`、`GET /api/jobs/{id}/verify` | ⬜ 后端已交付（`972c282`），前端未接 |
+| AI 选岗视图 | `#match` + `LXR.matchJobs()`、`LXR.matchExplain()` | `POST /api/ai/match`（SSE、批量 `jobIds`）、`/api/ai/match/explain` | ✅ `46e5ea2`、`1d50f7f`、`9b0ccdb` |
+| 登录 / 回跳 | `bridge.js` 401 分支 + `loginBase` | `/login?next=`（旧站白名单校验） | 🟡 校验已落地（`dca352b`）；相对 `next` 待改绝对 |
+| 部署反代 | `server.mjs` | `/api/*`、`/login*`、`/_next/*` | ✅ `3a02545`、`46915a6` |
 
 ---
 
 ## 6. 上线标准（清单）
 
-| # | 标准 | 验证 |
-| --- | --- | --- |
-| 1 | 无演示常量 | `rg "JOBS_DEMO|ME_DEF|ATS_KW" public/workspace` 为空 |
-| 2 | 8 视图可达 | 逐视图点一遍 + 刷新 |
-| 3 | 真数据 | 岗位/简历/ATS/面试/积分/账号逐项对照旧站 |
-| 4 | 登录 | 未登录跳 `/login`；401 清会话；dev 免登录 |
-| 5 | 三态 | 空/错/加载各有可见状态 |
-| 6 | 安全 | `innerHTML` 插值全转义；外链 `noopener`；无 `eval` |
-| 7 | 主题/语言 | 亮暗、中英、刷新保持 |
-| 8 | 响应式 | 390 / 768 / 1440 无横向滚动 |
-| 9 | 性能 | 首页/列表 LCP < 2.5s，CLS < 0.1 |
-| 10 | 可访问性 | 键盘可完成主流程；焦点可见；对比度 AA |
-| 11 | 冒烟 | 5 条通过（§4 P4） |
-| 12 | 回滚 | 删 redirect 即可回旧站，演练一次 |
+> 「现状」列按 2026-12-07 基线；未过的项就是上线前剩余项，与 [workspace-app-status.md](workspace-app-status.md) §4 一一对应。
+
+| # | 标准 | 验证 | 现状 |
+| --- | --- | --- | --- |
+| 1 | 无演示常量 | `rg "JOBS_DEMO|ME_DEF|ATS_KW" workspace-app` 为空 | 🟡 身份类已清（`aad6ee3`），`JOBS_DEMO` 兜底 / `ATS_KW` 仍在 |
+| 2 | 视图可达 | 逐视图点一遍 + 刷新（8 视图 + 详情抽屉） | ✅ |
+| 3 | 真数据 | 岗位/简历/ATS/面试/积分/账号逐项对照旧站 | ✅（ATS 评分为本地估算，见标准 9） |
+| 4 | 登录 | 未登录跳 `/login`；401 清会话；**登录后回到工作台原路径** | 🟡 回跳校验已通；跨 origin 下 `next` 仍是相对路径 |
+| 5 | 三态 | 空/错/加载各有可见状态 | 🟡 岗位源错误态未做 |
+| 6 | 安全 | `innerHTML` 插值全转义；外链 `noopener`；无 `eval`；基础安全头 | ✅ 审计通过 + 安全头（`36e45d4`）；**CSP 未启用** |
+| 7 | 主题/语言 | 亮暗、中英、刷新保持 | 🟡 亮暗 ✅；英文未补（按钮先隐藏） |
+| 8 | 响应式 | 390 / 768 / 1440 无横向滚动 | ✅ |
+| 9 | 性能 | 首页/列表 LCP < 2.5s，CLS < 0.1 | 🔴 真实网络 LCP 被 `app.js` 串行拖垮（审计结论） |
+| 10 | 可访问性 | 键盘可完成主流程；焦点可见；对比度 AA；触控 ≥40px | 🟡 键盘/焦点 ✅；触控、对比度、dialog 命名未过 |
+| 11 | 冒烟 | 5 条通过（§4 P4 / 部署文档 §8） | ⬜ |
+| 12 | 回滚 | nginx 切回 + 停新站 + 代码回退，演练一次 | ⬜ 方案已写（部署文档 §7），未演练 |
 
 ---
 
@@ -191,35 +294,44 @@
 | 风险 | 对策 |
 | --- | --- |
 | 6,000 行单文件改起来容易互相踩 | WIRE-02 先拆成 `app.js`/`style.css`；一个函数一个 commit；改前先 `node --check` |
-| `innerHTML` 注入（公司名/JD 来自外部） | 全部走 `esc()`；审计一次；必要时加 CSP |
-| 原型没有错误态，接口失败会卡住 | WIRE-10 统一封装，失败 toast + 重试 |
-| 主题/语言键与主站不一致 | 桥接层双向同步 `theme` ↔ `lrx_theme`、语言键 |
-| 本地只读，写操作（收藏/投递/上传）验不了 | 先做只读视图；WIRE-05/06 的写操作等可写开发库，或先禁用并提示 |
+| `innerHTML` 注入（公司名/JD 来自外部） | 全部走 `esc()`；审计一次；必要时加 CSP（安全审计结论：已全转义，CSP 未上） |
+| 原型没有错误态，接口失败会卡住 | WIRE-10 统一封装，失败 toast + 重试；**删 `JOBS_DEMO` 前必须先有岗位源错误态** |
+| 两个页面主题/语言键不一致 | 独立站后不再同页共存；各自记自己的键，旧站与工作台互不覆盖 |
+| 本地只读，写操作（收藏/投递/上传）验不了 | 先做只读视图；写操作返回 404/只读时从本机回退并提示（已实现） |
 | 一次性替换 8 个视图太大 | 按 WIRE 顺序逐视图验收；每个视图独立 commit、可单独回退 |
 | 生成式代码难维护 | 桥接层隔离接口；后续可逐视图 React 化，接口和字段不变 |
+| **登录态不跨 origin**（新风险） | 生产坚持同域反代；不要用 `apiBase` 跨域方案上线，否则会话要另做交接 |
+| **OAuth / 邮件链接锚定旧域**（新风险） | 上线前拍板是否迁域；不迁就明确「新站只能用邮箱密码登录」并在文案里说清 |
+| **`app.js` 串行加载拖垮 LCP**（新风险） | 首屏先渲染骨架、`app.js` 与 API 并行；这是上线前唯一性能硬阻断 |
 
 ---
 
 ## 8. 本地怎么跑
 
 ```powershell
-# 代理已在跑（5439）时：
+# 终端 1：旧站（只作 API 来源 + 登录页），默认 5200
 $env:PORT='5200'; $env:JOBS_AUTO_WORKER='false'; $env:APPLICATION_PROFILE_AUTO_WORKER='false'; pnpm dev
+
+# 终端 2：工作台（独立服务，默认 5300，API_ORIGIN 默认就是 127.0.0.1:5200）
+cd workspace-app
+pnpm start          # 等价于 node server.mjs，零依赖、无构建
+
 # 打开
-http://localhost:5200/workspace/
+http://127.0.0.1:5300/
 ```
 
-- dev-auth 自动登录，岗位是真实 34 万库。
-- 收藏/投递/上传会被只读代理拦截——这是预期，不是 bug。
+- dev-auth 自动登录，岗位是真实 51 万库（首屏 100 条）。
+- 收藏/投递/上传在**只读代理**下会被拦截并提示，这是预期，不是 bug。
+- 旧路径 `http://localhost:5200/workspace/` **已废弃**（404），不要再用它做回归。
 - 每个视图完成后截图存 `output/workspace/`，作为回归基线。
 
 ---
 
-## 9. 第一周
+## 9. 第一周（历史记录，已完成）
 
 | 天 | 做什么 | 你能看到 |
 | --- | --- | --- |
-| 周一 | WIRE-01 托管 + 体检 | `/workspace/` 能打开，8 视图能点 |
+| 周一 | WIRE-01 托管 + 体检 | 工作台能打开，8 视图能点（当时路径 `/workspace/`，已废弃） |
 | 周二 | WIRE-02 拆文件 | 页面不变，代码可维护 |
 | 周三–周四 | WIRE-03 桥接 + WIRE-04 岗位真数据 | 列表显示真实岗位、真实分页 |
 | 周五 | WIRE-05 筛选/收藏/已投 | 搜索/筛选/收藏可用（写操作视代理而定） |
@@ -234,6 +346,8 @@ http://localhost:5200/workspace/
 
 ## 附录 A · 要改的函数清单（约 20 个）
 
+> 函数名仍有效（文件现位于 `workspace-app/app.js`）；当时写的 `public/workspace/` 是**已废弃路径**。
+
 数据源：`baseList`、`loadFilters`、`saveFilters`、`meData`、`initMe`
 列表：`renderJobs`、`jobHTML`、`renderPager`、`renderFilterBar`、`renderFilterBody`、`findJob`
 收藏/投递：`sameFavJob`、`isSaved`、`apply`、`applyMini`、`inQueue`、`markDone`
@@ -242,9 +356,13 @@ ATS：`startOpt`、`optScore`、`optChanges`、`renderAts`、`runByResId`
 面试：`startSim`、`say`、`simStep`、`finishSim`、`scoreAns`
 积分/账号：`renderPoints`、`spendPoints`、`paintMe`、`setMeField`
 启动：IIFE 末尾的初始渲染（包进 `LXR.boot()`）
+迁移后新增：`openJob`、`jobDetailHTML`、`loadJobMatch`、`LXR.jobDetail`、`LXR.matchJobs`
 
 ## 附录 B · 回滚
 
 - 单视图：`git revert` 该次提交；其余视图不受影响。
-- 整页：删 `public/workspace/` 与 rewrite，旧站原样。
-- 生产：`pnpm run deploy:prod -- --rollback <tag>`。
+- 整站（本地/预发）：`git checkout <上一版> -- workspace-app`；5300 是静态服务，不需要 build。
+- 旧形态（**已废弃，仅应急**）：把静态文件放回 `public/workspace/` 并在 `next.config.ts` 加回 rewrite。
+  这只是回到迁移前的临时状态，不是长期方案。
+- 生产：nginx 切回 `.bak` → `systemctl disable --now liorvix-workspace.service` → 代码回退；
+  旧站与数据库全程不动。详见 [workspace-app-deploy.md](workspace-app-deploy.md) §7。
