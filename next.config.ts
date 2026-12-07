@@ -50,15 +50,34 @@ const nextConfig: NextConfig = {
       '/workspace',
     ];
 
-    return privatePages.map((source) => ({
-      source: `${source}/:path*`,
-      headers: [
-        {
-          key: 'Cache-Control',
-          value: 'private, no-store, max-age=0, must-revalidate',
-        },
-      ],
-    }));
+    // 全站基础安全响应头。只设各自的键，不碰 Cache-Control，
+    // 因此不会与下面的 privatePages 缓存规则互相覆盖。
+    // CSP 暂不加：工作台与多个页面依赖内联脚本/样式，收口前会打断渲染。
+    const securityHeaders = [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      // 工作台可能被内部页面 iframe，先保持同源可嵌。
+      { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+      {
+        key: 'Permissions-Policy',
+        value: 'camera=(self), microphone=(self), geolocation=()',
+      },
+      // 登录 OAuth 走弹窗，需要 popup 保持 opener 关系。
+      { key: 'Cross-Origin-Opener-Policy', value: 'same-origin-allow-popups' },
+    ];
+
+    return [
+      { source: '/:path*', headers: securityHeaders },
+      ...privatePages.map((source) => ({
+        source: `${source}/:path*`,
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'private, no-store, max-age=0, must-revalidate',
+          },
+        ],
+      })),
+    ];
   },
   // React Strict Mode replays mount effects in development. @react-three/fiber
   // forcefully releases the WebGL context during that replay, leaving the
