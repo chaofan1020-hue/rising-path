@@ -409,6 +409,127 @@
     });
   }
 
+  /* ---------- 面试 SSE：/api/interview/chat 与 /api/interview/summary ---------- */
+
+  // Reads one text/event-stream response and hands every parsed `data:` JSON
+  // object to onEvent. Resolves when the stream closes. Malformed or partial
+  // chunks are dropped instead of breaking the whole turn.
+  function readSse(response, onEvent) {
+    if (!response || !response.body || typeof response.body.getReader !== 'function') {
+      return Promise.reject(new Error('当前浏览器不支持流式响应'));
+    }
+    var reader = response.body.getReader();
+    var decoder = new TextDecoder('utf-8');
+    var buffer = '';
+
+    function emitBlock(block) {
+      var lines = block.split('\n');
+      var data = [];
+      for (var i = 0; i < lines.length; i += 1) {
+        var line = lines[i];
+        if (!line || line.charAt(0) === ':') continue;
+        if (line.indexOf('data:') !== 0) continue;
+        data.push(line.slice(5).replace(/^ /, ''));
+      }
+      if (!data.length) return;
+      var raw = data.join('\n');
+      if (!raw || raw === '[DONE]') return;
+      var payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch (e) {
+        return;
+      }
+      if (payload && typeof onEvent === 'function') onEvent(payload);
+    }
+
+    function pump() {
+      return reader.read().then(function (result) {
+        if (result.done) {
+          if (buffer.trim()) emitBlock(buffer);
+          return;
+        }
+        buffer += decoder.decode(result.value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+        var at;
+        while ((at = buffer.indexOf('\n\n')) >= 0) {
+          var block = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          emitBlock(block);
+        }
+        return pump();
+      });
+    }
+
+    return pump();
+  }
+
+  // POSTs one interview payload and pumps the SSE events. Errors carry the
+  // HTTP status plus the server's own `error` / `code` when present, so the
+  // prototype can tell "只读代理 500" apart from a revision conflict.
+  function ssePost(path, payload, onEvent, options) {
+    var opts = options || {};
+    var headers = new Headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' });
+    var accessToken = token();
+    if (accessToken) headers.set('Authorization', 'Bearer ' + accessToken);
+    return fetch(path, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(payload || {}),
+      credentials: 'same-origin',
+      signal: opts.signal,
+    }).then(function (response) {
+      if (response.status === 401) {
+        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+        throw new Error('登录已过期');
+      }
+      if (!response.ok) {
+        return response.text().then(function (text) {
+          var data = null;
+          try {
+            data = JSON.parse(text);
+          } catch (e) {
+            data = null;
+          }
+          var message = (data && (data.error || data.message)) || 'HTTP ' + response.status + ' ' + path;
+          var error = new Error(message);
+          error.status = response.status;
+          if (data && data.code) error.code = data.code;
+          throw error;
+        });
+      }
+      var type = response.headers.get('content-type') || '';
+      if (type && type.indexOf('text/event-stream') < 0) {
+        return response.text().then(function (text) {
+          var data = null;
+          try {
+            data = JSON.parse(text);
+          } catch (e) {
+            data = null;
+          }
+          var error = new Error((data && data.error) || '面试接口没有返回流式数据');
+          error.status = response.status;
+          if (data && data.code) error.code = data.code;
+          throw error;
+        });
+      }
+      return readSse(response, onEvent);
+    });
+  }
+
+  function interviewChat(payload, onEvent, options) {
+    return ssePost('/api/interview/chat', payload, onEvent, options);
+  }
+
+  function interviewSummary(sessionId, language, onEvent, options) {
+    return ssePost(
+      '/api/interview/summary',
+      { sessionId: Number(sessionId), language: language === 'en' ? 'en' : 'zh' },
+      onEvent,
+      options
+    );
+  }
+
   function waitForResume(id, onStatus) {
     var deadline = Date.now() + 120000;
     function poll() {
@@ -673,6 +794,9 @@
     optimizeResume: optimizeResume,
     saveOptimization: saveOptimization,
     optimizeHistory: optimizeHistory,
+    readSse: readSse,
+    interviewChat: interviewChat,
+    interviewSummary: interviewSummary,
     mapResumeFacts: resumeFacts,
     resumeItems: [],
     resumesReady: false,

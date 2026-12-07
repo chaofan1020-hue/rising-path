@@ -832,6 +832,45 @@
 </div>
 
 
+<!-- ==================================================== 真实 AI 面试（SSE 流式对话 + 报告） -->
+<div class="mask" id="riMask">
+  <div class="ridlg" id="riDlg" role="dialog" aria-modal="true" aria-labelledby="riTitle">
+    <div class="ritop">
+      <span class="ribadge">REAL AI INTERVIEW</span>
+      <span class="ripill" id="riPill">连接中</span>
+      <button class="rix" type="button" data-riclose aria-label="关闭真实面试">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <header class="rihead">
+      <div class="tile" id="riTile">V</div>
+      <div class="rimeta">
+        <b id="riTitle">Software Engineer</b>
+        <span id="riSub">公司 · 城市</span>
+      </div>
+    </header>
+    <div class="rishot">
+      <span>真实接口 · 2 题文字作答</span>
+      <span id="riSession">会话未建立</span>
+    </div>
+    <div class="richat" id="riChat" role="log" aria-live="polite" aria-label="面试对话"></div>
+    <div class="riq" id="riQBox">
+      <span class="riqlabel">当前问题</span>
+      <p id="riQ">正在联系面试官…</p>
+    </div>
+    <div class="rianswer" id="riAnsBox">
+      <textarea id="riText" rows="3" placeholder="先用文字作答，面试官会根据你的回答继续追问…（Ctrl + Enter 发送）" aria-label="你的回答"></textarea>
+      <div class="ribtns">
+        <span class="rihint" id="riHint">等面试官把问题说完…</span>
+        <button class="btn-ghost" type="button" data-riend id="riEnd">结束面试</button>
+        <button class="btn-dark" type="button" id="riSend" disabled>发送回答</button>
+      </div>
+    </div>
+    <div class="ristatus" id="riStatus" role="status" aria-live="polite">正在建立会话…</div>
+    <div class="rirep" id="riRep" hidden></div>
+  </div>
+</div>
+
 <script src="/workspace/bridge.js"></script>
 
 
