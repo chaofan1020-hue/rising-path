@@ -316,7 +316,7 @@
 
 ---
 
-## 6. 阶段 E：公开页与 SEO（12-26 起，需 D2 拍板）
+## 6. 阶段 E：公开页与 SEO（D2 已批 12-07，E1 已开工）
 
 | 步 | 动作 | 查验 | 回滚 |
 | --- | --- | --- | --- |
@@ -324,6 +324,15 @@
 | E2 | 注入 `JobPosting` JSON-LD + OG 图 | 富媒体测试工具通过；`view-source` 可见 JSON-LD | 删组件 |
 | E3 | `sitemap.xml` 分片（岗位 5 万/片，公司 1 万/片） | Search Console 可提交；抓取无 5xx | 移除 sitemap 条目 |
 | E4 | 验收 | 未登录可看详情；LCP <2.5s；索引页数 ≥1 万 | — |
+
+> **E1 实现（12-07）**
+>
+> - 开关：`PUBLIC_JOB_DETAIL=1`（服务端）/ `NEXT_PUBLIC_PUBLIC_JOB_DETAIL=1`（浏览器，构建时内联）。
+>   不设即回滚到登录门禁，**只影响 `/jobs/[id]`**，列表/搜索接口仍要登录。
+> - 接口：未登录只读放行，登录用户不占限流桶；限流 10 次/分钟/IP，块 60 秒，429 带 `Retry-After`。
+> - 没有 `x-forwarded-for`/`x-real-ip` 时（代理没配）退化为全站共享一个桶，宁可误伤也不敞开。
+> - 本地验证（`LOCAL_DEV_AUTH=false` + `AUTH_DEV_RATE_LIMITS=true`）：页面 200；匿名 API 第 1–10 次 200、第 11 次 **429 / Retry-After: 60**；关掉开关后同一请求 **401 AUTH_REQUIRED**。
+> - 已知副作用：匿名访客的"同公司岗位"（`/api/jobs?company=`）、简历/收藏/投递等动作仍是 401，界面表现为空列表或按钮报错——E1 只放详情只读，动作类接口留到后续决策。
 
 ---
 
@@ -427,6 +436,7 @@
 | D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
 | D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |
 | D3 详情页公司块 | 12-04 | 🟡 代码完成，待发版肉眼验收 | API `company_profile` + `CompanyPanel` 接线；ts-check / eslint 通过 |
+| E1 详情页公开 + 限流 | 12-07 | ✅ PASS（本地） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 60`、关 flag 401；`scripts/test-public-job-access.ts` 通过；生产发版后复验 |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---

@@ -18,6 +18,7 @@ import {
 
 import { AutoApplyAssistant } from '@/components/auto-apply-assistant';
 import { AuthGuard } from '@/components/auth-guard';
+import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import PageBackButton from '@/components/page-back-button';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -1028,9 +1029,9 @@ function JobDetailContent() {
 }
 
 export default function JobDetailPage() {
-  return (
-    <AuthGuard>
-      <JobDetailContent />
-    </AuthGuard>
-  );
+  // 决策 D2（12-07）：公开详情页开关打开时不套登录门禁；
+  // 投递/收藏等动作仍然各自要求登录。
+  const content = <JobDetailContent />;
+  if (isPublicJobDetailEnabled()) return content;
+  return <AuthGuard>{content}</AuthGuard>;
 }

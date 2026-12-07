@@ -14,6 +14,8 @@ import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { requireJobAccess } from '@/lib/job-access';
+import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
+import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
 import { jobDeleteTables, jobWriteTable } from '@/lib/job-write-source';
 
@@ -101,9 +103,14 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // 岗位详情同样是登录后权益，接口层必须挡住未登录访客
+    // 岗位详情默认是登录后权益；决策 D2 批准后可用开关放开匿名只读，
+    // 放开时按 10 次/分钟/IP 限流（登录用户不占桶）。
     const denied = await requireJobAccess(request);
-    if (denied) return denied;
+    if (denied) {
+      if (!isPublicJobDetailEnabled()) return denied;
+      const limited = await enforcePublicJobRateLimit(request);
+      if (limited) return limited;
+    }
     const client = getSupabaseClient();
     const { id } = await params;
     if (!/^\d+$/.test(id)) {
