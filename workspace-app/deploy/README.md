@@ -144,12 +144,13 @@ sudo certbot --nginx -d app.liorvix.com
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-> 形态 A（交给 5300）要按 `nginx.conf` 末尾注释改 `location /`，其余段落不变。
+> 形态 A（交给 5300）要按 `nginx.conf` 末尾注释：删掉 `root` 与静态白名单/兜底
+> `location`，换成反代 `location /`；`/api`、`/login`、`/_next/` 三段保持不变。
 
 ## 8. 验证（5 条，可整段复制）
 
 ```bash
-APP=https://app.liorvix.com     # nginx 还没配好时用 http://127.0.0.1:5300
+APP=https://app.liorvix.com     # 生产域名；形态 A 未配 nginx 时可先用 http://127.0.0.1:5300（形态 B 没有 5300）
 ```
 
 ```bash
