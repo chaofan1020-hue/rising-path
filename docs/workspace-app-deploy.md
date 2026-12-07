@@ -244,7 +244,10 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 4. 登录、回跳与 OAuth
 
-### 4.1 现状（代码证据）
+### 4.1 修复前现状（代码证据）
+
+> 本节记录 2026-12-07 修复**之前**的证据，行号对应当时的 `src/app/login/page.tsx`。
+> 补丁已落地，见 **§4.3.1**。
 
 | 位置 | 行为 | 结论 |
 | --- | --- | --- |
@@ -281,9 +284,11 @@ GET http://127.0.0.1:5300/login?next=%2Fjobs  -> 200 text/html 24444 bytes
 
 跨域（本地 `5300` + 旧站 `5200`）才额外需要“绝对 next + origin 白名单”。
 
-### 4.3 最小补丁方案（本次**未**修改 `src/`）
+### 4.3 最小补丁方案（建议稿）
 
-> 下面是建议改法，落地时单独提交、单独验证。两处缺一不可。
+> 下面是落地前的建议改法，保留作对照。实际实现见 **§4.3.1**（已落地），
+> 与稿子的差异：白名单用服务端 `WORKSPACE_ALLOWED_ORIGINS` 而不是
+> `NEXT_PUBLIC_*`，登录页拆成服务端外壳 + 客户端组件。
 
 **(1) 新增 `src/lib/return-to.ts`**
 
@@ -372,12 +377,91 @@ NEXT_PUBLIC_WORKSPACE_ORIGIN=https://app.liorvix.com   # 本地：http://127.0.0
 >
 > 不要用“任意 `http://`/`https://` 都放行”的实现，那会变成开放重定向。
 
+### 4.3.1 已落地实现（2026-12-07，已解决）
+
+> 本节描述**当前代码**。改动只碰登录回跳：登录 UI、鉴权接口、`workspace-app/` 均未动。
+
+**改动**
+
+| 文件 | 作用 |
+| --- | --- |
+| `src/lib/auth-return-to.ts`（新增） | `resolveAuthReturnTo` / `getWorkspaceAllowedOrigins` / `normalizeAllowedOrigins`，唯一的回跳校验实现 |
+| `src/app/login/page.tsx` | 服务端外壳：`export const dynamic = 'force-dynamic'`，按请求读 `WORKSPACE_ALLOWED_ORIGINS` 后交给客户端组件 |
+| `src/app/login/login-client.tsx` | 原登录页逻辑迁入；挂载时解析一次 `next`，密码/OTP/改密/注册完成/已登录/dev-auth 各分支统一走 `navigateAfterAuth` |
+| `scripts/test-auth-return-to.ts`（新增） | 校验函数单测（`pnpm run test:auth-return-to`） |
+| `.env.example` | 新增 `WORKSPACE_ALLOWED_ORIGINS` 及说明 |
+
+**规则**
+
+| 输入 | 结果 |
+| --- | --- |
+| `/home`、`/jobs?x=1`、`/jobs#top` | 原样通过（站内相对路径；`//`、`///` 开头拒绝） |
+| `http://127.0.0.1:5300/#jobs`（origin 精确命中白名单） | 通过，经 `URL.toString()` 归一化 |
+| `http://evil.com`、`https://evil.com/x` | 拒绝 → `/home` |
+| `//evil.com`、`\\evil.com`、`/\evil.com` | 拒绝 → `/home` |
+| `http://127.0.0.1:5300@evil.com`、`http://127.0.0.1:5300.evil.com` | 拒绝 → `/home` |
+| `javascript:`、`data:` 等非 http(s) | 拒绝 → `/home` |
+| 含控制字符（`\n`、`\r`、NUL，含被 URL 解码出来的） | 拒绝 → `/home` |
+| 空值 / 非字符串 | `/home` |
+
+- 白名单按 **origin**（协议 + 主机 + 端口）精确比较，不做前缀匹配；带用户名密码的 URL 一律拒绝。
+- `WORKSPACE_ALLOWED_ORIGINS` 逗号分隔；未设置或一个 origin 都解析不出来时回落到
+  `http://127.0.0.1:5300,http://localhost:5300`（只放行本地工作台，不会变成"放行任意 origin"）。
+- 生产必须显式加 `https://app.liorvix.com`。页面是 `force-dynamic`，改环境变量后**不需要重新 build**。
+- 站内相对 `next` 仍用 `router.replace`；白名单里的绝对地址用 `window.location.assign`
+  （跨文档导航，不会让 Next 去别的 origin 拉 RSC payload）。
+
+**验证（本地，2026-12-07）**
+
+```text
+$ pnpm run test:auth-return-to
+auth return-to checks passed
+  allowed origins: http://127.0.0.1:5300, http://localhost:5300
+  accepted: /home, /jobs?x=1, http://127.0.0.1:5300/#jobs
+  rejected -> /home: http://evil.com, //evil.com, https://evil.com/x, \\evil.com
+
+$ pnpm run ts-check   # 通过
+$ pnpm exec eslint src/app/login src/lib/auth-return-to.ts scripts/test-auth-return-to.ts   # 0 error
+```
+
+浏览器实测（headless Chromium + 旧站 dev server `:5200` + 真实 `workspace-app` `:5300`）：
+
+```text
+PASS  allowlisted absolute + hash   /login?next=http%3A%2F%2F127.0.0.1%3A5300%2F%23jobs -> http://127.0.0.1:5300/#jobs
+PASS  evil absolute                 next=http://evil.com             -> http://127.0.0.1:5200/home
+PASS  protocol-relative             next=//evil.com                  -> http://127.0.0.1:5200/home
+PASS  https evil absolute           next=https://evil.com/x          -> http://127.0.0.1:5200/home
+PASS  backslash host                next=\\evil.com                 -> http://127.0.0.1:5200/home
+PASS  lookalike host                next=http://127.0.0.1:5300.evil.com/ -> http://127.0.0.1:5200/home
+PASS  no next（dev-auth 默认）       (无 next)                        -> http://127.0.0.1:5200/ai-match
+offsite attempts: none
+```
+
+> 这次浏览器实测用的是**本地 dev-auth**（`NODE_ENV=development` 时登录页视为已登录），
+> 验证的是"登录成功后往哪跳"，**没有**跑真实的 Supabase 邮箱+密码登录（本地没有可用测试账号）。
+> 校验函数本身由单测覆盖。自定义 `WORKSPACE_ALLOWED_ORIGINS` 的运行时验证未单独跑：
+> Next 16 同一目录只允许一个 dev server 实例，而 `:5200` 已有实例在跑；该值的解析由单测覆盖。
+
+**仍遗留**
+
+1. 跨域时 `next` 必须是**绝对地址**。`workspace-app/bridge.js:34-37` 目前只传
+   `location.pathname + location.hash`（相对路径），本地 `loginBase` 指向旧站 `:5200` 时，
+   相对 `next` 会被解析成旧站自己的路径，仍然回不到 5300。这属于工作台任务，不在本次范围。
+2. **登录态不跨 origin**：会话存在 `localStorage['liorvix.auth.session.v1']`
+   （`src/lib/supabase-browser.ts`），按 origin 隔离。旧站登录完跳到 5300，5300 读不到会话，
+   工作台可能还是 401。真正闭环要么同域反代（§4.2），要么做一次性 token 交接（§4.4 P3）。
+3. OAuth（GitHub）与邮件验证/重置链接仍锚定旧域，见下节。
+
 ### 4.4 OAuth 与邮件验证链接
 
 这两条链路目前都锚定旧域，和“工作台同域登录”不是一回事：
 
-1. **OAuth（当前实现是 GitHub）**：`src/app/login/page.tsx:409-413` 把
-   `redirectTo` 写成 `https://liorvix.com/auth/callback?next=/home`。
+1. **OAuth（当前实现是 GitHub）**：`src/app/login/login-client.tsx`（原
+   `page.tsx:409-413`）把 `redirectTo` 写成
+   `https://liorvix.com/auth/callback?next=<站内相对 next 或 /home>`。
+   2026-12-07 起会带上站内相对的 `next`；**白名单绝对地址**仍会被 `/auth/callback`
+   的"只收站内相对路径"规则丢弃并落 `/home`。要支持跨域 OAuth 回跳，需要让
+   `src/app/auth/callback` 也读同一份白名单（下一步，本次未做）。
    从新域点“Continue with GitHub”，OAuth 仍在旧域完成，Supabase 把会话写进
    旧域的 `localStorage`；新域读不到，用户看起来“登录了但工作台还是 401”。
 2. **邮件验证/重置链接**：`AUTH_SITE_URL` 决定邮件里的回调 origin
@@ -515,7 +599,10 @@ PM2 与 systemd 二选一，不要同时托管 5300，否则会抢端口/产生�
 | 上游超时 | 上游只建连不响应，`GET /_next/...` | 10.1s 后 `502`，JSON `upstream_timeout` |
 | 上游宕机 | `API_ORIGIN` 指向关闭端口 | `502`，JSON `next_assets_unavailable`（`/api` 仍是 `api_unavailable`） |
 | SSE（经 5311 → `tmp/sse-upstream.mjs`） | 4 个事件时间戳 | `+408/+807/+1207/+1617ms`，间隔 `399/400/410ms`，**未缓冲** |
-| 登录回跳（`loginBase` 探针） | 临时探针 5314 → 5399（脚本未入库） | `next=%2F` 正确带出；登录后落 `5399/home`，**未回工作台** |
+| 登录回跳（`loginBase` 探针） | 临时探针 5314 → 5399（脚本未入库） | `next=%2F` 正确带出；登录后落 `5399/home`，**未回工作台**（修复前） |
+| 回跳白名单单测（修复后） | `pnpm run test:auth-return-to` | 通过：`/home`、`/jobs?x=1`、`http://127.0.0.1:5300/#jobs` 放行；`http://evil.com`、`//evil.com`、`https://evil.com/x`、`\\evil.com` 全部回 `/home` |
+| 登录回跳浏览器实测（修复后） | headless Chromium `:5200/login?next=...`（dev-auth） | 白名单绝对地址落 `:5300/#jobs`；6 个恶意 `next` 全回 `:5200/home`；无站外请求 |
+| typecheck / lint（修复后） | `pnpm run ts-check`、`eslint src/app/login src/lib/auth-return-to.ts scripts/test-auth-return-to.ts` | 通过 |
 
 复现 SSE：
 
@@ -532,6 +619,8 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
 - `/_next/*` 的 404 原样透传；未知资源不会变成 200。
 - `/_next/*` 超时是 **10 秒空闲超时**，不是总时长；大文件慢速传输不会被误杀。
 - `bridge.token()` 在本机回环地址恒为 `null`，带登录态的接口只能到真实域名上验。
+- 登录回跳的浏览器实测走 **dev-auth**（`NODE_ENV=development` 自动视为已登录），
+  没有真实 Supabase 邮箱+密码登录记录（本地无测试账号）；校验函数另有单测覆盖。
 
 ---
 
@@ -576,7 +665,8 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
 4. **登录回跳**：未登录访问 `/jobs`（或任一受保护接口触发 401）→ 地址栏出现
    `/login?next=...` → 登录成功后**回到 `app.liorvix.com` 的原路径**；
    `localStorage['liorvix.auth.session.v1']` 在 `app.liorvix.com` 下存在。
-   （这条在 §4.3 补丁落地前会失败，属于已知遗留。）
+   （§4.3.1 的补丁已落地：旧站现在认白名单绝对 `next`。但要看 5300 侧是否把
+   `next` 带成绝对地址，且登录态跨 origin 的问题尚未解决，见 §4.3.1 仍遗留 1、2。）
 5. **旧站不受影响 + 可回滚**：`https://liorvix.com/`、`/login`、`/api/jobs` 正常，
    `systemctl is-active liorvix.service` 为 `active`；nginx 配置已有 `.bak`，
    按 §7 切回后新域名恢复为旧站/404 且无 5xx。
@@ -591,6 +681,7 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
 3. **登录/OAuth 迁移批次**：先只做 §4.3 的 `next` 补丁（P1），还是同步把
    OAuth/邮件链接迁到新域（P2）？P2 会牵动 `AUTH_SITE_URL` 的单 origin 限制与
    旧站 `/admin` 来源校验。
-4. **登录页由谁维护**：`src/app/login/**` 属于旧站代码；工作台任务只能提方案。
-   §4.3 的补丁需要旧站任务排期。
+4. **登录回跳**：已于 2026-12-07 由旧站任务落地（§4.3.1）。仍待排期的是
+   跨域会话交接（§4.3.1 仍遗留 2）、`bridge.js` 传绝对 `next`（仍遗留 1），
+   以及 OAuth/邮件链接整体迁到新域（§4.4）。
 5. **CSP**：仍未启用，需 nonce/hash 配套，单独一轮。
