@@ -59,6 +59,8 @@ export interface JobDetailSeed {
   title: string;
   company: string;
   job: Record<string, unknown>;
+  relatedJobs: Array<{ id: number; title: string; region: string }>;
+  companyOpenRoles: number | null;
 }
 
 export async function loadJobDetailSeed(id: string): Promise<JobDetailSeed | null> {
@@ -99,5 +101,45 @@ export async function loadJobDetailSeed(id: string): Promise<JobDetailSeed | nul
     title: String(sanitized.title ?? ''),
     company: String(sanitized.company ?? ''),
     job: { ...sanitized, company_profile: data.company ? await getCompanyProfile(data.company) : null },
+    ...(data.company ? await loadRelatedJobs(String(data.company), Number(sanitized.id)) : { relatedJobs: [], companyOpenRoles: null }),
   };
+}
+
+interface RelatedJobSeed {
+  id: number;
+  title: string;
+  region: string;
+}
+
+/**
+ * 匿名访客拉 /api/jobs?company= 会 401，同公司岗位区块就空着。
+ * 首屏顺手把这块也查好，登录用户后续仍会被接口结果覆盖。
+ */
+async function loadRelatedJobs(company: string, currentId: number): Promise<{ relatedJobs: RelatedJobSeed[]; companyOpenRoles: number | null }> {
+  try {
+    const client = getSupabaseClient();
+    const [list, count] = await Promise.all([
+      client
+        .from(jobReadTable())
+        .select('id,title,region')
+        .eq('is_active', true)
+        .eq('company', company)
+        .neq('id', currentId)
+        .order('created_at', { ascending: false })
+        .limit(4),
+      client
+        .from(jobReadTable())
+        .select('id', { count: 'exact', head: true })
+        .eq('is_active', true)
+        .eq('company', company),
+    ]);
+    const jobs = (list.data ?? []) as RelatedJobSeed[];
+    const total = typeof count.count === 'number' ? count.count : null;
+    return {
+      relatedJobs: jobs.map((job) => ({ id: job.id, title: job.title, region: job.region })),
+      companyOpenRoles: total !== null && total > 0 ? total : null,
+    };
+  } catch {
+    return { relatedJobs: [], companyOpenRoles: null };
+  }
 }

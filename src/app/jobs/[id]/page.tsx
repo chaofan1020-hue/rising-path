@@ -83,7 +83,11 @@ export default async function JobDetailPage({ params }: Props) {
           dangerouslySetInnerHTML={{ __html: jsonLd }}
         />
       ) : null}
-      <JobDetailView initialJob={seed?.job ?? null} />
+      <JobDetailView
+        initialJob={seed?.job ?? null}
+        initialRelatedJobs={seed?.relatedJobs ?? []}
+        initialCompanyOpenRoles={seed?.companyOpenRoles ?? null}
+      />
     </>
   );
 }

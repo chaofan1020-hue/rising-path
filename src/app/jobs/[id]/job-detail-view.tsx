@@ -209,7 +209,15 @@ const scoreBreakdownLabels: Array<{ key: string; label: string }> = [
 ];
 
 // 内部组件
-function JobDetailContent({ initialJob = null }: { initialJob?: Record<string, unknown> | null }) {
+function JobDetailContent({
+  initialJob = null,
+  initialRelatedJobs = [],
+  initialCompanyOpenRoles = null,
+}: {
+  initialJob?: Record<string, unknown> | null;
+  initialRelatedJobs?: RelatedJob[];
+  initialCompanyOpenRoles?: number | null;
+}) {
   const params = useParams();
   const searchParams = useSearchParams();
   const { t, locale } = useLanguage();
@@ -220,10 +228,10 @@ function JobDetailContent({ initialJob = null }: { initialJob?: Record<string, u
   // to the legacy pipe-separated fields below when absent.
   const structuredSections = getStructuredSections(job?.requirements_structured);
   const hasStructuredSections = structuredSections.length > 0;
-  const [relatedJobs, setRelatedJobs] = useState<RelatedJob[]>([]);
+  const [relatedJobs, setRelatedJobs] = useState<RelatedJob[]>(initialRelatedJobs);
   // Total in-catalogue openings for this employer. Separate from `relatedJobs`,
   // which is capped at four; this is what the sidebar quotes.
-  const [companyOpenRoles, setCompanyOpenRoles] = useState<number | null>(null);
+  const [companyOpenRoles, setCompanyOpenRoles] = useState<number | null>(initialCompanyOpenRoles);
   const [loading, setLoading] = useState(initialJob === null);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
@@ -260,11 +268,14 @@ function JobDetailContent({ initialJob = null }: { initialJob?: Record<string, u
         // 获取同公司其他岗位
         if (data.job.company) {
           const relatedRes = await apiFetch(`/api/jobs?company=${encodeURIComponent(data.job.company)}&limit=5`);
-          const relatedData = await relatedRes.json();
-          const others = (relatedData.jobs || []).filter((j: Job) => j.id !== data.job.id);
-          setRelatedJobs(others.slice(0, 4));
-          const total = Number(relatedData?.pagination?.total);
-          setCompanyOpenRoles(Number.isFinite(total) && total > 0 ? total : null);
+          // 匿名访客这里会 401：保留服务端注入的同公司岗位，别清空
+          if (relatedRes.ok) {
+            const relatedData = await relatedRes.json();
+            const others = (relatedData.jobs || []).filter((j: Job) => j.id !== data.job.id);
+            setRelatedJobs(others.slice(0, 4));
+            const total = Number(relatedData?.pagination?.total);
+            setCompanyOpenRoles(Number.isFinite(total) && total > 0 ? total : null);
+          }
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : t('jobDetail.loadFailed'));
@@ -1029,10 +1040,24 @@ function JobDetailContent({ initialJob = null }: { initialJob?: Record<string, u
   );
 }
 
-export default function JobDetailView({ initialJob = null }: { initialJob?: Record<string, unknown> | null }) {
+export default function JobDetailView({
+  initialJob = null,
+  initialRelatedJobs = [],
+  initialCompanyOpenRoles = null,
+}: {
+  initialJob?: Record<string, unknown> | null;
+  initialRelatedJobs?: RelatedJob[];
+  initialCompanyOpenRoles?: number | null;
+}) {
   // 决策 D2（12-07）：公开详情页开关打开时不套登录门禁；
   // 投递/收藏等动作仍然各自要求登录。
-  const content = <JobDetailContent initialJob={initialJob} />;
+  const content = (
+    <JobDetailContent
+      initialJob={initialJob}
+      initialRelatedJobs={initialRelatedJobs}
+      initialCompanyOpenRoles={initialCompanyOpenRoles}
+    />
+  );
   if (isPublicJobDetailEnabled()) return content;
   return <AuthGuard>{content}</AuthGuard>;
 }
