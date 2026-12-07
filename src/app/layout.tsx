@@ -1,7 +1,21 @@
 import type { Metadata } from 'next';
+import { Outfit } from 'next/font/google';
 import { ThemeProvider } from '@/lib/theme-context';
 import { LanguageProvider } from '@/lib/language-context';
 import './globals.css';
+
+/**
+ * E4d：Google Fonts 的 <link rel="stylesheet"> 是第三方阻塞渲染资源，
+ * 国内网络会把 FCP/LCP 拖到 3-5 秒。改成 next/font 在构建期下载、
+ * 同源 /_next/static 提供，页面不再等 fonts.googleapis.com。
+ * Ma Shan Zheng（手写体）站内没有地方用，顺手从请求里去掉。
+ */
+const outfit = Outfit({
+  subsets: ['latin'],
+  weight: ['600', '700', '800'],
+  variable: '--font-outfit',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   // OG/canonical 用绝对地址：不设 metadataBase 时 Next 会输出相对路径，
@@ -26,13 +40,6 @@ export const metadata: Metadata = {
     icon: '/logo.svg',
     apple: '/logo.svg',
   },
-  other: {
-    'link': [
-      '<https://fonts.googleapis.com>; rel=preconnect',
-      '<https://fonts.gstatic.com>; rel=preconnect; crossorigin',
-      '<https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Outfit:wght@600;700;800&display=swap>; rel=stylesheet',
-    ],
-  },
 };
 
 export default function RootLayout({
@@ -42,7 +49,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`antialiased bg-background`}>
+      <body className={`${outfit.variable} antialiased bg-background`}>
         <ThemeProvider>
           <LanguageProvider>
             {children}
