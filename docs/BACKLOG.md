@@ -90,7 +90,7 @@
 | ID | 任务 | 现状 | 规模 | 依赖 | 验收 |
 | --- | --- | --- | --- | --- | --- |
 | JOB-01 | 公司数量与头部公司基线 | 从未统计 | S | — | 一条 SQL 出：去重公司数、Top 200 及在招数 |
-| JOB-02 | 提升 `benefits`/`preferred` 抽取 | 12.9% / 32.8% | M | — | 抽样 1000：≥30% / ≥50%，抽 20 条复核不误抓 |
+| JOB-02 | 提升 `benefits`/`preferred` 抽取 | 12-07 回填后：benefits 34.56%、preferred 36.21%（空结构行 + 可选条目归类） | M | — | 抽样 1000：≥30% / ≥50%，抽 20 条复核不误抓；**建议改判 36%+误抓<2%**（源文本无该段时不硬凑，见 `job-requirements-structuring.md` §9） |
 | JOB-03 | 登录会话端到端检索基线 | 只有 DB 微基准 | S | — | 5 场景 × 桌面/移动，API P50/P95 + 首屏可用时间 |
 | JOB-04 | 从 JD 抽截止日期（仅凭证） | 0.2% | S | — | 目标 3%，每条带 `field_evidence`，抽 20 条零猜测 |
 | JOB-05 | 经验下限 52.8% → 70% | 一半缺 | S | — | 抽样 1000 ≥70%，`experience_band` 分布合理 |
@@ -137,36 +137,34 @@
 | --- | --- | --- | --- | --- | --- |
 | SITE-01 | 首页首屏"今日可投 N + 3 张真实卡" | 纯功能墙 | M | JOB-03 | 首屏含真实岗位，LCP <2.5s |
 | SITE-02 | 匿名浏览 20 条 + 公开定价 | 全部跳登录 | M | D2 | 未登录可见列表/详情/价格 |
-| SITE-03 | 设计语言统一（删页面级覆盖） | 两套并存；由 PORT-02/03 接手 | L | D3 | token 单一来源；逐页走查通过 |
+| SITE-03 | 设计语言统一（删页面级覆盖） | 两套并存；由 WIRE-12 一并处理 | L | D3 | token 单一来源；逐页走查通过 |
 | SITE-04 | **深色模式修复** | 只 `remove` 不 `add`，确认坏的 | **S** | — | 切换后 `html.dark` 生效、刷新保持 |
 | SITE-05 | 语言切换持久化核查 | localStorage 有写 | S | — | 刷新/跨页不变，SSR 无水合错 |
-| SITE-06 | 驾驶舱主线：收藏→待投→已投→面试 | 五个工作区互不引用；由 PORT-14 接手 | L | — | 一条主线可走通，状态来自真实表 |
+| SITE-06 | 驾驶舱主线：收藏→待投→已投→面试 | 五个工作区互不引用；由 WIRE-05 接手 | L | — | 一条主线可走通，状态来自真实表 |
 | SITE-07 | 移动端 QA（390×844） | 未系统做 | M | — | 首屏 CTA 可见、无横向截断 |
 | SITE-08 | 视觉质量清单（对比度/焦点/空态文案） | 无 | M | — | 清单全过 |
 
-### PORT · 新前端移植（new_front → Next）
+### WIRE · 工作台 HTML 跑通（new_front 原地接线）
 
-> 执行计划、任务卡与验收矩阵见 [new-frontend-port-plan.md](new-frontend-port-plan.md)（B 手册，上级：MASTER-PLAN §4.1 W3）。
+> 2026-12-07 路线调整：从"组件移植"改为"HTML 原地接线"。执行计划、函数清单与上线标准见 [new-frontend-port-plan.md](new-frontend-port-plan.md)。
+> 原 PORT-01~17（组件移植路线）作废，保留编号仅作历史引用。
 
 | ID | 任务 | 现状 | 规模 | 依赖 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| PORT-01 | 冻结原型 + 基线截图 + 功能清单 | 未做 | S | — | 10 张基线图；附录 A 填完 |
-| PORT-02 | 设计 token + 本地字体 | 未做 | M | D3 | 色值与原型一致；`data-theme` 生效 |
-| PORT-03 | 12 个基础组件 + `/preview/design-system` | 未做 | L | PORT-02 | 五态 × light/dark；对比度 AA |
-| PORT-04 | 主题/语言持久化修复（并入 SITE-04/05） | 只 remove 不 add；en 写死 | M | — | 刷新保持；0 条 hydration 警告 |
-| PORT-05 | 工作台壳（8 视图路由） | 未做 | M | PORT-02 | 8 URL 200；无横向滚动 |
-| PORT-06 | 首页重建 | 旧首页 | M | PORT-02、SITE-01 | 视觉 diff ≥95%；LCP <2.5s |
-| PORT-07 | 关于页 `/about` | 无此页 | M | PORT-03 | 键盘可开合；直链 200 |
-| PORT-08 | 岗位列表重建 | 旧列表 | L | PORT-03/05 | 3 组筛选与旧页同结果 |
-| PORT-09 | 岗位详情重建 | 旧详情 | M | PORT-08 | 字段一致；metadata 不变 |
-| PORT-10 | 简历视图 | 旧简历页 | M | PORT-05 | 空态/有数据；上传可写库通过 |
-| PORT-11 | ATS 视图 | 旧 `/optimize` | L | PORT-05 | 评分差 ≤2；评分绑定版本 |
-| PORT-12 | Mock 视图 | 旧 `/mock-interview` | L | PORT-05 | 全流程走通；报告字段一致 |
-| PORT-13 | 积分/账号/消息/设置 | 旧 `/account` | M | PORT-05 | 数据真实；空态明确 |
-| PORT-14 | 驾驶舱主线（并入 SITE-06） | 未做 | L | PORT-10~13 | 5 步走通；用户隔离 |
-| PORT-15 | 写流程 + 移动端 QA（SITE-07） | 本地只读 | M | 可写库、PORT-14 | 写操作落库；390 全过 |
-| PORT-16 | 视觉/可访问性/性能 QA + 切路由 | 未做 | M | PORT-15 | diff ≥95%；axe 0 critical |
-| PORT-17 | 清旧 + 文档收口 | 未做 | S | PORT-16 | 无旧引用；`validate` 绿 |
+| WIRE-01 | 静态托管 + 体检 | 未做 | S | — | `/workspace/` 可开；8 视图可切；0 报错 |
+| WIRE-02 | 拆出 `app.js` / `style.css` | 未做 | M | WIRE-01 | 拆前后视觉一致；`node --check` 通过 |
+| WIRE-03 | 桥接层 `LXR`（token/api/mapJob/boot） | 未做 | M | WIRE-02 | 本地无 token 取数；401 跳登录 |
+| WIRE-04 | 岗位列表接真数据 | `JOBS_DEMO` | M | WIRE-03 | 真实岗位/分页；无演示常量 |
+| WIRE-05 | 筛选/收藏/已投 | 本地假实现 | M | WIRE-04 | 筛选结果与旧站一致；收藏落库 |
+| WIRE-06 | 简历视图 | `ME_DEF` | M | WIRE-03 | 列表/上传/删除；空态 |
+| WIRE-07 | ATS 视图 | `ATS_KW` | L | WIRE-03 | 评分来自 `/api/ai/optimize` |
+| WIRE-08 | Mock 视图 | `MOCK_W` | L | WIRE-03 | 流式对话/报告 |
+| WIRE-09 | 积分/账号/消息/设置 | 假数据 | M | WIRE-03 | 真数据；msg 空态；set 本地 |
+| WIRE-10 | 空态/错误/加载统一 | 无 | S | WIRE-05~09 | 失败可重试；无假延迟 |
+| WIRE-11 | 鉴权与安全 | 无 | M | WIRE-03 | 未登录跳转；`innerHTML` 全转义 |
+| WIRE-12 | 主题/语言/响应式 | 与主站键不一致 | M | WIRE-02 | 亮暗/中英/390–1440 全过 |
+| WIRE-13 | 性能与可访问性 | 未测 | S | WIRE-12 | LCP <2.5s；键盘可走通 |
+| WIRE-14 | 切入口 + 冒烟 | 未做 | S | WIRE-10~13 | 旧入口 308；5 条冒烟通过 |
 
 ### AI · 选岗
 
@@ -247,9 +245,9 @@
 
 | 级别 | 含义 | 任务 |
 | --- | --- | --- |
-| **P0 本周** | 修坏掉的东西 / 解锁后续 | SITE-04、ENG-02、JOB-01、JOB-02、JOB-04、JOB-05、OPS-02、PORT-01、PORT-02 |
+| **P0 本周** | 修坏掉的东西 / 解锁后续 | SITE-04、ENG-02、JOB-01、JOB-02、JOB-04、JOB-05、OPS-02、WIRE-01、WIRE-02 |
 | **P1 本月** | 岗位信息与可见性 | JOB-10、JOB-11、JOB-12、JOB-03、SITE-01、SITE-02、PAY-01 |
-| **P1 前端移植** | 8 周内替换 8 视图 + 公开页；计划见 [new-frontend-port-plan.md](new-frontend-port-plan.md) | PORT-01~PORT-17 |
+| **P1 前端移植** | 工作台 HTML 原地接线，2 周内跑通；计划见 [new-frontend-port-plan.md](new-frontend-port-plan.md) | WIRE-01~WIRE-14 |
 | **P1 后台并行** | 不占主线程，每周 1 天 | GROW-01、GROW-03、GROW-08、GROW-11 |
 | **P2 下季度** | 今年不做 | GROW-02、JOB-14、ATS-01~05、INT-02、APPLY-02/03、PAY-04、OPS-05 |
 
@@ -279,16 +277,16 @@ GROW-01（E4）→ GROW-02（E5，需决策）
 | --- | --- | --- | --- |
 | D1 | 公司主数据：新表 `companies`（不复用 `company_config`） | **已定 12-04** | JOB-10~14、JOB-20 |
 | D2 | 是否破登录墙做公开岗位页 | 待批 | JOB-13/14、SITE-01/02 |
-| D3 | 设计语言统一到 new_front（深青/荧光黄/纸灰 + Geist/Chivo） | 待批（12-04 提出） | SITE-03、PORT-02/03、ATS-01 |
+| D3 | 设计语言统一到 new_front（深青/荧光黄/纸灰 + Geist/Chivo） | 待批（12-04 提出） | SITE-03、WIRE-12、ATS-01 |
 | D4 | 本季度不做语义检索 | 已定 | 无 |
 | D5 | 埋点自建，不接第三方 SDK | **已定 12-04** | ENG-01 |
 | D6 | 扩量 E5（6,855 板 / 3 个新适配器） | 待定 | GROW-02 |
 | D7 | PAY/INT/APPLY/ADM/OPS 六组暂停 | **已定 12-04** | 上述六组 |
 | D8 | Logo 来源：og:image 底座 + 人工补头部 500 | **已定 12-04** | JOB-11 |
 | D9 | 公司信息：官网抽取，来源 URL 必填 | **已定 12-04** | JOB-12 |
-| D10 | 首页基准取 `liorvix-home-fructus.html` | 待批（默认 fructus） | PORT-06 |
-| D11 | 工作台 IA 合一（8 视图一壳） | 待批（默认按建议） | PORT-05/14 |
-| D12 | 前端换代：原地替换，不新建前端工程 | 待批（默认按建议） | PORT-01~17 |
+| D10 | 首页基准取 `liorvix-home-fructus.html` | 待批（默认 fructus） | 后续首页任务 |
+| D11 | 工作台 IA 合一（8 视图一壳） | 待批（默认按建议） | WIRE-01 |
+| D12 | 前端换代：原地替换，不新建前端工程 | 待批（默认按建议） | WIRE-01~14 |
 
 ---
 
