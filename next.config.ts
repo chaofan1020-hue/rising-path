@@ -19,14 +19,9 @@ const nextConfig: NextConfig = {
       { source: '/admin/dna-review', destination: '/admin/dna', permanent: false },
     ];
   },
-  // The new workspace ships as a static prototype under public/workspace.
-  // Serve it at a clean URL while the old /jobs-style routes stay untouched.
-  async rewrites() {
-    return [
-      { source: '/workspace', destination: '/workspace/index.html' },
-      { source: '/workspace/', destination: '/workspace/index.html' },
-    ];
-  },
+  // 工作台（新前端）已经抽成独立项目 workspace-app/，由它自己的 5300 端口服务
+  // （静态 + /api、/login 反代）。旧站不再托管 /workspace，因此这里没有对应
+  // rewrite，旧站只保留 API 与原有页面路由。
   // These pages render user-specific data in client-side requests. Keeping
   // their HTML private prevents an old prerendered shell from being reused
   // after a deployment or shared through a CDN cache.
@@ -47,7 +42,6 @@ const nextConfig: NextConfig = {
       '/account',
       '/pricing',
       '/admin',
-      '/workspace',
     ];
 
     // 全站基础安全响应头。只设各自的键，不碰 Cache-Control，

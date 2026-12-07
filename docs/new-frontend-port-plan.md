@@ -5,6 +5,12 @@
 > **失效日期**：2027-01-31（季度结束归档）
 > **日期**：2026-12-07 · **状态**：执行中（WIRE-01/02/03 已完成，WIRE-04 进行中）
 >
+> **12-07 拆分**：工作台已从 `public/workspace/` 迁出为**独立项目** `workspace-app/`
+> （`node server.mjs`，默认 5300），自己做静态服务并把 `/api/*`、`/login*` 反代到旧站
+> （默认 5200）。旧站 `next.config.ts` 的 `/workspace` rewrite 与其 Cache-Control 已删除，
+> 旧站只剩 API 与原有页面。下文凡涉及 `public/workspace/`、`/workspace/` 的路径均为
+> 拆分前的历史描述，当前入口是 <http://127.0.0.1:5300/>；详见 `workspace-app/README.md`。
+>
 > **进展**：`/workspace/` 已可本地打开，8 视图正常、控制台 0 报错；`index.html` 42KB + `style.css` 101KB + `app.js` 185KB。桥接层已接通 `/api/jobs`：首屏 100 条真实岗位、真实总数 51 万+，演示数据不再出现。**搜索已走服务端**（`engineer` → 107,904 条）；**列表可增量加载**（100 → 200，按 `offset` 追加）；**地区/职能/签证筛选已走服务端**（美国 167,012 → 美国+SDE 41,602 → 再加 sponsor 409；刷新后条件与结果都保留）；**收藏已接 `/api/favorites`**（GET 回填，POST/DELETE 同步；本地只读代理下回退本机并提示）；**简历列表已接 `/api/resume`**；**简历上传已接**（POST `/api/resume` → 轮询 `processing_status` 到 `needs_confirmation` → 写回资料与列表；本地只读代理下自动回退本机解析）；**简历删除已接**（DELETE `/api/resume/[id]`，404/本地只读时从本机移除）；**ATS 优化已接**（POST `/api/ai/optimize` → `change_items` 左右对比 → PATCH 保存采纳结果；本地只读回退演示优化）；**账号与简历画像已接**（姓名/School/Major/届别/签证/意向角色从真实简历来，演示身份“李同学”不再出现，岗位卡显示匹配度）；**积分余额与流水已接**（余额 268、6 条流水、累计扣 32 分）；**消息中心改为空态**、**设置页邮箱接真实账号**；**移动端全视图已修**（360–1440 无横向溢出；积分流水与简历操作在 390 宽重排；底部导航徽标不再挤占；安全区内边距）；**可访问性**（跳到主内容、键盘焦点环、toast `aria-live`、导航可用键盘进入、装饰图标 `aria-hidden`）。剩余届别/方式/薪资/技能仍为本地过滤；AI Mock 待接。
 > **目标文件**：`new_front/liorvix-jobs.html`（6,029 行、8 个视图：jobs / ats / mock / pts / me / resume / msg / set）
 > **本地环境**：[local-dev.md](local-dev.md)（http://localhost:5200，只读代理 5439，dev-auth 自动登录）

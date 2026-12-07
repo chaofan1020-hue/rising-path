@@ -1,0 +1,14 @@
+{
+  "name": "liorvix-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Liorvix 求职工作台独立前端：静态工作台 + 零依赖 Node 静态服务器/API 反向代理",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  }
+}

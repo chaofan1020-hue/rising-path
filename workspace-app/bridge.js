@@ -9,6 +9,33 @@
   var SESSION_KEY = 'liorvix.auth.session.v1';
   var PAGE_SIZE = 100;
 
+  // Deployment config, injected by /config.js (loaded before this file) as
+  // `window.WORKSPACE_CONFIG = { apiBase: '', loginBase: '' }`. Empty defaults
+  // mean "same origin": the standalone server proxies /api/* and /login* to the
+  // Next app, which is exactly what the old /workspace/ mount did.
+  function config() {
+    return window.WORKSPACE_CONFIG || {};
+  }
+
+  function trimTrailingSlash(value) {
+    return String(value == null ? '' : value).replace(/\/+$/, '');
+  }
+
+  function apiUrl(path) {
+    var base = trimTrailingSlash(config().apiBase);
+    var target = String(path == null ? '' : path);
+    if (!base) return target;
+    if (!target) return base + '/';
+    return target.charAt(0) === '/' ? base + target : base + '/' + target;
+  }
+
+  // 401s leave this origin whenever loginBase points at the Next app, so the
+  // `next=` round-trip must come back to this document's own path.
+  function loginUrl() {
+    var base = trimTrailingSlash(config().loginBase);
+    return base + '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+  }
+
   var REGION_RULES = [
     ['HK', /\b(hong kong|hongkong)\b|香港/i],
     ['TW', /\b(taiwan|taipei|taichung|tainan|hsinchu)\b|台湾|台灣/i],
@@ -128,10 +155,10 @@
     if (opts.body && typeof opts.body === 'string' && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    return fetch(path, Object.assign({}, opts, { headers: headers, credentials: 'same-origin' })).then(
+    return fetch(apiUrl(path), Object.assign({}, opts, { headers: headers, credentials: 'same-origin' })).then(
       function (response) {
         if (response.status === 401) {
-          location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+          location.href = loginUrl();
           throw new Error('登录已过期');
         }
         if (!response.ok) {
@@ -472,7 +499,7 @@
     var headers = new Headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' });
     var accessToken = token();
     if (accessToken) headers.set('Authorization', 'Bearer ' + accessToken);
-    return fetch(path, {
+    return fetch(apiUrl(path), {
       method: 'POST',
       headers: headers,
       body: JSON.stringify(payload || {}),
@@ -480,7 +507,7 @@
       signal: opts.signal,
     }).then(function (response) {
       if (response.status === 401) {
-        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+        location.href = loginUrl();
         throw new Error('登录已过期');
       }
       if (!response.ok) {
@@ -760,7 +787,7 @@
 
   function loadApp() {
     var script = document.createElement('script');
-    script.src = '/workspace/app.js';
+    script.src = '/app.js';
     script.onload = hideOverlay;
     script.onerror = function () {
       fail(new Error('app.js 加载失败'));
