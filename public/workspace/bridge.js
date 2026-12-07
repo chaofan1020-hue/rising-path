@@ -244,7 +244,7 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    api('/api/jobs?page=1&limit=' + PAGE_SIZE)
+    api('/api/jobs?page=1&limit=' + PAGE_SIZE + '&summary=1')
       .then(function (response) {
         return response.json();
       })
