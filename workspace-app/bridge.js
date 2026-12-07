@@ -263,6 +263,97 @@
     };
   }
 
+  /* ---------------------------------------------------------------- 岗位详情
+   * GET /api/jobs/{id} → { job, linkCheck }. The detail payload is ~20 KB and
+   * takes 1–4 s, so the app calls it only when a drawer opens. A 30 s memory
+   * cache keeps re-opening the same card instant; failures are never cached.
+   * `options.signal` lets the drawer abort in-flight reads on close.
+   */
+  var JOB_DETAIL_TTL = 30000;
+  var jobDetailCache = new Map();
+
+  function detailText(value) {
+    return typeof value === 'string' ? value : '';
+  }
+
+  function detailNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+
+  function mapJobDetail(payload) {
+    var job = payload && payload.job ? payload.job : payload;
+    if (!job || job.id === null || job.id === undefined || job.id === '') {
+      var invalid = new Error('详情接口没有返回岗位');
+      invalid.status = 502;
+      throw invalid;
+    }
+    var profile =
+      job.company_profile && typeof job.company_profile === 'object' && job.company_profile.profile_status !== 'missing'
+        ? job.company_profile
+        : null;
+    return {
+      id: String(job.id),
+      title: detailText(job.title),
+      company: detailText(job.company),
+      region: detailText(job.region),
+      direction: detailText(job.direction),
+      description: detailText(job.description),
+      requirements: detailText(job.requirements),
+      overview: detailText(job.overview),
+      responsibilities: detailText(job.responsibilities),
+      nice_to_have: detailText(job.nice_to_have),
+      requirements_structured:
+        job.requirements_structured && typeof job.requirements_structured === 'object'
+          ? job.requirements_structured
+          : null,
+      salary_range: detailText(job.salary_range),
+      valid_through: job.valid_through || null,
+      sponsorship: detailText(job.sponsorship) || 'unknown',
+      posted_at: job.posted_at || null,
+      experience_text: detailText(job.experience_text),
+      experience_min_years: detailNumber(job.experience_min_years),
+      experience_max_years: detailNumber(job.experience_max_years),
+      employment_type: detailText(job.employment_type),
+      workplace_type: detailText(job.workplace_type),
+      job_url: detailText(job.job_url),
+      logo_url: detailText(job.logo_url),
+      logo_fallback_url: detailText(job.logo_fallback_url),
+      company_profile: profile,
+      salary_benchmark:
+        job.salary_benchmark && typeof job.salary_benchmark === 'object' ? job.salary_benchmark : null,
+      field_evidence: job.field_evidence && typeof job.field_evidence === 'object' ? job.field_evidence : null,
+      linkCheck: (payload && payload.linkCheck) || null,
+    };
+  }
+
+  function jobDetail(id, options) {
+    var key = String(id === null || id === undefined ? '' : id);
+    var opts = options || {};
+    if (!/^\d+$/.test(key)) {
+      var invalid = new Error('岗位 ID 无效');
+      invalid.status = 400;
+      return Promise.reject(invalid);
+    }
+    var cached = jobDetailCache.get(key);
+    if (cached && Date.now() - cached.at < JOB_DETAIL_TTL) return Promise.resolve(cached.data);
+    return api('/api/jobs/' + encodeURIComponent(key), { signal: opts.signal })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        var detail = mapJobDetail(payload);
+        jobDetailCache.set(key, { at: Date.now(), data: detail });
+        return detail;
+      });
+  }
+
+  function clearJobDetailCache(id) {
+    if (id === undefined || id === null) jobDetailCache.clear();
+    else jobDetailCache.delete(String(id));
+  }
+
   function refreshSavedKeys() {
     var keys = new Set();
     var ids = window.LXR.favoriteIds || new Set();
@@ -300,6 +391,9 @@
       job: '通用版',
       accept: null,
       realId: resume.id,
+      // 详情页的匹配分只在「画像已确认」时请求：未确认时接口会 409，
+      // 前端应当直接给引导而不是打一次必然失败的请求。
+      confirmed: resume.processing_status === 'ready' && resume.segmentation_confirmed === true,
     };
   }
 
@@ -809,6 +903,8 @@
     api: api,
     token: token,
     mapJob: mapJob,
+    jobDetail: jobDetail,
+    clearJobDetailCache: clearJobDetailCache,
     searchJobs: searchJobs,
     filterJobs: queryJobs,
     loadMore: loadMore,

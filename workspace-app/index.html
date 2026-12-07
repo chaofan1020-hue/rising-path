@@ -547,6 +547,13 @@
   </aside>
 </div>
 
+<!-- 岗位详情抽屉：≥1024px 右侧 720px，<1024px 全屏 sheet；内容全部由 app.js 渲染 -->
+<div class="mask jobmask" id="jobMask" aria-hidden="true">
+  <article class="dlg jobdlg" id="jobDlg" role="dialog" aria-modal="true" aria-labelledby="jobDlgTitle" tabindex="-1">
+    <div class="jdinner" id="jobDlgBody"></div>
+  </article>
+</div>
+
 <!-- ==================================================== 弹窗 -->
 <div class="mask" id="askMask">
   <div class="dlg" role="dialog" aria-modal="true">
