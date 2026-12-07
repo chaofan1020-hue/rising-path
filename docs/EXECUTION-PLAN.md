@@ -332,6 +332,8 @@
 > - 接口：未登录只读放行，登录用户不占限流桶；限流 10 次/分钟/IP，块 60 秒，429 带 `Retry-After`。
 > - 没有 `x-forwarded-for`/`x-real-ip` 时（代理没配）退化为全站共享一个桶，宁可误伤也不敞开。
 > - 本地验证（`LOCAL_DEV_AUTH=false` + `AUTH_DEV_RATE_LIMITS=true`）：页面 200；匿名 API 第 1–10 次 200、第 11 次 **429 / Retry-After: 60**；关掉开关后同一请求 **401 AUTH_REQUIRED**。
+> - **生产复验（12-07，部署 `d1db607`）**：未登录 `https://liorvix.com/jobs/660200` → 200；匿名 API 第 1–10 次 200、第 11 次 **429 / `Retry-After: 58`**；`company_profile` 正常返回（Xero，来源 `https://www.xero.com/sg/`）。
+> - **Cloudflare 坑（已踩）**：站点在 CF 后面，`X-Real-IP` 是 CF 边缘节点地址，每个节点一个桶，按它限流等于没限（首次上线 12 次全 200）。必须用 `X-Forwarded-For` 第一跳（CF 覆写的真实客户端 IP），与登录限流 `getClientIp` 同一口径。
 > - 已知副作用：匿名访客的"同公司岗位"（`/api/jobs?company=`）、简历/收藏/投递等动作仍是 401，界面表现为空列表或按钮报错——E1 只放详情只读，动作类接口留到后续决策。
 
 ---
@@ -435,8 +437,8 @@
 | C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
 | D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
 | D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |
-| D3 详情页公司块 | 12-04 | 🟡 代码完成，待发版肉眼验收 | API `company_profile` + `CompanyPanel` 接线；ts-check / eslint 通过 |
-| E1 详情页公开 + 限流 | 12-07 | ✅ PASS（本地） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 60`、关 flag 401；`scripts/test-public-job-access.ts` 通过；生产发版后复验 |
+| D3 详情页公司块 | 12-07 | 🟡 已上线，API 复验通过；页面视觉待浏览器确认 | 生产 `d1db607`：`/api/jobs/660200` 返回 `company_profile`（Xero / ok / 行业 / 来源 URL）；页面 200。剩余：5 头部 + 5 长尾肉眼确认无空行 |
+| E1 详情页公开 + 限流 | 12-07 | ✅ PASS（生产 `d1db607`） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 58`、关 flag 401；`scripts/test-public-job-access.ts` 通过；限流 key 必须取 XFF 第一跳（CF 边缘 IP 会导致全放行，已修） |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
