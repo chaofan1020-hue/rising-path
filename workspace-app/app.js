@@ -225,6 +225,10 @@
   var jobCtx = null;
   var jobSeq = 0;
   var JOB_SKELETON_DELAY = 600;
+  /* 相似岗位 / 异步链接复检：复检同一 id 每会话只触发一次（30s 防抖在服务端） */
+  var JD_SIMILAR_LIMIT = 6;
+  var JD_VERIFY_DELAY = 1500;
+  var jdVerifiedIds = {};
 
   var $ = function(s){ return document.querySelector(s); };
   var $$ = function(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); };
@@ -676,6 +680,112 @@
     });
     return out.join('');
   }
+  /* ---------- 相似岗位：卡片字段与列表卡同源（card_v2），只做精简渲染 ---------- */
+  var JD_SIMILAR_REASON = { like_direction:'同方向', like_region:'同地区', same_company:'同公司' };
+  function jdSalaryText(salary){
+    if(!salary || typeof salary.min !== 'number' || !Number.isFinite(salary.min)) return '';
+    var currency = String(salary.currency || '').toUpperCase();
+    var interval = salary.interval === 'hour' ? 'hour' : salary.interval === 'month' ? 'month' : 'year';
+    var part = function(value){
+      return interval === 'year' ? Math.round(value / 1000) + 'K' : fmtN(Math.round(value));
+    };
+    var max = typeof salary.max === 'number' && Number.isFinite(salary.max) ? part(salary.max) : '';
+    var unit = interval === 'year' ? ' / yr' : interval === 'month' ? ' / mo' : ' / hr';
+    return (currency ? currency + ' ' : '') + part(salary.min) + (max ? '–' + max : '') + unit;
+  }
+  function jdSimilarCardHTML(job){
+    var id = job && job.id != null ? String(job.id) : '';
+    var title = job && job.title ? String(job.title).trim() : '';
+    if(!/^\d+$/.test(id) || !title) return '';
+    var company = job.company && job.company.name ? String(job.company.name).trim() : '';
+    var location = job.location && job.location.label ? String(job.location.label).trim() : '';
+    var salary = jdSalaryText(job.salary);
+    var reason = JD_SIMILAR_REASON[job.reason] || '';
+    var skills = Array.isArray(job.skills)
+      ? job.skills.filter(function(s){ return s && s.name; }).slice(0, 2)
+      : [];
+    var hasSub = Boolean(company || location);
+    return '<button class="jdsim" type="button" data-jdsim="' + esc(id) + '" aria-label="切换到这个相似岗位：' + esc(title) + '">'
+      +   '<span class="jdsimMain">'
+      +     '<span class="jdsimTitle">' + esc(title) + '</span>'
+      +     (hasSub ? '<span class="jdsimSub">' + (company ? esc(company) : '') + (company && location ? '<i>·</i>' : '') + (location ? esc(location) : '') + '</span>' : '')
+      +   '</span>'
+      +   '<span class="jdsimChips">'
+      +     (reason ? '<span class="jdsimWhy">' + esc(reason) + '</span>' : '')
+      +     (salary ? '<span class="jdsimPay">' + esc(salary) + '</span>' : '')
+      +     skills.map(function(s){ return '<span class="jdsimSk">' + esc(s.name) + '</span>'; }).join('')
+      +   '</span>'
+      + '</button>';
+  }
+  function jobSimilarHTML(){
+    /* 整块先隐藏：无结果或接口失败时保持隐藏，不出现空占位 */
+    return '<section class="jdsec jdsimilar" id="jdSimilar" hidden>'
+      + '<h3>相似岗位</h3><div class="jdsimlist" id="jdSimilarList"></div></section>';
+  }
+  function loadJobSimilar(id, seq){
+    var box = $('#jdSimilar'); if(!box) return;
+    if(!window.LXR || typeof LXR.api !== 'function') return;
+    var signal = (jobCtx && jobCtx.seq === seq && jobCtx.abort) ? jobCtx.abort.signal : undefined;
+    LXR.api('/api/jobs/' + encodeURIComponent(id) + '/similar?limit=' + JD_SIMILAR_LIMIT,
+      signal ? { signal: signal } : {}).then(function(response){
+      return response.json();
+    }).then(function(data){
+      if(!jobCtx || jobCtx.seq !== seq) return;
+      var boxNow = $('#jdSimilar'); if(!boxNow) return;
+      var list = $('#jdSimilarList');
+      var jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
+      var html = jobs.map(jdSimilarCardHTML).filter(Boolean).join('');
+      if(!list || !html){ boxNow.hidden = true; if(list) list.innerHTML = ''; return; }
+      list.innerHTML = html;
+      boxNow.hidden = false;
+    }).catch(function(error){
+      if(error && error.name === 'AbortError') return;
+      /* 相似岗位是附加信息：失败时静默隐藏，不影响详情主体 */
+      var boxNow = $('#jdSimilar');
+      if(boxNow){
+        boxNow.hidden = true;
+        var list = $('#jdSimilarList'); if(list) list.innerHTML = '';
+      }
+    });
+  }
+  /* ---------- 异步链接复检：只提示，不关闭抽屉、不隐藏投递 ---------- */
+  function showJobLinkWarning(){
+    var body = $('#jobDlgBody'); if(!body || $('#jdLinkWarn')) return;
+    var warn = document.createElement('div');
+    warn.className = 'jdwarn';
+    warn.id = 'jdLinkWarn';
+    warn.setAttribute('role', 'status');
+    warn.innerHTML = '<b>链接可能失效</b><span>官网链接这次没打开；投递入口保留，去官网确认岗位是否还在。</span>';
+    body.insertBefore(warn, body.firstChild);
+  }
+  function scheduleJobVerify(id, ctx){
+    if(jdVerifiedIds[id]) return;
+    if(!window.LXR || typeof LXR.api !== 'function') return;
+    clearTimeout(ctx.verifyTimer);
+    ctx.verifyTimer = setTimeout(function(){
+      if(jdVerifiedIds[id]) return;
+      if(!jobCtx || jobCtx !== ctx || jobCtx.id !== id) return;
+      jdVerifiedIds[id] = true;
+      /* dryRun：浏览详情不是维护任务，绝不能让一次打开把岗位写进下架流程 */
+      LXR.api('/api/jobs/' + encodeURIComponent(id) + '/verify?dryRun=1', {
+        method: 'POST',
+        signal: ctx.abort ? ctx.abort.signal : undefined
+      }).then(function(response){
+        return response.json();
+      }).then(function(data){
+        if(!jobCtx || jobCtx !== ctx || jobCtx.id !== id) return;
+        var verify = (data && data.verify) || {};
+        if(verify.closed || verify.wouldClose || verify.jobClosed || verify.availability === 'closed'){
+          showJobLinkWarning();
+        }
+      }).catch(function(error){
+        if(!error || error.name === 'AbortError') return;
+        if(!jobCtx || jobCtx !== ctx || jobCtx.id !== id) return;
+        /* 410 = 服务端已判定失效；502 = 判定关闭但还没下架（dryRun 之外的兜底） */
+        if(error.status === 410 || error.status === 502) showJobLinkWarning();
+      });
+    }, JD_VERIFY_DELAY);
+  }
   function jdBenchmark(b){
     if(!b || typeof b.p50 !== 'number') return '';
     var currency = String(b.currency || '').toUpperCase();
@@ -853,6 +963,7 @@
       +   jobActionsHTML(detail, k)
       +   jobSectionsHTML(detail)
       +   jobCompanyHTML(detail)
+      +   jobSimilarHTML()
       + '</div>';
   }
   function jobErrorHTML(error, card){
@@ -953,7 +1064,8 @@
       seq: ++jobSeq,
       abort: (typeof AbortController === 'function') ? new AbortController() : null,
       loading: true,
-      skeletonTimer: 0
+      skeletonTimer: 0,
+      verifyTimer: 0
     };
     jobCtx = ctx;
     mask.classList.add('on');
@@ -982,6 +1094,8 @@
       dlg.setAttribute('aria-busy', 'false');
       wireJobLogo();
       loadJobMatch(detail, ctx.seq);
+      loadJobSimilar(detail.id, ctx.seq);
+      scheduleJobVerify(detail.id, ctx);
     }).catch(function(error){
       if(!jobCtx || jobCtx.seq !== ctx.seq) return;
       if(error && error.name === 'AbortError') return;
@@ -997,6 +1111,7 @@
     if(!ctx) return;
     jobCtx = null;
     clearTimeout(ctx.skeletonTimer);
+    clearTimeout(ctx.verifyTimer);
     if(ctx.abort){ try{ ctx.abort.abort(); }catch(e){} }
     var mask = $('#jobMask'), dlg = $('#jobDlg');
     if(mask){ mask.classList.remove('on'); mask.setAttribute('aria-hidden', 'true'); }
@@ -3593,7 +3708,8 @@
   var MATCH = {
     filters:null, running:false, abort:null, matches:[], meta:null, error:null,
     stage:'', stageCurrent:0, stageTotal:0, cancelled:false, stale:true, done:false,
-    open:{}, cooldownUntil:0, cooldownTimer:0, forResume:''
+    open:{}, cooldownUntil:0, cooldownTimer:0, forResume:'',
+    explainInflight:false, explainAbort:null, explainError:''
   };
 
   function matchConfirmedItem(){
@@ -3741,6 +3857,10 @@
       MATCH.error = null;
       MATCH.done = false;
       MATCH.stage = '';
+      if(MATCH.explainAbort){ try{ MATCH.explainAbort.abort(); }catch(e){} }
+      MATCH.explainInflight = false;
+      MATCH.explainAbort = null;
+      MATCH.explainError = '';
     }
     if(!MATCH.filters) MATCH.filters = matchDefaultFilters();
     body.innerHTML = matchSetupHTML(item)
@@ -3913,10 +4033,21 @@
     html.push('</div>');
     html.push('<p class="mcreason">' + esc(reason) + '</p>');
     if(pending || failed){
-      html.push('<div class="mcexp' + (failed ? ' bad' : '') + '">'
-        + '<i class="mspin" aria-hidden="true"></i>'
-        + '<span>' + (pending ? '解释生成中（已返回分数与证据）' : '解释生成失败') + '</span>'
-        + '<button type="button" class="lnkbtn" data-mretry>重试匹配</button></div>');
+      var explainBusy = pending && MATCH.explainInflight;
+      var explainBad = failed || (pending && !!MATCH.explainError);
+      var explainText = failed ? '解释生成失败'
+        : explainBusy ? '正在生成解释（最多 8 条一批）'
+        : MATCH.explainError ? '解释生成失败，可以重试'
+        : '解释生成中（已返回分数与证据）';
+      var explainBtn = pending
+        ? '<button type="button" class="lnkbtn" data-mexplain'
+          + (MATCH.explainInflight ? ' disabled aria-busy="true"' : ' aria-busy="false"') + '>'
+          + (MATCH.explainInflight ? '生成中…' : (MATCH.explainError ? '重试' : '生成解释')) + '</button>'
+        : '<button type="button" class="lnkbtn" data-mretry>重试匹配</button>';
+      html.push('<div class="mcexp' + (explainBad ? ' bad' : '') + '">'
+        + ((pending && !MATCH.explainError) || explainBusy ? '<i class="mspin" aria-hidden="true"></i>' : '')
+        + '<span>' + explainText + '</span>'
+        + explainBtn + '</div>');
     }
     if(ev.length){
       html.push('<div class="mcev"><b>匹配依据</b><ul>'
@@ -4052,6 +4183,10 @@
     MATCH.stageCurrent = 0;
     MATCH.stageTotal = 0;
     MATCH.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+    if(MATCH.explainAbort){ try{ MATCH.explainAbort.abort(); }catch(e){} }
+    MATCH.explainInflight = false;
+    MATCH.explainAbort = null;
+    MATCH.explainError = '';
     syncMatchControls();
     paintMatchNotice();
     paintMatchProgress();
@@ -4154,6 +4289,72 @@
     renderQueue(type);
     renderMatchResults();
     toast(type === 'ats' ? '已加入 ATS 优化队列' : '已加入 AI Mock 队列');
+  }
+
+  /* ---- 懒解释：只对已经出了分数、但 explain_status=pending 的卡片补解释 ----
+     POST /api/ai/match/explain 一次最多 8 个 id；没有检索/评分，成功就局部
+     替换理由、证据、缺口，失败只在卡片上给重试。 */
+  function matchPendingExplainIds(limit){
+    var ids = [];
+    for(var i=0;i<MATCH.matches.length;i++){
+      var r = MATCH.matches[i];
+      if(!r || String(r.explain_status) !== 'pending') continue;
+      var id = String(r.job_id);
+      if(ids.indexOf(id) < 0) ids.push(id);
+      if(ids.length >= limit) break;
+    }
+    return ids;
+  }
+  function applyMatchExplanation(row){
+    if(!row) return;
+    var r = matchResultById(row.job_id);
+    if(!r) return;
+    if(row.match_reason) r.match_reason = String(row.match_reason);
+    if(Array.isArray(row.evidence)) r.evidence = row.evidence.slice(0, 3);
+    if(Array.isArray(row.key_gaps)) r.key_gaps = row.key_gaps.slice(0, 3);
+    if(typeof row.suggestions === 'string' && row.suggestions) r.suggestions = row.suggestions;
+    r.explain_status = row.explain_status === 'failed' ? 'failed'
+      : row.explain_status === 'pending' ? 'pending' : 'ready';
+  }
+  function explainMatchPending(){
+    if(MATCH.explainInflight) return;
+    if(!window.LXR || typeof LXR.api !== 'function'){ toast('当前环境拿不到解释接口'); return; }
+    var ids = matchPendingExplainIds(8);
+    if(!ids.length) return;
+    var resumeId = confirmedResumeId();
+    if(!resumeId){ toast('先确认简历画像，再生成解释'); return; }
+    MATCH.explainInflight = true;
+    MATCH.explainError = '';
+    MATCH.explainAbort = (typeof AbortController === 'function') ? new AbortController() : null;
+    renderMatchResults();
+    LXR.api('/api/ai/match/explain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resumeId: Number(resumeId) || resumeId, jobIds: ids.map(Number), locale: 'zh' }),
+      signal: MATCH.explainAbort ? MATCH.explainAbort.signal : undefined
+    }).then(function(response){
+      return response.json();
+    }).then(function(data){
+      MATCH.explainInflight = false;
+      MATCH.explainAbort = null;
+      var rows = data && Array.isArray(data.explanations) ? data.explanations : null;
+      if(!rows || !rows.length){
+        MATCH.explainError = '解释暂时没生成出来，可以重试。';
+        renderMatchResults();
+        return;
+      }
+      rows.forEach(applyMatchExplanation);
+      var left = matchPendingExplainIds(1).length > 0;
+      MATCH.explainError = left ? '部分解释还没生成，可以再试一次。' : '';
+      renderMatchResults();
+      if(!left) toast('解释已更新');
+    }).catch(function(error){
+      MATCH.explainInflight = false;
+      MATCH.explainAbort = null;
+      if(error && error.name === 'AbortError'){ renderMatchResults(); return; }
+      MATCH.explainError = '解释生成失败，可以重试。';
+      renderMatchResults();
+    });
   }
 
   /* ==================================================== 导航 */
@@ -5131,6 +5332,8 @@
     var mstart = e.target.closest('[data-mstart]');
     if(mstart){ if(!mstart.disabled) startMatch(); return; }
     if(e.target.closest('[data-mcancel]')){ cancelMatch(); return; }
+    var mexpl = e.target.closest('[data-mexplain]');
+    if(mexpl){ if(!mexpl.disabled) explainMatchPending(); return; }
     var mretry = e.target.closest('[data-mretry]');
     if(mretry){ startMatch(); return; }
     var mf = e.target.closest('[data-mf]');
@@ -5230,6 +5433,13 @@
       return;
     }
     if(e.target.closest('[data-jdresume]')){ closeJob(); go('resume'); return; }
+    var jdSim = e.target.closest('[data-jdsim]');
+    if(jdSim){
+      /* 同一抽屉内切换：openJob 会 abort 旧请求并整块重渲染（滚动回到顶部） */
+      var jdSimFrom = jobCtx ? jobCtx.trigger : null;
+      openJob(jdSim.dataset.jdsim, jdSimFrom || jdSim);
+      return;
+    }
     var openCard = e.target.closest('[data-open]');
     if(openCard && openCard.dataset.open && !e.target.closest('button,a')){
       openJob(openCard.dataset.open, openCard);
