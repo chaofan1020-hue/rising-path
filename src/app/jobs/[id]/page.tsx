@@ -1,7 +1,7 @@
+import { cache } from 'react';
 import type { Metadata } from 'next';
 
-import { getSupabaseClient } from '@/storage/database/supabase-client';
-import { jobReadTable } from '@/lib/job-read-source';
+import { loadJobDetailSeed, type JobDetailSeed } from '@/lib/job-detail-seed';
 import {
   buildJobPostingJsonLd,
   jobSeoDescription,
@@ -15,53 +15,39 @@ interface Props {
   params: Promise<{ id: string }>;
 }
 
-interface JobSeoRow extends JobJsonLdInput {
-  description: string | null;
-  requirements: string | null;
-}
+/** 同一次请求里 generateMetadata 和页面各读一次，用 cache 去重，别查两遍库。 */
+const loadJob = cache(async (id: string): Promise<JobDetailSeed | null> => loadJobDetailSeed(id));
 
-/**
- * 只查 SEO 需要的列：标题、公司、地点、描述、时间。
- * 认证/限流仍在 /api/jobs/[id]，这一层是给爬虫和分享卡片用的。
- */
-async function loadJobForSeo(id: string): Promise<JobSeoRow | null> {
-  if (!/^\d+$/.test(id)) return null;
-  try {
-    const client = getSupabaseClient();
-    const { data } = await client
-      .from(jobReadTable())
-      .select('id,title,company,region,description,requirements,job_url,created_at,valid_through,job_type')
-      .eq('id', id)
-      .eq('is_active', true)
-      .maybeSingle();
-    if (!data) return null;
-
-    const { data: company } = await client
-      .from('companies')
-      .select('domain')
-      .eq('name', data.company)
-      .maybeSingle();
-
-    return { ...data, company_domain: company?.domain ?? null } as JobSeoRow;
-  } catch {
-    // 数据库抖动时宁可少一份结构化数据，也不能让页面 500。
-    return null;
-  }
+function toJsonLdInput(seed: JobDetailSeed): JobJsonLdInput {
+  const job = seed.job;
+  const field = (key: string) => (typeof job[key] === 'string' ? (job[key] as string) : null);
+  return {
+    id: seed.id,
+    title: seed.title,
+    company: seed.company,
+    region: field('region'),
+    description: field('description'),
+    requirements: field('requirements'),
+    created_at: field('created_at'),
+    valid_through: field('valid_through'),
+    job_type: field('job_type'),
+    company_domain: ((job.company_profile as { domain?: string } | null)?.domain) ?? null,
+  };
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  const job = await loadJobForSeo(id);
-  if (!job) {
+  const seed = await loadJob(id);
+  if (!seed) {
     return {
       title: '岗位不存在或已下架 | Liorvix',
       robots: { index: false, follow: false },
     };
   }
 
-  const title = `${job.title} · ${job.company}`;
-  const description = jobSeoDescription(job);
-  const canonical = `/jobs/${job.id}`;
+  const title = `${seed.title} · ${seed.company}`;
+  const description = jobSeoDescription(toJsonLdInput(seed));
+  const canonical = `/jobs/${seed.id}`;
   return {
     title,
     description,
@@ -85,8 +71,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function JobDetailPage({ params }: Props) {
   const { id } = await params;
-  const job = await loadJobForSeo(id);
-  const jsonLd = job ? serializeJsonLd(buildJobPostingJsonLd(job)) : null;
+  const seed = await loadJob(id);
+  const jsonLd = seed ? serializeJsonLd(buildJobPostingJsonLd(toJsonLdInput(seed))) : null;
 
   return (
     <>
@@ -97,7 +83,7 @@ export default async function JobDetailPage({ params }: Props) {
           dangerouslySetInnerHTML={{ __html: jsonLd }}
         />
       ) : null}
-      <JobDetailView />
+      <JobDetailView initialJob={seed?.job ?? null} />
     </>
   );
 }
