@@ -79,10 +79,13 @@
   /* 地区 / 技能这两个维度直接由数据长出来：数据集里有什么，筛选里就有什么 */
   var REGION_LABEL = {"US":"美国","CA":"加拿大","GB":"英国","UK":"英国","SG":"新加坡","JP":"日本",
     "CN":"中国","DE":"德国","FR":"法国","AU":"澳大利亚","IN":"印度","TW":"中国台湾","HK":"中国香港",
-    "IE":"爱尔兰","NL":"荷兰","Remote":"远程"};
+    "IE":"爱尔兰","NL":"荷兰","Remote":"远程","KR":"韩国","IL":"以色列","AE":"阿联酋","BR":"巴西",
+    "MX":"墨西哥","ZA":"南非","ES":"西班牙","IT":"意大利","SE":"瑞典","CH":"瑞士","PL":"波兰",
+    "TR":"土耳其","ID":"印尼","MY":"马来西亚","TH":"泰国","VN":"越南","PH":"菲律宾","NZ":"新西兰",
+    "Other":"其他"};
   var FL = {
     region:{},
-    fn:{"Software":"软件工程","AI":"AI / ML","Data":"数据","Infra":"基础设施","Product":"产品 / 设计"},
+    fn:{"Software":"软件工程","AI":"AI / ML","Data":"数据","Infra":"基础设施","Product":"产品 / 设计","Other":"其他"},
     level:{"New Grad":"New Grad","Entry":"初级","Mid":"中级","Senior":"高级","未标注":"未标注"},
     mode:{"Remote":"Remote","Hybrid":"Hybrid","Onsite":"Onsite","未标注":"未标注"},
     skills:{}
@@ -203,7 +206,7 @@
     chk:   SV + '<path d="m4.8 12.6 4.6 4.6L19.4 6.6"/></svg>'
   };
 
-  var MFN = {Software:"软件工程", AI:"人工智能", Product:"产品", Infra:"基础设施", Data:"数据"};
+  var MFN = {Software:"软件工程", AI:"人工智能", Product:"产品", Infra:"基础设施", Data:"数据", Other:"其他"};
   function ago(m){
     if(m<60) return m+' 分钟前';
     var h=Math.round(m/60); if(h<24) return h+' 小时前';
@@ -570,7 +573,7 @@
 
     /* 公司行：公司 / 平台 · 国家 */
     var regTxt = (j.region && REGION_LABEL[j.region]) ? REGION_LABEL[j.region] : '';
-    var compLine = esc(j.c) + '<span class="jsl">/</span>' + (plat ? esc(plat) : '') + (regTxt ? '<span class="jdot">·</span>' + esc(regTxt) : '');
+    var compLine = esc(j.c) + (plat ? '<span class="jsl">/</span>' + esc(plat) : '') + (regTxt ? '<span class="jdot">·</span>' + esc(regTxt) : '');
 
     var side = '';
     if(mi){
