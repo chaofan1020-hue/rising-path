@@ -129,6 +129,7 @@
     "test:job-sync-performance-policy": "tsx scripts/test-job-sync-performance-policy.ts",
     "test:official-details-scheduler": "tsx scripts/test-official-details-scheduler.ts",
     "test:job-sync-dashboard": "tsx scripts/test-job-sync-dashboard.ts",
+    "test:job-sync-deadline": "tsx scripts/test-job-sync-deadline.ts",
     "test:company-logo": "tsx scripts/test-company-logo.ts",
     "test:company-source-matrix": "tsx scripts/test-company-source-matrix.ts",
     "test:spreadsheet-parser": "tsx scripts/test-spreadsheet-parser.ts",
