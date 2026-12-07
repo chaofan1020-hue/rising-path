@@ -3,78 +3,10 @@
   "use strict";
 
   /* ==================================================== 数据 */
-  /* 岗位源：assets/liorvix-jobs-data.js 由真实抓取数据（2026-12-03）筛出，
-     文件缺失时退回下面的内联演示数据，页面不会白屏 */
-  var JOBS_DEMO = [
-    {c:"Volt Robotics",i:"V",title:"Software Engineer, Robotics Simulation",ind:"AI · Public",
-     city:"Palo Alto, CA",region:"US",fn:"Software",mode:"Onsite",level:"Entry",exp:"1+ 年",pay:160,payText:"$140K–$180K / yr",
-     ago:60,fresh:true,visa:true,tags:["early","alum"]},
-    {c:"Aurora Bank",i:"A",title:"Quant Analyst, 2027 Summer Intern",ind:"Banking · Public",
-     city:"Toronto, ON",region:"CA",fn:"Data",mode:"Hybrid",level:"New Grad",exp:"0 年",pay:0,payText:"CAD 45 / hr",
-     ago:130,fresh:true,visa:true,tags:["early"]},
-    {c:"Meridian Health",i:"M",title:"Data Engineer, Clinical Pipeline",ind:"Healthcare · Series C",
-     city:"Boston, MA",region:"US",fn:"Data",mode:"Onsite",level:"Entry",exp:"1+ 年",pay:150,payText:"$135K–$165K / yr",
-     ago:190,fresh:true,visa:true,tags:["alum"]},
-    {c:"Maple Digital",i:"M",title:"Product Designer, New Grad 2027",ind:"E-commerce · Series B",
-     city:"Vancouver, BC",region:"CA",fn:"Product",mode:"Hybrid",level:"New Grad",exp:"0 年",pay:62,payText:"CAD 85K / yr",
-     ago:250,fresh:true,visa:false,tags:["early"]},
-    {c:"Kestrel",i:"K",title:"Software Engineer, Payments",ind:"Fintech · Series C",
-     city:"London, UK",region:"UK",fn:"Software",mode:"Hybrid",level:"Mid",exp:"3+ 年",pay:105,payText:"£72K–£88K / yr",
-     ago:320,fresh:true,visa:true,tags:["early"]},
-    {c:"Tidemark",i:"T",title:"Data Analyst, Growth",ind:"Analytics · Series A",
-     city:"Singapore",region:"SG",fn:"Data",mode:"Onsite",level:"Entry",exp:"1+ 年",pay:62,payText:"SGD 84K / yr",
-     ago:380,fresh:true,visa:true,tags:[]},
-    {c:"Paper & Press",i:"P",title:"Brand Designer（中文团队）",ind:"Media · Startup",
-     city:"Remote, Global",region:"Remote",fn:"Product",mode:"Remote",level:"Mid",exp:"2+ 年",pay:0,payText:"面议",
-     ago:420,fresh:false,visa:true,tags:[]},
-    {c:"Helio Labs",i:"H",title:"Software Development Engineer I, Annapurna",ind:"Advertising · AI · Public",
-     city:"Austin, TX",region:"US",fn:"Software",mode:"Onsite",level:"New Grad",exp:"0+ 年",pay:129,payText:"$129K / yr",
-     ago:660,fresh:false,visa:true,tags:["alum","early"]},
-    {c:"Nacorp",i:"N",title:"应用人工智能工程师",ind:"Enterprise Software · Series C",
-     city:"Arlington, VA",region:"US",fn:"AI",mode:"Hybrid",level:"Senior",exp:"5+ 年",pay:0,payText:"面议",
-     ago:900,fresh:false,visa:false,tags:[]},
-    {c:"Wordware",i:"W",title:"高级应用人工智能工程师",ind:"AI Tooling · Series B",
-     city:"San Francisco, CA",region:"US",fn:"AI",mode:"Onsite",level:"Senior",exp:"4+ 年",pay:210,payText:"$180K–$240K / yr",
-     ago:1080,fresh:false,visa:true,tags:[]},
-    {c:"Kirin Systems",i:"K",title:"嵌入式软件工程师",ind:"Hardware · Public",
-     city:"Tokyo, JP",region:"JP",fn:"Software",mode:"Onsite",level:"Mid",exp:"3+ 年",pay:62,payText:"¥7.2M–¥9.6M / yr",
-     ago:1200,fresh:false,visa:false,tags:[]},
-    {c:"interface.ai",i:"I",title:"应用人工智能工程师，业务自动化",ind:"Conversational AI · Startup",
-     city:"San Francisco, CA",region:"US",fn:"AI",mode:"Hybrid",level:"Mid",exp:"4+ 年",pay:170,payText:"$150K–$190K / yr",
-     ago:1560,fresh:false,visa:false,tags:[]},
-    {c:"云图智能",i:"云",title:"推荐算法工程师",ind:"AI · Series B",
-     city:"上海, CN",region:"CN",fn:"AI",mode:"Hybrid",level:"Mid",exp:"3+ 年",pay:58,payText:"¥420K / yr",
-     ago:1800,fresh:false,visa:true,tags:[]},
-    {c:"Radian",i:"R",title:"人工智能工程师",ind:"Fintech · Series D",
-     city:"Los Angeles, CA",region:"US",fn:"AI",mode:"Hybrid",level:"Mid",exp:"4+ 年",pay:185,payText:"$160K–$210K / yr",
-     ago:2280,fresh:false,visa:false,tags:[]},
-    {c:"Bergwerk Studio",i:"B",title:"UX Researcher",ind:"Design Studio · Boutique",
-     city:"Berlin, DE",region:"DE",fn:"Product",mode:"Hybrid",level:"Entry",exp:"1+ 年",pay:66,payText:"€58K–€66K / yr",
-     ago:2700,fresh:false,visa:true,tags:[]},
-    {c:"Cedar Analytics",i:"C",title:"Data Scientist, Pricing & Optimization",ind:"SaaS · Series B",
-     city:"Seattle, WA",region:"US",fn:"Data",mode:"Hybrid",level:"Mid",exp:"3+ 年",pay:185,payText:"$155K–$185K / yr",
-     ago:3120,fresh:false,visa:true,tags:["early"]},
-    {c:"Northwind",i:"N",title:"Frontend Engineer, Design System",ind:"Developer Tools · Startup",
-     city:"Remote, US",region:"Remote",fn:"Software",mode:"Remote",level:"Mid",exp:"2+ 年",pay:175,payText:"$145K–$175K / yr",
-     ago:4320,fresh:false,visa:false,tags:[]},
-    {c:"Quanta Search",i:"Q",title:"ML Engineer, Search Ranking",ind:"Search · Series C",
-     city:"Mountain View, CA",region:"US",fn:"AI",mode:"Onsite",level:"Senior",exp:"4+ 年",pay:220,payText:"$170K–$220K / yr",
-     ago:4800,fresh:false,visa:true,tags:[]},
-    {c:"Ledgerly",i:"L",title:"Backend Engineer, Payments Platform",ind:"Fintech · Series D",
-     city:"New York, NY",region:"US",fn:"Software",mode:"Onsite",level:"Mid",exp:"3+ 年",pay:200,payText:"$160K–$200K / yr",
-     ago:5640,fresh:false,visa:true,tags:["alum"]},
-    {c:"Skyline",i:"S",title:"DevOps Engineer, Cloud Infrastructure",ind:"Cloud Infra · Public",
-     city:"Denver, CO",region:"US",fn:"Infra",mode:"Hybrid",level:"Mid",exp:"3+ 年",pay:180,payText:"$150K–$180K / yr",
-     ago:7080,fresh:false,visa:false,tags:["early"]},
-    {c:"Bloomstack",i:"B",title:"Product Engineer, Growth Experiments",ind:"Consumer SaaS · Startup",
-     city:"Remote, US",region:"Remote",fn:"Product",mode:"Remote",level:"New Grad",exp:"0 年",pay:165,payText:"$130K–$165K / yr",
-     ago:8400,fresh:false,visa:false,tags:["early"]},
-    {c:"Orbital Dynamics",i:"O",title:"Hardware Engineer, Satellite Bus",ind:"Space · Series A",
-     city:"Toulouse, FR",region:"FR",fn:"Infra",mode:"Onsite",level:"Entry",exp:"1+ 年",pay:58,payText:"€46K–€58K / yr",
-     ago:9600,fresh:false,visa:false,tags:["early"]}
-  ];
-
-  var JOBS = (window.LRX_JOBS && window.LRX_JOBS.length) ? window.LRX_JOBS : JOBS_DEMO;
+  /* 岗位只有一条来源：bridge.js 从 GET /api/jobs 拿到的 window.LRX_JOBS。
+     接口失败或空结果时这里就是空数组，岗位视图会显示「暂时加载不到岗位」+
+     重试按钮，绝不回落到任何内联演示岗位。 */
+  var JOBS = Array.isArray(window.LRX_JOBS) ? window.LRX_JOBS : [];
 
   /* 地区 / 技能这两个维度直接由数据长出来：数据集里有什么，筛选里就有什么 */
   var REGION_LABEL = {"US":"美国","CA":"加拿大","GB":"英国","UK":"英国","SG":"新加坡","JP":"日本",
@@ -108,8 +40,8 @@
   var SORTS = [{k:"match",t:"匹配度优先"},{k:"new",t:"最新发布"},{k:"fresh",t:"今日新增优先"},{k:"pay",t:"薪资从高到低"}];
 
   /* ==================================================== 状态 */
-  var K_ATS='lrx_app_ats', K_MOCK='lrx_app_mock', K_SAVED='lrx_app_saved', K_OPT='lrx_app_opt', K_READ='lrx_app_read';
-  var K_PTS='lrx_app_pts', K_PLOG='lrx_app_plog', K_MRES='lrx_app_mockres', K_SET='lrx_app_set';
+  var K_ATS='lrx_app_ats', K_MOCK='lrx_app_mock', K_SAVED='lrx_app_saved', K_OPT='lrx_app_opt';
+  var K_SET='lrx_app_set';
   /* AI 选岗返回的岗位卡：只为「队列/详情/收藏」这几个既有入口服务，
      不并进 JOBS，避免匹配结果污染岗位列表。 */
   var K_MATCH_CARDS='lrx_app_matchcards';
@@ -130,30 +62,17 @@
   var opt = new Set(lsGet(K_OPT,[]));
   var K_REAL_ATS = 'lrx_app_atsreal';
   var REAL_ATS = lsGet(K_REAL_ATS, null) || {};
-  var mres = lsGet(K_MRES,{}) || {};
-  /* 下线岗位：真实环境由岗位源同步，这里不再种演示数据。
-     旧版本曾把两条假岗位写进 lrx_app_off，读到时过滤掉；用户真实的下线记录保持不动。 */
+  /* 下线岗位：只读本机真实记录，不再写入任何演示岗位 key。 */
   var K_OFF='lrx_app_off';
-  var OFF_DEMO_KEYS = ['Aurora Bank|Quant Analyst, 2027 Summer Intern',
-                       'Volt Robotics|Software Engineer, Robotics Simulation'];
-  var offSeedRaw = lsGet(K_OFF, null);
-  var offSeed = Array.isArray(offSeedRaw)
-    ? offSeedRaw.filter(function(k){ return OFF_DEMO_KEYS.indexOf(k) < 0; })
-    : [];
-  if(!Array.isArray(offSeedRaw) || offSeed.length !== offSeedRaw.length) lsSet(K_OFF, offSeed);
-  var offJobs = new Set(offSeed);
+  var offJobs = new Set((lsGet(K_OFF, []) || []).filter(function(k){ return typeof k === 'string' && k; }));
   var MATCH_CARDS = lsGet(K_MATCH_CARDS, {}) || {};
 
-  /* 积分：默认 1000，ATS −10 / Mock −20 */
-  var PTS_COST = {ats:10, mock:20};
-  var PTS = lsGet(K_PTS, null);
-  var PLOG = lsGet(K_PLOG, null);
-  if(PTS===null || !PLOG){
-    PTS = 1000;
-    PLOG = [{ ts:Date.now(), kind:'gift', cost:-1000, bal:1000, job:'注册赠送', c:'Liorvix' }];
-    lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
-  }
-  /* 服务端积分可用时，用真实余额与流水覆盖演示 1000 分 */
+  /* 积分：唯一来源是 GET /api/credits（bridge 暴露为 LXR.credits）。
+     没拿到时余额显示「—」，不读也不写任何本地演示余额；旧版本留在本机的
+     1000 分与赠送流水在启动时一次性清掉。 */
+  var PTS = null;
+  var PLOG = [];
+  try{ localStorage.removeItem('lrx_app_pts'); localStorage.removeItem('lrx_app_plog'); }catch(e){}
   if(window.LXR && LXR.creditsReady && LXR.credits) applyCredits(LXR.credits);
   function applyCredits(credits){
     if(!credits) return;
@@ -172,11 +91,8 @@
                job: entry.entry_type==='grant' ? '注册赠送' : (entry.reason || label),
                c: '', label: label };
     });
-    lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
     if(typeof $ === 'function' && $('#ptsBal')) renderPoints();
   }
-  var readMsg = new Set(lsGet(K_READ,[]));
-
   var S = {q:'', tab:'all', sort:'new', region:[], fn:[], level:[], mode:[], skills:[], payMin:0, payMax:0, postMin:0, postMax:0, auto:false, loose:true, visa:false, page:1};
   var PER = 10;
   var searchSeq = 0;
@@ -1189,12 +1105,16 @@
 
   function renderPoints(){
     var balEl = $('#ptsBal'); if(!balEl) return;
-    balEl.textContent = fmtN(PTS);
+    balEl.textContent = PTS===null ? '—' : fmtN(PTS);
     var list = $('#ptsLog'), empty = $('#ptsEmpty'), foot = $('#ptsFoot');
     if(!PLOG.length){
       if(list) list.innerHTML='';
       if(empty) empty.hidden=false;
       if(foot) foot.hidden = true;
+      var hintEmpty = $('#ptsHint');
+      if(hintEmpty) hintEmpty.innerHTML = PTS===null
+        ? '积分账户还没读出来，稍后刷新重试'
+        : '还没有扣分记录：用一次 ATS 优化或 AI 面试后，这里会生成流水';
       return;
     }
     if(empty) empty.hidden = true;
@@ -1233,22 +1153,6 @@
     renderPlgPager(totalP, pLogPage);
   }
 
-  function spendPoints(type,k){
-    var cost = PTS_COST[type];
-    if(!cost) return true;
-    if(PTS < cost){
-      toast('积分不足：'+(type==='ats'?'ATS 优化':'AI Mock')+'需要 '+cost+' 分，当前剩 '+PTS+' 分');
-      return false;
-    }
-    var j = findJob(k);
-    PTS -= cost;
-    PLOG.unshift({ ts:Date.now(), kind:type, cost:cost, bal:PTS, job:j?j.title:'', c:j?j.c:'' });
-    lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
-    pLogPage = 1;
-    renderPoints();
-    return true;
-  }
-
   function renderMore(){
     var pg = $('#pager'); if(!pg) return;
     var box = $('#lxrMore');
@@ -1277,8 +1181,11 @@
     var from = (S.page-1)*PER;
     $('#rows').innerHTML = l.slice(from, from+PER).map(jobHTML).join('');
     renderPager(total, S.page);
-    $('#jempty').hidden = l.length>0;
-    if(l.length===0){
+    var noSource = !JOBS.length && !S.q.trim() && !activeFilters().length && !(window.LXR && LXR.serverActive);
+    var jerr = $('#jerror');
+    if(jerr) jerr.hidden = !noSource;
+    $('#jempty').hidden = l.length>0 || noSource;
+    if(l.length===0 && !noSource){
       var eh = $('#jempty h3'), ep = $('#jempty p');
       var narrowed = !!(S.q.trim() || activeFilters().length);
       if(S.tab==='saved'){
@@ -1309,6 +1216,7 @@
     renderAutoBar();
     saveFilters();
     renderMore();
+    if(noSource && jerr) jerr.hidden = false;
     if($('#fdrawer') && $('#fdrawer').classList.contains('on') && $('#fBody')) renderFilterBody();
     var fc = $('#fCount'); if(fc) fc.textContent = (window.LXR && LXR.serverActive && LXR.total) ? LXR.total : l.length;
     /* 列表不再有本地匹配分：「匹配度优先」保留位置但停用，
@@ -1445,87 +1353,23 @@
     }
     return addFav;
   }
-  /* ---------- 结果记录（每次跑完存一条快照，用来对比两次） ---------- */
-  var ATS_KW = ['Kubernetes','GraphQL','分布式系统','Python','SQL','单元测试','性能优化','数据管道','容器编排'];
-  function hashStr(x){ var h=0; for(var i=0;i<x.length;i++){ h=(h*31+x.charCodeAt(i))>>>0; } return h; }
-  function makeRun(type,k,n){
-    var h = hashStr(k);
-    var base = type==='ats' ? 64 + (h%11) : 68 + (h%9);           /* 首次：64–74 / 68–76 */
-    var score = Math.min(96, base + (n-1)*12 + ((h>>4)%3));
-    var total = type==='ats' ? 25 : 6;
-    var hit = Math.round(score/100*total);
-    var added = [];
-    if(n>1){
-      for(var i=0;i<2;i++){ added.push(ATS_KW[(h + (n-1)*7 + i*3) % ATS_KW.length]); }
-    }
-    return {
-      t: Date.now(), n: n, score: score, hit: hit, total: total,
-      ver: type==='ats' ? ('简历第 '+n+' 版') : ('第 '+n+' 轮'), added: added
-    };
-  }
   function qItemOf(type,k){
     var arr = QUE[type];
     for(var i=0;i<arr.length;i++){ if(arr[i].k===k) return arr[i]; }
     return null;
-  }
-  function lastRun(type,k){
-    var it = qItemOf(type,k);
-    var h = it && it.h ? it.h : [];
-    return h.length ? h[h.length-1] : null;
-  }
-  function pushRun(type,k){
-    var it = qItemOf(type,k);
-    if(!it) return null;
-    it.h = it.h || [];
-    var run = makeRun(type, k, it.h.length + 1);
-    it.h.push(run);
-    if(it.h.length > 6) it.h = it.h.slice(-6);
-    return run;
-  }
-
-  /* AI Mock 是否用 ATS 优化版简历出题：默认跟随是否已优化过 */
-  function atsVer(k){ return lastRun('ats',k); }
-  function useAts(k){ return (k in mres) ? !!mres[k] : true; }
-  function setUseAts(k,v){ mres[k] = v ? 1 : 0; lsSet(K_MRES, mres); }
-  function mresNote(k){
-    var a = atsVer(k);
-    if(!a) return useAts(k)
-      ? '这个岗位还没做过 ATS 优化 · 现在开始会按原始简历出题'
-      : '按原始简历出题 · 想提高命中率，可以先做一次 ATS 优化';
-    return useAts(k)
-      ? a.ver + ' · 命中 ' + a.hit + '/' + a.total + ' 个关键词，出题和评分都按这一版'
-      : '已切回原始简历出题，ATS 优化版随时可以切回来';
   }
 
   function isDone(type,k){
     if(type==='ats') return isOpt(k);
     return qState(type,k)==='done';
   }
-  function markDone(type,k){
-    if(offJobs.has(k)){ toast('该岗位已下线，不能再开始'+(type==='ats'?'优化':'模拟')); return false; }
-    if(!spendPoints(type,k)) return false;
+  /* 真实 ATS 优化完成 / 真实 AI 面试报告生成时调用：只记「已完成 + 时间 + 一句状态」，
+     不写任何本地评分、关键词命中或排名。 */
+  function markJobDone(type,k,summary){
+    if(!k) return;
     var q = qItemOf(type,k);
-    if(q){ q.s='done'; } else { q = {k:k, s:'done', t:Date.now()}; QUE[type].push(q); }
-    var run = pushRun(type,k);
-    if(type==='mock' && run){
-      var av = atsVer(k), on = useAts(k) && av;
-      if(on){
-        /* 口径：按 ATS 优化版的关键词覆盖度评分（不是额外加分） */
-        var cov = av.total ? av.hit / av.total : 0;
-        run.score = Math.min(96, Math.round(56 + cov * 40 + (run.n - 1) * 3));
-        run.hit = Math.round(run.score / 100 * run.total);
-        run.cal = 'ats';
-      }
-      run.res = on ? av.ver : '原始简历';
-    }
-    if(type==='ats'){ opt.add(k); lsSet(K_OPT,Array.from(opt)); }
-    persist(type);
-    return true;
-  }
-  function resetDone(type,k){
-    var q = QUE[type].filter(function(x){ return x.k===k; })[0];
-    if(q){ q.s='wait'; } else { QUE[type].push({k:k,s:'wait',t:Date.now()}); }
-    if(type==='ats'){ opt.delete(k); lsSet(K_OPT,Array.from(opt)); }
+    if(q){ q.s='done'; q.t = q.t || Date.now(); q.summary = summary || ''; }
+    else { QUE[type].push({k:k, s:'done', t:Date.now(), summary:summary || ''}); }
     persist(type);
   }
 
@@ -1567,36 +1411,18 @@
     var j = findJob(it.k); if(!j) return '';
     var off = offJobs.has(it.k);
     var deco = off && !plain;
-    var h = it.h || [];
-    if(!h.length) h = [makeRun(type,it.k,1)];
-    var last = h[h.length-1], prev = h.length>1 ? h[h.length-2] : null;
-    var d = new Date(last.t);
+    var d = new Date(it.t || Date.now());
     var dateStr = (d.getMonth()+1)+' 月 '+d.getDate()+' 日';
-    var unit = type==='ats' ? '%' : '分';
-    var meta = last.ver + ' · ' + dateStr + ' · '
-             + (type==='ats' ? ('命中 '+last.hit+'/'+last.total+' 个关键词') : ((last.res?last.res+' · ':'')+'覆盖 '+last.total+' 道题'+((last.cal==='ats')?' · 按 ATS 版口径评分':'')));
-    var trend;
-    if(prev){
-      var dd = last.score - prev.score;
-      trend = '<div class="dtrend"><span>上次 '+prev.score+unit+'</span><span class="arr">→</span>'
-            + '<b class="now">'+last.score+unit+'</b>'
-            + (dd>0 ? '<span class="up">+'+dd+'</span>' : dd<0 ? '<span class="down">'+dd+'</span>' : '')
-            + (last.added && last.added.length ? '<span class="dadd">补上 '+last.added.map(esc).join('、')+'</span>' : '')
-            + '</div>';
-    } else {
-      trend = '<div class="dtrend"><span>首次结果，再跑一次就会记下对比</span></div>';
-    }
+    var label = type==='ats' ? 'ATS 优化' : 'AI 面试';
+    var summary = it.summary || (type==='ats' ? '优化结果已保存' : '面试报告已生成');
     return '<div class="ditem'+(deco?' off':'')+'">'
       +   '<div class="tile">'+esc(j.i)+'</div>'
       +   '<div>'
       +     '<div class="jt">'+esc(j.title)+'</div>'
       +     '<div class="jc">'+esc(j.c)+' · '+esc(j.city)+' · '+esc(j.level)+'</div>'
-      +     '<div class="dmeta">'+esc(meta)+'</div>'
-      +     trend
+      +     '<div class="dmeta">'+esc(label)+' · '+dateStr+' · '+esc(summary)+'</div>'
       +   '</div>'
       +   '<div class="dside">'
-      +     '<div class="dscore"><span class="bg">'+last.score+'<i>'+unit+'</i></span>'
-      +       '<span class="bbar"><em style="width:'+last.score+'%"></em></span></div>'
       +     '<div class="dacts">'
       +       '<button class="act '+(type==='ats'?'ats':'mock')+' done" data-run="'+type+'" data-k="'+esc(it.k)+'">查看结果</button>'
       +       (off?'':'<button class="mini" data-rerun="'+type+'" data-k="'+esc(it.k)+'">重跑</button>')
@@ -1660,8 +1486,7 @@
     var live = shown.filter(function(it){ return !offJobs.has(it.k); });
     var pending = live.filter(function(it){ return it.s!=='done'; });
     var done = live.filter(function(it){ return it.s==='done'; }).sort(function(a,b){
-      var ha=(a.h&&a.h.length?a.h[a.h.length-1].t:0), hb=(b.h&&b.h.length?b.h[b.h.length-1].t:0);
-      return hb-ha;
+      return (b.t||0) - (a.t||0);
     });
 
     /* 全局计数（不受搜索影响），分段用 */
@@ -1811,18 +1636,6 @@
   }
   function closeAsk(){ $('#askMask').classList.remove('on'); askCtx=null; }
 
-  /* 没做 ATS 优化时，开始模拟前的提醒弹窗 */
-  var gdK = null;
-  function openGuard(k){
-    var j = findJob(k); if(!j) return;
-    gdK = k;
-    $('#gdTile').textContent = j.i;
-    $('#gdJob').textContent = j.title;
-    $('#gdMeta').textContent = j.c + ' · ' + j.city;
-    $('#gdMask').classList.add('on');
-  }
-  function closeGuard(){ $('#gdMask').classList.remove('on'); gdK = null; }
-
   /* 删除记录确认 */
   var delCtx = null;
   function openDel(type,k){
@@ -1848,22 +1661,12 @@
     toast(verbose ? (type==='ats' ? '已删除这条 ATS 记录' : '已删除这条模拟记录')
                   : (type==='ats' ? '已从这个岗位移除 ATS 优化' : '已从这个岗位移除 AI Mock'));
   }
-  function guardStartRaw(){
-    var k = gdK; if(!k) return;
-    closeGuard();
-    setUseAts(k, 0);
-    openRunner('mock', k); openSim(k);
-    toast('已按原始简历开始模拟');
-  }
-
   function onAskNow(){
     if(!askCtx) return;
     var type=askCtx.type, k=askCtx.k;
     closeAsk();
     if(type==='ats'){ startOpt(k); return; }
-    if(!markDone(type,k)) return;
-    go(type); openRunner(type,k); renderJobs();
-    toast('已开始 AI Mock，正在出题');
+    go('mock'); openRunner('mock', k); renderJobs();
   }
   function onAskLater(){
     if(!askCtx) return;
@@ -1872,161 +1675,35 @@
     toast('已放入'+(type==='ats'?' ATS 优化':' AI Mock')+'列表，随时可以从左侧进入');
   }
 
-  /* ---------- 面试基因：按公司/岗位推导一版面试大纲 ---------- */
-  function dnaOf(j){
-    var s0 = (j.ind||'')+' '+(j.c||'')+' '+(j.title||'')+' '+(j.fn||'');
-    var style, genes, note;
-    if(/Health|Bio|Med|Clinic|Pharma|Hospital|Care/i.test(s0)){
-      style='合规敏感型'; genes=['流程与证据','风险边界','跨团队协作'];
-      note='医疗健康业务先看合规边界，再谈技术：每个结论都要有依据。';
-    } else if(/Fin|Bank|Capital|Pay|Quant|Asset|Secur|Trading/i.test(s0)){
-      style='数字严谨型'; genes=['风控意识','误差与边界','口径一致'];
-      note='金融背景的面试官对数字敏感：结论后面要跟口径、来源和边界。';
-    } else if(/Robot|Robotic|AI|Vision|Chip|Semiconductor|Embedded|Auto|Hardware/i.test(s0)){
-      style='工程落地型'; genes=['设计与取舍','失败定位','量化结果'];
-      note='工程团队更在意「你怎么做的」：设计理由、踩过的坑、最后的数据。';
-    } else if(/Design|Product|Brand|Studio|Creative|Content|Market|Growth/i.test(s0)){
-      style='协作取舍型'; genes=['约束下取舍','用户证据','跨职能说服'];
-      note='这类岗位会追问你在约束下删掉了什么，以及怎么让别人点头。';
-    } else {
-      style='结构化追问型'; genes=['STAR 结构','结果导向','复盘能力'];
-      note='面试官按大纲层层追问，答案要扛得住「然后呢」和「为什么」。';
-    }
-    var rounds = [
-      {n:'自我介绍', d:'1 分钟', w:10, p:'把最近一段和 JD 对齐的经历讲清楚，别铺陈。'},
-      {n:'项目深挖', d:'8 分钟', w:25, p:'一个项目：目标 → 做法 → 指标 → 差在哪。'},
-      {n:'技术追问', d:'6 分钟', w:25, p:'JD 里的关键词，要能讲出真实使用场景和坑。'},
-      {n:'场景推演', d:'5 分钟', w:20, p:'给一个真实约束（两周交付 / 线上故障），问你怎么排。'},
-      {n:'行为面', d:'3 分钟', w:12, p:'冲突、复盘、主动性，各准备一个具体例子。'},
-      {n:'反问', d:'2 分钟', w:8, p:'问出岗位的真实约束，而不是问福利。'}
-    ];
-    return {style:style, genes:genes, note:note, rounds:rounds};
-  }
-
-  function dnaHTML(j){
-    var d = dnaOf(j);
-    return '<div class="rsec"><h4 class="dnah4">面试基因 · '+esc(j.c)+'<span class="rtag">'+esc(d.style)+'</span></h4>'
-      + '<p class="dnanote">'+esc(d.note)+'</p>'
-      + '<div class="dnachips">'+d.genes.map(function(g){ return '<span class="rchip">'+esc(g)+'</span>'; }).join('')+'</div>'
-      + '<div class="dnalist">'
-      + d.rounds.map(function(r,i){
-          return '<div class="dnarow">'
-            + '<span class="dix">'+('0'+(i+1)).slice(-2)+'</span>'
-            + '<div class="dnamain"><b>'+esc(r.n)+'<i>'+esc(r.d)+'</i></b><p>'+esc(r.p)+'</p></div>'
-            + '<span class="dnaw">'+r.w+'%</span>'
-            + '<span class="dnabar"><em style="width:'+Math.round(r.w*2.6)+'%"></em></span>'
-            + '</div>';
-        }).join('')
-      + '</div>'
-      + '<p class="dnafoot">开始后进入模拟环境：一次一题，按大纲走完 6 个环节，结束给反馈。</p></div>';
-  }
-
-  /* ---------- 模拟用的 6 道题（与大纲环节一一对应） ---------- */
-  function mockQs(j,k,onM,avM){
-    var kw = ATS_KW[hashStr(k)%ATS_KW.length];
-    return [
-      {sec:'自我介绍', q: onM
-        ? '自我介绍：用 ATS 优化版（'+avM.ver+'）的表述讲清技术栈，以及最近一段 '+j.fn+' 经历。'
-        : '自我介绍：用 60 秒讲清技术栈，以及最近一段和 '+j.fn+' 相关的经历。'},
-      {sec:'项目深挖', q:'挑一个你独立负责的项目：目标是什么，指标怎么定的，最后差在哪。'},
-      {sec:'技术追问', q:'挑一个这份 JD 里常见的核心技术点，讲一次你实际用它的经历，包括踩过的坑。'},
-      {sec:'场景推演', q:'如果这个岗位只有两周交付时间，你会怎么排优先级？'},
-      {sec:'行为面', q:'讲一次你和队友意见冲突，最后怎么收敛的。'},
-      {sec:'反问', q:'反问环节：你会问面试官哪两个问题？'}
-    ];
-  }
-
   /* ==================================================== 优化 / 模拟页 */
   /* ==================================================== ATS：执行优化 → 左右对比 → 采纳 → 保存 */
   var K_RES='lrx_app_res', K_RES_CUR='lrx_app_rescur';
+  /* 简历只来自服务端（LXR.resumeItems），本机只存文件夹结构与「ATS 使用中」。
+     旧版本写进本机缓存的两条演示简历（以及 ATS 演示归档）在启动时清掉。 */
   var resData = lsGet(K_RES, null);
-  if(!resData){
+  if(!resData || !Array.isArray(resData.items) || !Array.isArray(resData.folders)){
+    resData = { folders:[{id:'f0',name:'默认'}], items:[] };
+  }
+  var resCleaned = resData.items.filter(function(it){ return !!(it && it.realId); });
+  if(resCleaned.length !== resData.items.length){ resData.items = resCleaned; lsSet(K_RES, resData); }
+  if(window.LXR && LXR.resumesReady){
     resData = {
-      folders:[{id:'f0',name:'默认'},{id:'f1',name:'投技术岗'},{id:'f2',name:'投数据岗'}],
-      items:[
-        {id:'r0',name:'Resume_General_Master.pdf',folder:'f0',ver:'原始简历',vnum:1,size:'208 KB',upd:'11 月 28 日',score:null,jobKey:null,job:'通用版',accept:null},
-        {id:'r1',name:'Resume_Data_2027_Summer.pdf',folder:'f2',ver:'原始简历',vnum:1,size:'176 KB',upd:'11 月 12 日',score:null,jobKey:null,job:'数据岗版',accept:null}
-      ]
+      folders: resData.folders.length ? resData.folders : [{id:'f0',name:'默认'}],
+      items: (LXR.resumeItems || []).slice()
     };
     lsSet(K_RES, resData);
   }
-  /* 服务端简历可用时，用它替换演示简历 */
-  if(window.LXR && LXR.resumesReady){
-    resData = { folders:[{id:'f0',name:'默认'}], items:(LXR.resumeItems||[]).slice() };
-    lsSet(K_RES, resData);
-  }
-  /* 老数据回填：有岗位、有匹配分的都是当年 ATS 优化出来的版本 */
-  var resBack = false;
-  resData.items.forEach(function(it){
-    if(it.jobKey && it.score!=null){
-      if(it.ats===undefined){ it.ats = true; resBack = true; }
-      if(!it.company){ it.company = String(it.jobKey).split('|')[0]; resBack = true; }
-    }
-  });
-  if(resBack) lsSet(K_RES, resData);
-  var resCur = lsGet(K_RES_CUR, 'r0');
-  if(window.LXR && LXR.resumesReady){
+  var resCur = lsGet(K_RES_CUR, '');
+  (function(){
     var curHit = false;
     resData.items.forEach(function(it){ if(it.id===resCur) curHit = true; });
     if(!curHit){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
-  }
+  })();
   function saveRes(){ lsSet(K_RES, resData); }
   function resFolderName(id){ for(var i=0;i<resData.folders.length;i++){ if(resData.folders[i].id===id) return resData.folders[i].name; } return '未分类'; }
-  function nextResVer(k){ var n=1; resData.items.forEach(function(it){ if(it.jobKey===k) n=Math.max(n,(it.vnum||1)+1); }); return n; }
-  function resNameParts(j){
-    var comp = String((j && j.c) || 'Company').split(/[ ,·]/)[0];
-    var role = String((j && j.title) || 'Role').split(',')[0].trim();
-    var abbr = role.split(/\s+/).map(function(w){ return (w[0]||''); }).join('').toUpperCase().slice(0,3) || 'CV';
-    return {comp:comp, role:role, abbr:abbr};
-  }
-  function atsAutoName(j, ver){
-    var t = resNameParts(j);
-    return 'Resume_' + t.comp + '_' + t.abbr + '_v' + ver + '.pdf';
-  }
-
-  function resumeBase(j){
-    return [
-      {h:'概要 · SUMMARY', lines:[
-        'MS Computer Science · 2027 届 · 目标岗位 '+(j.fn||'技术岗'),
-        '2 段实习 · 1 篇论文 · 熟悉 Python / C++ / SQL'
-      ]},
-      {h:'实习经历 · EXPERIENCE', lines:[
-        '仿真与数据组（2026.06–2026.09）',
-        '负责仿真平台的测试与回归，维护 30+ 个用例。',
-        '参与数据处理流程重构，缩短离线任务耗时。'
-      ]},
-      {h:'项目 · 分布式任务调度', lines:[
-        '用 Python + Redis 搭了个小型任务队列，支持失败重试。',
-        'MySQL 存任务状态，写了基础监控面板。'
-      ]},
-      {h:'技能 · SKILLS', lines:['Python · C++ · SQL · PyTorch · Git · Docker']},
-      {h:'教育 · EDUCATION', lines:['某某大学 · 计算机科学硕士（2025–2027）','GPA 3.8 / 4.0 · 校级奖学金']}
-    ];
-  }
-
-  function optChanges(j){
-    var h = hashStr(key(j));
-    var kw = [ATS_KW[h%9], ATS_KW[(h+4)%9], ATS_KW[(h+7)%9]];
-    return [
-      {id:0, sec:0, line:1, w:3, kind:'关键词补全', label:'补 '+kw[0]+' / '+kw[1],
-       after:'2 段实习 · 1 篇论文 · 熟悉 Python / C++ / SQL · '+kw[0]+' / '+kw[1]},
-      {id:1, sec:1, line:1, w:5, kind:'量化改写', label:'覆盖率 60% → 85%',
-       after:'主导仿真平台的测试与回归：用例从 30 个扩到 120 个，覆盖率 60% → 85%，回归耗时缩短 40%。'},
-      {id:2, sec:1, line:2, w:4, kind:'结果导向', label:'补一条量化结果',
-       after:'重构离线数据管道（'+kw[1]+'），批处理从 6 小时降到 2.5 小时，每天稳定处理 20 万条。'},
-      {id:3, sec:2, line:0, w:4, kind:'关键词补全', label:'补 '+kw[2],
-       after:'用 Python + Redis + '+kw[2]+' 搭任务调度系统，支持失败重试与幂等，峰值 800 QPS。'},
-      {id:4, sec:3, line:0, w:2, kind:'技能对齐', label:'补齐 JD 关键词',
-       after:'Python · C++ · SQL · PyTorch · Git · Docker · '+kw[0]+' · '+kw[2]},
-      {id:5, sec:4, line:2, add:true, w:2, kind:'新增一行', label:'补一条证书',
-       after:'证书 · AWS Certified Cloud Practitioner（2026）'}
-    ];
-  }
-
-  var atsOpt = null, optTimer = null, svFolder = null;
+  var atsOpt = null, optTimer = null;
   var OPT_STEPS = ['解析 JD 里的关键词','对齐你的经历与项目条目','把要点改写成结果导向','按 ATS 规则校验排版','生成左右对比版本'];
 
-  function optScore(){ var sc=atsOpt.base; atsOpt.changes.forEach(function(c){ if(atsOpt.acc[c.id]) sc+=c.w; }); return Math.min(96, sc); }
   function optAccepted(){ var n=0; atsOpt.changes.forEach(function(c){ if(atsOpt.acc[c.id]) n++; }); return n; }
 
   function optStageHTML(){
@@ -2051,7 +1728,7 @@
   function renderAts(j,k,head){
     var stored = REAL_ATS[k];
     if(stored && stored.data){
-      atsOpt = {j:j, k:k, head:head, base:stored.base || 55, baseVer:1, real:true,
+      atsOpt = {j:j, k:k, head:head, real:true,
         realData:stored.data, resumeData:stored.data.resume_data, optimizationId:stored.data.optimization_id,
         sections:stored.sections || [], changes:stored.changes || [], acc:stored.acc || {}, saved:stored.saved || null};
       $('#atsRunner').innerHTML = head + cmpHTML();
@@ -2062,56 +1739,40 @@
       startRealAts(j,k,head,resumeId);
       return;
     }
-    renderAtsDemo(j,k,head);
+    atsOpt = {j:j, k:k, head:head, real:true, changes:[], sections:[], acc:{}, saved:null, guide:true};
+    $('#atsRunner').innerHTML = head + atsGuideHTML(!!resumeId, isDone('ats',k), k);
   }
 
-  function renderAtsDemo(j,k,head){
-    var done = isDone('ats',k), lastA = lastRun('ats',k);
-    var base = lastA ? (lastA.baseScore!=null ? lastA.baseScore : lastA.score) : makeRun('ats',k,1).score;
-    var changes = optChanges(j), acc = {};
-    if(lastA && lastA.accMap){
-      changes.forEach(function(c){ acc[c.id] = lastA.accMap[c.id] ? 1 : 0; });
-    } else {
-      changes.forEach(function(c){ acc[c.id]=1; });
-    }
-    var savedInfo = null;
-    if(lastA && lastA.resId){
-      var rs = resById(lastA.resId);
-      if(rs) savedInfo = {id:rs.id, name:rs.name, folder:rs.folder, auto:!!rs.auto};
-    }
-    var orig = null;
-    if(savedInfo && lastA){
-      var oa = {}; changes.forEach(function(c){ oa[c.id] = acc[c.id] ? 1 : 0; });
-      orig = {score:lastA.score, hit:lastA.hit, acc:oa};
-    }
-    atsOpt = {j:j, k:k, head:head, base:base, baseVer:lastA?lastA.n:1, changes:changes, acc:acc, saved:savedInfo, orig:orig};
-    if(done){ $('#atsRunner').innerHTML = head + cmpHTML(); return; }
-    $('#atsRunner').innerHTML = head + optStageHTML();
-    animateOpt();
+  /* 没有真实简历（或接口不可用）时的 ATS 空态：给上传入口，不跑本地模拟、不出假分数 */
+  function atsGuideHTML(hasResume, done, k){
+    var title = !hasResume ? '先上传一份简历，再做 ATS 优化'
+      : done ? '这次的对比结果不在本机' : '暂时不能开始 ATS 优化';
+    var note = !hasResume
+      ? 'ATS 优化需要一份已解析的真实简历：上传后按目标岗位 JD 改写，原文与改后左右对照，采纳结果由服务端记录。'
+      : done
+        ? '历史记录还在，但服务端返回的逐条改动没有缓存在本机。重跑一次会重新请求服务端并生成新的对比。'
+        : '优化接口暂时不可用，稍后刷新重试。没有服务端结果时不会用本地演示数据凑一份对比。';
+    return '<div class="rsec"><h4>' + title + '</h4>'
+      + '<p class="dnanote">' + note + '</p>'
+      + '<div class="ractions">'
+      + (hasResume ? '' : '<button class="btn-lime" data-go="resume">去上传简历</button>')
+      + (hasResume && done && k ? '<button class="btn-lime" data-rerun="ats" data-k="' + esc(k) + '">重跑一次</button>' : '')
+      + '<button class="btn-ghost" data-back="ats">返回列表</button></div></div>';
   }
 
-  function animateOpt(){
-    clearTimeout(optTimer);
-    var i = 0;
-    function tick(){
-      var el = $('#os'+i); if(el) el.classList.add('on');
-      i++;
-      var fill = $('#optFill'); if(fill) fill.style.width = Math.round(i/OPT_STEPS.length*100)+'%';
-      if(i < OPT_STEPS.length){ optTimer = setTimeout(tick, 400); return; }
-      optTimer = setTimeout(function(){
-        if(!atsOpt) return;
-        ensureAtsDone(atsOpt.k, atsOpt.base);
-        autoArchiveAts();
-        $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
-        var pil = $('#atsRunner .pil');
-        if(pil){ pil.className='pil done'; pil.innerHTML='<i></i>已优化'; }
-        renderQueue('ats'); renderJobs();
-        toast('优化完成：已自动存入简历管理，逐条采纳后可再保存一个新版本');
-      }, 480);
+  function startOpt(k){
+    if(offJobs.has(k)){ toast('该岗位已下线，不能再做 ATS 优化'); return false; }
+    if(!(realResumeId() && window.LXR && LXR.optimizeResume)){
+      go('ats'); openRunner('ats', k);
+      toast('先上传一份简历，再做 ATS 优化');
+      return false;
     }
-    tick();
+    var q = qItemOf('ats',k);
+    if(!q){ q = {k:k, s:'run', t:Date.now()}; QUE.ats.push(q); } else if(q.s !== 'done'){ q.s='run'; }
+    persist('ats'); renderJobs();
+    go('ats'); openRunner('ats',k);
+    return true;
   }
-
   var REAL_SECTION_LABEL = {summary:'个人简介', skills:'技能', experience:'经历', education:'教育',
     projects:'项目', certifications:'证书', contact:'联系方式'};
 
@@ -2178,7 +1839,7 @@
   }
 
   function startRealAts(j, k, head, resumeId){
-    atsOpt = {j:j, k:k, head:head, base:55, baseVer:1, changes:[], acc:{}, saved:null, real:true};
+    atsOpt = {j:j, k:k, head:head, changes:[], acc:{}, saved:null, real:true};
     $('#atsRunner').innerHTML = head + optStageHTML();
     animateOptReal(j, resumeId);
   }
@@ -2206,30 +1867,31 @@
       atsOpt.realData = data;
       atsOpt.resumeData = data.resume_data || {};
       atsOpt.optimizationId = data.optimization_id;
-      atsOpt.base = 55;
       atsOpt.sections = mapped.sections;
       atsOpt.changes = mapped.changes;
       atsOpt.acc = {};
       mapped.changes.forEach(function(c){ atsOpt.acc[c.id] = 1; });
-      REAL_ATS[atsOpt.k] = {data:data, base:55, sections:mapped.sections, changes:mapped.changes, acc:atsOpt.acc, saved:null};
+      REAL_ATS[atsOpt.k] = {data:data, sections:mapped.sections, changes:mapped.changes, acc:atsOpt.acc, saved:null};
       lsSet(K_REAL_ATS, REAL_ATS);
       opt.add(atsOpt.k); lsSet(K_OPT, Array.from(opt));
       $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
       var pil = $('#atsRunner .pil');
       if(pil){ pil.className = 'pil done'; pil.innerHTML = '<i></i>已优化'; }
-      renderQueue('ats'); renderJobs();
+      markJobDone('ats', atsOpt.k, '优化结果已保存');
+      renderJobs();
       if(LXR.refreshCredits) LXR.refreshCredits().then(function(c){ applyCredits(c); });
       toast('优化完成：逐条采纳后可保存这次优化');
     }).catch(function(error){
       clearTimeout(optTimer);
+      if(!atsOpt) return;
       var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
-      if(isLocal && error.status === 500){
-        toast('本地只读：已改用演示优化');
-        renderAtsDemo(atsOpt.j, atsOpt.k, atsOpt.head);
-        return;
-      }
-      closeRunner('ats');
-      toast('优化失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
+      var failedK = atsOpt.k;
+      var failedQueue = qItemOf('ats', failedK);
+      if(failedQueue && failedQueue.s === 'run'){ failedQueue.s = 'wait'; persist('ats'); }
+      atsOpt = {j:atsOpt.j, k:failedK, head:atsOpt.head, real:true, changes:[], sections:[], acc:{}, saved:null, guide:true};
+      $('#atsRunner').innerHTML = atsOpt.head + atsGuideHTML(true, isDone('ats',failedK), failedK);
+      if(isLocal && error.status === 500) toast('本地只读：优化接口不可用');
+      else toast('优化失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
     });
   }
 
@@ -2325,39 +1987,6 @@
     });
   }
 
-  function autoArchiveAts(){
-    if(!atsOpt || atsOpt.saved) return;
-    var st = atsOpt, j = st.j, ver = nextResVer(st.k), lr = lastRun('ats', st.k);
-    var id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2,5);
-    var accMap = {}; st.changes.forEach(function(c){ if(st.acc[c.id]) accMap[c.id] = 1; });
-    var sc = optScore(), n = optAccepted(), hit = Math.round(sc/100*(lr ? lr.total : 25));
-    resData.items.unshift({
-      id:id, name:atsAutoName(j, ver), folder:resData.folders[0].id, ver:'第 '+ver+' 版', vnum:ver,
-      size:'216 KB', upd:'今天', score:sc, jobKey:st.k, job:j.title, company:j.c,
-      accept:n+'/'+st.changes.length, ats:true, auto:true, acc:accMap
-    });
-    resCur = id; saveRes(); lsSet(K_RES_CUR, resCur);
-    if(lr){ lr.resId = id; lr.score = sc; lr.hit = hit; lr.accMap = accMap; persist('ats'); }
-    st.saved = {id:id, name:resData.items[0].name, folder:resData.items[0].folder, auto:true};
-    st.orig = {score:sc, hit:hit, acc:(function(){ var m={}; st.changes.forEach(function(c){ m[c.id] = st.acc[c.id] ? 1 : 0; }); return m; })()};
-    st.dirty = false;
-    if(typeof renderRes === 'function') renderRes();
-  }
-
-  function ensureAtsDone(k, base){
-    var q = qItemOf('ats',k);
-    if(q && q.s==='done' && q.h && q.h.length) return lastRun('ats',k);
-    if(!q){ q = {k:k, s:'done', t:Date.now()}; QUE.ats.push(q); } else { q.s='done'; }
-    var run = pushRun('ats',k);
-    run.score = base;
-    run.baseScore = base;
-    run.hit = Math.round(base/100*run.total);
-    run.ver = '简历第 '+run.n+' 版';
-    opt.add(k); lsSet(K_OPT, Array.from(opt));
-    persist('ats');
-    return run;
-  }
-
   function cvLineLeft(c, t){
     return '<div class="cvline old"><b class="cnum">'+(c.id+1)+'</b><span>'+esc(t)+'</span></div>';
   }
@@ -2372,7 +2001,11 @@
   }
 
   function cmpHTML(){
-    var st = atsOpt, j = st.j, secs = (st.sections && st.sections.length) ? st.sections : resumeBase(j);
+    var st = atsOpt, secs = st.sections || [];
+    if(!st.changes.length){
+      return '<div class="cmpacts"><div class="cmpnote">服务端这次没有返回可改写的条目（可能是简历原文与该岗位 JD 已经对齐）。可以换一份简历或换个岗位再试。</div>'
+        + '<div class="cmpbtns"><button class="btn-ghost" data-back="ats">返回列表</button></div></div>';
+    }
     var map = {};
     st.changes.forEach(function(c){ if(!c.add) map[c.sec+'|'+c.line] = c; });
     var left = '', right = '';
@@ -2392,90 +2025,44 @@
       });
       left += '</div>'; right += '</div>';
     });
-    var sc = optScore(), hit = Math.round(sc/100*25), n = st.changes.length, acc = optAccepted();
-    var saveArea;
-    if(st.real){
-      saveArea = st.saved
-        ? '<div class="savedbar"><b>已保存这次优化</b><span>服务端已记录采纳结果（'+acc+'/'+n+' 处）</span>'
-          + '<div class="cmpbtns"><button class="btn-ghost" data-back="ats">返回列表</button>'
-          + '<button class="btn-lime" data-cvsave>再次保存</button></div></div>'
-        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文；确认后保存，服务端会记录这次采纳结果。</div>'
-          + '<div class="cmpbtns">'
-          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
-          + '<button class="btn-lime" data-cvsave>保存这次优化</button></div></div>';
-    } else {
-      saveArea = st.saved
-        ? '<div class="savedbar"><b>'+(st.saved.auto ? '已自动存入简历管理' : '已保存')+'</b><span>「'+esc(st.saved.name)+'」已存到「'+esc(resFolderName(st.saved.folder))+'」，并设为 ATS 使用中'
-          + (st.dirty ? ' · 这次调整还没保存' : '') + '</span>'
-          + '<div class="cmpbtns">'+(st.saved.id ? '<button class="btn-ghost" data-pv="'+st.saved.id+'">预览这份</button>' : '')
-          + '<button class="btn-ghost" data-back="ats">返回列表</button>'
-          + '<button class="btn-lime" data-cvsave>保存为新版本</button></div></div>'
-        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文，匹配度同步回退；确认后保存，会生成一份新简历放进「简历管理」。</div>'
-          + '<div class="cmpbtns">'
-          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
-          + '<button class="btn-lime" data-cvsave>保存为新简历</button></div></div>';
-    }
+    var n = st.changes.length, acc = optAccepted();
+    var saveArea = st.saved
+      ? '<div class="savedbar"><b>已保存这次优化</b><span>服务端已记录采纳结果（'+acc+'/'+n+' 处）</span>'
+        + '<div class="cmpbtns"><button class="btn-ghost" data-back="ats">返回列表</button>'
+        + '<button class="btn-lime" data-cvsave>再次保存</button></div></div>'
+      : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文；确认后保存，服务端会记录这次采纳结果。</div>'
+        + '<div class="cmpbtns">'
+        + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
+        + '<button class="btn-lime" data-cvsave>保存这次优化</button></div></div>';
     return '<div class="cmpbar">'
-      + '<div class="cmpscore"><span>优化前</span><b>'+st.base+'%</b></div>'
-      + '<div class="cmparrow">→</div>'
-      + '<div class="cmpscore now"><span>优化后</span><b>'+sc+'%</b></div>'
-      + '<div class="cmpstat">采纳 <b>'+acc+'</b>/'+n+' 处改动 · 关键词命中 <b>'+hit+'</b>/25</div>'
+      + '<div class="cmpstat">服务端优化 · 共 <b>'+n+'</b> 处改动 · 已采纳 <b>'+acc+'</b> 处</div>'
       + '</div>'
       + '<div class="cmp">'
-      + '<div class="paper"><div class="ph"><span class="t">优化前 · 简历第 '+st.baseVer+' 版</span><span class="n">原文</span></div><div class="pbody">'+left+'</div></div>'
-      + '<div class="paper after"><div class="ph"><span class="t">优化后 · '+(st.saved?'已归档':'待确认')+'</span><span class="n">荧光黄 = 改动</span></div><div class="pbody">'+right+'</div></div>'
+      + '<div class="paper"><div class="ph"><span class="t">优化前 · 原文</span><span class="n">简历</span></div><div class="pbody">'+left+'</div></div>'
+      + '<div class="paper after"><div class="ph"><span class="t">优化后 · '+(st.saved?'已保存':'待确认')+'</span><span class="n">荧光黄 = 改动</span></div><div class="pbody">'+right+'</div></div>'
       + '</div>'
       + saveArea;
   }
-
-  function syncAtsRun(){
-    if(!atsOpt) return;
-    if(atsOpt.saved){ atsOpt.dirty = true; return; }   /* 已保存过：改动先留在界面上 */
-    var r = lastRun('ats', atsOpt.k); if(!r) return;
-    var sc = optScore();
-    r.score = sc; r.hit = Math.round(sc/100*r.total);
-    r.accMap = {};
-    atsOpt.changes.forEach(function(c){ if(atsOpt.acc[c.id]) r.accMap[c.id] = 1; });
-    persist('ats');
-  }
-
-  /* 离开时：有未保存改动就提醒；不保存则把记录恢复成上一版 */
+  /* 离开时：有未保存改动就提醒；不保存则回到上次已保存的采纳结果 */
   var dvCtx = null;
-  function optAccCount(map){ var n=0; for(var k in map){ if(map[k]) n++; } return n; }
   function openDirty(){
     if(!atsOpt) return;
-    var o = atsOpt.orig || {}, j = atsOpt.j;
+    var j = atsOpt.j;
     dvCtx = {k:atsOpt.k};
     $('#dvTile').textContent = j.i;
     $('#dvJob').textContent = j.title;
     $('#dvMeta').textContent = j.c + ' · ' + j.city;
-    var nowAcc = optAccepted(), nowSc = optScore();
-    $('#dvNote').textContent = '现在采纳 ' + nowAcc + '/' + atsOpt.changes.length + ' 处，匹配 ' + nowSc + '%。'
-      + '不保存返回列表会恢复上一版：采纳 ' + optAccCount(o.acc||{}) + '/' + atsOpt.changes.length + ' 处，匹配 ' + o.score + '%。';
+    $('#dvNote').textContent = '现在采纳 ' + optAccepted() + '/' + atsOpt.changes.length + ' 处。'
+      + '不保存返回列表会回到上次已保存的采纳结果。';
     $('#dvMask').classList.add('on');
   }
   function closeDirty(){ $('#dvMask').classList.remove('on'); dvCtx = null; }
   function keepOrigOpt(){
     var st = atsOpt; if(!st) return;
-    var r = lastRun('ats', st.k);
-    if(r && st.orig){
-      r.score = st.orig.score; r.hit = st.orig.hit;
-      r.accMap = {}; st.changes.forEach(function(c){ if(st.orig.acc[c.id]) r.accMap[c.id] = 1; });
-      persist('ats');
-    }
-    if(st.saved && st.saved.id && st.orig){
-      var it = resById(st.saved.id);
-      if(it){
-        it.score = st.orig.score;
-        it.accept = optAccCount(st.orig.acc)+'/'+st.changes.length;
-        it.acc = {}; st.changes.forEach(function(c){ if(st.orig.acc[c.id]) it.acc[c.id] = 1; });
-        saveRes();
-        if(typeof renderRes === 'function') renderRes();
-      }
-    }
+    if(st.real && REAL_ATS[st.k]) st.acc = REAL_ATS[st.k].acc || {};
     closeDirty();
     closeRunner('ats'); renderJobs();
-    toast('已恢复上一版：采纳 ' + optAccCount(st.orig?st.orig.acc:{}) + ' 处，匹配 ' + (st.orig?st.orig.score:'-') + '%');
+    toast('已返回列表，没有保存这次的改动');
   }
   function requestExit(type){
     if(type==='ats' && atsOpt && atsOpt.saved && atsOpt.dirty){ openDirty(); return; }
@@ -2484,76 +2071,14 @@
   function toggleChange(id){
     if(!atsOpt) return;
     atsOpt.acc[id] = atsOpt.acc[id] ? 0 : 1;
-    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
     if(atsOpt.saved) atsOpt.dirty = true;
-    syncAtsRun();
     $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
     renderJobs();
   }
   function discardOpt(){
     if(!atsOpt) return;
-    var lv = atsOpt.base;
-    atsOpt.changes.forEach(function(c){ atsOpt.acc[c.id] = 0; });
-    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
-    syncAtsRun();
     closeRunner('ats'); go('ats'); renderJobs();
-    toast('已保留原简历，这次记 '+lv+'%，没有生成新版本');
-  }
-
-  function startOpt(k){
-    if(offJobs.has(k)){ toast('该岗位已下线，不能再做 ATS 优化'); return false; }
-    var realRun = !!(realResumeId() && window.LXR && LXR.optimizeResume);
-    if(!realRun && !spendPoints('ats',k)) return false;
-    var q = qItemOf('ats',k);
-    if(!q){ q = {k:k, s:'run', t:Date.now()}; QUE.ats.push(q); } else { q.s='run'; }
-    persist('ats'); renderJobs();
-    go('ats'); openRunner('ats',k);
-    return true;
-  }
-
-  function renderSvFold(){
-    var box = $('#svFold'); if(!box) return;
-    box.innerHTML = resData.folders.map(function(f){
-      return '<button class="fchip'+(svFolder===f.id?' on':'')+'" data-svf="'+f.id+'">'+esc(f.name)+'</button>';
-    }).join('');
-  }
-  function openResSave(){
-    if(!atsOpt) return;
-    var ver = nextResVer(atsOpt.k);
-    svFolder = resData.folders[0].id;
-    $('#svName').value = atsAutoName(atsOpt.j, ver);
-    renderSvFold();
-    $('#svNote').textContent = '匹配度 '+optScore()+'% · 采纳 '+optAccepted()+'/'+atsOpt.changes.length+' 处改动 · 保存后会设为 ATS 使用中';
-    $('#svMask').classList.add('on');
-    setTimeout(function(){ var n=$('#svName'); if(n){ n.focus(); n.select(); } }, 60);
-  }
-  function closeSv(){ $('#svMask').classList.remove('on'); }
-  function doResSave(){
-    if(!atsOpt) return;
-    var name = $('#svName').value.trim() || 'Resume.pdf';
-    var folder = svFolder || resData.folders[0].id;
-    var ver = nextResVer(atsOpt.k);
-    var id = 'r'+Date.now();
-    resData.items.unshift({
-      id:id, name:name, folder:folder, ver:'第 '+ver+' 版', vnum:ver, size:'216 KB', upd:'今天',
-      score:optScore(), jobKey:atsOpt.k, job:atsOpt.j.title, company:atsOpt.j.c, ats:true,
-      accept:optAccepted()+'/'+atsOpt.changes.length,
-      acc:(function(){ var m={}; atsOpt.changes.forEach(function(c){ if(atsOpt.acc[c.id]) m[c.id]=1; }); return m; })()
-    });
-    resCur = id; saveRes(); lsSet(K_RES_CUR, resCur);
-    var lr = lastRun('ats', atsOpt.k);
-    if(lr){
-      lr.resId = id; lr.score = optScore(); lr.hit = Math.round(lr.score/100*lr.total);
-      lr.accMap = {}; atsOpt.changes.forEach(function(c){ if(atsOpt.acc[c.id]) lr.accMap[c.id] = 1; });
-      persist('ats');
-    }
-    closeSv();
-    atsOpt.saved = {id:id, name:name, folder:folder};
-    atsOpt.orig = {score:optScore(), hit:Math.round(optScore()/100*(lastRun('ats',atsOpt.k) ? lastRun('ats',atsOpt.k).total : 25)), acc:(function(){ var m={}; atsOpt.changes.forEach(function(c){ m[c.id]=atsOpt.acc[c.id] ? 1 : 0; }); return m; })()};
-    atsOpt.dirty = false;
-    $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
-    if(typeof renderRes === 'function') renderRes();
-    toast('已保存「'+name+'」到「'+resFolderName(folder)+'」，ATS 会用这一版');
+    toast('已保留原简历，没有保存任何改动');
   }
 
   function openRunner(type,k){
@@ -2567,8 +2092,8 @@
       + '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 5-7 7 7 7"/></svg>'
       + '返回列表</button>'
       + (isDone(type,k)
-          ? '<span class="pil done"><i></i>'+(type==='ats'?'已优化':'已模拟')+'</span>'
-          : '<span class="pil run"><i></i>'+(type==='ats'?'优化中':'出题中')+'</span>') + '</div>'
+          ? '<span class="pil done"><i></i>'+(type==='ats'?'已优化':'已完成')+'</span>'
+          : '<span class="pil run"><i></i>待开始</span>') + '</div>'
       + '<div class="rtop"><div class="tile">'+esc(j.i)+'</div><div>'
       + '<h2>'+esc(j.title)+'</h2>'
       + '<p>'+esc(j.c)+' · '+esc(j.city)+' · '+esc(j.level)+' · '+esc(j.payText)+'</p></div></div>';
@@ -2576,30 +2101,22 @@
     if(type==='ats'){
       renderAts(j,k,head);
     } else {
+      var hasResume = !!(realResumeId() && window.LXR && LXR.interviewChat);
       box.innerHTML = head
-        + '<div class="meter"><div class="mrow"><span>模拟前预览 · 6 个环节</span>'
-        + '<b class="num" style="font-size:17px">25 分钟 · 6 道题</b></div></div>'
-        + '<div class="useres">'
-        +   '<button class="swpill'+(useAts(k)?' on':'')+'" data-mockres="'+esc(key(j))+'" aria-pressed="'+(useAts(k)?'true':'false')+'">'
-        +     '<span class="sw"><i></i></span>使用 ATS 优化版简历</button>'
-        +   '<span class="useres-note">'+esc(mresNote(k))+'</span>'
-        +   (atsVer(k) ? '' : '<button class="useres-cta" data-goats="'+esc(key(j))+'">先去做 ATS 优化 →</button>')
-        +   '</div>'
-        + dnaHTML(j)
-        + '<div class="ractions">'
-        + (offJobs.has(key(j))
-            ? '<span class="offnote">该岗位已下线，这里只能查看历史结果</span>'
-            : '<button class="btn-dark" data-mockstart="'+type+'" data-k="'+esc(key(j))+'">'+IC.play+'开始模拟面试（25 分钟）</button>'
-              + '<button class="btn-ghost" data-redo="'+type+'" data-k="'+esc(key(j))+'">重新模拟</button>'
-              + (realResumeId() && window.LXR && LXR.interviewChat
-                  ? '<button class="btn-ghost ri-entry" data-ristart="'+esc(key(j))+'">真实 AI 面试（2 题 · 文字作答）</button>'
-                  : ''))
-        + '</div>'
+        + '<div class="meter"><div class="mrow"><span>真实 AI 面试</span>'
+        + '<b class="num" style="font-size:17px">文字作答 · 结束后出报告</b></div></div>'
+        + (hasResume
+            ? '<p class="useres-note" style="margin-top:14px">面试官会按岗位 JD 和你已解析的简历逐题提问，回答用文字提交；结束后生成报告，报告只在本页展示，不写回本机。</p>'
+              + '<div class="ractions"><button class="btn-dark" data-ristart="'+esc(key(j))+'">开始真实 AI 面试</button>'
+              + '<button class="btn-ghost" data-go="resume">查看简历</button></div>'
+            : '<div class="rsec"><h4>先上传一份简历，再开始 AI 面试</h4>'
+              + '<p class="dnanote">AI 面试需要一份已解析的真实简历：面试官会按简历里的项目和技能追问，没有简历时不会用本地题库凑一场。</p>'
+              + '<div class="ractions"><button class="btn-lime" data-go="resume">去上传简历</button>'
+              + '<button class="btn-ghost" data-back="mock">返回列表</button></div></div>');
     }
     box.hidden = false;
     listBox.hidden = true;
   }
-
   function closeRunner(type){
     runCtx[type]=null;
     if(type==='ats'){ atsOpt = null; clearTimeout(optTimer); }
@@ -2608,291 +2125,8 @@
     renderQueue(type);
   }
 
-  /* ==================================================== 模拟面试（视频 / 语音） */
-  var sim = null, simTimer = null, simLastK = null, simStream = null, simRec = null;
-
-  function simTimeText(){
-    var left = Math.max(0, 25*60 - (sim?sim.used:0));
-    var m = Math.floor(left/60), ss = left%60;
-    return (m<10?'0':'')+m+':'+(ss<10?'0':'')+ss;
-  }
-  function renderSimTime(){ var el=$('#simTime'); if(el) el.textContent = simTimeText(); }
-
-  function stopTalk(){
-    try{ if(window.speechSynthesis) speechSynthesis.cancel(); }catch(e){}
-    var w=$('#simWave'); if(w) w.classList.remove('on');
-  }
-  function say(text){
-    try{
-      if(!window.speechSynthesis) return;
-      stopTalk();
-      var u = new SpeechSynthesisUtterance(text);
-      u.lang = 'zh-CN'; u.rate = .96; u.pitch = 1;
-      u.onstart = function(){ $('#simWave').classList.add('on'); $('#simState').textContent = '正在提问'; };
-      u.onend = function(){ $('#simWave').classList.remove('on'); $('#simState').textContent = '等你的回答'; };
-      speechSynthesis.speak(u);
-    }catch(e){}
-  }
-
-  function stopRec(){
-    if(simRec){ try{ simRec.stop(); }catch(e){} simRec = null; }
-    if(sim) sim.mic = false;
-    var b = $('#simMic'); if(b){ b.classList.remove('on'); $('#simMicTxt').textContent = '重新回答'; }
-    var st = $('#simState'); if(st){ st.textContent = ($('#simFallback') && !$('#simFallback').hidden) ? '改用文字作答' : '等你的回答'; }
-  }
-
-  function showFallback(){
-    var fb = $('#simFallback');
-    if(!fb || !fb.hidden) return;
-    fb.hidden = false;
-    var st = $('#simState'); if(st) st.textContent = '改用文字作答';
-    var t = $('#simText'); if(t){ t.value = sim ? (sim.ans[sim.i]||'') : ''; t.focus(); }
-  }
-
-  function startRec(){
-    if(!sim) return;
-    stopTalk();
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if(!SR){ toast('当前浏览器不支持语音识别，已切到打字模式'); showFallback(); return; }
-    try{
-      simRec = new SR();
-      simRec.lang = 'zh-CN'; simRec.continuous = true; simRec.interimResults = true;
-      var base = sim.ans[sim.i] || '';
-      simRec.onresult = function(ev){
-        var txt = '';
-        for(var i=ev.resultIndex;i<ev.results.length;i++){ txt += ev.results[i][0].transcript; }
-        sim.ans[sim.i] = (base ? base + ' ' : '') + txt;
-        var cap = $('#simMyCap');
-        if(cap){ cap.textContent = sim.ans[sim.i] || '正在听…'; cap.classList.add('live'); }
-      };
-      simRec.onerror = function(){ toast('麦克风没起来，可以先打字作答'); stopRec(); showFallback(); };
-      simRec.start();
-      sim.mic = true;
-      $('#simMic').classList.add('on'); $('#simMicTxt').textContent = '结束回答';
-      $('#simState').textContent = '正在听你回答';
-    }catch(err){ showFallback(); }
-  }
-
-  function startCam(){
-    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ toast('本机不支持摄像头'); return; }
-    navigator.mediaDevices.getUserMedia({video:{width:960,height:720},audio:false}).then(function(st){
-      simStream = st;
-      var v = $('#simCam'); v.srcObject = st; v.style.display = 'block';
-      var e = $('#simCamEmpty'); if(e) e.hidden = true;
-    }).catch(function(){ toast('摄像头没授权，可在浏览器里允许后重试'); });
-  }
-
-  function renderSim(){
-    var j = sim.j, item = sim.qs[sim.i];
-    $('#simAva').textContent = j.i;
-    $('#simTitle').textContent = j.title;
-    $('#simSub').textContent = j.c+' · '+j.city+' · 第 '+((lastRun('mock',sim.k)||{n:0}).n+1)+' 轮';
-    $('#simSec').textContent = '环节 '+(sim.i+1)+' / '+sim.qs.length+' · '+item.sec;
-    $('#simCap').textContent = item.q;
-    var capEl = $('#simMyCap');
-    capEl.textContent = sim.ans[sim.i] || '点击下面的麦克风开始回答';
-    capEl.classList.toggle('live', !!sim.ans[sim.i]);
-    $('#simNext').textContent = sim.i===sim.qs.length-1 ? '结束本轮' : '下一题';
-    var b = $('#simMic'); b.classList.remove('on');
-    $('#simMicTxt').textContent = sim.ans[sim.i] ? '继续回答' : '开始回答';
-    $('#simLiveTxt').textContent = '模拟面试中 · '+item.sec;
-    $('#simDots').innerHTML = sim.qs.map(function(x,ix){
-      return '<i class="'+(ix<sim.i?'on':ix===sim.i?'now':'')+'"></i>';
-    }).join('');
-    renderSimTime();
-    say(item.q);
-  }
-
-  function goAtsFor(k){
-    closeGuard();
-    if(!isDone('ats', k)){ if(!markDone('ats', k)) return; }
-    go('ats'); openRunner('ats', k); renderJobs();
-    toast('已按这个岗位做 ATS 优化，回到 AI Mock 就能用优化版出题');
-  }
-
-  function openSim(k){
-    var j = findJob(k); if(!j) return;
-    simLastK = k;
-    var av = atsVer(k), on = useAts(k) && av;
-    sim = {k:k, j:j, qs:mockQs(j,k,on,av), i:0, ans:[], used:0, done:false, mic:false};
-    $('#sim').hidden = false;
-    $('#simRes').hidden = true;
-    $('#simBody').style.display = '';
-    var fb = $('#simFallback'); if(fb) fb.hidden = true;
-    var bot = document.querySelector('.simbot'); if(bot) bot.style.display = '';
-    document.body.style.overflow = 'hidden';
-    if(simTimer) clearInterval(simTimer);
-    simTimer = setInterval(function(){
-      if(!sim || sim.done) return;
-      sim.used++;
-      renderSimTime();
-      if(sim.used >= 25*60) finishSim();
-    }, 1000);
-    renderSim();
-    setTimeout(startCam, 400);
-  }
-
-  function simStep(dir){
-    if(!sim || sim.done) return;
-    stopRec();
-    var fb = $('#simFallback');
-    if(fb && !fb.hidden){ var t=$('#simText'); if(t) sim.ans[sim.i] = t.value.trim(); }
-    if(dir>0 && sim.i===sim.qs.length-1){ finishSim(); return; }
-    sim.i = Math.max(0, Math.min(sim.qs.length-1, sim.i+dir));
-    if(fb) fb.hidden = true;
-    renderSim();
-  }
-
-  var MOCK_W = [10,25,25,20,12,8];
-
-  /* 按回答文本打一个可解释的分：长度、结构、量化、关键词、口头语 */
-  function scoreAns(text, kws){
-    var t = (text||'').trim();
-    if(!t) return {score:0, len:0, hit:0};
-    var len = t.replace(/\s/g,'').length;
-    var n = 34;
-    if(len >= 20) n += 14;
-    if(len >= 60) n += 12;
-    if(len >= 120) n += 8;
-    if(/[0-9]|百分|倍|小时|天|万|千|人|ms|秒|分钟/.test(t)) n += 10;
-    if(/结论|先说|第一|因为|所以|结果|最后|复盘|坑|取舍|优先/.test(t)) n += 10;
-    var hit = 0;
-    for(var i=0;i<kws.length;i++){ if(t.indexOf(kws[i])>=0) hit++; }
-    if(hit) n += Math.min(8, hit*4);
-    if(/(嗯|然后呢|就是|那个|其实吧)/.test(t)) n -= 6;
-    if(len < 12) n -= 10;
-    return {score: Math.max(30, Math.min(96, Math.round(n))), len: len, hit: hit};
-  }
-
-  function dimNote(sec, sc, a){
-    if(!a) return '没有作答，这一环节算缺口';
-    if(sec==='自我介绍') return sc>=80 ? '结论先行，长度合适' : '偏长或偏散，先给一句结论';
-    if(sec==='项目深挖') return sc>=80 ? '目标—做法—结果都交代了' : '缺指标和「差在哪」，面试官会继续追';
-    if(sec==='技术追问') return sc>=80 ? '讲到了真实场景和坑' : '停在名词层面，没有使用场景';
-    if(sec==='场景推演') return sc>=85 ? '有明确的排序依据' : sc>=68 ? '有排序，但依据偏软' : '没说清为什么先做这个';
-    if(sec==='行为面') return sc>=80 ? '例子具体，能扛追问' : '例子太泛，缺具体冲突和结果';
-    return sc>=72 ? '反问有信息量' : '反问太笼统，没问出岗位约束';
-  }
-
-  function finishSim(){
-    if(!sim || sim.done) return;
-    sim.done = true;
-    stopRec(); stopTalk();
-    if(simTimer){ clearInterval(simTimer); simTimer = null; }
-
-    var j = sim.j, qs = sim.qs, answers = sim.ans;
-    var kws = ATS_KW.filter(function(w){
-      return answers.some(function(a){ return (a||'').indexOf(w) >= 0; });
-    }).slice(0, 6);
-    var dims = [], total = 0, i;
-    for(i=0;i<qs.length;i++){
-      var r = scoreAns(answers[i], ATS_KW);
-      dims.push({sec:qs[i].sec, score:r.score, len:r.len, hit:r.hit, note:dimNote(qs[i].sec, r.score, answers[i])});
-      total += r.score * MOCK_W[i];
-    }
-    total = Math.round(total / 100);
-
-    var ok = markDone('mock', sim.k);
-    var hist = (qItemOf('mock', sim.k)||{}).h || [];
-    var run = hist[hist.length-1];
-    if(ok && run){
-      run.score = total;
-      run.hit = Math.round(total/100*run.total);
-      run.dims = dims;
-      run.kws = kws;
-      lsSet(K_MOCK, QUE.mock);
-    }
-    var last = run || {score:total, n:1, res:'原始简历'};
-    var prev = hist.length > 1 ? hist[hist.length-2] : null;
-    var used = sim.used, uTxt = used<60 ? used+' 秒' : Math.floor(used/60)+' 分 '+(used%60)+' 秒';
-    var date = new Date();
-    var dateStr = (date.getMonth()+1)+' 月 '+date.getDate()+' 日';
-
-    /* 先把「生成报告」状态露出来 */
-    $('#simRes').hidden = false;
-    var rc = $('#repCalc'), rb = $('#repBody');
-    if(rc) rc.hidden = false;
-    if(rb) rb.hidden = true;
-    $('#simBody').style.display = 'none';
-    var bot = document.querySelector('.simbot'); if(bot) bot.style.display = 'none';
-    var fb = $('#simFallback'); if(fb) fb.hidden = true;
-    $('#simLiveTxt').textContent = '模拟已结束';
-
-    renderQueue('mock');
-
-    setTimeout(function(){
-      if(rc) rc.hidden = true;
-      if(rb) rb.hidden = false;
-
-      $('#repTitle').textContent = j.title;
-      $('#repSub').textContent = j.c+' · '+j.city+' · 第 '+last.n+' 轮 · '+dateStr;
-      $('#simScore').textContent = total;
-      $('#simDelta').textContent = prev
-        ? '上次 '+prev.score+' 分 → 本轮 '+total+' 分 '+(total-prev.score>0?'+':(total-prev.score<0?'':'±'))+(total-prev.score!==0?(total-prev.score):0)
-        : '首次模拟';
-      $('#simResNote').textContent = '按'+(last.cal==='ats'?' ATS 优化版口径':'原始简历口径')
-        +'评分：6 个环节按 10/25/25/20/12/8 的权重加权，'+ (ok?'已记入记录。':'积分不足，未记入记录。');
-      $('#repMeta').innerHTML =
-          '<div><span>用时</span><b>'+uTxt+'</b></div>'
-        + '<div><span>环节</span><b>'+qs.length+' / '+qs.length+'</b></div>'
-        + '<div><span>简历版本</span><b>'+(last.res||'原始简历')+'</b></div>'
-        + '<div><span>建议</span><b>'+(total>=85?'可以投递':total>=70?'再练 1 轮':'先补项目细节')+'</b></div>';
-
-      $('#simDims').innerHTML = dims.map(function(d,ix){
-        return '<div class="repdim">'
-          + '<span class="dix">'+('0'+(ix+1)).slice(-2)+'</span>'
-          + '<b>'+esc(d.sec)+'</b>'
-          + '<span class="dimnote">'+esc(d.note)+'</span>'
-          + '<span class="sc">'+d.score+'</span>'
-          + '</div>'
-          + '<div class="repdim" style="padding-top:0;border-bottom:1px solid var(--line-soft)"><span></span>'
-          + '<span class="repbar" style="grid-column:2/5"><i style="width:'+d.score+'%"></i></span></div>';
-      }).join('');
-
-      var kwShow = kws.length ? kws : ['未命中 JD 关键词'];
-      $('#simKws').innerHTML = kwShow.map(function(w){ return '<span class="rchip">'+esc(w)+'</span>'; }).join('');
-      var gaps = ATS_KW.filter(function(w){ return kws.indexOf(w) < 0; }).slice(0,4);
-      $('#simGaps').textContent = kws.length
-        ? '缺口：'+gaps.join('、')+' 没在回答里出现过，下一轮可以主动带出来。'
-        : '整轮没提到 JD 里的关键词，先把岗位关键词背下来再练。';
-
-      var weak = dims.slice().sort(function(a,b){ return a.score-b.score; })[0];
-      var strong = dims.slice().sort(function(a,b){ return b.score-a.score; })[0];
-      $('#simSummary').textContent = '6 个环节加权后 '+total+' 分。最好的是「'+strong.sec+'」（'+strong.score
-        +' 分），最弱的是「'+weak.sec+'」（'+weak.score+' 分）。'
-        + (total>=85 ? '整体已经能进真实面试，下一轮重点练被追问时的抗压。'
-          : total>=70 ? '基本盘有了，下一轮先把「'+weak.sec+'」补齐：多给一个具体例子和数字。'
-          : '内容还偏空，建议先按大纲把每个环节写一版要点，再回来练。');
-
-      $('#simQlist').innerHTML = qs.map(function(q,ix){
-        var d = dims[ix], a = (answers[ix]||'').trim();
-        return '<div class="qrev">'
-          + '<h5><span>'+('0'+(ix+1)).slice(-2)+' · '+esc(q.sec)+'</span><b>'+d.score+' 分</b></h5>'
-          + '<p class="qq">'+esc(q.q)+'</p>'
-          + '<div class="qab"><span class="qlab">你的回答</span>'
-          + '<p class="qa'+(a ? '' : ' empty')+'">'+(a ? esc(a.length>220 ? a.slice(0,220)+'…' : a) : '这一题没有作答')+'</p></div>'
-          + '<p class="qn2"><span class="qlab">点评</span> '+esc(d.note)+'</p>'
-          + '</div>';
-      }).join('');
-
-      $('#simRes').scrollTop = 0;
-    }, 1100);
-  }
-
-  function closeSim(){
-    if(simTimer){ clearInterval(simTimer); simTimer = null; }
-    stopRec(); stopTalk();
-    if(simStream){ try{ simStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){} simStream = null; }
-    var v = $('#simCam'); if(v){ v.srcObject = null; v.style.display = 'none'; }
-    var e = $('#simCamEmpty'); if(e) e.hidden = false;
-    $('#sim').hidden = true;
-    document.body.style.overflow = '';
-    sim = null;
-    renderQueue('mock');
-  }
-
   /* ==================================================== 真实 AI 面试（SSE 流式，2 题文字作答）
-     和上面的 25 分钟演示模拟完全分开：独立弹窗、独立会话，演示模拟的行为没有改动。 */
+     独立弹窗、独立会话；页面不再提供本地题库模拟，只有这条真实链路。 */
   var ri = null, riSeq = 0;
   var RI_ROUNDS = 1;
 
@@ -2966,13 +2200,13 @@
     var status = error && error.status;
     var raw = (error && error.message) || '';
     var local = riIsLocal();
-    if(status === 402) return '积分不足：真实 AI 面试暂不可用，可以继续用 25 分钟演示模拟';
-    if(status === 403) return local ? '本地只读：真实 AI 面试暂不可用（HTTP 403），可以继续用 25 分钟演示模拟'
+    if(status === 402) return '积分不足：真实 AI 面试暂不可用，可以先去积分页查看余额';
+    if(status === 403) return local ? '本地只读：真实 AI 面试暂不可用（HTTP 403）'
                                     : '当前账号没有真实面试权限';
     if(status === 409) return raw || '面试进度已变化，请刷新后重新开始';
     if(status === 429) return '请求太频繁，等一会儿再试';
     if(status === 500 || status === 502 || status === 503) {
-      return local ? '本地只读：真实 AI 面试暂不可用（HTTP ' + status + '），可以继续用 25 分钟演示模拟'
+      return local ? '本地只读：真实 AI 面试暂不可用（HTTP ' + status + '）'
                    : '真实面试服务暂时不可用（HTTP ' + status + '）';
     }
     if(status) return '真实面试请求失败（HTTP ' + status + '）' + (raw ? '：' + raw : '');
@@ -3194,7 +2428,7 @@
       riPill('出错', 'err');
       riSetStatusSafe(run, message);
       riMsg('sys', message);
-      riHint(ev.retryable ? '可以再试一次' : '可以先关闭弹窗，用演示模拟继续练');
+      riHint(ev.retryable ? '可以再试一次' : '可以先关闭弹窗，稍后再试');
       return;
     }
   }
@@ -3267,6 +2501,7 @@
     if(!riAlive(run)) return;
     run.busy = false;
     run.reportDone = true;
+    if(run.k) markJobDone('mock', run.k, '面试报告已生成');
     riSync();
     var box = $('#riRep'); if(!box) return;
     var verdict = (report && report.verdict) || {};
@@ -3322,7 +2557,7 @@
     var dlg = $('#riDlg'); if(dlg) dlg.classList.add('reported');
     var chat = $('#riChat'); if(chat) chat.scrollTop = chat.scrollHeight;
     riPill('已出报告', 'done');
-    riStatus('报告已生成 · 关掉弹窗后原来的 25 分钟演示模拟照常可用');
+    riStatus('报告已生成 · 可以关闭弹窗或再来一场');
     riHint('报告只保存在这次弹窗里');
     if(box.scrollTop) box.scrollTop = 0;
   }
@@ -3463,33 +2698,6 @@
 
   /* ---------- 简历预览 ---------- */
   var pvCtx = null;
-  function runByResId(id){
-    var hit = null;
-    QUE.ats.forEach(function(it){ (it.h||[]).forEach(function(r){ if(r.resId===id) hit = r; }); });
-    return hit;
-  }
-  function pvGuessAcc(it, ch){
-    var lr = it.jobKey ? lastRun('ats', it.jobKey) : null;
-    if(!lr || it.score==null) return null;
-    var base = lr.baseScore!=null ? lr.baseScore : lr.score;
-    var delta = it.score - base, want = parseInt(String(it.accept||'0/6').split('/')[0], 10);
-    var n = ch.length, best = null;
-    for(var m=0; m<(1<<n) && !best; m++){
-      var cnt=0, s=0;
-      for(var i=0;i<n;i++){ if(m&(1<<i)){ cnt++; s+=ch[i].w; } }
-      if(cnt===want && s===delta){
-        best = {};
-        for(var i2=0;i2<n;i2++) best[ch[i2].id] = (m&(1<<i2)) ? 1 : 0;
-      }
-    }
-    return best;
-  }
-  function pvAccOf(it, ch){
-    if(it.acc) return it.acc;
-    var r = runByResId(it.id);
-    if(r && r.accMap) return r.accMap;
-    return pvGuessAcc(it, ch);
-  }
   /* 预览抬头只用真实资料（meState / LXR.meProfile）；缺失字段留空，姓名缺失显示「未填写」，
      不回落任何演示姓名 / 邮箱 / 城市 / GitHub。 */
   function pvHeaderHTML(){
@@ -3509,56 +2717,36 @@
       + (line.length ? '<div class="pvcx">' + line.join(' · ') + '</div>' : '')
       + '</div>';
   }
-  function pvPaperHTML(it, hi){
-    var j = it.jobKey ? findJob(it.jobKey) : null;
-    var fnName = j ? j.fn : (it.job && it.job.indexOf('数据')>=0 ? 'Data Engineer' : 'Software Engineer');
-    var secs = resumeBase({fn:fnName});
-    var ch = j ? optChanges(j) : [];
-    var acc = ch.length ? pvAccOf(it, ch) : null;
-    var map = {};
-    ch.forEach(function(c){ if(!c.add) map[c.sec+'|'+c.line] = c; });
+  /* 预览内容只来自服务端解析出的画像字段；不再拼一份通用演示简历。 */
+  function pvPaperHTML(){
+    var d = meData();
+    var secs = [];
+    var edu = [d.school, d.major, d.cohort].filter(Boolean).join(' · ');
+    if(edu) secs.push({h:'教育 · EDUCATION', lines:[edu]});
+    if(d.visa || d.loc) secs.push({h:'基本信息 · PROFILE', lines:[[d.loc, d.visa].filter(Boolean).join(' · ')]});
+    if(d.roles && d.roles.length) secs.push({h:'求职意向 · TARGET', lines:[d.roles.join(' · ')]});
+    if(d.stack && d.stack.length) secs.push({h:'技能 · SKILLS', lines:[d.stack.join(' · ')]});
+    if(!secs.length) secs.push({h:'简历内容', lines:['解析画像暂时为空；上传简历后这里会显示从简历里读到的字段。']});
     var out = '<div class="pvpaper">' + pvHeaderHTML();
-    secs.forEach(function(sec, si){
+    secs.forEach(function(sec){
       out += '<div class="pvsec"><div class="pvh">'+esc(sec.h)+'</div>';
-      sec.lines.forEach(function(t, li){
-        var c = map[si+'|'+li], on = c && acc && acc[c.id];
-        if(on && hi) out += '<div class="pvline chg"><span>'+esc(c.after)+'</span><em>'+esc(c.kind)+'</em></div>';
-        else out += '<div class="pvline">'+esc(on ? c.after : t)+'</div>';
-      });
-      ch.forEach(function(c){
-        if(c.add && c.sec===si && acc && acc[c.id]){
-          out += hi
-            ? '<div class="pvline chg"><span>'+esc(c.after)+'</span><em>'+esc(c.kind)+'</em></div>'
-            : '<div class="pvline">'+esc(c.after)+'</div>';
-        }
-      });
+      sec.lines.forEach(function(t){ out += '<div class="pvline">'+esc(t)+'</div>'; });
       out += '</div>';
     });
     return out + '</div>';
   }
   function openPv(id){
     var it = resById(id); if(!it) return;
-    pvCtx = {id:id, hi:true};
-    var j = it.jobKey ? findJob(it.jobKey) : null;
-    var ch = j ? optChanges(j) : [];
-    var acc = ch.length ? pvAccOf(it, ch) : null;
-    var rr = runByResId(id), recorded = !!(it.acc || (rr && rr.accMap));
-    var n = 0; ch.forEach(function(c){ if(acc && acc[c.id]) n++; });
+    pvCtx = {id:id};
     $('#pvTitle').textContent = it.name;
-    $('#pvSub').innerHTML = '<span>'+esc(it.ver)+'</span><span>·</span><span>'+esc(resFolderName(it.folder))+'</span>'
-      + (it.score!=null?'<span>·</span><span class="pvsc">匹配 '+it.score+'%</span>':'')
-      + '<span>·</span><span>PDF · '+esc(it.size)+'</span>'
-      + '<span>·</span><span>更新于 '+esc(it.upd)+'</span>'
+    $('#pvSub').innerHTML = '<span>'+esc(it.ver || '简历')+'</span><span>·</span><span>'+esc(resFolderName(it.folder))+'</span>'
+      + '<span>·</span><span>PDF · '+esc(it.size || '—')+'</span>'
+      + '<span>·</span><span>更新于 '+esc(it.upd || '—')+'</span>'
       + (resCur===it.id?'<span class="pvcur">ATS 使用中</span>':'');
-    $('#pvBody').innerHTML = pvPaperHTML(it, true);
+    $('#pvBody').innerHTML = pvPaperHTML();
     $('#pvBody').scrollTop = 0;
-    $('#pvNote').textContent = !it.jobKey
-      ? '原始简历 · 还没针对具体岗位做优化'
-      : (!ch.length
-          ? '匹配 '+it.score+'% · 这个岗位的改动明细已经取不到，按已保存版本原文展示'
-          : '匹配 '+it.score+'% · 采纳 '+n+'/'+ch.length+' 处改动'
-            + (recorded ? ' · 荧光黄 = 改过的句子' : ' · 改动明细未记录，按评分还原'));
-    var hb = $('#pvHi'); hb.style.display = (it.jobKey && ch.length) ? '' : 'none'; hb.classList.toggle('on', true); hb.textContent = '标注改动';
+    $('#pvNote').textContent = '预览内容来自简历解析画像；原文以服务端保存的文件为准。';
+    var hb = $('#pvHi'); if(hb) hb.style.display = 'none';
     $('#pvUse').style.display = (resCur===it.id) ? 'none' : '';
     $('#pvMask').classList.add('on');
   }
@@ -4763,6 +3951,8 @@
     d.atsRuns = 0;
     Object.keys(REAL_ATS || {}).forEach(function(){ d.atsRuns++; });
     QUE.ats.forEach(function(x){ if(x.s === 'done') d.atsRuns++; });
+    d.mockRuns = 0;
+    QUE.mock.forEach(function(x){ if(x.s === 'done') d.mockRuns++; });
     d.gaps = gapsOf(d);
     var filled = !!(d.name || d.mail || d.school || d.major || d.cohort || d.visa || d.loc || d.type
       || (d.roles && d.roles.length) || (d.stack && d.stack.length));
@@ -4816,6 +4006,8 @@
     var ring = $('#meRing');
     if(ring) ring.setAttribute('stroke-dashoffset', (138.2 * (1 - d.pct / 100)).toFixed(1));
     $('#meFlowAts').textContent = d.fields;
+    var flowMock = $('#meFlowMock'); if(flowMock) flowMock.textContent = d.mockRuns;
+    var pillMock = $('#mePillMock'); if(pillMock) pillMock.textContent = 'MOCK ' + d.mockRuns + '×';
     $('#mePillAts').textContent = 'ATS ' + d.atsRuns + '×';
     $('#meUpd').textContent = d.upd;
     $('#meFlowJobs').textContent = JOBS.length;
@@ -5313,18 +4505,11 @@
     var dvc = e.target.closest('[data-dvclose]');
     if(dvc){ closeDirty(); return; }
     if(e.target.closest('[data-dvkeep]')){ keepOrigOpt(); return; }
-    if(e.target.closest('[data-dvsave]')){ closeDirty(); openResSave(); return; }
+    if(e.target.closest('[data-dvsave]')){ closeDirty(); if(atsOpt && atsOpt.real) saveRealOpt(); return; }
     var cvd = e.target.closest('[data-cvdiscard]');
     if(cvd){ discardOpt(); return; }
     var cvs = e.target.closest('[data-cvsave]');
-    if(cvs){ if(atsOpt && atsOpt.real) saveRealOpt(); else openResSave(); return; }
-    var svf = e.target.closest('[data-svf]');
-    if(svf){ svFolder = svf.dataset.svf; renderSvFold(); return; }
-    var svc = e.target.closest('[data-svclose]');
-    if(svc){ closeSv(); return; }
-    var svo = e.target.closest('[data-svok]');
-    if(svo){ doResSave(); return; }
-
+    if(cvs){ if(atsOpt && atsOpt.real) saveRealOpt(); return; }
     var t = e.target.closest('[data-go]');
     if(t){ e.preventDefault(); go(t.dataset.go); return; }
 
@@ -5470,11 +4655,7 @@
         if(isDone('ats', rk)){ go('ats'); openRunner('ats', rk); }
         else { startOpt(rk); }
       } else {
-        if(!isDone(rt, rk)){
-          if(!markDone(rt, rk)) return;
-          toast('已开始 AI Mock，正在出题');
-        }
-        go(rt); openRunner(rt, rk);
+        go('mock'); openRunner('mock', rk);
       }
       renderJobs();
       return;
@@ -5484,7 +4665,7 @@
     if(del){
       var dtype = del.dataset.del, dk = del.dataset.k;
       var dit = qItemOf(dtype, dk);
-      var hasHist = (dit && dit.h && dit.h.length) || isDone(dtype, dk);
+      var hasHist = isDone(dtype, dk);
       if(hasHist){ openDel(dtype, dk); return; }
       doRemove(dtype, dk, false);
       return;
@@ -5503,36 +4684,20 @@
     if(rr){
       var rrT = rr.dataset.rerun, rrK = rr.dataset.k;
       if(offJobs.has(rrK)){ toast('该岗位已下线，不能再重跑'); return; }
-      if(rrT==='mock'){ openSim(rrK); return; }   /* Mock 重跑 = 进模拟间，答完再记一条 */
-      if(rrT==='ats'){ startOpt(rrK); return; }
-      resetDone(rrT, rrK);                 /* 先回到待处理，历史记录保留 */
-      if(!markDone(rrT, rrK)) { renderQueue(rrT); return; }   /* 生成新快照，同时扣分 */
-      go(rrT); openRunner(rrT, rrK); renderJobs();
-      toast(rrT==='ats' ? '已按最新一版重跑，ATS 记一条新记录' : '已重新出题，Mock 记一条新记录');
+      if(rrT==='mock'){ go('mock'); openRunner('mock', rrK); return; }
+      if(rrT==='ats'){
+        /* 重跑 = 丢掉本机缓存的对比，重新请求服务端；积分由服务端结算 */
+        if(REAL_ATS[rrK]){ delete REAL_ATS[rrK]; lsSet(K_REAL_ATS, REAL_ATS); }
+        var qa = qItemOf('ats', rrK); if(qa) qa.s = 'wait';
+        persist('ats');
+        startOpt(rrK);
+        return;
+      }
       return;
     }
 
     var back = e.target.closest('[data-back]');
     if(back){ requestExit(back.dataset.back); return; }
-
-    var mbtn = e.target.closest('[data-mockres]');
-    if(mbtn && !mbtn.disabled){
-      var mk = mbtn.dataset.mockres, next = !mbtn.classList.contains('on');
-      setUseAts(mk, next);
-      openRunner('mock', mk);
-      toast(next ? '已改用 ATS 优化版简历出题' : '已改回原始简历出题');
-      return;
-    }
-
-    var redo = e.target.closest('[data-redo]');
-    if(redo){
-      var rtype = redo.dataset.redo, rk2 = redo.dataset.k;
-      if(offJobs.has(rk2)){ toast('该岗位已下线，不能再重新模拟'); return; }
-      if(rtype==='mock'){ openSim(rk2); return; }
-      startOpt(rk2);
-      toast('已重新跑一遍 ATS 优化，记一条新记录');
-      return;
-    }
 
     var ppg = e.target.closest('#ptsPager [data-ppg]');
     if(ppg && !ppg.disabled){
@@ -5545,40 +4710,12 @@
       return;
     }
 
-    var cp = e.target.closest('[data-copy]');
-    if(cp){ toast('修改建议已复制（示例页面）'); return; }
-
-    var gats = e.target.closest('[data-goats]');
-    if(gats){ goAtsFor(gats.dataset.goats); return; }
-    if(e.target.closest('[data-gdclose]')){ closeGuard(); return; }
     if(e.target.closest('[data-delclose]')){ closeDel(); return; }
     if(e.target.closest('[data-delok]')){
       var dc = delCtx; closeDel();
       if(dc) doRemove(dc.type, dc.k, true);
       return;
     }
-    if(e.target.closest('[data-gdraw]')){ guardStartRaw(); return; }
-    var gdats = e.target.closest('[data-gdats]');
-    if(gdats){ var gkk = gdK; closeGuard(); if(gkk) goAtsFor(gkk); return; }
-
-    var ms = e.target.closest('[data-mockstart]');
-    if(ms && offJobs.has(ms.dataset.k)){ toast('该岗位已下线，不能再开始模拟'); return; }
-    if(ms){
-      var mk3 = ms.dataset.k || runCtx.mock;
-      if(useAts(mk3) && !atsVer(mk3)){ openGuard(mk3); return; }
-      openSim(mk3); return;
-    }
-
-    if(e.target.closest('[data-simmic]')){ if(sim && sim.mic){ stopRec(); } else { startRec(); } return; }
-    if(e.target.closest('[data-ssay]')){ if(sim) say(sim.qs[sim.i].q); return; }
-    if(e.target.closest('[data-scam]')){ startCam(); return; }
-    if(e.target.closest('[data-simnext]')){ simStep(1); return; }
-    if(e.target.closest('[data-simprev]')){ simStep(-1); return; }
-    if(e.target.closest('[data-repcopy]')){ toast('报告要点已复制（示例）'); return; }
-    if(e.target.closest('[data-simclose]')){ closeSim(); return; }
-    if(e.target.closest('[data-simexit]')){ closeSim(); toast('已退出模拟，未消耗积分'); return; }
-    if(e.target.closest('[data-simagain]')){ var k2 = simLastK; closeSim(); if(k2) openSim(k2); return; }
-
     /* ---- 真实 AI 面试 ---- */
     var riStart = e.target.closest('[data-ristart]');
     if(riStart){ openRealInterview(riStart.dataset.k || runCtx.mock); return; }
@@ -5595,10 +4732,11 @@
     var swl = e.target.closest('[data-sw]');
     if(swl){
       if(swl.id === 'swVisaOnly'){ setVisa(!S.visa); return; }
+      if(swl.disabled || swl.hasAttribute('data-soon')) return;
       swl.classList.toggle('on');
       if(swl.hasAttribute('aria-pressed')) swl.setAttribute('aria-pressed', swl.classList.contains('on') ? 'true' : 'false');
       if(swl.dataset.set){
-        var cfg = lsGet(K_SET, null) || {digest:true, ats:true, sync:true};
+        var cfg = lsGet(K_SET, null) || {};
         cfg[swl.dataset.set] = swl.classList.contains('on');
         lsSet(K_SET, cfg);
       }
@@ -5623,10 +4761,8 @@
   $('#askLater').addEventListener('click', onAskLater);
   $('#askNow').addEventListener('click', onAskNow);
   $('#askMask').addEventListener('click', function(e){ if(e.target===$('#askMask')) closeAsk(); });
-  $('#gdMask').addEventListener('click', function(e){ if(e.target===$('#gdMask')) closeGuard(); });
   $('#delMask').addEventListener('click', function(e){ if(e.target===$('#delMask')) closeDel(); });
   $('#jobMask').addEventListener('click', function(e){ if(e.target===$('#jobMask')) closeJob(); });
-  $('#svMask').addEventListener('click', function(e){ if(e.target===$('#svMask')) closeSv(); });
   $('#fmMask').addEventListener('click', function(e){ if(e.target===$('#fmMask')) closeFm(); });
   $('#dvMask').addEventListener('click', function(e){ if(e.target===$('#dvMask')) closeDirty(); });
   $('#riMask').addEventListener('click', function(e){ if(e.target===$('#riMask')) closeRealInterview(); });
@@ -5821,14 +4957,8 @@
     toast('正在刷新页面…');
     setTimeout(function(){ location.reload(); }, 480);
   });
-
-  $('#btnReadAll').addEventListener('click', function(){
-    var hasUnread = $$('.dotu[data-read]').length > 0;
-    if(!hasUnread){ toast('暂无未读消息'); return; }
-    readMsg = new Set([0,1]); lsSet(K_READ,Array.from(readMsg));
-    $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
-    paintBadges(); toast('全部标为已读');
-  });
+  var jobsRetry = $('#jobsRetry');
+  if(jobsRetry) jobsRetry.addEventListener('click', function(){ location.reload(); });
 
   document.addEventListener('click', function(e){
     var rf = e.target.closest('#foldBar [data-rf]');
@@ -5839,13 +4969,6 @@
     var pv = e.target.closest('[data-pv]');
     if(pv){ openPv(pv.dataset.pv); return; }
     if(e.target.closest('[data-pvclose]')){ closePv(); return; }
-    if(e.target.closest('[data-pvhi]') && pvCtx){
-      pvCtx.hi = !pvCtx.hi;
-      var hb = $('#pvHi'); hb.classList.toggle('on', pvCtx.hi);
-      var pit = resById(pvCtx.id);
-      if(pit) $('#pvBody').innerHTML = pvPaperHTML(pit, pvCtx.hi);
-      return;
-    }
     if(e.target.closest('[data-pvuse]') && pvCtx){
       var it0 = resById(pvCtx.id); if(!it0) return;
       resCur = it0.id; lsSet(K_RES_CUR, resCur);
@@ -5892,9 +5015,12 @@
       if(f) upRun(f.name, f);
     });
   }
-  $('#pvDl').addEventListener('click', function(){ toast('示例页面：导出 PDF 接口接入后可用'); });
   $('#pvMask').addEventListener('click', function(e){ if(e.target===this) closePv(); });
-  $('#btnLogout').addEventListener('click', function(){ toast('示例页面：接入登录后即可退出'); });
+  /* 退出登录：本站会话存在 localStorage（bridge.js 的 SESSION_KEY），清掉后回登录页。 */
+  $('#btnLogout').addEventListener('click', function(){
+    try{ localStorage.removeItem('liorvix.auth.session.v1'); }catch(e){}
+    location.href = '/login';
+  });
 
   /* ==================================================== 侧栏收起 */
   var K_MINI='lrx_side_mini';
@@ -5917,13 +5043,14 @@
   applyMini(lsGet(K_MINI,false));
 
   /* ==================================================== 初始化 */
-  /* 老数据里「已完成」但没有记录条目的，补一条，保证列表里有结果可看 */
+  /* 旧版本把本地演示分数写进了队列（h / score / hit）；这里一次性清掉，
+     只保留「已完成 + 时间 + 一句状态」这一层真实状态。 */
   ['ats','mock'].forEach(function(ty){
+    QUE[ty] = (QUE[ty] || []).filter(function(it){ return it && it.k && typeof it.k === 'string'; });
     QUE[ty].forEach(function(it){
-      it.h = it.h || [];
-      if(it.s==='done' && !it.h.length){
-        var r = makeRun(ty, it.k, 1); r.t = it.t || r.t; it.h = [r];
-      }
+      delete it.h;
+      if(it.s==='run') it.s = 'wait';
+      if(it.s==='done' && !it.summary) it.summary = (ty==='ats' ? '优化结果已保存' : '面试报告已生成');
     });
     lsSet(ty==='ats'?K_ATS:K_MOCK, QUE[ty]);
   });
@@ -5938,15 +5065,16 @@
   paintBadges();
   initMe();
   function initSet(){
-    var cfg = lsGet(K_SET, null) || {digest:true, ats:true, sync:true};
+    /* 只有真实生效的开关才保留状态；未接上的能力在 HTML 里标 data-soon 并禁用。 */
+    var cfg = lsGet(K_SET, null) || {};
     $$('[data-set]').forEach(function(sw){
-      var on = cfg[sw.dataset.set] !== false;
+      var soon = sw.hasAttribute('data-soon');
+      var on = !soon && cfg[sw.dataset.set] === true;
       sw.classList.toggle('on', on);
       sw.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
   initSet();
-  if(readMsg.size) $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
   var hv = location.hash.replace('#','');
   if(hv && $('#v-'+hv)) go(hv);
   /* 多开标签页时，别让某个旧标签把手里的旧队列写回去 */
