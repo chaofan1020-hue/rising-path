@@ -35,6 +35,11 @@ const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
 const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+// The card projection without the three heavy columns (JD text, structured
+// requirements, field provenance). They are ~0.6 MB for 100 rows and the
+// gateway serves each large column slowly, so summary=1 fetches them in a
+// second round trip keyed by the page's ids instead (see GET below).
+const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
 const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
 // 地区映射：将具体地区映射到所属大地区
@@ -154,13 +159,102 @@ function escapePostgrestSearchTerm(value: string): string {
     .replace(/_/g, '\\_');
 }
 
+// Card summaries only need a lead-in line. The old 480-character cut was
+// invisible to the card but cost ~1.4 KB per row once the raw JD is long; the
+// listing returns 100 rows per page, so the excerpt is capped tightly.
+const SUMMARY_DESCRIPTION_MAX = 120;
+
 function compactListDescription(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const maxLength = 480;
-  const normalized = value.trim();
-  return normalized.length > maxLength
-    ? `${normalized.slice(0, maxLength).trim()}…`
-    : normalized;
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= SUMMARY_DESCRIPTION_MAX) return normalized;
+  // The ellipsis is part of the budget, so the excerpt never exceeds the cap.
+  return `${normalized.slice(0, SUMMARY_DESCRIPTION_MAX - 1).trim()}…`;
+}
+
+type ListingSort = 'relevance' | 'new' | 'latest' | 'posted' | 'salary';
+const LISTING_SORTS = new Set<ListingSort>(['relevance', 'new', 'latest', 'posted', 'salary']);
+const SPONSORSHIP_FILTER_VALUES = new Set(['yes', 'no', 'unknown']);
+
+/**
+ * `summary=1` feeds card grids (100 rows per page), so anything the card cannot
+ * render is dead weight. `field_evidence` alone is ~1.8 KB per row and
+ * `experience_text` is often a duplicated slice of the JD; the detail endpoint
+ * (`/api/jobs/[id]`) still returns both for the drawer.
+ */
+function withoutSummaryNoise(job: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...job };
+  delete rest.field_evidence;
+  delete rest.experience_text;
+  return rest;
+}
+
+function badRequest(message: string, code: string) {
+  return NextResponse.json(
+    { error: message, code },
+    { status: 400, headers: { 'Cache-Control': 'private, no-store, max-age=0' } },
+  );
+}
+
+type SummaryHeavyFields = {
+  description: string | null;
+  requirements_structured: unknown;
+  field_evidence: unknown;
+};
+
+/**
+ * Fetch the three heavy card inputs for one page of summary rows.
+ *
+ * They are fetched by id after the light projection: PostgREST cannot truncate
+ * a column server-side, and pulling all of them in one response makes the
+ * gateway ship ~0.6 MB sequentially (measured ~35 s locally for 100 rows).
+ * Two parallel reads over the same ids cut that to ~10 s, and the values are
+ * identical because they come from the same table.
+ */
+async function fetchSummaryHeavyFields(
+  client: ReturnType<typeof getSupabaseClient>,
+  ids: number[],
+): Promise<Map<number, SummaryHeavyFields> | null> {
+  if (ids.length === 0) return null;
+  const table = jobReadTable();
+  const [descriptions, structured] = await Promise.all([
+    client.from(table).select('id,description').in('id', ids),
+    client.from(table).select('id,requirements_structured,field_evidence').in('id', ids),
+  ]);
+  if (descriptions.error || structured.error) {
+    // Cards keep working without these fields (no excerpt, no skill chips,
+    // sponsorship degrades to unknown); the listing itself must not 500.
+    console.warn('Job summary enrichment failed; keeping the light projection', {
+      description: descriptions.error?.message,
+      structured: structured.error?.message,
+    });
+    return null;
+  }
+  const out = new Map<number, SummaryHeavyFields>();
+  for (const row of (descriptions.data ?? []) as Array<{ id: number; description: string | null }>) {
+    out.set(Number(row.id), {
+      description: row.description ?? null,
+      requirements_structured: null,
+      field_evidence: null,
+    });
+  }
+  for (const row of (structured.data ?? []) as Array<{
+    id: number;
+    requirements_structured: unknown;
+    field_evidence: unknown;
+  }>) {
+    const current = out.get(Number(row.id)) ?? {
+      description: null,
+      requirements_structured: null,
+      field_evidence: null,
+    };
+    out.set(Number(row.id), {
+      ...current,
+      requirements_structured: row.requirements_structured ?? null,
+      field_evidence: row.field_evidence ?? null,
+    });
+  }
+  return out;
 }
 
 function isEntryLevelJobCompatible(job: Record<string, unknown>): boolean {
@@ -256,7 +350,16 @@ export async function GET(request: NextRequest) {
     const directions = searchParams.getAll('direction');
     const audience = searchParams.get('audience');
     const jobType = searchParams.get('job_type');
-    const sponsorship = searchParams.get('sponsorship');
+    // `sponsorship` is the storage column name and stays the canonical query
+    // key; `sponsor` is the documented short alias. They must not diverge.
+    const sponsorshipRaw = (searchParams.get('sponsorship') || searchParams.get('sponsor') || '').trim();
+    if (sponsorshipRaw && sponsorshipRaw !== '全部' && !SPONSORSHIP_FILTER_VALUES.has(sponsorshipRaw.toLowerCase())) {
+      return badRequest(
+        `sponsorship/sponsor 参数无效：支持 yes/no/unknown（收到 "${sponsorshipRaw}"）`,
+        'INVALID_SPONSORSHIP',
+      );
+    }
+    const sponsorship = sponsorshipRaw && sponsorshipRaw !== '全部' ? sponsorshipRaw.toLowerCase() : null;
     const status = searchParams.get('status') || 'active';
     // D5: the catalog now holds every region, so the default listing must not
     // hide non-target postings any more. `region_scope=target` stays available
@@ -267,16 +370,47 @@ export async function GET(request: NextRequest) {
     // An explicit country/continent pick is a complete geography statement: it
     // replaces (not combines with) the default target-region narrowing.
     const explicitGeo = countries.length > 0 || continents.length > 0;
-    const search = searchParams.get('search')?.trim() || '';
+    // `q` is the canonical spelling (job-filter-params.ts), `search` is the
+    // legacy one. They used to be two different realities: the route only read
+    // `search`, so `?q=` was silently ignored and returned the whole catalogue.
+    const search = (searchParams.get('q') || searchParams.get('search') || '').trim();
     const summaryOnly = searchParams.get('summary') === '1';
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
     const diverseFeed = searchParams.get('diverse') === '1';
     const limit = searchParams.get('limit');
     const offsetParam = searchParams.get('offset');
+    const pageParam = searchParams.get('page');
     const requestedLimit = Number.parseInt(limit || '100', 10);
     const pageLimit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 100;
-    const requestedOffset = Number.parseInt(offsetParam || '0', 10);
-    const offset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+
+    // `page` is 1-based (page=1 is the first page, which is what the new
+    // workspace sends alongside `offset`). `offset` still wins when present so
+    // existing callers keep their semantics. Rejecting garbage is deliberate:
+    // silently treating `?page=-3` as page 1 is what "pretend it worked" means.
+    let pageNumber: number | null = null;
+    if (pageParam !== null && pageParam.trim() !== '') {
+      const parsedPage = Number.parseInt(pageParam, 10);
+      if (!Number.isFinite(parsedPage) || parsedPage < 1) {
+        return badRequest('page 参数无效：需为 ≥ 1 的整数（第一页为 page=1）', 'INVALID_PAGE');
+      }
+      pageNumber = parsedPage;
+    }
+
+    // Only orderings the catalogue can serve are accepted. `salary` needs the
+    // derived `has_salary` column from jobs_search_v1; the canonical read path
+    // below is forced on for it instead of silently sorting by something else.
+    const sortRaw = (searchParams.get('sort') || '').trim().toLowerCase();
+    if (sortRaw && !LISTING_SORTS.has(sortRaw as ListingSort)) {
+      return badRequest(
+        `sort 参数无效：支持 ${[...LISTING_SORTS].join(' / ')}（收到 "${sortRaw}"）`,
+        'INVALID_SORT',
+      );
+    }
+    const sort: ListingSort = sortRaw ? (sortRaw as ListingSort) : 'relevance';
+
+    const requestedOffset = Number.parseInt(offsetParam ?? '', 10);
+    const explicitOffset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : null;
+    const offset = explicitOffset ?? (pageNumber !== null ? (pageNumber - 1) * pageLimit : 0);
 
     // S2: canonical filter vocabulary (0173/0174). The browse UI writes
     // `kind`/`mode`/`band`/`salary`/`posted`; the legacy `job_type` is folded
@@ -298,6 +432,10 @@ export async function GET(request: NextRequest) {
     const entryLevelFilter = jobType === '实习' || jobType === '校招';
     const rangeEnd = entryLevelFilter ? offset + (pageLimit * 3) : offset + pageLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
+    // Entry-level rows are re-filtered in JS from the raw text, so that path
+    // still needs the full projection; every other summary request only needs
+    // the card columns plus the heavy columns fetched by id afterwards.
+    const summaryLightProjection = summaryOnly && !entryLevelFilter;
 
     // A planner estimate was 19 % off on the unfiltered catalogue (268,813 shown
     // while the facet panel next to it said 330,449), so the two disagreed.
@@ -322,14 +460,18 @@ export async function GET(request: NextRequest) {
       // statement timeout. It is sufficient for pagination and is marked as
       // estimated in the response. Widen the projection to `string` so the
       // generated parser does not instantiate a union of both row shapes.
-      const columns: string = summaryOnly ? SUMMARY_COLUMNS : DETAIL_COLUMNS;
+      const columns: string = summaryOnly
+        ? (summaryLightProjection ? SUMMARY_COLUMNS_LIGHT : SUMMARY_COLUMNS)
+        : DETAIL_COLUMNS;
       // C2 (0163) backfilled the ~99k historical closed rows into jobs_v3 and made
       // the two tables dual-write, so the archive no longer needs to bypass the
       // read switch. Until 0163 landed this branch read public.jobs directly;
       // keeping it would now split the catalogue across two tables again.
       // Canonical predicates only exist on jobs_search_v1 (0174), so that view
       // replaces the listing projection whenever one of them is requested.
-      const useCanonical = options.canonical && wantsCanonical;
+      // `sort=salary` also forces it: `has_salary` is a derived column that only
+      // exists on the same view.
+      const useCanonical = options.canonical && (wantsCanonical || sort === 'salary');
       const source = useCanonical
         ? 'jobs_search_v1'
         : options.listingView
@@ -343,6 +485,17 @@ export async function GET(request: NextRequest) {
         query = query
           .order('updated_at', { ascending: false, nullsFirst: false })
           .order('created_at', { ascending: false })
+          .order('id', { ascending: false });
+      } else if (sort === 'posted') {
+        query = query
+          .order('posted_at', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false });
+      } else if (sort === 'salary' && useCanonical) {
+        // Rows without a salary must not outrank rows with one.
+        query = query
+          .order('has_salary', { ascending: false, nullsFirst: false })
+          .order('posted_at', { ascending: false, nullsFirst: false })
           .order('id', { ascending: false });
       } else {
         query = query
@@ -427,7 +580,9 @@ export async function GET(request: NextRequest) {
     };
 
     const options: ListingQueryOptions = {
-      canonical: wantsCanonical,
+      // `sort=salary` reads a derived column from jobs_search_v1, so it opts
+      // into the canonical read path even when no canonical filter is set.
+      canonical: wantsCanonical || sort === 'salary',
       listingView: Date.now() >= listingViewRetryAt,
       regionIndex: Date.now() >= regionListingRetryAt,
       targetIndex: Date.now() >= targetRegionRetryAt,
@@ -482,6 +637,16 @@ export async function GET(request: NextRequest) {
       if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
     }
 
+    // If the canonical view is missing (rollback / rolling deploy), `sort=salary`
+    // has no `has_salary` column to sort by. Say so instead of quietly falling
+    // back to relevance and calling it success.
+    if (!result.error && sort === 'salary' && !options.canonical) {
+      return badRequest(
+        'sort=salary 暂不可用：分类视图尚未就绪，请改用 sort=posted 或 sort=relevance',
+        'SORT_UNAVAILABLE',
+      );
+    }
+
     const { data, error, count } = result;
 
     if (error) {
@@ -520,6 +685,14 @@ export async function GET(request: NextRequest) {
       company: string;
       [key: string]: unknown;
     }>;
+    // Kick off the heavy summary fields now so they overlap the logo and
+    // employer-metadata reads below; they are attached just before rendering.
+    const summaryHeavyPromise = summaryLightProjection
+      ? fetchSummaryHeavyFields(
+        client,
+        jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+      )
+      : null;
     const filteredCandidates = entryLevelFilter
       ? jobRows.filter(isEntryLevelJobCompatible)
       : jobRows;
@@ -608,6 +781,16 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    if (summaryHeavyPromise) {
+      const heavyFields = await summaryHeavyPromise;
+      if (heavyFields) {
+        for (const job of filteredJobs) {
+          const extra = heavyFields.get(Number(job.id));
+          if (extra) Object.assign(job, extra);
+        }
+      }
+    }
+
     const jobsWithLogo = filteredJobs.map((job) => {
       const sanitizedJob = sanitizeJobContent(job);
       if (!isDisplayableJobDescription(sanitizedJob.description)) sanitizedJob.description = null;
@@ -665,6 +848,9 @@ export async function GET(request: NextRequest) {
         field_evidence: cardSource.field_evidence,
       });
       const { requirements_structured: _rawStructured, ...jobWithoutRawStructure } = sanitizedJob;
+      const jobForResponse = summaryOnly
+        ? withoutSummaryNoise(jobWithoutRawStructure)
+        : jobWithoutRawStructure;
       const logos = resolveDisplayLogoUrls(
         job.company,
         typeof job.job_url === 'string' ? job.job_url : null,
@@ -703,8 +889,11 @@ export async function GET(request: NextRequest) {
         },
       });
       return {
-        ...jobWithoutRawStructure,
-        card,
+        ...jobForResponse,
+        // The legacy card model is superseded by card_v2 (the workspace reads
+        // card_v2 first). Keep it for non-summary callers, but a summary grid
+        // does not need two copies of the same card.
+        ...(summaryOnly ? {} : { card }),
         card_v2: cardV2,
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
