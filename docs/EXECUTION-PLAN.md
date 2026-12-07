@@ -316,7 +316,7 @@
 
 ---
 
-## 6. 阶段 E：公开页与 SEO（D2 已批 12-07；E1–E3 已上线，E4 待做）
+## 6. 阶段 E：公开页与 SEO（D2 已批 12-07；E1–E4 代码侧已上线）
 
 | 步 | 动作 | 查验 | 回滚 |
 | --- | --- | --- | --- |
@@ -354,6 +354,17 @@
 > - 生产实测：索引 22 片；全量抓 22 片 **全部 200、528,747 条 URL、0 个 5xx**（耗时 109s）。
 > - 公司页 sitemap 暂缓：站内还没有 `/companies/[id]` 页面，列进去只会 404；等公司页上线再补（E3b）。
 > - 注意：Cloudflare 对 `.xml` 默认不缓存（`cf-cache-status: DYNAMIC`），源站靠进程内缓存兜底；重启后第一次抓取会重新生成。
+>
+> **E4 验收（12-07，部署 `b261263`）**
+>
+> - 未登录可看详情：✅（E1 起持续成立）。
+> - 首屏内容（E4b）：原来整页客户端取数，HTML 只有 12–23KB 空壳，LCP 4.7–5.4s。改成 `page.tsx` 服务端取数（`loadJobDetailSeed`，与 `/api/jobs/[id]` 同一套字段门禁）并把岗位作为 `initialJob` 传给客户端组件后，HTML 65–89KB 直接带描述/要求/JSON-LD，客户端仍会再拉一次做字段刷新。
+> - 同公司岗位（E4c）：匿名访客拉 `/api/jobs?company=` 会 401，右侧在招数和 Similar jobs 一直是空的。改为首屏一并注入（4 条 + 总数），接口失败时不再用空数组覆盖。
+> - TTFB（E4b-TTFB）：首屏查库最初串行，TTFB 涨到 1.7–2.8s；改成主查询后 logo/档案/同公司岗位并行（logo 与档案合并成一次 `companies` 查询）、结果按 jobId 缓存 60 秒后，**源站 TTFB 10–35ms**（服务器本机 curl）。
+> - LCP/CLS（移动端模拟，从中国网络测）：LCP 1.8s / 2.1s / 3.7s（中位 2.1s），CLS 0–0.014；`FCP ≈ LCP` 说明剩余瓶颈在 HTML/CSS 传输而非 JS 执行。
+> - 索引页数 ≥1 万：**无法在代码侧验收**，需要在 Google Search Console 提交 `sitemap.xml` 后看“已编入索引”数，属人工步骤。
+> - 遗留优化（E4d）：`layout.tsx` 里的 Google Fonts `<link rel="stylesheet">` 是第三方阻塞渲染资源（`fonts.googleapis.com`），在国内网络会拖慢 FCP/LCP；建议改 `next/font` 自托管或去掉装饰字体。
+> - 本地排障坑：跑本地生产构建时 `.env.production.local`（gitignore，指向已废弃的旧 Supabase 项目）会覆盖 `.env.local`，表现为 `PGRST205 jobs_v3 not found`；生产服务器没有这个文件。临时挪走即可。
 
 ---
 
@@ -460,6 +471,7 @@
 | E1 详情页公开 + 限流 | 12-07 | ✅ PASS（生产 `d1db607`） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 58`、关 flag 401；`scripts/test-public-job-access.ts` 通过；限流 key 必须取 XFF 第一跳（CF 边缘 IP 会导致全放行，已修） |
 | E2 结构化数据 + OG | 12-07 | ✅ PASS（生产 `89c397d`） | 服务端 `generateMetadata` + `JobPosting` JSON-LD（Xero 页 23KB、字段正确）；`og:image` 绝对地址 200；无岗位 `noindex`；remote 标 `TELECOMMUTE`；`scripts/test-job-jsonld.ts` 通过；富媒体测试待人工提交 URL |
 | E3 sitemap 分片 | 12-07 | ✅ PASS（生产 `ae31b7f`） | 索引 22 片；22 片全量抓取全 200、**528,747 条 URL、0 个 5xx**；越界 404；`robots.txt` 带 Sitemap；`scripts/test-sitemap.ts` 通过；公司页 sitemap 待页面存在后补 |
+| E4 验收 | 12-07 | ✅ PASS（代码侧，生产 `b261263`） | 匿名详情 200 且 HTML 含正文；源站 TTFB 10–35ms；移动端 LCP 中位 2.1s（1.8/2.1/3.7）、CLS ≤0.014；GSC 索引页数需人工提交 sitemap 后查看 |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
