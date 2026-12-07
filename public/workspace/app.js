@@ -145,6 +145,25 @@
     PLOG = [{ ts:Date.now(), kind:'gift', cost:-1000, bal:1000, job:'注册赠送', c:'Liorvix' }];
     lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
   }
+  /* 服务端积分可用时，用真实余额与流水覆盖演示 1000 分 */
+  if(window.LXR && LXR.creditsReady && LXR.credits){
+    var METRIC_LABEL = {resume_parse:'简历解析', resume_optimize:'简历优化', resume_score:'简历评分',
+      ai_match:'AI 选岗', interview_turn:'AI 模拟面试', asr_minutes:'语音识别', tts_minutes:'语音合成',
+      application_profile:'求职档案', application_prefill:'网申预填', career_plan_refine:'求职规划',
+      networking_recommendation:'Networking 建议'};
+    PTS = Number(LXR.credits.balance) || 0;
+    PLOG = (LXR.credits.ledger || []).map(function(entry){
+      var delta = Number(entry.delta) || 0;
+      var metric = String(entry.metric || '');
+      var label = METRIC_LABEL[metric] || (entry.entry_type==='grant' ? '注册赠送' : '积分变动');
+      var kind = entry.entry_type==='grant' ? 'gift' : /interview/.test(metric) ? 'mock' : /optimi|score/.test(metric) ? 'ats' : 'other';
+      return { ts: entry.created_at ? new Date(entry.created_at).getTime() : Date.now(),
+               kind: kind, cost: -delta, bal: Number(entry.balance_after) || 0,
+               job: entry.entry_type==='grant' ? '注册赠送' : (entry.reason || label),
+               c: '', label: label };
+    });
+    lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
+  }
   var readMsg = new Set(lsGet(K_READ,[]));
 
   var S = {q:'', tab:'all', sort:'new', region:[], fn:[], level:[], mode:[], skills:[], payMin:0, payMax:0, postMin:0, postMax:0, auto:false, loose:true, visa:false, page:1};
@@ -708,7 +727,7 @@
     if(cntEl) cntEl.innerHTML = '第 '+(from0+1)+'–'+(from0+pageRows.length)+' 条 · 共 <b>'+PLOG.length+'</b> 条';
     if(list) list.innerHTML = pageRows.map(function(x){
       var cls = x.kind==='ats' ? 'ats' : x.kind==='mock' ? 'mock' : 'gift';
-      var lbl = x.kind==='ats' ? 'ATS 优化' : x.kind==='mock' ? 'AI Mock' : '赠送';
+      var lbl = x.label || (x.kind==='ats' ? 'ATS 优化' : x.kind==='mock' ? 'AI Mock' : x.kind==='gift' ? '赠送' : '积分变动');
       var ico = x.kind==='ats'
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg>'
         : x.kind==='mock'

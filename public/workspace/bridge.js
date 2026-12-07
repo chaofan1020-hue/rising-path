@@ -341,6 +341,25 @@
     };
   }
 
+  function loadCredits() {
+    return api('/api/credits')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        var data = payload && payload.data ? payload.data : payload;
+        window.LXR.credits = data || null;
+        window.LXR.creditsReady = true;
+        return data;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] credits unavailable', error);
+        window.LXR.credits = null;
+        window.LXR.creditsReady = false;
+        return null;
+      });
+  }
+
   function loadProfile() {
     return api('/api/account/profile')
       .then(function (response) {
@@ -536,7 +555,7 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    Promise.all([loadJobs(''), loadFavorites(), loadProfile()])
+    Promise.all([loadJobs(''), loadFavorites(), loadProfile(), loadCredits()])
       .then(loadResumes)
       .then(function () {
         loadApp();
@@ -558,6 +577,8 @@
     resumesReady: false,
     profile: null,
     meProfile: null,
+    credits: null,
+    creditsReady: false,
     favoriteIds: new Set(),
     favoritesReady: false,
     savedKeys: new Set(),
