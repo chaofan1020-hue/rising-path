@@ -9,6 +9,14 @@ nothing ever needs SQL literal escaping.
 
   python3 /tmp/sr/backfill.py --dry-run --limit 5
   python3 /tmp/sr/backfill.py --batch 500 --max 8000
+  python3 /tmp/sr/backfill.py --mode missing-preferred --dry-run --limit 200
+
+Modes:
+  empty             (default) rows with item_count = 0 — never parsed successfully.
+  missing-preferred rows whose structure exists but has no `preferred` section while
+                    the text carries optional-bullet markers ("nice to have",
+                    "is a plus", ...). Re-parse picks those bullets up via
+                    _promote_optional_requirements (JOB-02).
 """
 from __future__ import annotations
 
@@ -29,6 +37,24 @@ SELECTION = ("from jobs_v3 where requirements_structured is not null "
              "and coalesce(btrim(description), '') <> '' "
              "and (requirements_structured->>'item_count')::int = 0")
 
+_OPTIONAL_TEXT = ("(nice to have|nice-to-have|is a plus|would be a plus|bonus points|"
+                  "preferred but not required|is desirable)")
+SELECTION_MISSING_PREFERRED = (
+    "from jobs_v3 where requirements_structured is not null "
+    "and coalesce(btrim(description), '') <> '' "
+    "and (requirements_structured->>'item_count')::int > 0 "
+    "and jsonb_array_length(coalesce(requirements_structured->'sections'->'preferred', '[]'::jsonb)) = 0 "
+    "and (coalesce(description, '') || ' ' || coalesce(requirements, '') || ' ' "
+    "|| coalesce(nice_to_have, '')) ~* '" + _OPTIONAL_TEXT + "'")
+
+# The update guard must match the selection, otherwise a batch either rewrites rows
+# it did not select (mode empty) or silently writes nothing (mode missing-preferred).
+UPDATE_GUARD = {
+    "empty": "and (j.requirements_structured->>'item_count')::int = 0",
+    "missing-preferred": (
+        "and jsonb_array_length(coalesce(j.requirements_structured->'sections'->'preferred', '[]'::jsonb)) = 0"),
+}
+
 
 def psql(sql: str, stdin: str | None = None, timeout: int = 600) -> str:
     proc = subprocess.run(PSQL + ["-tA", "-F", "\t", "-c", sql],
@@ -46,11 +72,11 @@ def psql_copy(copy_sql: str, payload: str, timeout: int = 900) -> str:
     return proc.stdout
 
 
-def fetch(offset: int, limit: int) -> list[dict]:
+def fetch(selection: str, offset: int, limit: int) -> list[dict]:
     sql = ("select coalesce(json_agg(row_to_json(t)), '[]') from ("
            "select id, coalesce(description,'') d, coalesce(requirements,'') r, "
            "coalesce(responsibilities,'') resp, coalesce(nice_to_have,'') nice "
-           + SELECTION + " order by id limit %d offset %d) t" % (limit, offset))
+           + selection + " order by id limit %d offset %d) t" % (limit, offset))
     return json.loads(psql(sql))
 
 
@@ -60,10 +86,13 @@ def main() -> int:
     ap.add_argument("--max", type=int, default=0, help="0 = until exhausted")
     ap.add_argument("--limit", type=int, default=0, help="only look at N rows total")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--mode", choices=("empty", "missing-preferred"), default="empty")
     args = ap.parse_args()
 
-    total = psql("select count(*) " + SELECTION).strip()
-    print(f"candidates (description present, structure empty): {total}")
+    selection = SELECTION if args.mode == "empty" else SELECTION_MISSING_PREFERRED
+    guard = UPDATE_GUARD[args.mode]
+    total = psql("select count(*) " + selection).strip()
+    print(f"candidates [{args.mode}] (description present): {total}")
 
     done = 0
     changed = 0
@@ -77,7 +106,7 @@ def main() -> int:
             take = min(take, args.limit - offset)
             if take <= 0:
                 break
-        rows = fetch(offset, take)
+        rows = fetch(selection, offset, take)
         if not rows:
             break
 
@@ -124,9 +153,10 @@ def main() -> int:
                  "create table tmp_struct_backfill (id text primary key, payload jsonb)")
             psql_copy("copy tmp_struct_backfill (id, payload) from stdin "
                       "with (format csv, quote '\"', escape '\"')", body)
-            out = psql("update jobs_v3 j set requirements_structured = t.payload "
+            out = psql("update jobs_v3 j set requirements_structured = t.payload, "
+                       "requirements_structured_at = now() "
                        "from tmp_struct_backfill t where j.id::text = t.id "
-                       "and (j.requirements_structured->>'item_count')::int = 0 "
+                       + guard + " "
                        "returning 1")
             written = len([ln for ln in out.splitlines() if ln.strip()])
             changed += written

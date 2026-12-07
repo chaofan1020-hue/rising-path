@@ -484,6 +484,50 @@ def _dedupe_sections(scored: dict[str, tuple[int, str, str]]) -> dict[str, list[
     return out
 
 
+# A bullet that labels itself as optional is a preferred item even when the
+# posting has no "nice to have" section (many feeds fold everything into one
+# requirements blob). Keep the markers narrow so hard requirements never move:
+# only explicit "this is optional" wording counts, never the word "preferred"
+# on its own.
+_OPTIONAL_ITEM = re.compile(
+    r"(\(\s*(?:nice[- ]to[- ]have|preferred|desirable|a plus|an advantage|bonus|"
+    r"not required|optional)\s*\)"
+    r"|\b(?:nice[- ]to[- ]have|bonus points?"
+    r"|preferred but not required|not required[, ]+but (?:preferred|desired|helpful)"
+    r"|(?:is|would be) (?:a|an) (?:plus|advantage|bonus)"
+    r"|is (?:desirable|preferred|helpful but not required))\b)",
+    re.IGNORECASE,
+)
+_OPTIONAL_MIN_LEN = 15
+
+
+def _promote_optional_requirements(sections: dict[str, list[str]]) -> None:
+    """Move self-labelled optional bullets from `requirements` to `preferred`.
+
+    Metrics in BACKLOG (JOB-02) count a job as having preferred requirements when
+    that section is non-empty; a job whose optional bullets live in the general
+    requirements blob is mis-bucketed, not missing data. Strictly a re-label: the
+    item text is unchanged, and items without an explicit optional marker stay
+    where they are.
+    """
+    requirements = sections.get("requirements")
+    if not requirements:
+        return
+    keep: list[str] = []
+    promoted: list[str] = []
+    for item in requirements:
+        if len(item.strip()) >= _OPTIONAL_MIN_LEN and _OPTIONAL_ITEM.search(item):
+            promoted.append(item)
+        else:
+            keep.append(item)
+    if not promoted:
+        return
+    sections["requirements"] = keep
+    if not keep:
+        sections.pop("requirements", None)
+    sections.setdefault("preferred", []).extend(promoted)
+
+
 def parse_job(description: str, requirements: str = "", responsibilities: str = "",
               nice_to_have: str = "") -> dict[str, Any]:
     """Parse one job. Prefers the dedicated fields, falls back to description."""
@@ -528,6 +572,7 @@ def parse_job(description: str, requirements: str = "", responsibilities: str = 
                 add(items[:25], "requirements", 1)
 
     sections = _dedupe_sections(scored)
+    _promote_optional_requirements(sections)
     all_items = [it for k in SECTION_PRIORITY for it in sections.get(k, [])]
 
     exposed = {k: v for k, v in sections.items() if k in EXPOSED and v}

@@ -116,6 +116,32 @@ check("facet_python", "python" in shape["facets"].get("skills", []),
 check("facet_degree", shape["facets"].get("education_level") == "bachelor",
       str(shape["facets"]))
 
+# --------------------------------------------------------------------------
+# optional bullets self-labelled inside the requirements blob are re-labelled
+optional = parse_job(
+    description="",
+    requirements=(
+        "- 5+ years of Python experience "
+        "- Experience with fintech or payments (nice to have) "
+        "- Kubernetes and Terraform is a plus "
+        "- Lead cross-team design reviews"),
+)
+opt_pref = optional["sections"].get("preferred", [])
+opt_req = optional["sections"].get("requirements", [])
+check("optional_promoted_paren", any("fintech" in it for it in opt_pref), str(optional["sections"]))
+check("optional_promoted_plus", any("Kubernetes" in it for it in opt_pref), str(optional["sections"]))
+check("optional_hard_stays", any("Python" in it for it in opt_req), str(optional["sections"]))
+check("optional_no_leak", all("fintech" not in it for it in opt_req), str(optional["sections"]))
+
+# ...but a hard requirement that merely mentions a preferred location must not move
+hard = parse_job(
+    description="",
+    requirements=("- 4 years of backend engineering required "
+                  "- Role is based in Austin, TX"),
+)
+check("hard_not_promoted", "preferred" not in hard["sections"], str(hard["sections"]))
+check("hard_kept", len(hard["sections"].get("requirements", [])) == 2, str(hard["sections"]))
+
 if FAILURES:
     print(f"FAILED ({len(FAILURES)})")
     for f in FAILURES:
