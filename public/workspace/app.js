@@ -1700,6 +1700,75 @@
     });
   }
 
+  function splitSkillList(text){
+    return String(text || '').split(/[,;，；、·|]/).map(function(x){ return x.trim(); }).filter(Boolean);
+  }
+
+  function applyAcceptedResume(data){
+    var out = JSON.parse(JSON.stringify(data || {}));
+    function replaceText(value){
+      if(typeof value !== 'string') return value;
+      for(var i=0;i<changes.length;i++){
+        var c = changes[i];
+        if(acc[c.id] || !c.after) continue;
+        if(value.indexOf(c.after) > -1) value = value.replace(c.after, c.before || '');
+      }
+      return value;
+    }
+    var changes = (atsOpt && atsOpt.changes) || [];
+    var acc = (atsOpt && atsOpt.acc) || {};
+    changes.forEach(function(c){
+      if(acc[c.id] || !c.after) return;
+      if(c.section === 'skills'){
+        var afterSkills = splitSkillList(c.after), beforeSkills = splitSkillList(c.before);
+        var nextSkills = [];
+        (out.skills || []).forEach(function(skill){
+          var text = String(skill);
+          if(afterSkills.indexOf(text) > -1 || text === c.after){
+            if(beforeSkills.indexOf(text) < 0){ beforeSkills.forEach(function(x){ if(nextSkills.indexOf(x) < 0) nextSkills.push(x); }); }
+            return;
+          }
+          if(text.indexOf(c.after) > -1){
+            text = text.replace(c.after, c.before || '');
+            splitSkillList(text).forEach(function(x){ if(nextSkills.indexOf(x) < 0) nextSkills.push(x); });
+            return;
+          }
+          if(nextSkills.indexOf(text) < 0) nextSkills.push(text);
+        });
+        beforeSkills.forEach(function(x){
+          if((out.skills || []).indexOf(x) > -1 && nextSkills.indexOf(x) < 0) nextSkills.push(x);
+        });
+        out.skills = nextSkills;
+        return;
+      }
+      if(c.section === 'summary'){
+        out.summary = replaceText(out.summary);
+        return;
+      }
+      if(c.section === 'experience'){
+        (out.experience || []).forEach(function(entry){
+          entry.title = replaceText(entry.title);
+          entry.company = replaceText(entry.company);
+          entry.highlights = (entry.highlights || []).map(replaceText).filter(Boolean);
+        });
+      } else if(c.section === 'projects'){
+        (out.projects || []).forEach(function(entry){
+          entry.name = replaceText(entry.name);
+          entry.description = replaceText(entry.description);
+          entry.highlights = (entry.highlights || []).map(replaceText).filter(Boolean);
+        });
+      } else if(c.section === 'education'){
+        (out.education || []).forEach(function(entry){
+          entry.degree = replaceText(entry.degree);
+          entry.major = replaceText(entry.major);
+        });
+      } else if(c.section === 'certifications'){
+        out.certifications = (out.certifications || []).map(replaceText).filter(Boolean);
+      }
+    });
+    return out;
+  }
+
   function saveRealOpt(){
     if(!atsOpt || !atsOpt.real || !atsOpt.optimizationId){ toast('没有可保存的优化版本'); return; }
     var items = atsOpt.changes.map(function(c){
@@ -1709,7 +1778,8 @@
         status: atsOpt.acc[c.id] ? 'accepted' : 'skipped'
       };
     });
-    LXR.saveOptimization(atsOpt.optimizationId, atsOpt.resumeData, items).then(function(){
+    var reviewData = applyAcceptedResume(atsOpt.resumeData);
+    LXR.saveOptimization(atsOpt.optimizationId, reviewData, items).then(function(){
       atsOpt.saved = {auto:true, real:true, name:'优化版本 #' + atsOpt.optimizationId, folder:'', id:null};
       atsOpt.dirty = false;
       if(REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].saved = atsOpt.saved; REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
