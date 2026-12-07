@@ -52,3 +52,22 @@ checked=500 healthy=293 notfound=170 closed=89 inconclusive=37 deadlines=1
 - 发版：`92f76be → 9bf8a37`，smoke `health=200 login_form=1 admin=307 analytics_unauth=401`。
 - 生产核验：`/opt/liorvix/src/lib/job-sync.ts` 含新守卫；`/`、`/jobs/1291` 均 200。
 - 值存活核验：待下一轮 feed 同步（10 分钟）后复查 04:04 写入的 548406 是否仍在（结果记在本轮报告）。
+
+## 6. 恢复实测（7,861 条的修复路径）
+
+**官方明细回填是唯一高产出路径。** 用 `scripts/backfill-official-job-details.ts --company=Microsoft --limit=300 --write` 恢复：
+
+| 指标 | 结果 |
+| --- | --- |
+| 抓取 | 300 条 |
+| 更新 | 241 条（另有 59 条无新增字段） |
+| **其中拿到截止日期** | **226 条（75%）** |
+| 写入后覆盖率 | 1,045 → **1,298（0.253%）** |
+| `verified` 但无值的行 | 7,861 → **7,591** |
+
+关键验证：这 226 条在 12:28 写入，之后跑了 **6 轮 feed 增量同步**（12:28 → 13:31），截止日期与来源**一条未丢**——说明第 2 节的守卫在真实链路上生效（旧逻辑下这批会被逐轮清空）。
+
+对比：同一批「有证据无值」的行用页面文本重抓（`scripts/recover-lost-official-deadlines.ts --dry-run`）只有 2/60 命中（Greenhouse 的 Cloudflare 等），Workday/Millennium 页面是 JS 壳、正文没有日期。所以恢复必须走连接器/官方 API，不走页面文本。
+
+**产能与排期**：Microsoft 300 条约 3 分钟（≈100 条/分钟）。已批准 17 家公司在招 38,687 条，按 70% 命中率全量跑完约 6.5 小时，可把覆盖率推到 **5% 以上**。本轮先跑 Microsoft/Deloitte/Accenture/Morgan Stanley/JPMorgan Chase/Meta 各 ≤1000 条（后台 drain，日志 `/tmp/official-deadline-drain.log`）。
+
