@@ -294,18 +294,74 @@
       });
   }
 
+  function jobParams(opts, offset) {
+    opts = opts || {};
+    var params = new URLSearchParams();
+    params.set('page', '1');
+    params.set('limit', String(PAGE_SIZE));
+    params.set('summary', '1');
+    if (offset) params.set('offset', String(offset));
+    if (opts.search) params.set('search', String(opts.search));
+    (opts.regions || []).forEach(function (region) {
+      if (region) params.append('region', region);
+    });
+    (opts.directions || []).forEach(function (direction) {
+      if (direction) params.append('direction', direction);
+    });
+    if (opts.sponsorship) params.set('sponsorship', opts.sponsorship);
+    return params;
+  }
+
+  function queryJobs(opts) {
+    opts = opts || {};
+    var params = jobParams(opts, 0);
+    return api('/api/jobs?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var jobs = (data.jobs || []).map(mapJob).filter(Boolean);
+        var filters = {
+          search: String(opts.search || '').trim(),
+          regions: (opts.regions || []).filter(Boolean),
+          directions: (opts.directions || []).filter(Boolean),
+          sponsorship: opts.sponsorship || '',
+        };
+        var filtered =
+          filters.search ||
+          filters.regions.length ||
+          filters.directions.length ||
+          filters.sponsorship;
+        if (!jobs.length && !filtered) throw new Error('接口未返回岗位');
+        window.LRX_JOBS = jobs;
+        window.LXR.jobs = jobs;
+        window.LXR.raw = data;
+        window.LXR.pagination = data.pagination || null;
+        window.LXR.total = data.pagination ? data.pagination.total : jobs.length;
+        window.LXR.query = filters.search;
+        window.LXR.filters = filters;
+        window.LXR.serverActive = Boolean(filtered);
+        refreshIndex();
+        return { jobs: jobs, total: window.LXR.total };
+      });
+  }
+
   function loadMore() {
     var current = window.LXR.jobs || [];
     var total = window.LXR.total || 0;
     if (current.length > 0 && current.length >= total) {
       return Promise.resolve({ added: 0, total: total });
     }
-    var params = new URLSearchParams();
-    params.set('page', '1');
-    params.set('limit', String(PAGE_SIZE));
-    params.set('offset', String(current.length));
-    params.set('summary', '1');
-    if (window.LXR.query) params.set('search', window.LXR.query);
+    var filters = window.LXR.filters || {};
+    var params = jobParams(
+      {
+        search: window.LXR.query,
+        regions: filters.regions || [],
+        directions: filters.directions || [],
+        sponsorship: filters.sponsorship || '',
+      },
+      current.length
+    );
     return api('/api/jobs?' + params.toString())
       .then(function (response) {
         return response.json();
@@ -330,31 +386,17 @@
   }
 
   function loadJobs(query) {
-    var params = new URLSearchParams();
-    params.set('page', '1');
-    params.set('limit', String(PAGE_SIZE));
-    params.set('summary', '1');
-    if (query) params.set('search', query);
-    return api('/api/jobs?' + params.toString())
-      .then(function (response) {
-        return response.json();
-      })
-      .then(function (data) {
-        var jobs = (data.jobs || []).map(mapJob).filter(Boolean);
-        if (!jobs.length && !query) throw new Error('接口未返回岗位');
-        window.LRX_JOBS = jobs;
-        window.LXR.jobs = jobs;
-        window.LXR.raw = data;
-        window.LXR.pagination = data.pagination || null;
-        window.LXR.total = data.pagination ? data.pagination.total : jobs.length;
-        window.LXR.query = query || '';
-        refreshIndex();
-        return { jobs: jobs, total: window.LXR.total };
-      });
+    return queryJobs({ search: query || '' });
   }
 
   function searchJobs(query) {
-    return loadJobs(String(query || '').trim());
+    var filters = window.LXR.filters || {};
+    return queryJobs({
+      search: String(query || '').trim(),
+      regions: filters.regions || [],
+      directions: filters.directions || [],
+      sponsorship: filters.sponsorship || '',
+    });
   }
 
   function loadApp() {
@@ -381,6 +423,7 @@
     token: token,
     mapJob: mapJob,
     searchJobs: searchJobs,
+    filterJobs: queryJobs,
     loadMore: loadMore,
     toggleFavorite: toggleFavorite,
     favorites: loadFavorites,
@@ -393,6 +436,8 @@
     pagination: null,
     total: null,
     query: '',
+    filters: { regions: [], directions: [], sponsorship: '' },
+    serverActive: false,
   };
 
   if (document.readyState === 'loading') {
