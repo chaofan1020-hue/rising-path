@@ -437,7 +437,7 @@
 | C3b 抓取器上生产机 | 12-04 | ✅ PASS | `/tmp/logo-crawl` + 软链 `/opt/liorvix/node_modules`；google-s2（128）/ duckduckgo / unavatar 全通；公网抽查 `200 + image/png + PNG 魔数` |
 | D1 档案抽取 | 12-04 | ✅ PASS（覆盖受官网证据限制） | 526 家 → ok **409** / review **38** / missing **79**；描述 84.8%、总部 20.9%、规模 5.9%、行业 31.9%；无来源 0 行；`scripts/company-profiles.ts` |
 | D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |
-| D3 详情页公司块 | 12-07 | 🟡 已上线，API 复验通过；页面视觉待浏览器确认 | 生产 `d1db607`：`/api/jobs/660200` 返回 `company_profile`（Xero / ok / 行业 / 来源 URL）；页面 200。剩余：5 头部 + 5 长尾肉眼确认无空行 |
+| D3 详情页公司块 | 12-07 | ✅ PASS（生产 `d1db607`） | 无头浏览器渲染 10 页（5 头部 + 5 长尾）：9 页公司块正常，字段按有无渲染、无空行/`undefined`；1 页（528660）显示"已下架"，核对 `is_active=false`，属岗位生命周期而非组件问题。示例：Assured 一句话 + HQ + Size；Northrop 一句话 + Industry + Size；Amazon 仅一句话 |
 | E1 详情页公开 + 限流 | 12-07 | ✅ PASS（生产 `d1db607`） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 58`、关 flag 401；`scripts/test-public-job-access.ts` 通过；限流 key 必须取 XFF 第一跳（CF 边缘 IP 会导致全放行，已修） |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
