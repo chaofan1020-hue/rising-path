@@ -685,3 +685,34 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
    跨域会话交接（§4.3.1 仍遗留 2）、`bridge.js` 传绝对 `next`（仍遗留 1），
    以及 OAuth/邮件链接整体迁到新域（§4.4）。
 5. **CSP**：仍未启用，需 nonce/hash 配套，单独一轮。
+
+---
+
+## 10. 部署产物（2026-12-07）
+
+上面 §3、§5 的片段已经落成可直接取用的文件，本次只新增部署文件，未改
+`app.js` / `index.html` / `style.css` / `bridge.js` / `server.mjs` / `src/`：
+
+| 文件 | 说明 |
+| --- | --- |
+| [`workspace-app/deploy/nginx.conf`](../workspace-app/deploy/nginx.conf) | 完整 server 块：静态白名单（html/js/css `no-store`、`assets/**` 1h）、`/api/`、`/login`、`/_next/` 反代、SSE `proxy_buffering off` + `proxy_read_timeout 300s`、`client_max_body_size 12m`、安全头、gzip、HTTPS 注释 |
+| [`workspace-app/deploy/liorvix-workspace.service`](../workspace-app/deploy/liorvix-workspace.service) | systemd unit：`EnvironmentFile=/etc/liorvix/workspace.env`、`ExecStart=node server.mjs`、`Restart=always`、`ProtectSystem=strict` / `NoNewPrivileges` / `PrivateTmp` 等加固 |
+| [`workspace-app/deploy/README.md`](../workspace-app/deploy/README.md) | 从零部署手册：Node 20+、目录、env、systemd、nginx、5 条验证命令、更新、回滚、Docker、排障 |
+| [`workspace-app/Dockerfile`](../workspace-app/Dockerfile) | `node:22-alpine`，非 root（`node`）、`EXPOSE 5300`、`HEALTHCHECK` 打 `/`、`CMD node server.mjs` |
+| [`workspace-app/.dockerignore`](../workspace-app/.dockerignore) | 构建上下文排除 `.env` / `.git` / `tmp` / `deploy` / `Dockerfile` |
+
+要点：
+
+- **两种形态二选一**：A. `node server.mjs`（5300）+ nginx 反代（systemd/Docker 用这个）；
+  B. nginx 直接服务 `workspace-app` 静态（`nginx.conf` 默认形态，不需要 5300）。
+  切换方式写在 `nginx.conf` 末尾的「备选」注释块。
+- `nginx.conf` 的 upstream 默认写 **5200（本地 dev）**；systemd unit 与
+  `/etc/liorvix/workspace.env` 的 `API_ORIGIN` 默认写 **5000（生产 Next）**。
+  上线前把 nginx.conf 的 upstream 改成 5000（清单见部署 README §7）。
+- **生产必须同域反代**：Supabase 会话在
+  `localStorage['liorvix.auth.session.v1']`，按 origin 隔离（§4.5）。静态站与
+  `/api/`、`/login`、`/_next/` 必须在同一个 `server_name` 下；跨域直连 API
+  会导致登录态读不到，OAuth/邮件链接也会各自锚定自己的域。
+- 上线前在目标机执行 `sudo nginx -t` 与部署 README §8 的 5 条验证命令；本仓库开发机没有
+  docker/systemd，`docker build` 与 systemd 启动未执行。nginx 配置已用官方 nginx 1.26.3
+  跑过 `nginx -t`，并用 `node server.mjs`（5310）做过静态/反代/SSE 冒烟。

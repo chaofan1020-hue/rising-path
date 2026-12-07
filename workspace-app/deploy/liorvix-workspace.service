@@ -1,0 +1,76 @@
+# =============================================================================
+# Liorvix 工作台 —— 独立静态站 + /api、/login 反向代理（node server.mjs）
+#
+# 安装：
+#   sudo install -m 0644 workspace-app/deploy/liorvix-workspace.service \
+#        /etc/systemd/system/liorvix-workspace.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now liorvix-workspace.service
+#   sudo systemctl status liorvix-workspace.service --no-pager
+#
+# 使用前提与边界：
+# - 5300 只监听 127.0.0.1，由 nginx 对外；不要直接把 5300 暴露到公网。
+# - 与 nginx「静态直出」形态二选一：nginx 直接读 workspace-app 时，本服务不是必需。
+#   两种都用时，nginx 只把 `/` 反代到 5300（见 deploy/nginx.conf 文件末尾），
+#   不要再用 nginx 直接服务同一批静态文件。
+# - API_ORIGIN 指向生产 Next（liorvix.service，默认 5000）；本地 dev 是 5200。
+#   本地调试不需要本 unit，直接：
+#     cd workspace-app && PORT=5300 API_ORIGIN=http://127.0.0.1:5200 node server.mjs
+# - 环境变量优先级：EnvironmentFile 里的同名变量覆盖下面的 Environment=。
+#   环境文件不要进 git（里面有密钥/端口）。
+# - server.mjs 零依赖、无构建步骤；更新 = 替换文件 + restart。
+# =============================================================================
+
+[Unit]
+Description=Liorvix workspace (standalone static site + API proxy)
+Documentation=file:///opt/liorvix/docs/workspace-app-deploy.md
+After=network-online.target
+Wants=network-online.target
+# 不 Wants/Requires liorvix.service：旧站挂掉时工作台仍应能启动并返回 502 JSON
+# （可诊断），而不是被连带判失败。两者都起来后 /api 才有内容。
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/liorvix/workspace-app
+
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=5300
+Environment=API_ORIGIN=http://127.0.0.1:5000
+
+# 可选：集中管理覆盖项（端口、API_ORIGIN）。前面加 `-` 表示文件不存在也不报错。
+# 文件权限建议 root:root 0600，模板见同目录 README.md「环境变量」一节。
+EnvironmentFile=-/etc/liorvix/workspace.env
+
+# node 不在 /usr/bin 时改成 `command -v node` 的输出（systemd 不读 shell PATH）。
+ExecStart=/usr/bin/node server.mjs
+
+Restart=always
+RestartSec=3
+# server.mjs 收到 SIGTERM 后 2s 内关掉 keep-alive 连接并退出。
+TimeoutStopSec=10
+KillSignal=SIGTERM
+
+# ---- 加固 ----
+# 静态服务只读文件、只监听端口，不需要写盘、不需要任何 capability。
+# ProtectSystem=strict 让整个文件系统只读，workspace-app 的「读」不受影响，
+# 因此这里不需要 ReadWritePaths。
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
