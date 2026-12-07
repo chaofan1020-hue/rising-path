@@ -134,7 +134,11 @@
           location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
           throw new Error('登录已过期');
         }
-        if (!response.ok) throw new Error('HTTP ' + response.status + ' ' + path);
+        if (!response.ok) {
+          var error = new Error('HTTP ' + response.status + ' ' + path);
+          error.status = response.status;
+          throw error;
+        }
         return response;
       }
     );
@@ -232,31 +236,405 @@
     };
   }
 
-  function loadJobs(query) {
+  function refreshSavedKeys() {
+    var keys = new Set();
+    var ids = window.LXR.favoriteIds || new Set();
+    (window.LXR.jobs || []).forEach(function (job) {
+      if (ids.has(String(job.id))) keys.add(job.c + '|' + job.title);
+    });
+    window.LXR.savedKeys = keys;
+  }
+
+  function refreshIndex() {
+    var idByKey = new Map();
+    (window.LXR.jobs || []).forEach(function (job) {
+      idByKey.set(job.c + '|' + job.title, job.id);
+    });
+    window.LXR.idByKey = idByKey;
+    refreshSavedKeys();
+  }
+
+  function mapResume(resume) {
+    var when = resume.updated_at || resume.created_at;
+    var date = when ? new Date(when) : null;
+    var upd = date && !Number.isNaN(date.getTime())
+      ? date.getMonth() + 1 + ' 月 ' + date.getDate() + ' 日'
+      : '未知';
+    return {
+      id: 'r' + resume.id,
+      name: resume.file_name || '简历 #' + resume.id,
+      folder: 'f0',
+      ver: resume.is_primary ? '主简历' : '原始简历',
+      vnum: 1,
+      size: '—',
+      upd: upd,
+      score: null,
+      jobKey: null,
+      job: '通用版',
+      accept: null,
+      realId: resume.id,
+    };
+  }
+
+  function visaLabel(value) {
+    var labels = {
+      us_h1b: 'H-1B · 需要 sponsor',
+      us_opt: 'F-1 OPT',
+      us_stem_opt: 'F-1 STEM OPT',
+      us_cpt: 'F-1 CPT',
+      us_gc: '美国绿卡',
+      us_citizen: '美国公民',
+      uk_graduate: '英国 Graduate Route',
+    };
+    if (!value) return '';
+    return labels[String(value).toLowerCase()] || String(value).replace(/_/g, ' ');
+  }
+
+  function resumeFacts(resume) {
+    var info = resume.user_info || {};
+    var profile = resume.profile || {};
+    var education = (profile.education && profile.education[0]) || {};
+    var intent = profile.intention || {};
+    var account = window.LXR.profile || {};
+    var regionLabels = {
+      us: '美国',
+      uk: '英国',
+      ca: '加拿大',
+      sg: '新加坡',
+      au: '澳大利亚',
+      de: '德国',
+      nl: '荷兰',
+      ie: '爱尔兰',
+      jp: '日本',
+      cn: '中国',
+      hk: '中国香港',
+    };
+    var locations = (intent.locations || [])
+      .map(function (code) {
+        return regionLabels[String(code).toLowerCase()] || '';
+      })
+      .filter(Boolean);
+    var skills = [];
+    (info.skills || []).forEach(function (group) {
+      String(group)
+        .split(/[,;:]/)
+        .forEach(function (part) {
+          var token = part.trim();
+          if (token && token.length <= 24 && skills.indexOf(token) < 0) skills.push(token);
+        });
+    });
+    var accountMail = account.email || '';
+    var mail = accountMail && !/@localhost$/.test(accountMail) ? accountMail : info.email || accountMail;
+    return {
+      name: account.displayName || info.name || '',
+      mail: mail,
+      school: info.school || education.school || '',
+      major: [info.degree || education.degree, info.major || education.major].filter(Boolean).join(' · '),
+      cohort: education.endYear ? education.endYear + ' 届' : '',
+      visa: visaLabel(intent.visaStatus),
+      loc: [info.region || '', locations.join(' / ')].filter(Boolean).join(' · '),
+      type: 'Full-time',
+      roles: (intent.roles || []).slice(0, 3),
+      stack: skills.slice(0, 8),
+      count: Object.keys(info).length,
+    };
+  }
+
+  function mapMeProfile(resume) {
+    var facts = resumeFacts(resume);
+    return {
+      name: facts.name,
+      mail: facts.mail,
+      school: facts.school,
+      major: facts.major,
+      cohort: facts.cohort,
+      visa: facts.visa,
+      loc: facts.loc,
+      type: facts.type,
+      roles: facts.roles,
+      stack: facts.stack,
+      fieldsCount: facts.count,
+      upd: '来自简历',
+    };
+  }
+
+  function uploadResume(file) {
+    var form = new FormData();
+    form.append('file', file, file.name);
+    return api('/api/resume', { method: 'POST', body: form })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        var resume = payload && payload.resume ? payload.resume : payload;
+        if (!resume || !resume.id) throw new Error('上传接口未返回简历');
+        return resume;
+      });
+  }
+
+  function optimizeResume(payload) {
+    return api('/api/ai/optimize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then(function (response) {
+      return response.json();
+    });
+  }
+
+  function saveOptimization(optimizationId, resumeData, changeItems) {
+    return api('/api/ai/optimize', {
+      method: 'PATCH',
+      body: JSON.stringify({ optimizationId: optimizationId, resumeData: resumeData, changeItems: changeItems }),
+    }).then(function (response) {
+      return response.json();
+    });
+  }
+
+  function optimizeHistory(resumeId, jobId) {
+    var params = new URLSearchParams();
+    if (resumeId) params.set('resumeId', String(resumeId));
+    if (jobId) params.set('jobId', String(jobId));
+    return api('/api/ai/optimize?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        return data.optimizations || [];
+      });
+  }
+
+  function deleteResume(id) {
+    return api('/api/resume/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (response) {
+      return response.json();
+    });
+  }
+
+  function waitForResume(id, onStatus) {
+    var deadline = Date.now() + 120000;
+    function poll() {
+      return api('/api/resume')
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (data) {
+          var list = data.resumes || [];
+          var resume = list.filter(function (item) {
+            return String(item.id) === String(id);
+          })[0];
+          if (!resume) throw new Error('未找到刚上传的简历');
+          var status = resume.processing_status || '';
+          if (onStatus) onStatus(status);
+          if (status === 'ready' || status === 'needs_confirmation') return resume;
+          if (status === 'failed') throw new Error(resume.processing_error || '简历解析失败');
+          if (Date.now() > deadline) throw new Error('简历解析超时');
+          return new Promise(function (resolve) {
+            setTimeout(resolve, 1500);
+          }).then(poll);
+        });
+    }
+    return poll();
+  }
+
+  function loadCredits() {
+    return api('/api/credits')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        var data = payload && payload.data ? payload.data : payload;
+        window.LXR.credits = data || null;
+        window.LXR.creditsReady = true;
+        return data;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] credits unavailable', error);
+        window.LXR.credits = null;
+        window.LXR.creditsReady = false;
+        return null;
+      });
+  }
+
+  function loadProfile() {
+    return api('/api/account/profile')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        window.LXR.profile = payload && payload.data ? payload.data : payload;
+        return window.LXR.profile;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] profile unavailable', error);
+        window.LXR.profile = null;
+        return null;
+      });
+  }
+
+  function loadResumes() {
+    return api('/api/resume')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var resumes = data.resumes || [];
+        var items = resumes.map(mapResume);
+        var primary = resumes.filter(function (resume) { return resume.is_primary; })[0] || resumes[0];
+        window.LXR.resumeItems = items;
+        window.LXR.meProfile = primary ? mapMeProfile(primary) : null;
+        window.LXR.resumesReady = true;
+        return items;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] resumes unavailable', error);
+        window.LXR.resumeItems = [];
+        window.LXR.resumesReady = false;
+        return [];
+      });
+  }
+
+  function loadFavorites() {
+    return api('/api/favorites')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var ids = new Set(
+          (data.favorites || []).map(function (favorite) {
+            return String(favorite.job_id);
+          })
+        );
+        window.LXR.favoriteIds = ids;
+        window.LXR.favoritesReady = true;
+        refreshSavedKeys();
+        return ids;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] favorites unavailable', error);
+        window.LXR.favoriteIds = window.LXR.favoriteIds || new Set();
+        refreshSavedKeys();
+        return window.LXR.favoriteIds;
+      });
+  }
+
+  function toggleFavorite(jobId, on) {
+    return api('/api/favorites', {
+      method: on ? 'POST' : 'DELETE',
+      body: JSON.stringify({ job_id: Number(jobId) }),
+    })
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function () {
+        if (on) window.LXR.favoriteIds.add(String(jobId));
+        else window.LXR.favoriteIds.delete(String(jobId));
+        refreshSavedKeys();
+        return true;
+      });
+  }
+
+  function jobParams(opts, offset) {
+    opts = opts || {};
     var params = new URLSearchParams();
     params.set('page', '1');
     params.set('limit', String(PAGE_SIZE));
     params.set('summary', '1');
-    if (query) params.set('search', query);
+    if (offset) params.set('offset', String(offset));
+    if (opts.search) params.set('search', String(opts.search));
+    (opts.regions || []).forEach(function (region) {
+      if (region) params.append('region', region);
+    });
+    (opts.directions || []).forEach(function (direction) {
+      if (direction) params.append('direction', direction);
+    });
+    if (opts.sponsorship) params.set('sponsorship', opts.sponsorship);
+    return params;
+  }
+
+  function queryJobs(opts) {
+    opts = opts || {};
+    var params = jobParams(opts, 0);
     return api('/api/jobs?' + params.toString())
       .then(function (response) {
         return response.json();
       })
       .then(function (data) {
         var jobs = (data.jobs || []).map(mapJob).filter(Boolean);
-        if (!jobs.length && !query) throw new Error('接口未返回岗位');
+        var filters = {
+          search: String(opts.search || '').trim(),
+          regions: (opts.regions || []).filter(Boolean),
+          directions: (opts.directions || []).filter(Boolean),
+          sponsorship: opts.sponsorship || '',
+        };
+        var filtered =
+          filters.search ||
+          filters.regions.length ||
+          filters.directions.length ||
+          filters.sponsorship;
+        if (!jobs.length && !filtered) throw new Error('接口未返回岗位');
         window.LRX_JOBS = jobs;
         window.LXR.jobs = jobs;
         window.LXR.raw = data;
         window.LXR.pagination = data.pagination || null;
         window.LXR.total = data.pagination ? data.pagination.total : jobs.length;
-        window.LXR.query = query || '';
+        window.LXR.query = filters.search;
+        window.LXR.filters = filters;
+        window.LXR.serverActive = Boolean(filtered);
+        refreshIndex();
         return { jobs: jobs, total: window.LXR.total };
       });
   }
 
+  function loadMore() {
+    var current = window.LXR.jobs || [];
+    var total = window.LXR.total || 0;
+    if (current.length > 0 && current.length >= total) {
+      return Promise.resolve({ added: 0, total: total });
+    }
+    var filters = window.LXR.filters || {};
+    var params = jobParams(
+      {
+        search: window.LXR.query,
+        regions: filters.regions || [],
+        directions: filters.directions || [],
+        sponsorship: filters.sponsorship || '',
+      },
+      current.length
+    );
+    return api('/api/jobs?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var incoming = (data.jobs || []).map(mapJob).filter(Boolean);
+        var seen = new Set(current.map(function (job) { return job.id; }));
+        var added = incoming.filter(function (job) {
+          if (seen.has(job.id)) return false;
+          seen.add(job.id);
+          return true;
+        });
+        Array.prototype.push.apply(current, added);
+        if (incoming.length < PAGE_SIZE) {
+          window.LXR.total = current.length;
+        } else if (data.pagination) {
+          window.LXR.total = data.pagination.total;
+        }
+        refreshIndex();
+        return { added: added.length, total: window.LXR.total };
+      });
+  }
+
+  function loadJobs(query) {
+    return queryJobs({ search: query || '' });
+  }
+
   function searchJobs(query) {
-    return loadJobs(String(query || '').trim());
+    var filters = window.LXR.filters || {};
+    return queryJobs({
+      search: String(query || '').trim(),
+      regions: filters.regions || [],
+      directions: filters.directions || [],
+      sponsorship: filters.sponsorship || '',
+    });
   }
 
   function loadApp() {
@@ -271,7 +649,8 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    loadJobs('')
+    Promise.all([loadJobs(''), loadFavorites(), loadProfile(), loadCredits()])
+      .then(loadResumes)
       .then(function () {
         loadApp();
       })
@@ -283,11 +662,35 @@
     token: token,
     mapJob: mapJob,
     searchJobs: searchJobs,
+    filterJobs: queryJobs,
+    loadMore: loadMore,
+    toggleFavorite: toggleFavorite,
+    favorites: loadFavorites,
+    resumes: loadResumes,
+    uploadResume: uploadResume,
+    waitForResume: waitForResume,
+    deleteResume: deleteResume,
+    optimizeResume: optimizeResume,
+    saveOptimization: saveOptimization,
+    optimizeHistory: optimizeHistory,
+    mapResumeFacts: resumeFacts,
+    resumeItems: [],
+    resumesReady: false,
+    profile: null,
+    meProfile: null,
+    credits: null,
+    creditsReady: false,
+    favoriteIds: new Set(),
+    favoritesReady: false,
+    savedKeys: new Set(),
+    idByKey: new Map(),
     jobs: null,
     raw: null,
     pagination: null,
     total: null,
     query: '',
+    filters: { regions: [], directions: [], sponsorship: '' },
+    serverActive: false,
   };
 
   if (document.readyState === 'loading') {

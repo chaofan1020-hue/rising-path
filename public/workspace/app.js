@@ -104,6 +104,7 @@
     });
   })();
   var FLABEL = {region:"地区",fn:"职能",level:"届别",mode:"工作方式",skills:"技能"};
+  var FN_DIRECTION = {"Software":"SDE","AI":"ML/AI","Data":"Data","Product":"PM","Infra":"Infra"};
   var SORTS = [{k:"match",t:"匹配度优先"},{k:"new",t:"最新发布"},{k:"fresh",t:"今日新增优先"},{k:"pay",t:"薪资从高到低"}];
 
   /* ==================================================== 状态 */
@@ -114,7 +115,18 @@
 
   var QUE = {ats: lsGet(K_ATS,[]), mock: lsGet(K_MOCK,[])};
   var saved = new Set(lsGet(K_SAVED,[]));
+  /* 服务端收藏是准绳；本地只读模式下保留本机收藏，避免刷新丢失 */
+  if(window.LXR && LXR.favoritesReady){
+    if(location.hostname === 'localhost' || location.hostname === '127.0.0.1'){
+      (LXR.savedKeys || new Set()).forEach(function(k){ saved.add(k); });
+    } else {
+      saved = new Set(LXR.savedKeys || []);
+    }
+    lsSet(K_SAVED, Array.from(saved));
+  }
   var opt = new Set(lsGet(K_OPT,[]));
+  var K_REAL_ATS = 'lrx_app_atsreal';
+  var REAL_ATS = lsGet(K_REAL_ATS, null) || {};
   var mres = lsGet(K_MRES,{}) || {};
   /* 下线岗位：真实环境由岗位源同步；这里种两条演示数据 */
   var K_OFF='lrx_app_off';
@@ -133,6 +145,25 @@
   if(PTS===null || !PLOG){
     PTS = 1000;
     PLOG = [{ ts:Date.now(), kind:'gift', cost:-1000, bal:1000, job:'注册赠送', c:'Liorvix' }];
+    lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
+  }
+  /* 服务端积分可用时，用真实余额与流水覆盖演示 1000 分 */
+  if(window.LXR && LXR.creditsReady && LXR.credits){
+    var METRIC_LABEL = {resume_parse:'简历解析', resume_optimize:'简历优化', resume_score:'简历评分',
+      ai_match:'AI 选岗', interview_turn:'AI 模拟面试', asr_minutes:'语音识别', tts_minutes:'语音合成',
+      application_profile:'求职档案', application_prefill:'网申预填', career_plan_refine:'求职规划',
+      networking_recommendation:'Networking 建议'};
+    PTS = Number(LXR.credits.balance) || 0;
+    PLOG = (LXR.credits.ledger || []).map(function(entry){
+      var delta = Number(entry.delta) || 0;
+      var metric = String(entry.metric || '');
+      var label = METRIC_LABEL[metric] || (entry.entry_type==='grant' ? '注册赠送' : '积分变动');
+      var kind = entry.entry_type==='grant' ? 'gift' : /interview/.test(metric) ? 'mock' : /optimi|score/.test(metric) ? 'ats' : 'other';
+      return { ts: entry.created_at ? new Date(entry.created_at).getTime() : Date.now(),
+               kind: kind, cost: -delta, bal: Number(entry.balance_after) || 0,
+               job: entry.entry_type==='grant' ? '注册赠送' : (entry.reason || label),
+               c: '', label: label };
+    });
     lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
   }
   var readMsg = new Set(lsGet(K_READ,[]));
@@ -226,10 +257,10 @@
   /* 单条岗位是否命中筛选；skip 用来在统计某个维度的选项数量时先忽略该维度
      工作方式 / 薪资这两项数据常年缺失：开着「宽松」时，缺值的岗位不淘汰，
      只是沉到列表底部、在卡片上标「待确认」 */
-  function matchJob(j, skip){
-    if(S.visa && !j.visa) return false;
-    if(skip!=='region' && S.region.length && S.region.indexOf(j.region)<0) return false;
-    if(skip!=='fn'     && S.fn.length     && S.fn.indexOf(j.fn)<0)           return false;
+  function matchJob(j, skip, skipServer){
+    if(!skipServer && S.visa && !j.visa) return false;
+    if(!skipServer && skip!=='region' && S.region.length && S.region.indexOf(j.region)<0) return false;
+    if(!skipServer && skip!=='fn'     && S.fn.length     && S.fn.indexOf(j.fn)<0)           return false;
     if(skip!=='level'  && S.level.length  && S.level.indexOf(j.level)<0)     return false;
     if(skip!=='mode'   && S.mode.length   && S.mode.indexOf(j.mode)<0 && !looseOk(j,'mode')) return false;
     if(skip!=='skills' && S.skills.length && !hasSkill(j, S.skills))          return false;
@@ -291,12 +322,14 @@
     return hay.toLowerCase().indexOf(q)>-1;
   }
   function countFor(field, v){
+    if(window.LXR && LXR.serverActive) return null;
     return baseList().filter(function(j){ return matchQuery(j) && matchJob(j, field) && matchOpt(j, field, v); }).length;
   }
   function jobFiltered(){
     var l = baseList();
     l = l.filter(matchQuery);
-    l = l.filter(function(j){ return matchJob(j); });
+    var skipServer = !!(window.LXR && LXR.serverActive);
+    l = l.filter(function(j){ return matchJob(j, null, skipServer); });
     /* 下线岗位：只有收藏 / ATS / Mock 里还留着的才展示，其余从推荐里拿掉 */
     l = l.filter(function(j){
       var k = key(j);
@@ -372,13 +405,16 @@
     S.visa = !!on;
     S.page = 1;
     syncVisaUI();
-    renderJobs();
+    if(window.LXR && LXR.filterJobs) applyServerFilters();
+    else renderJobs();
     if($('#fdrawer') && $('#fdrawer').classList.contains('on')) renderFilterBody();
   }
   function fOptHTML(field, val, txt, count, on, extra){
+    var noCount = count === null;
+    var disabled = !noCount && !count && !on;
     return '<button type="button" class="fopt'+(on?' on':'')+'" data-fs="'+field+'" data-fv="'+esc(String(val))+'"'
-         + (count||on?'':' disabled') + ' aria-pressed="'+(on?'true':'false')+'">'+esc(txt)
-         + '<b>'+count+(extra?'<i>+'+extra+'</i>':'')+'</b></button>';
+         + (disabled ? ' disabled' : '') + ' aria-pressed="'+(on?'true':'false')+'">'+esc(txt)
+         + (noCount ? '' : '<b>'+count+(extra?'<i>+'+extra+'</i>':'')+'</b>')+'</button>';
   }
   /* 宽松开启时，缺值的岗位还会多带出多少条（同一个池子，不随选项变化） */
   function looseExtra(field){
@@ -418,7 +454,7 @@
     if(f){ f.style.left = (lo/max*100)+'%'; f.style.right = (100-hi/max*100)+'%'; }
     var out = document.getElementById(kind === 'pay' ? 'payOut' : 'postOut');
     if(out) out.textContent = kind === 'pay' ? payRangeText() : postRangeText();
-    var c = $('#fCount'); if(c) c.textContent = jobFiltered().length;
+    var c = $('#fCount'); if(c) c.textContent = (window.LXR && LXR.serverActive && LXR.total) ? LXR.total : jobFiltered().length;
     renderJobs();
   }
   function renderFilterBody(){
@@ -458,7 +494,7 @@
          +  '<div class="frscale"><span>今天</span><span>15 天前</span><span>不限</span></div>'
          +  '</div>';
     body.innerHTML = html;
-    var c = $('#fCount'); if(c) c.textContent = jobFiltered().length;
+    var c = $('#fCount'); if(c) c.textContent = (window.LXR && LXR.serverActive && LXR.total) ? LXR.total : jobFiltered().length;
   }
   function toggleFilter(field, raw){
     S.auto = false;
@@ -474,7 +510,8 @@
       var arr = S[field], i = arr.indexOf(raw);
       if(i>-1) arr.splice(i,1); else arr.push(raw);
     }
-    renderJobs();
+    if(field==='region' || field==='fn' || field==='visa') applyServerFilters();
+    else renderJobs();
     if($('#fdrawer').classList.contains('on')) renderFilterBody();
   }
   function syncFilterMode(){
@@ -503,7 +540,7 @@
     S.visa = false; syncVisaUI();
     if(!keepQuery){ S.q=''; var qi=$('#q'); if(qi) qi.value=''; }
     S.page = 1;
-    renderJobs();
+    applyServerFilters();
     if($('#fdrawer').classList.contains('on')) renderFilterBody();
   }
 
@@ -692,7 +729,7 @@
     if(cntEl) cntEl.innerHTML = '第 '+(from0+1)+'–'+(from0+pageRows.length)+' 条 · 共 <b>'+PLOG.length+'</b> 条';
     if(list) list.innerHTML = pageRows.map(function(x){
       var cls = x.kind==='ats' ? 'ats' : x.kind==='mock' ? 'mock' : 'gift';
-      var lbl = x.kind==='ats' ? 'ATS 优化' : x.kind==='mock' ? 'AI Mock' : '赠送';
+      var lbl = x.label || (x.kind==='ats' ? 'ATS 优化' : x.kind==='mock' ? 'AI Mock' : x.kind==='gift' ? '赠送' : '积分变动');
       var ico = x.kind==='ats'
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg>'
         : x.kind==='mock'
@@ -726,6 +763,24 @@
     return true;
   }
 
+  function renderMore(){
+    var pg = $('#pager'); if(!pg) return;
+    var box = $('#lxrMore');
+    if(!box){
+      box = document.createElement('div');
+      box.id = 'lxrMore';
+      box.style.cssText = 'display:flex;justify-content:center;padding:14px 0 4px';
+      pg.parentNode.insertBefore(box, pg.nextSibling);
+    }
+    var total = (window.LXR && LXR.total) || 0;
+    if(total > JOBS.length && window.LXR && LXR.loadMore){
+      box.hidden = false;
+      box.innerHTML = '<button class="pg" data-more type="button">加载更多（已显示 '+JOBS.length.toLocaleString()+' / 共 '+total.toLocaleString()+'）</button>';
+    } else {
+      box.hidden = true; box.innerHTML = '';
+    }
+  }
+
   function renderJobs(){
     var l = jobFiltered();
     var sig = filterSig();
@@ -750,7 +805,8 @@
       else if(activeFilters().length){ eb.hidden=false; eb.textContent='清空筛选'; eb.dataset.act='f'; }
       else { eb.hidden = true; }
     }
-    var serverTotal = (window.LXR && LXR.query && LXR.total) ? LXR.total : 0;
+    var localOnly = S.level.length || S.mode.length || S.skills.length || S.payMin || S.payMax || S.postMin || S.postMax;
+    var serverTotal = (window.LXR && LXR.serverActive && LXR.total && !localOnly) ? LXR.total : 0;
     $('#cTot').textContent = serverTotal || l.length;
     $('#cTot').title = serverTotal ? '服务端匹配总数；当前展示前 ' + JOBS.length + ' 条' : '';
     /* 分段计数跟着当前筛选/搜索走：其它分段临时切过去算一次再切回来 */
@@ -766,8 +822,9 @@
     renderFilterBar(l.length);
     renderAutoBar();
     saveFilters();
+    renderMore();
     if($('#fdrawer') && $('#fdrawer').classList.contains('on') && $('#fBody')) renderFilterBody();
-    var fc = $('#fCount'); if(fc) fc.textContent = l.length;
+    var fc = $('#fCount'); if(fc) fc.textContent = (window.LXR && LXR.serverActive && LXR.total) ? LXR.total : l.length;
     var smBtn = $('#sortMatch');
     if(smBtn){ smBtn.hidden = !(meState && meState.parsed); }
     if(!(meState && meState.parsed) && S.sort === 'match') S.sort = 'new';
@@ -783,7 +840,7 @@
     var aTot = QUE.ats.length, mTot = QUE.mock.length;
     var a = QUE.ats.filter(function(x){ return x.s!=='done' && !offJobs.has(x.k); }).length;
     var m = QUE.mock.filter(function(x){ return x.s!=='done' && !offJobs.has(x.k); }).length;
-    var u = 2 - readMsg.size;
+    var u = 0;   /* 消息接口未接：未读徽标固定为 0 */
     function set(id,n){ var el=$('#'+id); el.textContent=n; el.classList.toggle('on', n>0); }
     set('nbAts', a); set('nbMock', m); set('nbMsg', Math.max(u,0));
     $('#atsCnt').textContent = aTot; $('#mockCnt').textContent = mTot;
@@ -813,6 +870,7 @@
   }
   /* 看某个岗位是不是已收藏 / 已优化（同样走归一化比对，历史数据也能认出来） */
   function isSaved(k){
+    if(window.LXR && LXR.savedKeys && LXR.savedKeys.has(k)) return true;
     if(saved.has(k)) return true;
     var hit = false;
     saved.forEach(function(s){ if(!hit && sameFavJob(s, k)) hit = true; });
@@ -1356,6 +1414,11 @@
     };
     lsSet(K_RES, resData);
   }
+  /* 服务端简历可用时，用它替换演示简历 */
+  if(window.LXR && LXR.resumesReady){
+    resData = { folders:[{id:'f0',name:'默认'}], items:(LXR.resumeItems||[]).slice() };
+    lsSet(K_RES, resData);
+  }
   /* 老数据回填：有岗位、有匹配分的都是当年 ATS 优化出来的版本 */
   var resBack = false;
   resData.items.forEach(function(it){
@@ -1366,6 +1429,11 @@
   });
   if(resBack) lsSet(K_RES, resData);
   var resCur = lsGet(K_RES_CUR, 'r0');
+  if(window.LXR && LXR.resumesReady){
+    var curHit = false;
+    resData.items.forEach(function(it){ if(it.id===resCur) curHit = true; });
+    if(!curHit){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
+  }
   function saveRes(){ lsSet(K_RES, resData); }
   function resFolderName(id){ for(var i=0;i<resData.folders.length;i++){ if(resData.folders[i].id===id) return resData.folders[i].name; } return '未分类'; }
   function nextResVer(k){ var n=1; resData.items.forEach(function(it){ if(it.jobKey===k) n=Math.max(n,(it.vnum||1)+1); }); return n; }
@@ -1435,7 +1503,33 @@
         }).join('')+'</ul></div>';
   }
 
+  function realResumeId(){
+    var hit = null;
+    resData.items.forEach(function(it){
+      if(!it.realId) return;
+      if(!hit || it.ver === '主简历') hit = it;
+    });
+    return hit ? hit.realId : null;
+  }
+
   function renderAts(j,k,head){
+    var stored = REAL_ATS[k];
+    if(stored && stored.data){
+      atsOpt = {j:j, k:k, head:head, base:stored.base || 55, baseVer:1, real:true,
+        realData:stored.data, resumeData:stored.data.resume_data, optimizationId:stored.data.optimization_id,
+        sections:stored.sections || [], changes:stored.changes || [], acc:stored.acc || {}, saved:stored.saved || null};
+      $('#atsRunner').innerHTML = head + cmpHTML();
+      return;
+    }
+    var resumeId = realResumeId();
+    if(resumeId && window.LXR && LXR.optimizeResume && !isDone('ats',k)){
+      startRealAts(j,k,head,resumeId);
+      return;
+    }
+    renderAtsDemo(j,k,head);
+  }
+
+  function renderAtsDemo(j,k,head){
     var done = isDone('ats',k), lastA = lastRun('ats',k);
     var base = lastA ? (lastA.baseScore!=null ? lastA.baseScore : lastA.score) : makeRun('ats',k,1).score;
     var changes = optChanges(j), acc = {};
@@ -1480,6 +1574,148 @@
       }, 480);
     }
     tick();
+  }
+
+  var REAL_SECTION_LABEL = {summary:'个人简介', skills:'技能', experience:'经历', education:'教育',
+    projects:'项目', certifications:'证书', contact:'联系方式'};
+
+  function sectionsFromOriginal(od){
+    od = od || {};
+    var sections = [];
+    function push(key, h, lines){
+      lines = (lines || []).filter(function(x){ return String(x||'').trim(); });
+      if(lines.length) sections.push({key:key, h:h, lines:lines.map(String)});
+    }
+    push('summary', '个人简介', [od.summary]);
+    push('skills', '技能', (od.skills || []).map(String));
+    var exp = [];
+    (od.experience || []).forEach(function(e){
+      exp.push([e.title, e.company, e.location, e.period].filter(Boolean).join(' · '));
+      (e.highlights || []).forEach(function(x){ exp.push(String(x)); });
+    });
+    push('experience', '经历', exp);
+    var edu = [];
+    (od.education || []).forEach(function(e){
+      edu.push([e.degree, e.school, e.major, e.period, e.gpa].filter(Boolean).join(' · '));
+    });
+    push('education', '教育', edu);
+    var proj = [];
+    (od.projects || []).forEach(function(p){
+      proj.push([p.name, p.role, p.period].filter(Boolean).join(' · '));
+      if(p.description) proj.push(String(p.description));
+      (p.highlights || []).forEach(function(x){ proj.push(String(x)); });
+    });
+    push('projects', '项目', proj);
+    push('certifications', '证书', (od.certifications || []).map(String));
+    return sections;
+  }
+
+  function mapRealOptimization(data){
+    var sections = sectionsFromOriginal(data.original_data || {});
+    function sectionIndex(key){
+      for(var i=0;i<sections.length;i++){ if(sections[i].key===key) return i; }
+      sections.push({key:key, h:REAL_SECTION_LABEL[key] || '其他', lines:[]});
+      return sections.length - 1;
+    }
+    var changes = [];
+    (data.change_items || []).forEach(function(item, idx){
+      var key = String(item.section || '').toLowerCase();
+      if(!REAL_SECTION_LABEL[key]) key = 'summary';
+      var sec = sectionIndex(key);
+      var before = String(item.before || '').trim();
+      var line = -1;
+      if(before){
+        sections[sec].lines.some(function(text, li){
+          if(text.trim() === before || text.indexOf(before) > -1){ line = li; return true; }
+          return false;
+        });
+      }
+      var add = !before || line < 0;
+      changes.push({
+        id: idx, sec: sec, line: add ? sections[sec].lines.length : line, add: add,
+        before: before, after: String(item.after || ''), kind: REAL_SECTION_LABEL[key] || '改动',
+        label: String(item.title || '').slice(0, 40), w: 4,
+        serverId: item.id, section: key, title: item.title, rationale: item.rationale
+      });
+    });
+    return { sections: sections, changes: changes };
+  }
+
+  function startRealAts(j, k, head, resumeId){
+    atsOpt = {j:j, k:k, head:head, base:55, baseVer:1, changes:[], acc:{}, saved:null, real:true};
+    $('#atsRunner').innerHTML = head + optStageHTML();
+    animateOptReal(j, resumeId);
+  }
+
+  function animateOptReal(j, resumeId){
+    clearTimeout(optTimer);
+    var i = 0;
+    function tick(){
+      var el = $('#os'+i); if(el) el.classList.add('on');
+      i++;
+      var fill = $('#optFill'); if(fill) fill.style.width = Math.round(i/OPT_STEPS.length*100)+'%';
+      if(i < OPT_STEPS.length) optTimer = setTimeout(tick, 400);
+    }
+    tick();
+    LXR.optimizeResume({
+      resumeId: Number(resumeId),
+      jobId: Number(j.id),
+      targetCompany: j.c,
+      targetPosition: j.title,
+      targetRegion: j.region
+    }).then(function(data){
+      if(!atsOpt) return;
+      clearTimeout(optTimer);
+      var mapped = mapRealOptimization(data);
+      atsOpt.realData = data;
+      atsOpt.resumeData = data.resume_data || {};
+      atsOpt.optimizationId = data.optimization_id;
+      atsOpt.base = 55;
+      atsOpt.sections = mapped.sections;
+      atsOpt.changes = mapped.changes;
+      atsOpt.acc = {};
+      mapped.changes.forEach(function(c){ atsOpt.acc[c.id] = 1; });
+      REAL_ATS[atsOpt.k] = {data:data, base:55, sections:mapped.sections, changes:mapped.changes, acc:atsOpt.acc, saved:null};
+      lsSet(K_REAL_ATS, REAL_ATS);
+      opt.add(atsOpt.k); lsSet(K_OPT, Array.from(opt));
+      $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
+      var pil = $('#atsRunner .pil');
+      if(pil){ pil.className = 'pil done'; pil.innerHTML = '<i></i>已优化'; }
+      renderQueue('ats'); renderJobs();
+      toast('优化完成：逐条采纳后可保存这次优化');
+    }).catch(function(error){
+      clearTimeout(optTimer);
+      var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+      if(isLocal && error.status === 500){
+        toast('本地只读：已改用演示优化');
+        renderAtsDemo(atsOpt.j, atsOpt.k, atsOpt.head);
+        return;
+      }
+      closeRunner('ats');
+      toast('优化失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
+    });
+  }
+
+  function saveRealOpt(){
+    if(!atsOpt || !atsOpt.real || !atsOpt.optimizationId){ toast('没有可保存的优化版本'); return; }
+    var items = atsOpt.changes.map(function(c){
+      return {
+        id: c.serverId, section: c.section, title: c.title || c.label,
+        before: c.before, after: c.after, rationale: c.rationale || '',
+        status: atsOpt.acc[c.id] ? 'accepted' : 'skipped'
+      };
+    });
+    LXR.saveOptimization(atsOpt.optimizationId, atsOpt.resumeData, items).then(function(){
+      atsOpt.saved = {auto:true, real:true, name:'优化版本 #' + atsOpt.optimizationId, folder:'', id:null};
+      atsOpt.dirty = false;
+      if(REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].saved = atsOpt.saved; REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
+      $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
+      toast('已保存这次优化');
+    }).catch(function(error){
+      var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+      if(isLocal && error.status === 500){ toast('本地只读：无法保存到服务端'); }
+      else toast('保存失败，请重试');
+    });
   }
 
   function autoArchiveAts(){
@@ -1529,7 +1765,7 @@
   }
 
   function cmpHTML(){
-    var st = atsOpt, j = st.j, secs = resumeBase(j);
+    var st = atsOpt, j = st.j, secs = (st.sections && st.sections.length) ? st.sections : resumeBase(j);
     var map = {};
     st.changes.forEach(function(c){ if(!c.add) map[c.sec+'|'+c.line] = c; });
     var left = '', right = '';
@@ -1550,16 +1786,28 @@
       left += '</div>'; right += '</div>';
     });
     var sc = optScore(), hit = Math.round(sc/100*25), n = st.changes.length, acc = optAccepted();
-    var saveArea = st.saved
-      ? '<div class="savedbar"><b>'+(st.saved.auto ? '已自动存入简历管理' : '已保存')+'</b><span>「'+esc(st.saved.name)+'」已存到「'+esc(resFolderName(st.saved.folder))+'」，并设为 ATS 使用中'
-        + (st.dirty ? ' · 这次调整还没保存' : '') + '</span>'
-        + '<div class="cmpbtns">'+(st.saved.id ? '<button class="btn-ghost" data-pv="'+st.saved.id+'">预览这份</button>' : '')
-        + '<button class="btn-ghost" data-back="ats">返回列表</button>'
-        + '<button class="btn-lime" data-cvsave>保存为新版本</button></div></div>'
-      : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文，匹配度同步回退；确认后保存，会生成一份新简历放进「简历管理」。</div>'
-        + '<div class="cmpbtns">'
-        + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
-        + '<button class="btn-lime" data-cvsave>保存为新简历</button></div></div>';
+    var saveArea;
+    if(st.real){
+      saveArea = st.saved
+        ? '<div class="savedbar"><b>已保存这次优化</b><span>服务端已记录采纳结果（'+acc+'/'+n+' 处）</span>'
+          + '<div class="cmpbtns"><button class="btn-ghost" data-back="ats">返回列表</button>'
+          + '<button class="btn-lime" data-cvsave>再次保存</button></div></div>'
+        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文；确认后保存，服务端会记录这次采纳结果。</div>'
+          + '<div class="cmpbtns">'
+          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
+          + '<button class="btn-lime" data-cvsave>保存这次优化</button></div></div>';
+    } else {
+      saveArea = st.saved
+        ? '<div class="savedbar"><b>'+(st.saved.auto ? '已自动存入简历管理' : '已保存')+'</b><span>「'+esc(st.saved.name)+'」已存到「'+esc(resFolderName(st.saved.folder))+'」，并设为 ATS 使用中'
+          + (st.dirty ? ' · 这次调整还没保存' : '') + '</span>'
+          + '<div class="cmpbtns">'+(st.saved.id ? '<button class="btn-ghost" data-pv="'+st.saved.id+'">预览这份</button>' : '')
+          + '<button class="btn-ghost" data-back="ats">返回列表</button>'
+          + '<button class="btn-lime" data-cvsave>保存为新版本</button></div></div>'
+        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文，匹配度同步回退；确认后保存，会生成一份新简历放进「简历管理」。</div>'
+          + '<div class="cmpbtns">'
+          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
+          + '<button class="btn-lime" data-cvsave>保存为新简历</button></div></div>';
+    }
     return '<div class="cmpbar">'
       + '<div class="cmpscore"><span>优化前</span><b>'+st.base+'%</b></div>'
       + '<div class="cmparrow">→</div>'
@@ -1629,6 +1877,7 @@
   function toggleChange(id){
     if(!atsOpt) return;
     atsOpt.acc[id] = atsOpt.acc[id] ? 0 : 1;
+    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
     if(atsOpt.saved) atsOpt.dirty = true;
     syncAtsRun();
     $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
@@ -1638,6 +1887,7 @@
     if(!atsOpt) return;
     var lv = atsOpt.base;
     atsOpt.changes.forEach(function(c){ atsOpt.acc[c.id] = 0; });
+    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
     syncAtsRun();
     closeRunner('ats'); go('ats'); renderJobs();
     toast('已保留原简历，这次记 '+lv+'%，没有生成新版本');
@@ -1645,7 +1895,8 @@
 
   function startOpt(k){
     if(offJobs.has(k)){ toast('该岗位已下线，不能再做 ATS 优化'); return false; }
-    if(!spendPoints('ats',k)) return false;
+    var realRun = !!(realResumeId() && window.LXR && LXR.optimizeResume);
+    if(!realRun && !spendPoints('ats',k)) return false;
     var q = qItemOf('ats',k);
     if(!q){ q = {k:k, s:'run', t:Date.now()}; QUE.ats.push(q); } else { q.s='run'; }
     persist('ats'); renderJobs();
@@ -2284,10 +2535,28 @@
       note: cur ? '这是 ATS 正在使用的一版，删除后会切回默认简历，且无法恢复。' : '删除后无法恢复，ATS 里已有的优化记录不受影响。',
       okText:'删除',
       onOk:function(){
-        resData.items = resData.items.filter(function(x){ return x.id!==id; });
-        if(cur){ resCur = 'r0'; lsSet(K_RES_CUR, resCur); }
-        saveRes(); closeFm(); renderRes();
-        toast('已删除「'+esc(it.name)+'」');
+        function finish(){
+          resData.items = resData.items.filter(function(x){ return x.id!==id; });
+          if(cur){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
+          saveRes(); closeFm(); renderRes();
+          toast('已删除「'+esc(it.name)+'」');
+        }
+        if(window.LXR && LXR.deleteResume && it.realId){
+          LXR.deleteResume(it.realId).then(finish).catch(function(error){
+            var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+            if(error.status===404){
+              finish();
+              toast('简历已不存在，已从本机移除「'+it.name+'」');
+            } else if(isLocal && (error.status===500 || error.status===403 || error.status===405)){
+              finish();
+              toast('本地只读：已从本机移除「'+it.name+'」');
+            } else {
+              toast('删除失败，请重试');
+            }
+          });
+          return;
+        }
+        finish();
       }});
   }
 
@@ -2302,7 +2571,6 @@
     if(v==='pts'){ renderPoints(); }
     if(v==='resume'){ renderRes(); }
     if(v==='msg'){
-      readMsg = new Set([0,1]); lsSet(K_READ,Array.from(readMsg));
       paintBadges();
       $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
     }
@@ -2647,6 +2915,20 @@
     }
 
   var meState = lsGet(K_ME, null) || { parsed:false };
+  /* 服务端有简历画像时，用真实资料覆盖演示身份；用户已改过的资料不覆盖 */
+  var demoIdentity = !meState.parsed || !meState.name || meState.name === '李同学' || meState.name === 'Alex Chen';
+  if(window.LXR && LXR.meProfile && demoIdentity){
+    var meProfile = LXR.meProfile;
+    meState = {
+      parsed:true, name:meProfile.name || '我的简历', at:Date.now(),
+      fields:{ name:meProfile.name || '', mail:meProfile.mail || '', school:meProfile.school || '',
+               major:meProfile.major || '', cohort:meProfile.cohort || '', visa:meProfile.visa || '',
+               loc:meProfile.loc || '', type:meProfile.type || '', salary:'' },
+      roles:(meProfile.roles || []).slice(), stack:(meProfile.stack || []).slice(),
+      fieldsCount:meProfile.fieldsCount || 0, upd:meProfile.upd || '来自简历'
+    };
+    lsSet(K_ME, meState);
+  }
   var meBusy = false;
 
   function avatarOf(name){
@@ -2717,6 +2999,8 @@
     var d = meData();
     $('#meAv').textContent = d.av;
     $('#meMail').textContent = d.mail;
+    var setMail = $('#setMail');
+    if(setMail) setMail.textContent = d.mail ? d.mail + ' · 已验证' : '未登录';
     Object.keys(ME_FIELDS).forEach(function(id){
       var el = document.getElementById(id); if(!el) return;
       if(el.getAttribute('data-editing') === '1') return;   /* 正在输入就别覆盖 */
@@ -2932,8 +3216,18 @@
       $('#upDone').hidden = false;
     }
 
-    /* 上传 → 本地解析 → 写入资料 → 重算筛选与匹配度 */
+    /* 上传入口：优先真实上传解析，服务端不可用（本地只读）时回退本机解析 */
     function upRun(name, file, demo){
+      if(meBusy) return;
+      if(!demo && file && window.LXR && LXR.uploadResume){
+        upRunServer(name, file);
+        return;
+      }
+      upRunLocal(name, file, demo);
+    }
+
+    /* 上传 → 本地解析 → 写入资料 → 重算筛选与匹配度 */
+    function upRunLocal(name, file, demo){
       if(meBusy) return;
       meBusy = true;
       var low = String(name || '');
@@ -2979,6 +3273,72 @@
         parsed = {name:nameFromFile(name), count:0, weak:true, roles:[], stack:[]};
         if(animDone) apply();
       });
+    }
+
+    /* 真实上传：POST /api/resume → 轮询解析状态 → 写回资料 */
+    function upRunServer(name, file){
+      meBusy = true;
+      var ext = /\.docx$/i.test(name) ? 'DOCX' : (/\.doc$/i.test(name) ? 'DOC' : (/\.txt$/i.test(name) ? 'TXT' : 'PDF'));
+      $('#upAct').hidden = true;
+      $('#upDone').hidden = true;
+      $('#upSteps').hidden = false;
+      var steps = $$('#upSteps .stp');
+      steps.forEach(function(s){ s.className = 'stp'; });
+      var t0 = Date.now();
+      function stepOn(i){
+        steps.forEach(function(s, idx){ if(idx < i) s.className = 'stp done'; });
+        if(steps[i]) steps[i].className = 'stp on';
+      }
+      stepOn(0);
+      LXR.uploadResume(file).then(function(resume){
+        stepOn(1);
+        return LXR.waitForResume(resume.id, function(status){
+          if(status === 'extracting_profile') stepOn(2);
+          else if(status === 'deriving_segmentation' || status === 'needs_confirmation') stepOn(3);
+        });
+      }).then(function(resume){
+        var r = LXR.mapResumeFacts(resume);
+        meState = {
+          parsed:true, name:name, at:Date.now(),
+          fields:{ name:r.name||'', mail:r.mail||'', school:r.school||'', major:r.major||'',
+                   cohort:r.cohort||'', visa:r.visa||'', loc:r.loc||'', type:r.type||'', salary:'' },
+          roles:(r.roles||[]).slice(), stack:(r.stack||[]).slice(),
+          fieldsCount:r.count||0, upd:'刚刚从简历更新'
+        };
+        lsSet(K_ME, meState);
+        steps.forEach(function(s){ s.className = 'stp done'; });
+        $('#upSteps').hidden = true;
+        $('#upAct').hidden = false;
+        upShowDone(name, ext, ((Date.now() - t0) / 1000).toFixed(1), r.count || 0, false);
+        paintMe();
+        applyResumeFilters(meData());
+        reloadResumeList();
+        meBusy = false;
+        toast('简历已上传并解析完成');
+      }).catch(function(error){
+        meBusy = false;
+        var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+        if(isLocal && error.status === 500){
+          toast('本地只读：已改用本机解析');
+          upRunLocal(name, file);
+          return;
+        }
+        $('#upSteps').hidden = true;
+        $('#upAct').hidden = false;
+        toast('上传失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
+      });
+    }
+
+    function reloadResumeList(){
+      if(!window.LXR || !LXR.resumes) return;
+      LXR.resumes().then(function(items){
+        resData = { folders:[{id:'f0',name:'默认'}], items:items };
+        if(!resData.items.some(function(it){ return it.id === resCur; })){
+          resCur = resData.items.length ? resData.items[0].id : '';
+        }
+        lsSet(K_RES, resData); lsSet(K_RES_CUR, resCur);
+        renderRes();
+      }).catch(function(){});
     }
 
   function initMe(){
@@ -3166,7 +3526,7 @@
     var cvd = e.target.closest('[data-cvdiscard]');
     if(cvd){ discardOpt(); return; }
     var cvs = e.target.closest('[data-cvsave]');
-    if(cvs){ openResSave(); return; }
+    if(cvs){ if(atsOpt && atsOpt.real) saveRealOpt(); else openResSave(); return; }
     var svf = e.target.closest('[data-svf]');
     if(svf){ svFolder = svf.dataset.svf; renderSvFold(); return; }
     var svc = e.target.closest('[data-svclose]');
@@ -3177,26 +3537,60 @@
     var t = e.target.closest('[data-go]');
     if(t){ e.preventDefault(); go(t.dataset.go); return; }
 
+    var more = e.target.closest('[data-more]');
+    if(more){
+      if(more.disabled) return;
+      more.disabled = true;
+      more.textContent = '加载中…';
+      LXR.loadMore().then(function(res){
+        if(!res || !res.added) toast('没有更多岗位了');
+        renderJobs();
+      }).catch(function(){
+        toast('加载失败，请重试');
+        renderJobs();
+      });
+      return;
+    }
+
     var save = e.target.closest('[data-save]');
     if(save){
       var k = save.dataset.save;
-      var held = [];
-      saved.forEach(function(s){ if(sameFavJob(s, k)) held.push(s); });
-      if(held.length){
-        held.forEach(function(s){ saved.delete(s); });
-        var dr = dropFavQueue(k);
-        toast(dr.hit
-          ? (dr.kept ? '已取消收藏，待办已移除，跑过的记录保留' : '已取消收藏，待办已同步移除')
-          : (dr.kept ? '已取消收藏，跑过的记录保留' : '已取消收藏'));
+      var addFav = !isSaved(k);
+      var applyLocal = function(next, note){
+        var held = [];
+        saved.forEach(function(s){ if(sameFavJob(s, k)) held.push(s); });
+        if(next){
+          saved.add(k);
+          addQueue('ats', k, 'wait', 'fav');
+          addQueue('mock', k, 'wait', 'fav');
+          toast(note || '已收藏，并同步到 ATS 与 AI Mock 队列');
+        } else {
+          held.forEach(function(s){ saved.delete(s); });
+          var dr = dropFavQueue(k);
+          toast(note || (dr.hit
+            ? (dr.kept ? '已取消收藏，待办已移除，跑过的记录保留' : '已取消收藏，待办已同步移除')
+            : (dr.kept ? '已取消收藏，跑过的记录保留' : '已取消收藏')));
+        }
+        lsSet(K_SAVED,Array.from(saved));
+        renderQueue('ats'); renderQueue('mock');
+        paintBadges(); renderJobs();
+      };
+      var favId = (window.LXR && LXR.idByKey) ? LXR.idByKey.get(k) : null;
+      if(favId && window.LXR && LXR.toggleFavorite){
+        LXR.toggleFavorite(favId, addFav).then(function(){
+          applyLocal(addFav);
+        }).catch(function(err){
+          var localDev = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+          if(err && (err.status===403 || err.status===405 || err.status===501 || (localDev && err.status===500))){
+            applyLocal(addFav, addFav ? '本地只读：收藏仅保存在本机' : '本地只读：已从本机移除收藏');
+          } else {
+            toast('收藏同步失败，请重试');
+          }
+        });
       } else {
-        saved.add(k);
-        addQueue('ats', k, 'wait', 'fav');
-        addQueue('mock', k, 'wait', 'fav');
-        toast('已收藏，并同步到 ATS 与 AI Mock 队列');
+        applyLocal(addFav);
       }
-      lsSet(K_SAVED,Array.from(saved));
-      renderQueue('ats'); renderQueue('mock');
-      paintBadges(); renderJobs(); return;
+      return;
     }
 
     var ats = e.target.closest('[data-ats]');
@@ -3406,27 +3800,41 @@
     }
   });
 
+  function serverParams(){
+    var regions = S.region.map(function(code){ return REGION_LABEL[code] || code; });
+    var directions = S.fn.map(function(code){ return FN_DIRECTION[code]; }).filter(Boolean);
+    return {
+      search: S.q.trim(),
+      regions: regions,
+      directions: directions,
+      sponsorship: S.visa ? 'yes' : ''
+    };
+  }
+  function applyServerFilters(){
+    if(!window.LXR || !LXR.filterJobs){ renderJobs(); return; }
+    var seq = ++searchSeq;
+    var rows = $('#rows');
+    if(rows) rows.style.opacity = '0.45';
+    LXR.filterJobs(serverParams()).then(function(result){
+      if(seq !== searchSeq) return;
+      JOBS = result.jobs;
+      S.page = 1;
+      if(rows) rows.style.opacity = '';
+      renderJobs();
+      if($('#fdrawer').classList.contains('on')) renderFilterBody();
+    }).catch(function(){
+      if(seq !== searchSeq) return;
+      if(rows) rows.style.opacity = '';
+      toast('筛选失败，请稍后重试');
+    });
+  }
+
   var qTimer = 0;
   $('#q').addEventListener('input', function(e){
     S.q = e.target.value;
     clearTimeout(qTimer);
-    if(!window.LXR || !LXR.searchJobs){ renderJobs(); return; }
-    qTimer = setTimeout(function(){
-      var seq = ++searchSeq;
-      var rows = $('#rows');
-      rows.style.opacity = '0.45';
-      LXR.searchJobs(S.q.trim()).then(function(result){
-        if(seq !== searchSeq) return;
-        JOBS = result.jobs;
-        S.page = 1;
-        rows.style.opacity = '';
-        renderJobs();
-      }).catch(function(){
-        if(seq !== searchSeq) return;
-        rows.style.opacity = '';
-        toast('搜索失败，请稍后重试');
-      });
-    }, 350);
+    if(!window.LXR || !LXR.filterJobs){ renderJobs(); return; }
+    qTimer = setTimeout(applyServerFilters, 350);
   });
   document.addEventListener('input', function(e){
     var el = e.target;
@@ -3456,9 +3864,7 @@
     if(this.dataset.act==='q'){
       S.q=''; var qi=$('#q'); if(qi) qi.value='';
       S.page=1;
-      if(window.LXR && LXR.searchJobs){
-        LXR.searchJobs('').then(function(result){ JOBS = result.jobs; renderJobs(); }).catch(function(){ renderJobs(); });
-      } else { renderJobs(); }
+      applyServerFilters();
       return;
     }
     S.tab='all'; clearFilters(false);
@@ -3517,6 +3923,8 @@
   });
 
   $('#btnReadAll').addEventListener('click', function(){
+    var hasUnread = $$('.dotu[data-read]').length > 0;
+    if(!hasUnread){ toast('暂无未读消息'); return; }
     readMsg = new Set([0,1]); lsSet(K_READ,Array.from(readMsg));
     $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
     paintBadges(); toast('全部标为已读');
@@ -3569,7 +3977,21 @@
     }
   });
 
-  $('#dropZone').addEventListener('click', function(){ toast('示例页面：上传接口接入后可用'); });
+  var dz = $('#dropZone');
+  if(dz){
+    dz.addEventListener('click', function(){ $('#upFile').click(); });
+    ['dragenter','dragover'].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.add('drop'); });
+    });
+    ['dragleave','dragend'].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.remove('drop'); });
+    });
+    dz.addEventListener('drop', function(e){
+      e.preventDefault(); dz.classList.remove('drop');
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if(f) upRun(f.name, f);
+    });
+  }
   $('#pvDl').addEventListener('click', function(){ toast('示例页面：导出 PDF 接口接入后可用'); });
   $('#pvMask').addEventListener('click', function(e){ if(e.target===this) closePv(); });
   $('#btnLogout').addEventListener('click', function(){ toast('示例页面：接入登录后即可退出'); });
@@ -3610,7 +4032,8 @@
   syncFilterMode();
   // 有简历的账号，进页面先按匹配度排
   if(meState && meState.parsed) S.sort = 'match';
-  renderJobs();
+  if((S.q.trim() || S.region.length || S.fn.length || S.visa) && window.LXR && LXR.filterJobs) applyServerFilters();
+  else renderJobs();
   renderPoints();
   paintBadges();
   initMe();
