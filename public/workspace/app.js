@@ -109,7 +109,7 @@
 
   /* ==================================================== 状态 */
   var K_ATS='lrx_app_ats', K_MOCK='lrx_app_mock', K_SAVED='lrx_app_saved', K_OPT='lrx_app_opt', K_READ='lrx_app_read';
-  var K_PTS='lrx_app_pts', K_PLOG='lrx_app_plog', K_MRES='lrx_app_mockres';
+  var K_PTS='lrx_app_pts', K_PLOG='lrx_app_plog', K_MRES='lrx_app_mockres', K_SET='lrx_app_set';
   function lsGet(k,d){ try{ var v=localStorage.getItem(k); return v?JSON.parse(v):d; }catch(e){ return d; } }
   function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
 
@@ -3749,6 +3749,11 @@
       if(swl.id === 'swVisaOnly'){ setVisa(!S.visa); return; }
       swl.classList.toggle('on');
       if(swl.hasAttribute('aria-pressed')) swl.setAttribute('aria-pressed', swl.classList.contains('on') ? 'true' : 'false');
+      if(swl.dataset.set){
+        var cfg = lsGet(K_SET, null) || {digest:true, ats:true, sync:true};
+        cfg[swl.dataset.set] = swl.classList.contains('on');
+        lsSet(K_SET, cfg);
+      }
       return;
     }
 
@@ -4037,6 +4042,15 @@
   renderPoints();
   paintBadges();
   initMe();
+  function initSet(){
+    var cfg = lsGet(K_SET, null) || {digest:true, ats:true, sync:true};
+    $$('[data-set]').forEach(function(sw){
+      var on = cfg[sw.dataset.set] !== false;
+      sw.classList.toggle('on', on);
+      sw.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  initSet();
   if(readMsg.size) $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
   var hv = location.hash.replace('#','');
   if(hv && $('#v-'+hv)) go(hv);
