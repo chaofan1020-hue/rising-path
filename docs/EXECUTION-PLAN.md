@@ -316,7 +316,7 @@
 
 ---
 
-## 6. 阶段 E：公开页与 SEO（D2 已批 12-07，E1 已开工）
+## 6. 阶段 E：公开页与 SEO（D2 已批 12-07；E1/E2 已上线，E3 待做）
 
 | 步 | 动作 | 查验 | 回滚 |
 | --- | --- | --- | --- |
@@ -335,6 +335,15 @@
 > - **生产复验（12-07，部署 `d1db607`）**：未登录 `https://liorvix.com/jobs/660200` → 200；匿名 API 第 1–10 次 200、第 11 次 **429 / `Retry-After: 58`**；`company_profile` 正常返回（Xero，来源 `https://www.xero.com/sg/`）。
 > - **Cloudflare 坑（已踩）**：站点在 CF 后面，`X-Real-IP` 是 CF 边缘节点地址，每个节点一个桶，按它限流等于没限（首次上线 12 次全 200）。必须用 `X-Forwarded-For` 第一跳（CF 覆写的真实客户端 IP），与登录限流 `getClientIp` 同一口径。
 > - 已知副作用：匿名访客的"同公司岗位"（`/api/jobs?company=`）、简历/收藏/投递等动作仍是 401，界面表现为空列表或按钮报错——E1 只放详情只读，动作类接口留到后续决策。
+>
+> **E2 实现（12-07，部署 `89c397d`）**
+>
+> - 拆分：`page.tsx` 改为服务端组件（查 SEO 列 + `generateMetadata` + JSON-LD），原页面整体搬到 `job-detail-view.tsx`（客户端），交互逻辑零改动。
+> - JSON-LD 只写有证据的字段：`title/description/datePosted/hiringOrganization/jobLocation/employmentType/identifier/url`；无 `validThrough` 就不写，`ASAP` 这类解析失败也不写；`region` 含 remote 时补 `jobLocationType: TELECOMMUTE`。薪资暂不写 `baseSalary`（现有只有 `salary_range` 文本，硬拆会造出假数字）。
+> - `serializeJsonLd` 把 `<` 转义成 `\u003c`，描述里出现 `</script>` 不会截断标签（有单测）。
+> - OG：新增 `public/og-jobs.png`（1200×630 品牌图，全站共用）与 `metadataBase`，`og:image`/`og:url`/`canonical` 均为绝对地址。
+> - 生产复验：`/jobs/660200` 页面 23KB、`view-source` 含 `application/ld+json`（JobPosting / Xero / `datePosted` / `FULL_TIME` / `url` 正确）；`og-jobs.png` 200；不存在的岗位 `noindex, nofollow`；长尾 577730 正常且 remote 标 `TELECOMMUTE`；`robots.txt` 允许 `/jobs/`。
+> - 未做（需人工）：Google 富媒体测试要提交线上 URL 才算通过，代码侧已满足必需字段；按岗位的动态 OG 图留到 E2b（当前全站共用一张）。
 
 ---
 
@@ -439,6 +448,7 @@
 | D2 低置信队列 | 12-04 | ✅ PASS | `review` 38 行 = **7.2%**；规则见 §5 D2 |
 | D3 详情页公司块 | 12-07 | ✅ PASS（生产 `d1db607`） | 无头浏览器渲染 10 页（5 头部 + 5 长尾）：9 页公司块正常，字段按有无渲染、无空行/`undefined`；1 页（528660）显示"已下架"，核对 `is_active=false`，属岗位生命周期而非组件问题。示例：Assured 一句话 + HQ + Size；Northrop 一句话 + Industry + Size；Amazon 仅一句话 |
 | E1 详情页公开 + 限流 | 12-07 | ✅ PASS（生产 `d1db607`） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 58`、关 flag 401；`scripts/test-public-job-access.ts` 通过；限流 key 必须取 XFF 第一跳（CF 边缘 IP 会导致全放行，已修） |
+| E2 结构化数据 + OG | 12-07 | ✅ PASS（生产 `89c397d`） | 服务端 `generateMetadata` + `JobPosting` JSON-LD（Xero 页 23KB、字段正确）；`og:image` 绝对地址 200；无岗位 `noindex`；remote 标 `TELECOMMUTE`；`scripts/test-job-jsonld.ts` 通过；富媒体测试待人工提交 URL |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
