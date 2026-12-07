@@ -840,7 +840,7 @@
     var aTot = QUE.ats.length, mTot = QUE.mock.length;
     var a = QUE.ats.filter(function(x){ return x.s!=='done' && !offJobs.has(x.k); }).length;
     var m = QUE.mock.filter(function(x){ return x.s!=='done' && !offJobs.has(x.k); }).length;
-    var u = 2 - readMsg.size;
+    var u = 0;   /* 消息接口未接：未读徽标固定为 0 */
     function set(id,n){ var el=$('#'+id); el.textContent=n; el.classList.toggle('on', n>0); }
     set('nbAts', a); set('nbMock', m); set('nbMsg', Math.max(u,0));
     $('#atsCnt').textContent = aTot; $('#mockCnt').textContent = mTot;
@@ -2571,7 +2571,6 @@
     if(v==='pts'){ renderPoints(); }
     if(v==='resume'){ renderRes(); }
     if(v==='msg'){
-      readMsg = new Set([0,1]); lsSet(K_READ,Array.from(readMsg));
       paintBadges();
       $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
     }
@@ -3000,6 +2999,8 @@
     var d = meData();
     $('#meAv').textContent = d.av;
     $('#meMail').textContent = d.mail;
+    var setMail = $('#setMail');
+    if(setMail) setMail.textContent = d.mail ? d.mail + ' · 已验证' : '未登录';
     Object.keys(ME_FIELDS).forEach(function(id){
       var el = document.getElementById(id); if(!el) return;
       if(el.getAttribute('data-editing') === '1') return;   /* 正在输入就别覆盖 */
@@ -3922,6 +3923,8 @@
   });
 
   $('#btnReadAll').addEventListener('click', function(){
+    var hasUnread = $$('.dotu[data-read]').length > 0;
+    if(!hasUnread){ toast('暂无未读消息'); return; }
     readMsg = new Set([0,1]); lsSet(K_READ,Array.from(readMsg));
     $$('.dotu[data-read]').forEach(function(d){ d.classList.add('off'); });
     paintBadges(); toast('全部标为已读');
