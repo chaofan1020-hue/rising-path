@@ -151,8 +151,8 @@
 
 | ID | 任务 | 现状 | 规模 | 依赖 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| WIRE-01 | 静态托管 + 体检 | 未做 | S | — | `/workspace/` 可开；8 视图可切；0 报错 |
-| WIRE-02 | 拆出 `app.js` / `style.css` | 未做 | M | WIRE-01 | 拆前后视觉一致；`node --check` 通过 |
+| WIRE-01 | 静态托管 + 体检 | 已完成（12-07） | S | — | `/workspace/` 可开；8 视图可切；0 报错 |
+| WIRE-02 | 拆出 `app.js` / `style.css` | 已完成（12-07） | M | WIRE-01 | 拆前后视觉一致；`node --check` 通过 |
 | WIRE-03 | 桥接层 `LXR`（token/api/mapJob/boot） | 未做 | M | WIRE-02 | 本地无 token 取数；401 跳登录 |
 | WIRE-04 | 岗位列表接真数据 | `JOBS_DEMO` | M | WIRE-03 | 真实岗位/分页；无演示常量 |
 | WIRE-05 | 筛选/收藏/已投 | 本地假实现 | M | WIRE-04 | 筛选结果与旧站一致；收藏落库 |

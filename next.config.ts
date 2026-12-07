@@ -19,6 +19,14 @@ const nextConfig: NextConfig = {
       { source: '/admin/dna-review', destination: '/admin/dna', permanent: false },
     ];
   },
+  // The new workspace ships as a static prototype under public/workspace.
+  // Serve it at a clean URL while the old /jobs-style routes stay untouched.
+  async rewrites() {
+    return [
+      { source: '/workspace', destination: '/workspace/index.html' },
+      { source: '/workspace/', destination: '/workspace/index.html' },
+    ];
+  },
   // These pages render user-specific data in client-side requests. Keeping
   // their HTML private prevents an old prerendered shell from being reused
   // after a deployment or shared through a CDN cache.
@@ -39,6 +47,7 @@ const nextConfig: NextConfig = {
       '/account',
       '/pricing',
       '/admin',
+      '/workspace',
     ];
 
     return privatePages.map((source) => ({
