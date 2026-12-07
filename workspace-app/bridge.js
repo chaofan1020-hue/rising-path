@@ -29,11 +29,43 @@
     return target.charAt(0) === '/' ? base + target : base + '/' + target;
   }
 
+  // loginBase is only ever a login-entry prefix. Accept `http://host:5200`,
+  // `http://host:5200/`, `http://host:5200/old/` and tolerate a stray query or
+  // hash on it: keep origin + path, drop `?`/`#` and trailing slashes.
+  function loginBasePath(raw) {
+    var value = String(raw == null ? '' : raw).trim();
+    if (!value) return '';
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+      try {
+        var parsed = new URL(value);
+        return parsed.origin + trimTrailingSlash(parsed.pathname);
+      } catch (e) {
+        /* fall through to the string form */
+      }
+    }
+    return trimTrailingSlash(value.split(/[?#]/)[0]);
+  }
+
+  function belongsToThisOrigin(url) {
+    try {
+      return new URL(url, location.href).origin === location.origin;
+    } catch (e) {
+      return true;
+    }
+  }
+
   // 401s leave this origin whenever loginBase points at the Next app, so the
-  // `next=` round-trip must come back to this document's own path.
+  // `next=` round-trip must come back to this document's own path. A root-
+  // relative `next` is resolved by the *login* origin, which lands on the old
+  // site; when the login page is cross-origin, send this document's absolute
+  // URL instead. Note: tokens live in per-origin localStorage, so a
+  // cross-origin login does NOT share the session — production must serve both
+  // under one origin (same-origin reverse proxy), not two ports.
   function loginUrl() {
-    var base = trimTrailingSlash(config().loginBase);
-    return base + '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+    var base = loginBasePath(config().loginBase);
+    var back = location.pathname + location.search + location.hash;
+    if (base && !belongsToThisOrigin(base)) back = location.origin + back;
+    return base + '/login?next=' + encodeURIComponent(back);
   }
 
   var REGION_RULES = [
