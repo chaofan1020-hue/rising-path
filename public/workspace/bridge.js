@@ -372,6 +372,12 @@
       });
   }
 
+  function deleteResume(id) {
+    return api('/api/resume/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (response) {
+      return response.json();
+    });
+  }
+
   function waitForResume(id, onStatus) {
     var deadline = Date.now() + 120000;
     function poll() {
@@ -632,6 +638,7 @@
     resumes: loadResumes,
     uploadResume: uploadResume,
     waitForResume: waitForResume,
+    deleteResume: deleteResume,
     mapResumeFacts: resumeFacts,
     resumeItems: [],
     resumesReady: false,

@@ -2350,10 +2350,28 @@
       note: cur ? '这是 ATS 正在使用的一版，删除后会切回默认简历，且无法恢复。' : '删除后无法恢复，ATS 里已有的优化记录不受影响。',
       okText:'删除',
       onOk:function(){
-        resData.items = resData.items.filter(function(x){ return x.id!==id; });
-        if(cur){ resCur = 'r0'; lsSet(K_RES_CUR, resCur); }
-        saveRes(); closeFm(); renderRes();
-        toast('已删除「'+esc(it.name)+'」');
+        function finish(){
+          resData.items = resData.items.filter(function(x){ return x.id!==id; });
+          if(cur){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
+          saveRes(); closeFm(); renderRes();
+          toast('已删除「'+esc(it.name)+'」');
+        }
+        if(window.LXR && LXR.deleteResume && it.realId){
+          LXR.deleteResume(it.realId).then(finish).catch(function(error){
+            var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+            if(error.status===404){
+              finish();
+              toast('简历已不存在，已从本机移除「'+it.name+'」');
+            } else if(isLocal && (error.status===500 || error.status===403 || error.status===405)){
+              finish();
+              toast('本地只读：已从本机移除「'+it.name+'」');
+            } else {
+              toast('删除失败，请重试');
+            }
+          });
+          return;
+        }
+        finish();
       }});
   }
 
