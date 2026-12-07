@@ -148,13 +148,15 @@
     lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
   }
   /* 服务端积分可用时，用真实余额与流水覆盖演示 1000 分 */
-  if(window.LXR && LXR.creditsReady && LXR.credits){
+  if(window.LXR && LXR.creditsReady && LXR.credits) applyCredits(LXR.credits);
+  function applyCredits(credits){
+    if(!credits) return;
     var METRIC_LABEL = {resume_parse:'简历解析', resume_optimize:'简历优化', resume_score:'简历评分',
       ai_match:'AI 选岗', interview_turn:'AI 模拟面试', asr_minutes:'语音识别', tts_minutes:'语音合成',
       application_profile:'求职档案', application_prefill:'网申预填', career_plan_refine:'求职规划',
       networking_recommendation:'Networking 建议'};
-    PTS = Number(LXR.credits.balance) || 0;
-    PLOG = (LXR.credits.ledger || []).map(function(entry){
+    PTS = Number(credits.balance) || 0;
+    PLOG = (credits.ledger || []).map(function(entry){
       var delta = Number(entry.delta) || 0;
       var metric = String(entry.metric || '');
       var label = METRIC_LABEL[metric] || (entry.entry_type==='grant' ? '注册赠送' : '积分变动');
@@ -165,6 +167,7 @@
                c: '', label: label };
     });
     lsSet(K_PTS, PTS); lsSet(K_PLOG, PLOG);
+    if(typeof $ === 'function' && $('#ptsBal')) renderPoints();
   }
   var readMsg = new Set(lsGet(K_READ,[]));
 
@@ -1682,6 +1685,7 @@
       var pil = $('#atsRunner .pil');
       if(pil){ pil.className = 'pil done'; pil.innerHTML = '<i></i>已优化'; }
       renderQueue('ats'); renderJobs();
+      if(LXR.refreshCredits) LXR.refreshCredits().then(function(c){ applyCredits(c); });
       toast('优化完成：逐条采纳后可保存这次优化');
     }).catch(function(error){
       clearTimeout(optTimer);
@@ -3314,6 +3318,7 @@
         applyResumeFilters(meData());
         reloadResumeList();
         meBusy = false;
+        if(LXR.refreshCredits) LXR.refreshCredits().then(function(c){ applyCredits(c); });
         toast('简历已上传并解析完成');
       }).catch(function(error){
         meBusy = false;

@@ -680,6 +680,7 @@
     meProfile: null,
     credits: null,
     creditsReady: false,
+    refreshCredits: loadCredits,
     favoriteIds: new Set(),
     favoritesReady: false,
     savedKeys: new Set(),
