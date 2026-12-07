@@ -19,6 +19,14 @@ const PAGE_CONCURRENCY = 4;
 const xmlCache = new Map<number, { expiresAt: number; xml: string }>();
 const inflight = new Map<number, Promise<string>>();
 
+/**
+ * 正文与要求都为空的岗位不进 sitemap（当前约 7.5 万条、占在招 14.6%）。
+ * 这些页面只有一行「暂无解析正文，去官网看」，属薄内容；提交给搜索引擎
+ * 只会拉低整站质量。页面本身仍可访问，feed 回填后下一轮 sitemap 自动收录。
+ * 计数与分页必须用同一个过滤条件，否则片号会错位。
+ */
+const HAS_CONTENT = 'description.not.is.null,requirements.not.is.null';
+
 interface SitemapRow {
   id: number;
   updated_at: string | null;
@@ -29,7 +37,8 @@ export async function activeJobCount(): Promise<number> {
   const { count, error } = await client
     .from(jobReadTable())
     .select('id', { count: 'exact', head: true })
-    .eq('is_active', true);
+    .eq('is_active', true)
+    .or(HAS_CONTENT);
   if (error || typeof count !== 'number') throw new Error('count failed');
   return count;
 }
@@ -39,6 +48,7 @@ async function fetchPage(client: ReturnType<typeof getSupabaseClient>, from: num
     .from(jobReadTable())
     .select('id,updated_at')
     .eq('is_active', true)
+    .or(HAS_CONTENT)
     .order('id', { ascending: true })
     .range(from, to);
   if (error) throw new Error('shard query failed');
