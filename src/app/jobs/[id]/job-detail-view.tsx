@@ -209,12 +209,13 @@ const scoreBreakdownLabels: Array<{ key: string; label: string }> = [
 ];
 
 // 内部组件
-function JobDetailContent() {
+function JobDetailContent({ initialJob = null }: { initialJob?: Record<string, unknown> | null }) {
   const params = useParams();
   const searchParams = useSearchParams();
   const { t, locale } = useLanguage();
   const { actionLabel } = useCreditPrices();
-  const [job, setJob] = useState<Job | null>(null);
+  // 服务端已经把岗位塞进来（E4b）：首屏直接出内容，客户端再拉一次做字段刷新。
+  const [job, setJob] = useState<Job | null>(() => (initialJob as unknown as Job | null) ?? null);
   // Parsed requirement sections, when the parser has run for this job. Falls back
   // to the legacy pipe-separated fields below when absent.
   const structuredSections = getStructuredSections(job?.requirements_structured);
@@ -223,7 +224,7 @@ function JobDetailContent() {
   // Total in-catalogue openings for this employer. Separate from `relatedJobs`,
   // which is capped at four; this is what the sidebar quotes.
   const [companyOpenRoles, setCompanyOpenRoles] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialJob === null);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState(false);
@@ -1028,10 +1029,10 @@ function JobDetailContent() {
   );
 }
 
-export default function JobDetailView() {
+export default function JobDetailView({ initialJob = null }: { initialJob?: Record<string, unknown> | null }) {
   // 决策 D2（12-07）：公开详情页开关打开时不套登录门禁；
   // 投递/收藏等动作仍然各自要求登录。
-  const content = <JobDetailContent />;
+  const content = <JobDetailContent initialJob={initialJob} />;
   if (isPublicJobDetailEnabled()) return content;
   return <AuthGuard>{content}</AuthGuard>;
 }
