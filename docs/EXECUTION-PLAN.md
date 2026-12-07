@@ -372,6 +372,14 @@
 > - `Ma Shan Zheng` 站内零引用（`.font-handwriting` 没被任何组件使用），从请求里删掉，该 class 回落系统楷体——少一个 CJK 字体请求。
 > - 生产验证：HTML 里 `fonts.googleapis` 引用 **0**，同源 woff2 预加载 1 个；`cfEdge;dur=22, cfOrigin;dur=683`（冷缓存首屏）/ 之后整页 57ms。
 > - 结论：阻塞渲染的第三方资源已经消除；但外部 LCP 仍然波动（同一页面 1.5–5.1s，TTFB 0.4–3.0s），属测试网络到 CF 边缘（SIN）的链路抖动，不是应用侧。**下一步若还要压 TTFB，属于运维动作**：给 `/jobs/*` 配 Cloudflare Cache Rule（边缘缓存 60s + stale-while-revalidate），代码侧已保证 HTML 与登录态无关。
+>
+> **E4e 公开页巡检（12-07，部署 `ece4ee7`）**
+>
+> - 新增 `scripts/audit-public-pages.mjs`（`pnpm run audit:public-pages`）：从 sitemap 取 3 片、每片抽 4 条，检查 200 / `JobPosting` JSON-LD / `hiringOrganization` / 地点 / `og:image` / canonical / 标题一致 / 正文厚度，最后用同一 IP 连打匿名 API 复验限流。只打公网，不连库，可随时在生产跑。
+> - 首轮 12 条里 8 条通过：`80403` 是巡检脚本自身没解 HTML 实体（`&amp;`）的误报，已修；`383474` / `411437` / `660262` 是真实问题——正文和要求都为空，JSON-LD 的 `description` 是空串，Google 会判无效。
+> - 修复（`c8383d1`）：描述为空时用「标题 · 公司 · 地点」拼一行，只用已有事实、不编造职责；`jobSeoDescription` 的兜底同样带上标题。单测覆盖空正文场景。
+> - 复验：**12/12 通过**；限流 200×10 → 429×2 正常。同时观察到在招数已跌到 21 片（<52.5 万），索引与分片按实时数量自适应，旧片号 404 属预期。
+> - 数据质量提示（未处理）：少量在招岗位正文/要求为空，详情页对用户也是空内容；后续考虑在 feed 回填前不列入 sitemap。
 
 ---
 
@@ -480,6 +488,7 @@
 | E3 sitemap 分片 | 12-07 | ✅ PASS（生产 `ae31b7f`） | 索引 22 片；22 片全量抓取全 200、**528,747 条 URL、0 个 5xx**；越界 404；`robots.txt` 带 Sitemap；`scripts/test-sitemap.ts` 通过；公司页 sitemap 待页面存在后补 |
 | E4 验收 | 12-07 | ✅ PASS（代码侧，生产 `b261263`） | 匿名详情 200 且 HTML 含正文；源站 TTFB 10–35ms；移动端 LCP 中位 2.1s（1.8/2.1/3.7）、CLS ≤0.014；GSC 索引页数需人工提交 sitemap 后查看 |
 | E4d 字体自托管 | 12-07 | ✅ PASS（生产 `8331289`） | `fonts.googleapis` 引用 0、同源 woff2 预加载；`cfOrigin;dur=683` 冷 / 整页 57ms 热；外部 LCP 仍受跨境链路抖动影响，提 TTFB 需 CF Cache Rule（运维） |
+| E4e 公开页巡检 | 12-07 | ✅ PASS（生产 `ece4ee7`） | `pnpm run audit:public-pages` 抽样 12 条 **12/12 通过**（JSON-LD/OG/canonical/标题/正文）；3 条空正文岗位的 `description` 已用事实拼行兜底；匿名 API 限流 10×200 → 429 |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
