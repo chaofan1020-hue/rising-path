@@ -75,10 +75,13 @@ export function siteBaseUrl(): string {
 }
 
 export function buildJobPostingJsonLd(input: JobJsonLdInput): JobPostingJsonLd {
-  const description = plainText(input.description) || plainText(input.requirements);
   const region = plainText(input.region);
   const domain = plainText(input.company_domain);
-
+  const description = plainText(input.description)
+    || plainText(input.requirements)
+    // 少数在招岗位正文与要求都是空（feed 还没回填）。Google 要求 description，
+    // 这里只用已有事实拼一行（标题/公司/地点），不编造职责。
+    || [plainText(input.title), plainText(input.company), region].filter(Boolean).join(' · ');
   const posting: JobPostingJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'JobPosting',
@@ -123,13 +126,14 @@ export function serializeJsonLd(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-/** 搜索结果里的一行摘要：优先岗位描述，退到要求，压成单段并截断。 */
+/** 搜索结果里的一行摘要：优先岗位描述，退到要求，再退到「标题 · 公司 · 地点」，压成单段并截断。 */
 export function jobSeoDescription(input: JobJsonLdInput, maxLength = 160): string {
   const raw = plainText(input.description) || plainText(input.requirements);
   const normalized = raw.replace(/\s+/g, ' ').trim();
   if (!normalized) {
     const region = plainText(input.region);
-    return `${plainText(input.company)} 在 Liorvix 的岗位${region ? `，地点：${region}` : ''}。`;
+    const facts = [plainText(input.title), plainText(input.company), region].filter(Boolean).join(' · ');
+    return `${facts} — Liorvix 岗位详情`.trim();
   }
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1).trimEnd()}…` : normalized;
 }
