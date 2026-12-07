@@ -365,6 +365,13 @@
 > - 索引页数 ≥1 万：**无法在代码侧验收**，需要在 Google Search Console 提交 `sitemap.xml` 后看“已编入索引”数，属人工步骤。
 > - 遗留优化（E4d）：`layout.tsx` 里的 Google Fonts `<link rel="stylesheet">` 是第三方阻塞渲染资源（`fonts.googleapis.com`），在国内网络会拖慢 FCP/LCP；建议改 `next/font` 自托管或去掉装饰字体。
 > - 本地排障坑：跑本地生产构建时 `.env.production.local`（gitignore，指向已废弃的旧 Supabase 项目）会覆盖 `.env.local`，表现为 `PGRST205 jobs_v3 not found`；生产服务器没有这个文件。临时挪走即可。
+>
+> **E4d 字体自托管（12-07，部署 `8331289`）**
+>
+> - Outfit 600/700/800 改 `next/font/google`：构建期下载、同源 `/_next/static/media` 提供，body 挂 `--font-outfit`；`globals.css` 的 `.font-display` 改用该变量。
+> - `Ma Shan Zheng` 站内零引用（`.font-handwriting` 没被任何组件使用），从请求里删掉，该 class 回落系统楷体——少一个 CJK 字体请求。
+> - 生产验证：HTML 里 `fonts.googleapis` 引用 **0**，同源 woff2 预加载 1 个；`cfEdge;dur=22, cfOrigin;dur=683`（冷缓存首屏）/ 之后整页 57ms。
+> - 结论：阻塞渲染的第三方资源已经消除；但外部 LCP 仍然波动（同一页面 1.5–5.1s，TTFB 0.4–3.0s），属测试网络到 CF 边缘（SIN）的链路抖动，不是应用侧。**下一步若还要压 TTFB，属于运维动作**：给 `/jobs/*` 配 Cloudflare Cache Rule（边缘缓存 60s + stale-while-revalidate），代码侧已保证 HTML 与登录态无关。
 
 ---
 
@@ -472,6 +479,7 @@
 | E2 结构化数据 + OG | 12-07 | ✅ PASS（生产 `89c397d`） | 服务端 `generateMetadata` + `JobPosting` JSON-LD（Xero 页 23KB、字段正确）；`og:image` 绝对地址 200；无岗位 `noindex`；remote 标 `TELECOMMUTE`；`scripts/test-job-jsonld.ts` 通过；富媒体测试待人工提交 URL |
 | E3 sitemap 分片 | 12-07 | ✅ PASS（生产 `ae31b7f`） | 索引 22 片；22 片全量抓取全 200、**528,747 条 URL、0 个 5xx**；越界 404；`robots.txt` 带 Sitemap；`scripts/test-sitemap.ts` 通过；公司页 sitemap 待页面存在后补 |
 | E4 验收 | 12-07 | ✅ PASS（代码侧，生产 `b261263`） | 匿名详情 200 且 HTML 含正文；源站 TTFB 10–35ms；移动端 LCP 中位 2.1s（1.8/2.1/3.7）、CLS ≤0.014；GSC 索引页数需人工提交 sitemap 后查看 |
+| E4d 字体自托管 | 12-07 | ✅ PASS（生产 `8331289`） | `fonts.googleapis` 引用 0、同源 woff2 预加载；`cfOrigin;dur=683` 冷 / 整页 57ms 热；外部 LCP 仍受跨境链路抖动影响，提 TTFB 需 CF Cache Rule（运维） |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
