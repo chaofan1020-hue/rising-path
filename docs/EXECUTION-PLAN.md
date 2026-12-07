@@ -268,6 +268,18 @@
 - **动作**：`logo_status='error'` 且 `attempted_at` 超过 30 天的行不再重试；`missing` 直接落 monogram
 - **查验**：`select logo_status, count(*) from companies group by 1` 三个状态都有数 ✅
 
+### C5 · Logo 覆盖率基线（12-07，JOB-11 验收口径）
+
+- **口径**：按**在招岗位占比**算，不按公司数算（长尾公司各只有 1–2 个岗位）。
+- **实测**（生产库，只读 SQL）：在招岗位 515,323 条、涉及公司 5,213 家；岗位里有图的 **373,183 条 = 72.42%**；公司维度只有 **1,010 家 = 19.37%**。
+  - Top 300 公司（按在招数）：**90.64%**
+  - Top 1,000 公司：**86.40%**
+  - 结论：JOB-11 的 60% 目标、80% 冲刺目标**均达成**，"logo 覆盖率有数"这条周验收可以关。
+- **状态分布**：`companies` 5,228 行里 `logo_status` ok 1,006 / missing 220 / error 8 / pending 3,994；其中 4,176 家没有 domain（pending 的主体）。
+- **12-07 重试验证**：对 Top 缺口里 11 家有域名的公司跑 `company-logos.ts --retry`，**0 家成功**：favicon 源只有 16–32px（低于 2× 阈值）、`delltechnologies.com`/`higher.gs.com`/`veeva.io` 还是错域名、hrtechx 首页 503。
+  - 因此**再刷 logo 的杠杆是域名与源质量**，不是重试次数：要继续提升只能人工补品牌素材或换渲染通道（Screenshot/Playwright 抓首页大图），优先级低于 W1 其它卡。
+- **缺口 Top 5（按在招数）**：ao garcia agency 4,380 / oos management corp. 2,423 / united media 1,366 / cfo insights 1,329 / hrtechx 1,279；多为招聘中介或聚合源名字，本身也不一定有品牌 logo。
+
 ---
 
 ## 5. 阶段 D：公司档案（12-10 ~ 12-11）
@@ -496,6 +508,7 @@
 | E4d 字体自托管 | 12-07 | ✅ PASS（生产 `8331289`） | `fonts.googleapis` 引用 0、同源 woff2 预加载；`cfOrigin;dur=683` 冷 / 整页 57ms 热；外部 LCP 仍受跨境链路抖动影响，提 TTFB 需 CF Cache Rule（运维） |
 | E4e 公开页巡检 | 12-07 | ✅ PASS（生产 `ece4ee7`） | `pnpm run audit:public-pages` 抽样 12 条 **12/12 通过**（JSON-LD/OG/canonical/标题/正文）；3 条空正文岗位的 `description` 已用事实拼行兜底；匿名 API 限流 10×200 → 429 |
 | E4f sitemap 剔薄内容 | 12-07 | ✅ PASS | 计数与分页共用 `description OR requirements not null`：440,195 条 / 18 片；75,136 条空正文不再提交；页面仍可访问；本地样本 0 泄漏 |
+| JOB-11 logo 覆盖率基线 | 12-07 | ✅ PASS（只读测量） | 按在招岗位 72.42%（373,183/515,323）；Top 300 90.64%、Top 1,000 86.40%，均超 60%/80% 目标；公司维度仅 19.37%；11 家重试 0 成功，杠杆在域名/源质量 |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
