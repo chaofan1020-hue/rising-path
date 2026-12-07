@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import { normalizeFeedItem } from '../src/lib/jobs-feed';
 
 const evidence = { structured_field_sources: { employment_type: 'official_payload', location: 'official_payload' } };
+// The feed client is ATS-only by default (JOBS_FEED_V2_ENABLED defaults on and
+// JOBS_FEED_ALLOW_LEGACY is an explicit opt-in), and that lane drops any row
+// without a `source_key`. These cases exercise employment/experience
+// normalization, not the legacy lane, so the fixture carries a stable ATS key
+// instead of flipping the gate.
 const base = {
-  id: 'standard-test', company_name: 'Example', title: 'Software Engineer',
+  id: 'standard-test', source_key: 'greenhouse:fixture', company_name: 'Example', title: 'Software Engineer',
   source_url: 'https://careers.example.com/jobs/standard-test', location: 'New York, NY', country: 'United States',
   source_evidence: evidence,
 };

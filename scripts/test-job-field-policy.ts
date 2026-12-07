@@ -12,9 +12,14 @@ const officialEvidence = {
   },
 };
 
+// The feed client is ATS-only by default (JOBS_FEED_V2_ENABLED defaults on and
+// JOBS_FEED_ALLOW_LEGACY is an explicit opt-in), and that lane drops any row
+// without a `source_key`. These cases exercise field policy, not the legacy
+// lane, so the fixture carries a stable ATS key instead of flipping the gate.
 const baseline = {
   id: 'test-role',
   external_job_id: 'test-role',
+  source_key: 'greenhouse:fixture',
   company_name: 'Example Bank',
   title: 'Software Engineer',
   source_url: 'https://careers.example.com/jobs/test-role',
