@@ -4,11 +4,14 @@
     --lime:#E4F222;
     --lime-2:#D8E81A;
     --lime-deep:#B9CC12;
+    /* 焦点环：浅色用深墨色（对 #F1F0EC 15.4:1 / 对白 17.5:1），深色主题换回品牌黄绿 */
+    --focus:#001D21;
     --paper:#F1F0EC;
     --paper-2:#F5F4F0;
     --off:#F9F9F7;
     --muted:#565D5C;
-    --muted-2:#6E7776;
+    /* 原 #6E7776 在米色 --paper / --sur-2 上只有 4.04 / 4.37，压深到 5.4 以上 */
+    --muted-2:#5A625F;
     --line:rgba(0,29,33,.10);
     --line-soft:rgba(0,29,33,.055);
     --font:Geist,"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
@@ -56,6 +59,7 @@
     --off:#F4F4F0;
     --muted:#B6BDB8;
     --muted-2:#9FA6A2;
+    --focus:#E4F222;
     --line:rgba(255,255,255,.13);
     --line-soft:rgba(255,255,255,.075);
     --sur:#14171A;
@@ -98,6 +102,7 @@
   a{color:inherit;text-decoration:none}
   button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
   input,textarea{font-family:inherit}
+  input::placeholder,textarea::placeholder{color:var(--muted-2);opacity:1}
   .num{font-variant-numeric:tabular-nums}
   .mono{font-family:var(--mono)}
   svg{display:block}
@@ -165,7 +170,7 @@
   .brand .word{font-size:16px;font-weight:500;letter-spacing:-.025em}
   .side .hint{
     margin:18px 4px 8px;font-family:var(--mono);font-size:9.5px;letter-spacing:.16em;
-    text-transform:uppercase;color:rgba(249,249,247,.32);
+    text-transform:uppercase;color:rgba(249,249,247,.58);
   }
   .snav{display:flex;flex-direction:column;gap:3px}
   .snav .nv{
@@ -200,8 +205,8 @@
   }
   .suser .txt{min-width:0}
   .suser .nm{font-size:12.5px;color:var(--off)}
-  .suser .em{font-size:10.5px;color:rgba(249,249,247,.4);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .suser .go{margin-left:auto;color:rgba(249,249,247,.4);display:grid;place-items:center;width:22px;height:22px;border-radius:6px}
+  .suser .em{font-size:10.5px;color:rgba(249,249,247,.62);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .suser .go{margin-left:auto;color:rgba(249,249,247,.58);display:grid;place-items:center;width:22px;height:22px;border-radius:6px}
   .suser .go:hover{color:var(--lime);background:rgba(255,255,255,.06)}
 
   /* ==================================================== 主区域 */
@@ -394,11 +399,11 @@
     transition:background .15s,color .15s,border-color .15s;
   }
   .fopt b{font-family:var(--mono);font-size:10px;font-weight:400;color:var(--muted-2)}
-  .fopt b i{font-style:normal;color:var(--lime-deep);opacity:.9}
+  .fopt b i{font-style:normal;color:var(--focus);opacity:.9}
   .fopt.on b i{color:rgba(228,242,34,.9);opacity:1}
   .fopt:hover{border-color:var(--line-mid);color:var(--ink)}
   .fopt.on{background:var(--solid);border-color:var(--solid);color:var(--off)}
-  .fopt.on b{color:rgba(249,249,247,.5)}
+  .fopt.on b{color:rgba(249,249,247,.72)}
   .fopt[disabled]{opacity:.38;cursor:not-allowed}
   .fopt[disabled]:hover{border-color:var(--field-line);color:var(--muted)}
   .fpanel-f{display:flex;align-items:center;gap:10px;padding:13px 22px;border-top:1px solid var(--line-soft);background:var(--sur-2)}
@@ -992,7 +997,7 @@
     text-align:left;cursor:text;border-radius:5px;transition:background .14s,box-shadow .14s,color .14s;
   }
   button.edv:hover{background:var(--paper-2);box-shadow:inset 0 0 0 1px var(--line)}
-  button.edv:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--lime-deep)}
+  button.edv:focus-visible{outline:2px solid var(--focus);outline-offset:2px;box-shadow:inset 0 0 0 1px var(--lime-deep)}
   button.pname.edv{padding-right:6px}
   button.edv.is-empty{
     display:block;justify-self:start;width:max-content;max-width:100%;min-width:70px;padding-bottom:0;color:var(--muted-2);
@@ -1522,9 +1527,14 @@
   /* ==================================================== 可访问性与移动端修正 */
   html{color-scheme:light}
   html[data-theme="dark"]{color-scheme:dark}
-  :where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{
-    outline:2px solid var(--lime);outline-offset:2px;
+  /* 焦点环：不用 :where()，否则会被 .search input{outline:none} 这类规则按特异性吃掉。
+     2px 实线 + 2px 间距；浅色主题 --focus 为深墨色，深色主题为品牌黄绿。 */
+  a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,
+  textarea:focus-visible,summary:focus-visible,[tabindex]:focus-visible{
+    outline:2px solid var(--focus);outline-offset:2px;
   }
+  /* 侧栏在任何主题下都是石墨黑底，焦点环固定用黄绿（对 #131519 约 15.8:1） */
+  .side :focus-visible{outline-color:var(--lime)}
   .skip-link{
     position:fixed;left:16px;top:-64px;z-index:120;padding:10px 14px;border-radius:8px;
     background:var(--ink);color:var(--sur);font-size:13px;text-decoration:none;
@@ -1716,8 +1726,8 @@
 
   /* ==================================================== 岗位详情抽屉 */
   .job[data-open]{cursor:pointer}
-  .job[data-open]:focus-visible{outline:2px solid var(--lime-deep);outline-offset:2px}
-  html[data-theme="dark"] .job[data-open]:focus-visible{outline-color:var(--lime)}
+  .job[data-open]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+  html[data-theme="dark"] .job[data-open]:focus-visible{outline-color:var(--focus)}
 
   .jobmask{padding:0;place-items:stretch end;background:rgba(0,18,20,.48)}
   .jobmask.on{display:grid}
@@ -1755,7 +1765,7 @@
     color:var(--muted-2);background:transparent;border:0;cursor:pointer;
   }
   .jdclose:hover{background:var(--paper-2);color:var(--ink)}
-  .jdclose:focus-visible{outline:2px solid var(--lime-deep);outline-offset:1px}
+  .jdclose:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .jdscroll{
     flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;
     padding:18px 22px 34px;scrollbar-width:thin;scrollbar-color:var(--track) transparent;
@@ -1797,7 +1807,7 @@
     transition:background .15s,border-color .15s,color .15s;
   }
   .jdbtn:hover{background:var(--paper-2);border-color:var(--line-mid)}
-  .jdbtn:focus-visible{outline:2px solid var(--lime-deep);outline-offset:1px}
+  .jdbtn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .jdbtn svg{width:14px;height:14px;flex:0 0 14px;opacity:.75}
   .jdbtn.primary{background:var(--solid);border-color:var(--solid);color:var(--off);font-weight:600}
   .jdbtn.primary:hover{background:var(--ink);border-color:var(--ink)}
@@ -1807,7 +1817,7 @@
   html[data-theme="dark"] .jdbtn.primary{background:#ECEDE9;border-color:#ECEDE9;color:#0B1410}
   html[data-theme="dark"] .jdbtn.primary:hover{background:#fff;border-color:#fff}
   .jdlink{
-    border:0;background:transparent;color:var(--lime-deep);font-size:12px;font-weight:600;
+    border:0;background:transparent;color:var(--focus);font-size:12px;font-weight:600;
     padding:2px 0;cursor:pointer;text-decoration:underline;text-underline-offset:2px;
   }
   html[data-theme="dark"] .jdlink{color:var(--lime)}
@@ -1872,7 +1882,7 @@
     text-align:left;transition:background .15s,border-color .15s;
   }
   .jdsim:hover{background:var(--sur-h);border-color:var(--line)}
-  .jdsim:focus-visible{outline:2px solid var(--lime-deep);outline-offset:1px}
+  .jdsim:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .jdsimMain{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
   .jdsimTitle{font-size:12.5px;font-weight:600;line-height:1.4;color:var(--ink);overflow-wrap:anywhere}
   .jdsimSub{font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
@@ -1966,7 +1976,7 @@
   }
   .mchip:hover{border-color:var(--line-strong);color:var(--ink)}
   .mchip.on{background:var(--solid);border-color:var(--solid);color:var(--off)}
-  .mchip:focus-visible{outline:2px solid var(--lime-deep);outline-offset:1px}
+  .mchip:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
   .mfhint{margin:2px 0 0 68px;font-size:11px;color:var(--muted-2)}
 
   .mrunrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding:12px 0 10px;border-top:1px solid var(--line-soft)}
@@ -2108,4 +2118,52 @@
     .mrunrow .btn-lime{flex:1 1 100%;justify-content:center}
     .mbrkrow{grid-template-columns:88px minmax(0,1fr) 26px;gap:8px}
     .mcmeta{gap:5px 10px}
+  }
+
+  /* ==================================================== 触控目标（≤768px）
+     只放大可点区域，不改视觉字号、不改列宽；验收线 40×40，统一取 40/44。 */
+  @media (max-width:768px){
+    .brand{min-height:44px}
+    .side-theme{width:44px;height:44px;min-width:44px;min-height:44px}
+    .snav .nv{min-width:44px;min-height:44px;padding:8px 10px}
+    .snav .nv svg{width:18px;height:18px;flex-basis:18px}
+    .side .suser .go{width:44px;height:44px}
+
+    .search{min-height:44px}
+    .search input{min-height:40px}
+    .seg button{min-height:40px}
+    .vf,.sortbtn,.btn-ghost,.btn-dark{min-height:40px}
+    .chip,.tgl,.fchip,.fmore{min-height:40px}
+    .reset{min-height:40px}
+    .fedit{min-height:40px}
+
+    .fpanel-h .x{width:44px;height:44px}
+    .fopt{min-height:40px}
+    .fpanel-f .btn-lime{min-height:44px}
+
+    .jfoot .ico{width:40px;height:40px}
+    .jfoot .act{height:40px;min-height:40px}
+    .pg{width:40px;height:40px;min-width:40px}
+    .pgd{min-height:40px;display:inline-flex;align-items:center}
+
+    .jdclose,.rix,.pvtop .x,.dlg .x{width:44px;height:44px}
+    .jdbtn{min-height:44px}
+    .jdsim{min-height:44px}
+
+    .mchip{min-height:40px}
+    .mact .btn-ghost{height:40px;min-height:40px}
+    .mbrkbtn{min-height:40px}
+    .swpill{min-height:40px}
+    .mtag.add{min-height:40px}
+    .pvhi{min-height:40px}
+    .upico,.rfile{min-width:40px;min-height:40px}
+  }
+
+  /* ==================================================== 减少动效（覆盖后加的新动画）
+     兜底规则在 §响应式 已有 *!important；这里把详情抽屉 / 匹配进度 / 骨架 / 旋转指示显式列出。 */
+  @media (prefers-reduced-motion:reduce){
+    .dlg.jobdlg,.jdsk-facts i,.jdsk-acts i,.jdsk-body,.jdspinner,
+    .mpbar i,.mpstep i,.mspin,.simlive i,.wave.on i,.micbtn.on .micring,.calcbar i{
+      animation:none!important;transition:none!important;
+    }
   }
