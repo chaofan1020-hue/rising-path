@@ -276,14 +276,98 @@
     };
   }
 
+  function visaLabel(value) {
+    var labels = {
+      us_h1b: 'H-1B · 需要 sponsor',
+      us_opt: 'F-1 OPT',
+      us_stem_opt: 'F-1 STEM OPT',
+      us_cpt: 'F-1 CPT',
+      us_gc: '美国绿卡',
+      us_citizen: '美国公民',
+      uk_graduate: '英国 Graduate Route',
+    };
+    if (!value) return '';
+    return labels[String(value).toLowerCase()] || String(value).replace(/_/g, ' ');
+  }
+
+  function mapMeProfile(resume) {
+    var info = resume.user_info || {};
+    var profile = resume.profile || {};
+    var education = (profile.education && profile.education[0]) || {};
+    var intent = profile.intention || {};
+    var account = window.LXR.profile || {};
+    var regionLabels = {
+      us: '美国',
+      uk: '英国',
+      ca: '加拿大',
+      sg: '新加坡',
+      au: '澳大利亚',
+      de: '德国',
+      nl: '荷兰',
+      ie: '爱尔兰',
+      jp: '日本',
+      cn: '中国',
+      hk: '中国香港',
+    };
+    var locations = (intent.locations || [])
+      .map(function (code) {
+        return regionLabels[String(code).toLowerCase()] || '';
+      })
+      .filter(Boolean);
+    var skills = [];
+    (info.skills || []).forEach(function (group) {
+      String(group)
+        .split(/[,;:]/)
+        .forEach(function (part) {
+          var token = part.trim();
+          if (token && token.length <= 24 && skills.indexOf(token) < 0) skills.push(token);
+        });
+    });
+    var accountMail = account.email || '';
+    var mail = accountMail && !/@localhost$/.test(accountMail) ? accountMail : info.email || accountMail;
+    return {
+      name: account.displayName || info.name || '',
+      mail: mail,
+      school: info.school || education.school || '',
+      major: [info.degree || education.degree, info.major || education.major].filter(Boolean).join(' · '),
+      cohort: education.endYear ? education.endYear + ' 届' : '',
+      visa: visaLabel(intent.visaStatus),
+      loc: [info.region || '', locations.join(' / ')].filter(Boolean).join(' · '),
+      type: 'Full-time',
+      roles: (intent.roles || []).slice(0, 3),
+      stack: skills.slice(0, 8),
+      fieldsCount: Object.keys(info).length,
+      upd: '来自简历',
+    };
+  }
+
+  function loadProfile() {
+    return api('/api/account/profile')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (payload) {
+        window.LXR.profile = payload && payload.data ? payload.data : payload;
+        return window.LXR.profile;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] profile unavailable', error);
+        window.LXR.profile = null;
+        return null;
+      });
+  }
+
   function loadResumes() {
     return api('/api/resume')
       .then(function (response) {
         return response.json();
       })
       .then(function (data) {
-        var items = (data.resumes || []).map(mapResume);
+        var resumes = data.resumes || [];
+        var items = resumes.map(mapResume);
+        var primary = resumes.filter(function (resume) { return resume.is_primary; })[0] || resumes[0];
         window.LXR.resumeItems = items;
+        window.LXR.meProfile = primary ? mapMeProfile(primary) : null;
         window.LXR.resumesReady = true;
         return items;
       })
@@ -452,7 +536,8 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    Promise.all([loadJobs(''), loadFavorites(), loadResumes()])
+    Promise.all([loadJobs(''), loadFavorites(), loadProfile()])
+      .then(loadResumes)
       .then(function () {
         loadApp();
       })
@@ -471,6 +556,8 @@
     resumes: loadResumes,
     resumeItems: [],
     resumesReady: false,
+    profile: null,
+    meProfile: null,
     favoriteIds: new Set(),
     favoritesReady: false,
     savedKeys: new Set(),

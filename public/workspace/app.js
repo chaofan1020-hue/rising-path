@@ -2694,6 +2694,20 @@
     }
 
   var meState = lsGet(K_ME, null) || { parsed:false };
+  /* 服务端有简历画像时，用真实资料覆盖演示身份；用户已改过的资料不覆盖 */
+  var demoIdentity = !meState.parsed || !meState.name || meState.name === '李同学' || meState.name === 'Alex Chen';
+  if(window.LXR && LXR.meProfile && demoIdentity){
+    var meProfile = LXR.meProfile;
+    meState = {
+      parsed:true, name:meProfile.name || '我的简历', at:Date.now(),
+      fields:{ name:meProfile.name || '', mail:meProfile.mail || '', school:meProfile.school || '',
+               major:meProfile.major || '', cohort:meProfile.cohort || '', visa:meProfile.visa || '',
+               loc:meProfile.loc || '', type:meProfile.type || '', salary:'' },
+      roles:(meProfile.roles || []).slice(), stack:(meProfile.stack || []).slice(),
+      fieldsCount:meProfile.fieldsCount || 0, upd:meProfile.upd || '来自简历'
+    };
+    lsSet(K_ME, meState);
+  }
   var meBusy = false;
 
   function avatarOf(name){
