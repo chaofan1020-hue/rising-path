@@ -260,7 +260,9 @@ testRunFiltersCarryJobIds();
 function testRestoreShortCircuitsBeforeAnyModelCall() {
   const source = readFileSync(join(process.cwd(), 'src/app/api/ai/match/route.ts'), 'utf8');
   const restoreBlock = source.lastIndexOf('if (matchedRun) {');
-  const modelCall = source.indexOf('consumeTrackedTextBatch(');
+  // The model + credits seam moved into src/lib/ai-match-explain.ts, which is
+  // also used by POST /api/ai/match/explain; the invariant is unchanged.
+  const modelCall = source.indexOf('generateMatchExplanations(');
   assert.ok(restoreBlock > 0, 'POST restore short-circuit must exist');
   assert.ok(modelCall > restoreBlock, 'restore must be reached before any model/credit call');
   assert.doesNotMatch(source, /reserveCredits\s*\(/);

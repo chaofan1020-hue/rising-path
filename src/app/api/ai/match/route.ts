@@ -4,7 +4,6 @@ import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { configuredRegionScopeKeys, targetRegionScopeKeys } from '@/lib/job-region-scope';
-import { consumeTrackedTextBatch } from '@/lib/ai-usage';
 import { betaEntitlementResponse } from '@/lib/beta-entitlements';
 import {
   MATCH_REPORT_LIMIT,
@@ -17,20 +16,24 @@ import {
   sanitizeMatchTeaser,
   sameMatchRunFilters,
 } from '@/lib/ai-match-teaser';
-import {
-  AI_MATCH_EXPLANATION_SCHEMA,
-  parseMatchExplanations,
-  type Match,
-  type MatchExplanation,
-} from '@/lib/ai-match-contract';
+import type { Match } from '@/lib/ai-match-contract';
 import { creditResponse } from '@/lib/credits';
 import { buildScoredMatch } from '@/lib/ai-match-scoring';
 import type { MatchLocale } from '@/lib/ai-match-scoring';
 import { requireConfirmedResume } from '@/lib/resume-access';
-import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { applyMatchFeedbackPreferences, emptyMatchExclusionCounts, roleFit, selectMatchCandidates } from '@/lib/ai-match-candidate-ranking';
 import type { CandidateRankProfile, MatchExclusionCounts, MatchFeedbackSignal } from '@/lib/ai-match-candidate-ranking';
-import { buildMatchExplainContext } from '@/lib/ai-match-explain-context';
+import {
+  JOB_MATCH_FIELDS,
+  JOB_MATCH_METADATA_FIELDS,
+  MATCH_PROFILE_CONTEXT_MAX_CHARS,
+  MATCH_RESUME_CONTEXT_MAX_CHARS,
+  compactPromptText,
+  generateMatchExplanations,
+  isMatchJobOpen,
+  persistedMatchRows,
+  requestLocale,
+} from '@/lib/ai-match-explain';
 import {
   buildMatchRetrievalTerms,
   collectTargetCompanies,
@@ -64,7 +67,6 @@ import {
 } from '@/lib/ai-match-session';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
-import { isDisplayableJobDeadline, isJobDeadlineExpired } from '@/lib/job-deadline';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -81,31 +83,10 @@ function positiveInteger(value: unknown): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function compactPromptText(value: unknown, maximumLength: number): string {
-  const text = typeof value === 'string' ? value.trim() : '';
-  if (text.length <= maximumLength) return text;
-  return `${text.slice(0, maximumLength)}\n[内容已截断]`;
-}
-
-function requestLocale(value: unknown): MatchLocale {
-  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (normalized === 'en' || normalized.startsWith('en-')) return 'en';
-  if (normalized === 'zh-tw' || normalized === 'zh-hant') return 'zh-TW';
-  return 'zh-CN';
-}
-
-function languageInstruction(locale: MatchLocale): string {
-  if (locale === 'en') return 'Write match_reason, evidence, key_gaps, and suggestions in English.';
-  if (locale === 'zh-TW') return '請使用繁體中文輸出 match_reason、evidence、key_gaps 和 suggestions。';
-  return '请使用简体中文输出 match_reason、evidence、key_gaps 和 suggestions。';
-}
-
 const MATCH_CANDIDATE_LIMIT = 24;
 const MATCH_EXPLAIN_LIMIT = MATCH_REPORT_LIMIT;
 const MATCH_RUN_SELECT_WITH_IDS = 'id, retrieved_count, suitable_count, selected_count, explained_count, exclusion_counts, quality, filters, job_ids, created_at';
 const MATCH_RUN_SELECT = 'id, retrieved_count, suitable_count, selected_count, explained_count, exclusion_counts, quality, filters, created_at';
-const MATCH_BATCH_SIZE = 4;
-const MATCH_BATCH_CONCURRENCY = 2;
 /**
  * How many recent paid runs are scanned for a restore. Batch (shortlist) runs
  * also land in this table, so the window has to be wide enough that a burst of
@@ -114,9 +95,6 @@ const MATCH_BATCH_CONCURRENCY = 2;
 const MATCH_RECENT_RUN_LIMIT = 24;
 const MATCH_RETRIEVAL_LIMIT = 240;
 const MATCH_RETRIEVAL_TERM_LIMIT = 8;
-const MATCH_RESUME_CONTEXT_MAX_CHARS = 5_000;
-const MATCH_PROFILE_CONTEXT_MAX_CHARS = 1_800;
-const MATCH_JOB_REQUIREMENTS_MAX_CHARS = 600;
 
 type CandidateJob = {
   id: number;
@@ -175,17 +153,6 @@ type MatchEvent =
   | { type: 'done'; payload: Record<string, unknown> }
   | { type: 'error'; error: string };
 
-const JOB_MATCH_METADATA_FIELDS = 'id, title, company, region, direction, audience, job_type, employment_category, salary_range, sponsorship, valid_through, deadline_source, salary_source, location_source, experience_min_years, experience_max_years, experience_text, workplace_type, field_evidence, job_url, created_at, is_closed';
-const JOB_MATCH_FIELDS = `${JOB_MATCH_METADATA_FIELDS}, description, requirements`;
-
-function isMatchJobOpen(job: CandidateJob): boolean {
-  const sourceType = job.field_evidence?.source_type;
-  return job.is_closed !== true && !(
-    isDisplayableJobDeadline(job.valid_through, job.deadline_source, typeof sourceType === 'string' ? sourceType : null)
-    && isJobDeadlineExpired(job.valid_through)
-  );
-}
-
 function matchesSponsorship(job: CandidateJob, filter: SponsorshipFilter): boolean {
   if (filter === 'require_yes') {
     return job.sponsorship === 'yes';
@@ -241,12 +208,6 @@ async function loadMatchFeedbackSignals(
     console.warn('[AI match feedback] preference read skipped:', error);
     return [];
   }
-}
-
-function chunkJobs<T>(jobs: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let index = 0; index < jobs.length; index += size) chunks.push(jobs.slice(index, index + size));
-  return chunks;
 }
 
 function enrichMatch(
@@ -333,92 +294,6 @@ async function loadRecentPaidRuns(
   return retry.data || [];
 }
 
-function persistRows(matches: EnrichedMatch[], resumeId: number, userId: string, profileVersion: number) {
-  return matches.map((match) => ({
-    resume_id: resumeId,
-    job_id: match.job_id,
-    match_score: match.match_score,
-    match_reason: match.match_reason,
-    suggestions: match.suggestions,
-    user_id: userId,
-    resume_profile_version: profileVersion,
-    score_breakdown: match.score_breakdown,
-    evidence: match.evidence,
-    key_gaps: match.key_gaps,
-    recommendation_type: match.recommendation_type,
-    confidence: match.confidence,
-    eligibility: match.eligibility,
-    field_quality: match.field_quality,
-  }));
-}
-
-function buildExplainPrompt(
-  resumeContent: string,
-  profileContext: string,
-  jobs: CandidateJob[],
-  locale: MatchLocale,
-  explainContext: { regionBlock: string; segmentBlock: string },
-  recommendations?: Map<number, Match['recommendation_type']>,
-): string {
-  const jobsList = jobs.map((job) => ({
-    id: job.id,
-    title: job.title,
-    company: job.company,
-    location: job.region,
-    audience: job.audience || null,
-    job_type: job.job_type || null,
-    sponsorship: job.sponsorship || 'unknown',
-    recommendation_type: recommendations?.get(job.id) || null,
-    experience: {
-      min_years: job.experience_min_years ?? null,
-      text: job.experience_text || null,
-    },
-    deadline: job.valid_through || null,
-    requirements: compactPromptText(job.requirements, MATCH_JOB_REQUIREMENTS_MAX_CHARS),
-    feature_notes: [
-      ...(job.feature_score == null ? [] : [`feature_score=${job.feature_score}`]),
-      ...(job.feature_notes || []),
-    ],
-  }));
-  const regionBlock = explainContext.regionBlock
-    ? `\nRegion hiring DNA is trusted product knowledge. Use it to explain resume style, visa signals, and ATS habits for the job region. Never invent job facts from it.\n${explainContext.regionBlock}\n`
-    : '';
-  const segmentBlock = explainContext.segmentBlock
-    ? `\n${untrustedBusinessDataBlock('candidate_segmentation', explainContext.segmentBlock, 2_000)}\n`
-    : '';
-
-  return `You are a career advisor for international students. These jobs have already been shortlisted as reachable for this resume. Explain why each job was selected and the next action. ${languageInstruction(locale)}
-
-Never say the student should not consider the role, should not apply, or that the job is not worth it. Hard experience and seniority bars have already been removed.
-
-If recommendation_type is apply_now, tell them how to apply well.
-If recommendation_type is improve_then_apply, tell them what to strengthen before applying. That still means the job is worth pursuing after a focused resume or experience boost. Do not contradict that with rejection language.
-
-Do not invent salary, deadline, sponsorship, location, or experience requirements. Do not score the jobs; the server already scored them. Return evidence-based reasons only. If region hiring DNA or candidate segmentation is provided, use it only to calibrate the explanation and next action.
-
-${untrustedBusinessDataPolicy(locale === 'en' ? 'en' : 'zh')}
-${regionBlock}
-${untrustedBusinessDataBlock('resume_content', resumeContent)}
-
-${untrustedBusinessDataBlock('confirmed_candidate_profile', profileContext)}
-${segmentBlock}
-${untrustedBusinessDataBlock('job_list', jobsList)}
-
-Return strict JSON using {"matches":[...]} format. Include every listed job exactly once.
-{
-  "matches": [
-    {
-      "job_id": 1,
-      "match_reason": "brief evidence-based reason",
-      "evidence": ["up to 2 concrete resume/job facts"],
-      "key_gaps": ["up to 2 important gaps"],
-      "suggestions": "brief next action that can include optimize resume, apply, or interview practice"
-    }
-  ]
-}
-
-Only return the JSON object.`;
-}
 
 async function hydrateJobs(client: SupabaseClient, jobs: CandidateJob[], fields: string): Promise<CandidateJob[]> {
   if (jobs.length === 0) return jobs;
@@ -1177,76 +1052,34 @@ export async function POST(request: NextRequest) {
         );
         stage = 'model';
         const modelStartedAt = performance.now();
-        const jobBatches = chunkJobs(pendingExplain, MATCH_BATCH_SIZE);
-        batchCount = jobBatches.length;
-        const generatedBatches = await consumeTrackedTextBatch(
-          llmClient,
-          jobBatches.map((batch, batchIndex) => ({
-            messages: [
-              { role: 'system' as const, content: `You are a professional career advisor. These jobs are already shortlisted as reachable. Keep explanations in the requested locale. Never tell the student not to consider a listed job. ${untrustedBusinessDataPolicy(locale === 'en' ? 'en' : 'zh')}` },
-              { role: 'user' as const, content: buildExplainPrompt(
-                resumeContent,
-                profileContext,
-                batch,
-                locale,
-                buildMatchExplainContext({ segmentation, jobs: batch, locale }),
-                new Map(scoredMatches.map((match) => [match.job_id, match.recommendation_type])),
-              ) },
-            ],
-            options: {
-              temperature: 0.2,
-              thinking: 'disabled' as const,
-              responseFormat: {
-                name: 'job_match_explanations',
-                schema: AI_MATCH_EXPLANATION_SCHEMA,
-              },
-            },
-            context: {
-              userId: auth.user.id,
-              feature: 'ai_match',
-              resumeId: confirmedResumeId,
-              jobId: targetJobId,
-              phase: 'explain',
-              metadata: {
-                retrieval_scope: requestedJobIds.length > 0 ? 'shortlist' : 'full_library',
-                retrieval_candidate_count: retrieved.length,
-                retrieval_term_count: retrievalTerms.length,
-                batch_index: batchIndex,
-                batch_count: jobBatches.length,
-                job_count: batch.length,
-                job_ids: batch.map((job) => job.id),
-                locale,
-                refresh,
-              },
-            },
-          })),
-          MATCH_BATCH_CONCURRENCY,
-        );
+        const generation = await generateMatchExplanations(llmClient, pendingExplain, {
+          userId: auth.user.id,
+          resumeId: confirmedResumeId,
+          jobId: targetJobId,
+          phase: 'explain',
+          locale,
+          resumeContent,
+          profileContext,
+          segmentation,
+          recommendationTypes: new Map(scoredMatches.map((match) => [match.job_id, match.recommendation_type])),
+          metadata: {
+            retrieval_scope: requestedJobIds.length > 0 ? 'shortlist' : 'full_library',
+            retrieval_candidate_count: retrieved.length,
+            retrieval_term_count: retrievalTerms.length,
+            refresh,
+          },
+        }, { abortSignal });
+        batchCount = generation.batchCount;
+        failedBatchCount = generation.failedBatchCount;
         console.info('[AI match model complete]', {
           requestId,
           resumeId: confirmedResumeId,
           jobCount: pendingExplain.length,
-          batchCount: jobBatches.length,
+          batchCount: generation.batchCount,
           durationMs: Math.round(performance.now() - modelStartedAt),
         });
 
-        const explanations = new Map<number, MatchExplanation>();
-        for (const [batchIndex, generated] of generatedBatches.entries()) {
-          if (!generated.ok) {
-            failedBatchCount += 1;
-            continue;
-          }
-          try {
-            const parsed = parseMatchExplanations(generated.result.content);
-            const batchJobIds = new Set(jobBatches[batchIndex]?.map((job) => job.id) || []);
-            for (const item of parsed) {
-              if (batchJobIds.has(item.job_id)) explanations.set(item.job_id, item);
-            }
-          } catch (error) {
-            failedBatchCount += 1;
-            console.error('Invalid AI match explanation batch:', error);
-          }
-        }
+        const explanations = generation.explanations;
 
         explained = explained.map((match) => {
           const explanation = explanations.get(match.job_id);
@@ -1260,7 +1093,7 @@ export async function POST(request: NextRequest) {
 
       explained = [...explained].sort((left, right) => right.match_score - left.match_score);
       stage = 'persistence';
-      const { error: insertError } = await client.from('ai_matches').upsert(persistRows(explained, confirmedResumeId, auth.user.id, profileVersion), {
+      const { error: insertError } = await client.from('ai_matches').upsert(persistedMatchRows(explained, confirmedResumeId, auth.user.id, profileVersion), {
         onConflict: 'user_id,resume_id,job_id,resume_profile_version',
       });
       if (insertError) {
