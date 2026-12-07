@@ -125,6 +125,8 @@
     lsSet(K_SAVED, Array.from(saved));
   }
   var opt = new Set(lsGet(K_OPT,[]));
+  var K_REAL_ATS = 'lrx_app_atsreal';
+  var REAL_ATS = lsGet(K_REAL_ATS, null) || {};
   var mres = lsGet(K_MRES,{}) || {};
   /* 下线岗位：真实环境由岗位源同步；这里种两条演示数据 */
   var K_OFF='lrx_app_off';
@@ -1501,7 +1503,33 @@
         }).join('')+'</ul></div>';
   }
 
+  function realResumeId(){
+    var hit = null;
+    resData.items.forEach(function(it){
+      if(!it.realId) return;
+      if(!hit || it.ver === '主简历') hit = it;
+    });
+    return hit ? hit.realId : null;
+  }
+
   function renderAts(j,k,head){
+    var stored = REAL_ATS[k];
+    if(stored && stored.data){
+      atsOpt = {j:j, k:k, head:head, base:stored.base || 55, baseVer:1, real:true,
+        realData:stored.data, resumeData:stored.data.resume_data, optimizationId:stored.data.optimization_id,
+        sections:stored.sections || [], changes:stored.changes || [], acc:stored.acc || {}, saved:stored.saved || null};
+      $('#atsRunner').innerHTML = head + cmpHTML();
+      return;
+    }
+    var resumeId = realResumeId();
+    if(resumeId && window.LXR && LXR.optimizeResume && !isDone('ats',k)){
+      startRealAts(j,k,head,resumeId);
+      return;
+    }
+    renderAtsDemo(j,k,head);
+  }
+
+  function renderAtsDemo(j,k,head){
     var done = isDone('ats',k), lastA = lastRun('ats',k);
     var base = lastA ? (lastA.baseScore!=null ? lastA.baseScore : lastA.score) : makeRun('ats',k,1).score;
     var changes = optChanges(j), acc = {};
@@ -1546,6 +1574,148 @@
       }, 480);
     }
     tick();
+  }
+
+  var REAL_SECTION_LABEL = {summary:'个人简介', skills:'技能', experience:'经历', education:'教育',
+    projects:'项目', certifications:'证书', contact:'联系方式'};
+
+  function sectionsFromOriginal(od){
+    od = od || {};
+    var sections = [];
+    function push(key, h, lines){
+      lines = (lines || []).filter(function(x){ return String(x||'').trim(); });
+      if(lines.length) sections.push({key:key, h:h, lines:lines.map(String)});
+    }
+    push('summary', '个人简介', [od.summary]);
+    push('skills', '技能', (od.skills || []).map(String));
+    var exp = [];
+    (od.experience || []).forEach(function(e){
+      exp.push([e.title, e.company, e.location, e.period].filter(Boolean).join(' · '));
+      (e.highlights || []).forEach(function(x){ exp.push(String(x)); });
+    });
+    push('experience', '经历', exp);
+    var edu = [];
+    (od.education || []).forEach(function(e){
+      edu.push([e.degree, e.school, e.major, e.period, e.gpa].filter(Boolean).join(' · '));
+    });
+    push('education', '教育', edu);
+    var proj = [];
+    (od.projects || []).forEach(function(p){
+      proj.push([p.name, p.role, p.period].filter(Boolean).join(' · '));
+      if(p.description) proj.push(String(p.description));
+      (p.highlights || []).forEach(function(x){ proj.push(String(x)); });
+    });
+    push('projects', '项目', proj);
+    push('certifications', '证书', (od.certifications || []).map(String));
+    return sections;
+  }
+
+  function mapRealOptimization(data){
+    var sections = sectionsFromOriginal(data.original_data || {});
+    function sectionIndex(key){
+      for(var i=0;i<sections.length;i++){ if(sections[i].key===key) return i; }
+      sections.push({key:key, h:REAL_SECTION_LABEL[key] || '其他', lines:[]});
+      return sections.length - 1;
+    }
+    var changes = [];
+    (data.change_items || []).forEach(function(item, idx){
+      var key = String(item.section || '').toLowerCase();
+      if(!REAL_SECTION_LABEL[key]) key = 'summary';
+      var sec = sectionIndex(key);
+      var before = String(item.before || '').trim();
+      var line = -1;
+      if(before){
+        sections[sec].lines.some(function(text, li){
+          if(text.trim() === before || text.indexOf(before) > -1){ line = li; return true; }
+          return false;
+        });
+      }
+      var add = !before || line < 0;
+      changes.push({
+        id: idx, sec: sec, line: add ? sections[sec].lines.length : line, add: add,
+        before: before, after: String(item.after || ''), kind: REAL_SECTION_LABEL[key] || '改动',
+        label: String(item.title || '').slice(0, 40), w: 4,
+        serverId: item.id, section: key, title: item.title, rationale: item.rationale
+      });
+    });
+    return { sections: sections, changes: changes };
+  }
+
+  function startRealAts(j, k, head, resumeId){
+    atsOpt = {j:j, k:k, head:head, base:55, baseVer:1, changes:[], acc:{}, saved:null, real:true};
+    $('#atsRunner').innerHTML = head + optStageHTML();
+    animateOptReal(j, resumeId);
+  }
+
+  function animateOptReal(j, resumeId){
+    clearTimeout(optTimer);
+    var i = 0;
+    function tick(){
+      var el = $('#os'+i); if(el) el.classList.add('on');
+      i++;
+      var fill = $('#optFill'); if(fill) fill.style.width = Math.round(i/OPT_STEPS.length*100)+'%';
+      if(i < OPT_STEPS.length) optTimer = setTimeout(tick, 400);
+    }
+    tick();
+    LXR.optimizeResume({
+      resumeId: Number(resumeId),
+      jobId: Number(j.id),
+      targetCompany: j.c,
+      targetPosition: j.title,
+      targetRegion: j.region
+    }).then(function(data){
+      if(!atsOpt) return;
+      clearTimeout(optTimer);
+      var mapped = mapRealOptimization(data);
+      atsOpt.realData = data;
+      atsOpt.resumeData = data.resume_data || {};
+      atsOpt.optimizationId = data.optimization_id;
+      atsOpt.base = 55;
+      atsOpt.sections = mapped.sections;
+      atsOpt.changes = mapped.changes;
+      atsOpt.acc = {};
+      mapped.changes.forEach(function(c){ atsOpt.acc[c.id] = 1; });
+      REAL_ATS[atsOpt.k] = {data:data, base:55, sections:mapped.sections, changes:mapped.changes, acc:atsOpt.acc, saved:null};
+      lsSet(K_REAL_ATS, REAL_ATS);
+      opt.add(atsOpt.k); lsSet(K_OPT, Array.from(opt));
+      $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
+      var pil = $('#atsRunner .pil');
+      if(pil){ pil.className = 'pil done'; pil.innerHTML = '<i></i>已优化'; }
+      renderQueue('ats'); renderJobs();
+      toast('优化完成：逐条采纳后可保存这次优化');
+    }).catch(function(error){
+      clearTimeout(optTimer);
+      var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+      if(isLocal && error.status === 500){
+        toast('本地只读：已改用演示优化');
+        renderAtsDemo(atsOpt.j, atsOpt.k, atsOpt.head);
+        return;
+      }
+      closeRunner('ats');
+      toast('优化失败：' + (error.status ? 'HTTP ' + error.status : (error.message || '请稍后重试')));
+    });
+  }
+
+  function saveRealOpt(){
+    if(!atsOpt || !atsOpt.real || !atsOpt.optimizationId){ toast('没有可保存的优化版本'); return; }
+    var items = atsOpt.changes.map(function(c){
+      return {
+        id: c.serverId, section: c.section, title: c.title || c.label,
+        before: c.before, after: c.after, rationale: c.rationale || '',
+        status: atsOpt.acc[c.id] ? 'accepted' : 'skipped'
+      };
+    });
+    LXR.saveOptimization(atsOpt.optimizationId, atsOpt.resumeData, items).then(function(){
+      atsOpt.saved = {auto:true, real:true, name:'优化版本 #' + atsOpt.optimizationId, folder:'', id:null};
+      atsOpt.dirty = false;
+      if(REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].saved = atsOpt.saved; REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
+      $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
+      toast('已保存这次优化');
+    }).catch(function(error){
+      var isLocal = location.hostname==='localhost' || location.hostname==='127.0.0.1';
+      if(isLocal && error.status === 500){ toast('本地只读：无法保存到服务端'); }
+      else toast('保存失败，请重试');
+    });
   }
 
   function autoArchiveAts(){
@@ -1595,7 +1765,7 @@
   }
 
   function cmpHTML(){
-    var st = atsOpt, j = st.j, secs = resumeBase(j);
+    var st = atsOpt, j = st.j, secs = (st.sections && st.sections.length) ? st.sections : resumeBase(j);
     var map = {};
     st.changes.forEach(function(c){ if(!c.add) map[c.sec+'|'+c.line] = c; });
     var left = '', right = '';
@@ -1616,16 +1786,28 @@
       left += '</div>'; right += '</div>';
     });
     var sc = optScore(), hit = Math.round(sc/100*25), n = st.changes.length, acc = optAccepted();
-    var saveArea = st.saved
-      ? '<div class="savedbar"><b>'+(st.saved.auto ? '已自动存入简历管理' : '已保存')+'</b><span>「'+esc(st.saved.name)+'」已存到「'+esc(resFolderName(st.saved.folder))+'」，并设为 ATS 使用中'
-        + (st.dirty ? ' · 这次调整还没保存' : '') + '</span>'
-        + '<div class="cmpbtns">'+(st.saved.id ? '<button class="btn-ghost" data-pv="'+st.saved.id+'">预览这份</button>' : '')
-        + '<button class="btn-ghost" data-back="ats">返回列表</button>'
-        + '<button class="btn-lime" data-cvsave>保存为新版本</button></div></div>'
-      : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文，匹配度同步回退；确认后保存，会生成一份新简历放进「简历管理」。</div>'
-        + '<div class="cmpbtns">'
-        + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
-        + '<button class="btn-lime" data-cvsave>保存为新简历</button></div></div>';
+    var saveArea;
+    if(st.real){
+      saveArea = st.saved
+        ? '<div class="savedbar"><b>已保存这次优化</b><span>服务端已记录采纳结果（'+acc+'/'+n+' 处）</span>'
+          + '<div class="cmpbtns"><button class="btn-ghost" data-back="ats">返回列表</button>'
+          + '<button class="btn-lime" data-cvsave>再次保存</button></div></div>'
+        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文；确认后保存，服务端会记录这次采纳结果。</div>'
+          + '<div class="cmpbtns">'
+          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
+          + '<button class="btn-lime" data-cvsave>保存这次优化</button></div></div>';
+    } else {
+      saveArea = st.saved
+        ? '<div class="savedbar"><b>'+(st.saved.auto ? '已自动存入简历管理' : '已保存')+'</b><span>「'+esc(st.saved.name)+'」已存到「'+esc(resFolderName(st.saved.folder))+'」，并设为 ATS 使用中'
+          + (st.dirty ? ' · 这次调整还没保存' : '') + '</span>'
+          + '<div class="cmpbtns">'+(st.saved.id ? '<button class="btn-ghost" data-pv="'+st.saved.id+'">预览这份</button>' : '')
+          + '<button class="btn-ghost" data-back="ats">返回列表</button>'
+          + '<button class="btn-lime" data-cvsave>保存为新版本</button></div></div>'
+        : '<div class="cmpacts"><div class="cmpnote">勾「跳过」的改动会还原成原文，匹配度同步回退；确认后保存，会生成一份新简历放进「简历管理」。</div>'
+          + '<div class="cmpbtns">'
+          + '<button class="btn-ghost" data-cvdiscard>放弃，保留原简历</button>'
+          + '<button class="btn-lime" data-cvsave>保存为新简历</button></div></div>';
+    }
     return '<div class="cmpbar">'
       + '<div class="cmpscore"><span>优化前</span><b>'+st.base+'%</b></div>'
       + '<div class="cmparrow">→</div>'
@@ -1695,6 +1877,7 @@
   function toggleChange(id){
     if(!atsOpt) return;
     atsOpt.acc[id] = atsOpt.acc[id] ? 0 : 1;
+    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
     if(atsOpt.saved) atsOpt.dirty = true;
     syncAtsRun();
     $('#atsRunner').innerHTML = atsOpt.head + cmpHTML();
@@ -1704,6 +1887,7 @@
     if(!atsOpt) return;
     var lv = atsOpt.base;
     atsOpt.changes.forEach(function(c){ atsOpt.acc[c.id] = 0; });
+    if(atsOpt.real && REAL_ATS[atsOpt.k]){ REAL_ATS[atsOpt.k].acc = atsOpt.acc; lsSet(K_REAL_ATS, REAL_ATS); }
     syncAtsRun();
     closeRunner('ats'); go('ats'); renderJobs();
     toast('已保留原简历，这次记 '+lv+'%，没有生成新版本');
@@ -1711,7 +1895,8 @@
 
   function startOpt(k){
     if(offJobs.has(k)){ toast('该岗位已下线，不能再做 ATS 优化'); return false; }
-    if(!spendPoints('ats',k)) return false;
+    var realRun = !!(realResumeId() && window.LXR && LXR.optimizeResume);
+    if(!realRun && !spendPoints('ats',k)) return false;
     var q = qItemOf('ats',k);
     if(!q){ q = {k:k, s:'run', t:Date.now()}; QUE.ats.push(q); } else { q.s='run'; }
     persist('ats'); renderJobs();
@@ -3340,7 +3525,7 @@
     var cvd = e.target.closest('[data-cvdiscard]');
     if(cvd){ discardOpt(); return; }
     var cvs = e.target.closest('[data-cvsave]');
-    if(cvs){ openResSave(); return; }
+    if(cvs){ if(atsOpt && atsOpt.real) saveRealOpt(); else openResSave(); return; }
     var svf = e.target.closest('[data-svf]');
     if(svf){ svFolder = svf.dataset.svf; renderSvFold(); return; }
     var svc = e.target.closest('[data-svclose]');

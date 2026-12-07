@@ -372,6 +372,37 @@
       });
   }
 
+  function optimizeResume(payload) {
+    return api('/api/ai/optimize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then(function (response) {
+      return response.json();
+    });
+  }
+
+  function saveOptimization(optimizationId, resumeData, changeItems) {
+    return api('/api/ai/optimize', {
+      method: 'PATCH',
+      body: JSON.stringify({ optimizationId: optimizationId, resumeData: resumeData, changeItems: changeItems }),
+    }).then(function (response) {
+      return response.json();
+    });
+  }
+
+  function optimizeHistory(resumeId, jobId) {
+    var params = new URLSearchParams();
+    if (resumeId) params.set('resumeId', String(resumeId));
+    if (jobId) params.set('jobId', String(jobId));
+    return api('/api/ai/optimize?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        return data.optimizations || [];
+      });
+  }
+
   function deleteResume(id) {
     return api('/api/resume/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (response) {
       return response.json();
@@ -639,6 +670,9 @@
     uploadResume: uploadResume,
     waitForResume: waitForResume,
     deleteResume: deleteResume,
+    optimizeResume: optimizeResume,
+    saveOptimization: saveOptimization,
+    optimizeHistory: optimizeHistory,
     mapResumeFacts: resumeFacts,
     resumeItems: [],
     resumesReady: false,
