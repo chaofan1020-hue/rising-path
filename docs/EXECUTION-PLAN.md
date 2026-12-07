@@ -316,7 +316,7 @@
 
 ---
 
-## 6. 阶段 E：公开页与 SEO（D2 已批 12-07；E1/E2 已上线，E3 待做）
+## 6. 阶段 E：公开页与 SEO（D2 已批 12-07；E1–E3 已上线，E4 待做）
 
 | 步 | 动作 | 查验 | 回滚 |
 | --- | --- | --- | --- |
@@ -344,6 +344,16 @@
 > - OG：新增 `public/og-jobs.png`（1200×630 品牌图，全站共用）与 `metadataBase`，`og:image`/`og:url`/`canonical` 均为绝对地址。
 > - 生产复验：`/jobs/660200` 页面 23KB、`view-source` 含 `application/ld+json`（JobPosting / Xero / `datePosted` / `FULL_TIME` / `url` 正确）；`og-jobs.png` 200；不存在的岗位 `noindex, nofollow`；长尾 577730 正常且 remote 标 `TELECOMMUTE`；`robots.txt` 允许 `/jobs/`。
 > - 未做（需人工）：Google 富媒体测试要提交线上 URL 才算通过，代码侧已满足必需字段；按岗位的动态 OG 图留到 E2b（当前全站共用一张）。
+>
+> **E3 实现（12-07，部署 `ae31b7f`）**
+>
+> - `/sitemap.xml` 是索引，按当前在招数动态算片数；`/sitemap/jobs-{n}.xml` 每片 2.5 万条（上限 5 万），单文件约 3.9MB。
+> - 取数走 PostgREST（单次 1000 行上限），一片 25 页、4 页并发；生产实测一片约 2.4s，片级进程内缓存 1 小时 + single-flight，缓存命中后只剩序列化开销。
+> - 越界片号、非法文件名 404；数据库失败 503，不返回半截 XML。
+> - `robots.txt` 增加 `Sitemap: https://liorvix.com/sitemap.xml`（CF 托管段之后的自定义段也保留）。
+> - 生产实测：索引 22 片；全量抓 22 片 **全部 200、528,747 条 URL、0 个 5xx**（耗时 109s）。
+> - 公司页 sitemap 暂缓：站内还没有 `/companies/[id]` 页面，列进去只会 404；等公司页上线再补（E3b）。
+> - 注意：Cloudflare 对 `.xml` 默认不缓存（`cf-cache-status: DYNAMIC`），源站靠进程内缓存兜底；重启后第一次抓取会重新生成。
 
 ---
 
@@ -449,6 +459,7 @@
 | D3 详情页公司块 | 12-07 | ✅ PASS（生产 `d1db607`） | 无头浏览器渲染 10 页（5 头部 + 5 长尾）：9 页公司块正常，字段按有无渲染、无空行/`undefined`；1 页（528660）显示"已下架"，核对 `is_active=false`，属岗位生命周期而非组件问题。示例：Assured 一句话 + HQ + Size；Northrop 一句话 + Industry + Size；Amazon 仅一句话 |
 | E1 详情页公开 + 限流 | 12-07 | ✅ PASS（生产 `d1db607`） | flag `PUBLIC_JOB_DETAIL` / `NEXT_PUBLIC_PUBLIC_JOB_DETAIL`；匿名页面 200、API 第 11 次 429 / `Retry-After: 58`、关 flag 401；`scripts/test-public-job-access.ts` 通过；限流 key 必须取 XFF 第一跳（CF 边缘 IP 会导致全放行，已修） |
 | E2 结构化数据 + OG | 12-07 | ✅ PASS（生产 `89c397d`） | 服务端 `generateMetadata` + `JobPosting` JSON-LD（Xero 页 23KB、字段正确）；`og:image` 绝对地址 200；无岗位 `noindex`；remote 标 `TELECOMMUTE`；`scripts/test-job-jsonld.ts` 通过；富媒体测试待人工提交 URL |
+| E3 sitemap 分片 | 12-07 | ✅ PASS（生产 `ae31b7f`） | 索引 22 片；22 片全量抓取全 200、**528,747 条 URL、0 个 5xx**；越界 404；`robots.txt` 带 Sitemap；`scripts/test-sitemap.ts` 通过；公司页 sitemap 待页面存在后补 |
 | D4 域名扩量后重跑 | 12-04 晚 | ✅ PASS | 新增 474 家 + --logo-any 52 家 → ok **776**（+367）/ review 57 / missing 219；岗位加权档案 **51.27%**（ok 46.55%）、描述 50.67%、Top 200 57.0%；20 份抽样回抓原文 **19/20（95%）** |
 
 ---
