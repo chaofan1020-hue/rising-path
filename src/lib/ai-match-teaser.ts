@@ -175,6 +175,15 @@ export function uniqueSortedStrings(values: string[]): string[] {
   return [...new Set(values.map((item) => item.trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right));
 }
 
+function uniqueSortedNumbers(values: unknown): number[] {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(
+    values
+      .map((item) => (typeof item === 'number' ? item : Number(item)))
+      .filter((item) => Number.isInteger(item) && item > 0),
+  )].sort((left, right) => left - right);
+}
+
 export function normalizeMatchRunFilters(filters: MatchRunFilters): MatchRunFilters {
   const jobTypes = uniqueSortedStrings(filters.job_types || []).filter((item): item is MatchJobType => (
     item === '实习' || item === '校招' || item === '社招'
@@ -187,6 +196,7 @@ export function normalizeMatchRunFilters(filters: MatchRunFilters): MatchRunFilt
     directions: uniqueSortedStrings(filters.directions || []),
     job_types: jobTypes,
     sponsorship,
+    job_ids: uniqueSortedNumbers(filters.job_ids),
   };
 }
 

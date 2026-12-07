@@ -24,7 +24,7 @@ import {
   type MatchExplanation,
 } from '@/lib/ai-match-contract';
 import { creditResponse } from '@/lib/credits';
-import { buildScoredMatch, isReportableMatch } from '@/lib/ai-match-scoring';
+import { buildScoredMatch } from '@/lib/ai-match-scoring';
 import type { MatchLocale } from '@/lib/ai-match-scoring';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
@@ -39,6 +39,21 @@ import {
   scoreMatchFeatures,
 } from '@/lib/ai-match-features';
 import { userNeedsSponsorship, type MatchJobType, type SponsorshipFilter } from '@/lib/ai-match-filters';
+import {
+  MATCH_BATCH_MAX_JOB_IDS,
+  MATCH_USER_RATE_LIMIT,
+  decorateMatchOutput,
+  decorateReportMatches,
+  isWithinBatchIdempotencyWindow,
+  normalizeExplainLimit,
+  normalizeReportLimit,
+  parseRequestedJobIds,
+  planMatchReport,
+  skippedJobIds,
+  type MatchBreakdownLabels,
+  type MatchExplainStatus,
+} from '@/lib/ai-match-batch';
+import { MATCH_SCORE_VERSION } from '@/lib/ai-match-scoring';
 import {
   buildMatchQualityMetrics,
   buildMatchRunSummary,
@@ -91,6 +106,12 @@ const MATCH_RUN_SELECT_WITH_IDS = 'id, retrieved_count, suitable_count, selected
 const MATCH_RUN_SELECT = 'id, retrieved_count, suitable_count, selected_count, explained_count, exclusion_counts, quality, filters, created_at';
 const MATCH_BATCH_SIZE = 4;
 const MATCH_BATCH_CONCURRENCY = 2;
+/**
+ * How many recent paid runs are scanned for a restore. Batch (shortlist) runs
+ * also land in this table, so the window has to be wide enough that a burst of
+ * batch requests cannot push a full-library run out of the restore scan.
+ */
+const MATCH_RECENT_RUN_LIMIT = 24;
 const MATCH_RETRIEVAL_LIMIT = 240;
 const MATCH_RETRIEVAL_TERM_LIMIT = 8;
 const MATCH_RESUME_CONTEXT_MAX_CHARS = 5_000;
@@ -142,6 +163,9 @@ type EnrichedMatch = Match & {
   sponsorship?: 'yes' | 'no' | 'unknown' | null;
   workplace_type?: string | null;
   valid_through?: string | null;
+  score_version?: string;
+  explain_status?: MatchExplainStatus;
+  breakdown_labels?: MatchBreakdownLabels;
 };
 
 type MatchEvent =
@@ -249,17 +273,28 @@ function enrichMatch(
   };
 }
 
+/**
+ * Localized copy for the per-user AI match throttle (HTTP 429).
+ */
+function matchRateLimitMessage(locale: MatchLocale): string {
+  if (locale === 'en') return 'Too many AI match requests. Please retry in a moment.';
+  if (locale === 'zh-TW') return 'AI 選崗請求過於頻繁，請稍後再試。';
+  return 'AI 选岗请求过于频繁，请稍后再试。';
+}
+
 function matchFiltersFromRequest(input: {
   regions: string[];
   directions: string[];
   jobTypes: MatchJobType[];
   sponsorship: SponsorshipFilter;
+  jobIds?: number[];
 }): MatchRunFilters {
   return {
     regions: input.regions,
     directions: input.directions,
     job_types: input.jobTypes,
     sponsorship: input.sponsorship,
+    job_ids: input.jobIds || [],
   };
 }
 
@@ -280,7 +315,7 @@ async function loadRecentPaidRuns(
     .eq('preview', false)
     .gte('created_at', restoreSinceIso())
     .order('created_at', { ascending: false })
-    .limit(12);
+    .limit(MATCH_RECENT_RUN_LIMIT);
   const first = await base;
   if (!first.error) return first.data || [];
   if (!/job_ids/i.test(first.error.message || '')) throw first.error;
@@ -293,7 +328,7 @@ async function loadRecentPaidRuns(
     .eq('preview', false)
     .gte('created_at', restoreSinceIso())
     .order('created_at', { ascending: false })
-    .limit(12);
+    .limit(MATCH_RECENT_RUN_LIMIT);
   if (retry.error) throw retry.error;
   return retry.data || [];
 }
@@ -424,6 +459,8 @@ export async function GET(request: NextRequest) {
     const profile = (resumeAccess.resume.profile || null) as ResumeProfile | null;
     const segmentation = (resumeAccess.resume.segmentation || null) as UserSegmentation | null;
     const targetRoles = collectTargetRoles(profile, segmentation);
+    const locale = requestLocale(request.headers.get('accept-language')?.split(',')[0]?.trim());
+    const noAttemptedJobIds = new Set<number>();
 
     const hydrateMatchRows = async (rows: Array<Record<string, unknown>>, sponsorship: SponsorshipFilter = 'any') => {
       if (rows.length === 0) return [] as EnrichedMatch[];
@@ -433,7 +470,7 @@ export async function GET(request: NextRequest) {
         JOB_MATCH_METADATA_FIELDS,
       );
       const jobsById = new Map(jobs.map((job) => [job.id, job]));
-      return rows.flatMap((row) => {
+      const hydrated = rows.flatMap((row) => {
         const job = jobsById.get(Number(row.job_id));
         if (!job || !matchesSponsorship(job, sponsorship)) return [];
         const snapshot = {
@@ -451,6 +488,7 @@ export async function GET(request: NextRequest) {
         };
         return [enrichMatch(snapshot, job, targetRoles, profileVersion, 'model')];
       });
+      return decorateReportMatches(hydrated, { locale, attemptedJobIds: noAttemptedJobIds });
     };
 
     if (jobId !== null) {
@@ -495,6 +533,9 @@ export async function GET(request: NextRequest) {
       const matchedRun = runs.find((row) => {
         const summary = matchSummaryFromRunRow(row);
         if (!isWithinRestoreWindow(summary.created_at)) return false;
+        // This endpoint restores full-library reports only; batch (shortlist)
+        // runs are restored by a repeated POST carrying the same job ids.
+        if ((summary.filters.job_ids || []).length > 0) return false;
         if (!hasFilterQuery) return true;
         return sameMatchRunFilters(summary.filters, requestedFilters);
       });
@@ -570,7 +611,13 @@ export async function POST(request: NextRequest) {
     const locale = requestLocale(body?.locale || request.headers.get('accept-language')?.split(',')[0]?.trim());
     const refresh = body?.refresh === true;
     const preview = body?.preview === true;
-    const requestedJobIds: number[] = [];
+    const rawJobIds = Array.isArray(body?.jobIds) ? body.jobIds : Array.isArray(body?.job_ids) ? body.job_ids : null;
+    const jobIdsRequested = rawJobIds !== null && rawJobIds.length > 0;
+    const requested = parseRequestedJobIds(body?.jobIds ?? body?.job_ids);
+    const requestedJobIds: number[] = targetJobId === null ? requested.jobIds : [];
+    const isBatchRequest = requestedJobIds.length > 0;
+    const reportLimit = normalizeReportLimit(body?.reportLimit ?? body?.report_limit);
+    const explainLimit = normalizeExplainLimit(body?.explainLimit ?? body?.explain_limit, reportLimit);
     const stream = body?.stream === true && !preview && targetJobId === null;
     if (preview) {
       const rateLimit = await consumeAuthRateLimit(`ai-match-preview:${auth.user.id}`, 20, 60, 120);
@@ -580,9 +627,28 @@ export async function POST(request: NextRequest) {
           { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
         );
       }
+    } else {
+      // Basic per-user throttle. The preview branch above keeps its own window.
+      stage = 'rate_limit';
+      const userRateLimit = await consumeAuthRateLimit(
+        `ai-match:${auth.user.id}`,
+        MATCH_USER_RATE_LIMIT.limit,
+        MATCH_USER_RATE_LIMIT.windowSeconds,
+        MATCH_USER_RATE_LIMIT.blockSeconds,
+      );
+      if (!userRateLimit.allowed) {
+        const retryAfter = Math.max(userRateLimit.retryAfterSeconds, 1);
+        return NextResponse.json(
+          { error: matchRateLimitMessage(locale), retry_after_seconds: retryAfter },
+          { status: 429, headers: { 'Retry-After': String(retryAfter) } },
+        );
+      }
     }
     if (body?.jobId !== undefined && targetJobId === null) {
       return NextResponse.json({ error: '目标岗位 ID 无效' }, { status: 400 });
+    }
+    if (targetJobId === null && jobIdsRequested && !isBatchRequest) {
+      return NextResponse.json({ error: 'jobIds 中没有可用的岗位 ID', skipped_job_ids: skippedJobIds([], [], requested.invalidIds) }, { status: 400 });
     }
 
     stage = 'resume';
@@ -616,7 +682,18 @@ export async function POST(request: NextRequest) {
       directions,
       jobTypes,
       sponsorship: sponsorshipFilter,
+      jobIds: requestedJobIds,
     });
+    // Batch runs restore only inside the short idempotency window; full-library
+    // runs keep the historical 24h restore window.
+    const restoreWindowCheck = isBatchRequest ? isWithinBatchIdempotencyWindow : isWithinRestoreWindow;
+    const shortlistMeta: Record<string, unknown> = {
+      report_limit: reportLimit,
+      explain_limit: explainLimit,
+      score_version: MATCH_SCORE_VERSION,
+      requested_job_ids: requestedJobIds,
+      skipped_job_ids: [] as Array<number | string>,
+    };
 
     const run = async (emit?: (event: MatchEvent) => void) => {
       if (!preview && !refresh && targetJobId === null) {
@@ -628,11 +705,11 @@ export async function POST(request: NextRequest) {
           });
           const matchedRun = runs.find((row) => {
             const summary = matchSummaryFromRunRow(row);
-            return isWithinRestoreWindow(summary.created_at) && sameMatchRunFilters(summary.filters, runFilters);
+            return restoreWindowCheck(summary.created_at) && sameMatchRunFilters(summary.filters, runFilters);
           });
           if (matchedRun) {
             const summary = matchSummaryFromRunRow(matchedRun);
-            const restoreJobIds = jobIdsFromRunRow(matchedRun, MATCH_EXPLAIN_LIMIT);
+            const restoreJobIds = jobIdsFromRunRow(matchedRun, reportLimit);
             if (restoreJobIds.length > 0) {
               const { data: cachedRows, error: cachedError } = await client
                 .from('ai_matches')
@@ -651,7 +728,10 @@ export async function POST(request: NextRequest) {
                 const restoredMatches = restoreJobIds.flatMap((id) => {
                   const row = cachedRows.find((item) => Number(item.job_id) === id);
                   const job = jobsById.get(id);
-                  if (!row || !job || !row.match_reason || !matchesSponsorship(job, sponsorshipFilter)) return [];
+                  if (!row || !job || !row.match_reason) return [];
+                  // Explicitly requested ids are never silently dropped by the
+                  // sponsorship preference; the row reports eligibility instead.
+                  if (!isBatchRequest && !matchesSponsorship(job, sponsorshipFilter)) return [];
                   const snapshot = {
                     job_id: id,
                     match_score: Number(row.match_score) || 0,
@@ -668,16 +748,23 @@ export async function POST(request: NextRequest) {
                   return [enrichMatch(snapshot, job, targetRoles, profileVersion, 'model')];
                 });
                 if (restoredMatches.length > 0) {
+                  const restoredReport = decorateReportMatches(restoredMatches, {
+                    locale,
+                    attemptedJobIds: new Set(),
+                  });
+                  const restoredIds = new Set(restoredReport.map((match) => match.job_id));
                   emit?.({ type: 'stage', stage: 'complete' });
-                  emit?.({ type: 'ranked', matches: restoredMatches });
+                  emit?.({ type: 'ranked', matches: restoredReport });
                   const payload = {
-                    matches: restoredMatches,
+                    ...shortlistMeta,
+                    skipped_job_ids: skippedJobIds(requestedJobIds, [...restoredIds], requested.invalidIds),
+                    matches: restoredReport,
                     resume_profile_version: profileVersion,
                     target_job_id: targetJobId,
-                    candidate_count: restoredMatches.length,
+                    candidate_count: restoredReport.length,
                     excluded_candidate_count: 0,
                     feedback_excluded_count: 0,
-                    explained_count: restoredMatches.length,
+                    explained_count: restoredReport.filter((match) => match.analysis_source === 'model').length,
                     cached: true,
                     restored: true,
                     request_id: requestId,
@@ -718,20 +805,31 @@ export async function POST(request: NextRequest) {
           .from(jobReadTable())
           .select(JOB_MATCH_FIELDS)
           .eq('is_active', true)
+          .in('display_status', ['listed', 'enriched'])
           .in('id', requestedJobIds);
         if (error) throw new Error(`查询岗位失败: ${error.message}`);
         const byId = new Map((data || []).map((job) => {
           const record = job as unknown as CandidateJob;
           return [Number(record.id), { ...record, lexical_score: record.lexical_score ?? null }] as const;
         }));
+        // Unknown, inactive, closed or expired ids are filtered out (never a 500)
+        // and reported back through skipped_job_ids.
         retrieved = requestedJobIds
           .map((id) => byId.get(id))
-          .filter((job): job is CandidateJob => Boolean(job));
+          .filter((job): job is CandidateJob => Boolean(job) && isMatchJobOpen(job as CandidateJob));
+        shortlistMeta.skipped_job_ids = skippedJobIds(
+          requestedJobIds,
+          retrieved.map((job) => job.id),
+          requested.invalidIds,
+        );
         console.info('[AI match shortlist loaded]', {
           requestId,
           resumeId: confirmedResumeId,
           requestedCount: requestedJobIds.length,
           candidateCount: retrieved.length,
+          skippedCount: (shortlistMeta.skipped_job_ids as unknown[]).length,
+          reportLimit,
+          explainLimit,
           durationMs: Math.round(performance.now() - shortlistStartedAt),
         });
       } else {
@@ -820,7 +918,12 @@ export async function POST(request: NextRequest) {
             exclusions: next.exclusions,
           });
         }
-        const result = { ...payload, retrieval_degraded: retrievalDegraded, match_summary: next };
+        const result = {
+          ...payload,
+          ...shortlistMeta,
+          retrieval_degraded: retrievalDegraded,
+          match_summary: next,
+        };
         emit?.({ type: 'done', payload: result });
         return result;
       };
@@ -852,7 +955,22 @@ export async function POST(request: NextRequest) {
       let excludedCount = 0;
       let exclusionCounts: MatchExclusionCounts = emptyMatchExclusionCounts();
       let suitableCount = retrieved.length;
-      if (targetJobId === null) {
+      if (targetJobId === null && isBatchRequest) {
+        // Explicit shortlist: every reachable requested job is reported. Nothing
+        // is dropped here — sponsorship/eligibility problems surface as blocked
+        // reasons on the row instead of silently shrinking the batch. Feedback
+        // preferences only reorder full-library discovery, so an explicitly
+        // requested id is never hidden by them.
+        jobs = jobs.slice(0, MATCH_BATCH_MAX_JOB_IDS).map((job) => {
+          const features = scoreMatchFeatures(job, { profile, segmentation, locale });
+          return {
+            ...job,
+            feature_score: features.score,
+            feature_notes: features.notes,
+          };
+        });
+        suitableCount = jobs.length;
+      } else if (targetJobId === null) {
         if (requestedJobIds.length === 0 && !retrievalDegraded) {
           jobs = await hydrateJobs(client, jobs, JOB_MATCH_METADATA_FIELDS);
         }
@@ -933,10 +1051,20 @@ export async function POST(request: NextRequest) {
         const features = scoreMatchFeatures(job, { profile, segmentation, locale });
         return enrichMatch(buildScoredMatch(job, matchContext, undefined, features), job, targetRoles, profileVersion, 'features');
       }).sort((left, right) => right.match_score - left.match_score);
+      let explainJobIds: number[] = [];
       if (targetJobId === null) {
-        scoredMatches = scoredMatches.filter(isReportableMatch).slice(0, MATCH_EXPLAIN_LIMIT);
-        const reportableIds = new Set(scoredMatches.map((match) => match.job_id));
-        jobs = jobs.filter((job) => reportableIds.has(job.id));
+        // Full-library discovery keeps the reportable-only filter. A batch
+        // request reports every requested job, blocked ones included, so the
+        // caller can show why a specific id is not actionable.
+        const plan = planMatchReport(scoredMatches, {
+          reportLimit,
+          explainLimit,
+          reportableOnly: !isBatchRequest,
+        });
+        scoredMatches = plan.reported;
+        explainJobIds = plan.explain.map((match) => match.job_id);
+        const reportedIds = new Set(scoredMatches.map((match) => match.job_id));
+        jobs = jobs.filter((job) => reportedIds.has(job.id));
       }
 
       if (targetJobId === null && scoredMatches.length === 0) {
@@ -993,11 +1121,21 @@ export async function POST(request: NextRequest) {
         }));
       }
 
-      emit?.({ type: 'ranked', matches: scoredMatches });
+      emit?.({
+        type: 'ranked',
+        matches: decorateReportMatches(scoredMatches, { locale, attemptedJobIds: new Set() }),
+      });
       const selectedCandidateCount = jobs.length;
       const jobsById = new Map(jobs.map((job) => [job.id, job]));
       let explained = scoredMatches;
-      const explainJobs = jobs.slice(0, targetJobId === null ? MATCH_EXPLAIN_LIMIT : 1);
+      // Only the first N rows (score order) get a model explanation; the rest
+      // are returned as explain_status:'pending'. Blocked rows are terminal and
+      // never sent to the model.
+      const explainJobs = targetJobId !== null
+        ? jobs.slice(0, 1)
+        : explainJobIds
+          .map((id) => jobsById.get(id))
+          .filter((job): job is CandidateJob => Boolean(job));
       const abortSignal = request.signal;
 
       if (!refresh) {
@@ -1115,7 +1253,7 @@ export async function POST(request: NextRequest) {
           const job = jobsById.get(match.job_id);
           if (!explanation || !job) return match;
           const next = enrichMatch(buildScoredMatch(job, matchContext, explanation), job, targetRoles, profileVersion, 'model');
-          emit?.({ type: 'explanation', match: next });
+          emit?.({ type: 'explanation', match: decorateMatchOutput(next, { locale, explainStatus: 'ready' }) });
           return next;
         });
       }
@@ -1130,7 +1268,9 @@ export async function POST(request: NextRequest) {
       }
 
       emit?.({ type: 'stage', stage: 'complete' });
-      const reportMatches = targetJobId === null ? explained.slice(0, MATCH_EXPLAIN_LIMIT) : explained;
+      const attemptedJobIds = new Set(pendingExplain.map((job) => job.id));
+      const finalMatches = decorateReportMatches(explained, { locale, attemptedJobIds });
+      const reportMatches = finalMatches;
       return attachRun({
         matches: reportMatches,
         resume_profile_version: profileVersion,
@@ -1139,6 +1279,8 @@ export async function POST(request: NextRequest) {
         excluded_candidate_count: excludedCount,
         feedback_excluded_count: feedbackExcludedCount,
         explained_count: reportMatches.filter((match) => match.analysis_source === 'model').length,
+        pending_explain_count: reportMatches.filter((match) => match.explain_status === 'pending').length,
+        failed_explain_count: reportMatches.filter((match) => match.explain_status === 'failed').length,
         cached: pendingExplain.length === 0,
         partial: failedBatchCount > 0,
         batch_count: batchCount,

@@ -12,6 +12,13 @@ import { resolveVisaStatusForRegion } from '@/lib/visa-timeline';
 export type MatchLocale = 'zh-CN' | 'zh-TW' | 'en';
 export type MatchFieldStatus = Match['field_quality'][keyof Match['field_quality']];
 
+/**
+ * Version of the deterministic scoring basis (six weights below, eligibility
+ * caps, confidence formula). Bump it whenever any of those numbers change so a
+ * stored score can be traced back to the formula that produced it.
+ */
+export const MATCH_SCORE_VERSION = 'weights-1.0.0';
+
 export interface MatchCandidateJob {
   title?: string;
   region: string | null;
@@ -217,6 +224,8 @@ export function finalizeMatch(
     locale: context.locale,
   });
   const breakdown = computed.breakdown;
+  // Fixed weights: ats .10 / keywords .20 / experience .20 / evidence .10 /
+  // region .15 / profile_fit .25. Changing them requires bumping MATCH_SCORE_VERSION.
   const weightedScore = Math.round(
     breakdown.ats * 0.10
     + breakdown.keywords * 0.20

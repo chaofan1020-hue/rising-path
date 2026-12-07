@@ -10,6 +10,8 @@ export interface MatchRunFilters {
   directions: string[];
   job_types: MatchJobType[];
   sponsorship: SponsorshipFilter;
+  /** Explicit shortlist ids for batch matching; empty/absent for full-library runs. */
+  job_ids?: number[];
 }
 
 export interface MatchQualityMetrics {
