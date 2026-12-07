@@ -1,14 +1,15 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
-/* 手写体字体类 */
+/* 手写体备选：不再从 Google Fonts 拉 Ma Shan Zheng（站内未使用），
+   需要时用系统楷体，既不阻塞渲染也不掉字。 */
 .font-handwriting {
-  font-family: 'Ma Shan Zheng', cursive;
+  font-family: 'Kaiti SC', 'STKaiti', 'KaiTi', cursive;
 }
 
-/* 展示字体：与首页同一套 Outfit（在 app/layout.tsx 里预加载），用于岗位标题与数字 */
+/* 展示字体：Outfit 由 next/font 同源提供（见 app/layout.tsx），用于岗位标题与数字 */
 .font-display {
-  font-family: 'Outfit', var(--font-sans);
+  font-family: var(--font-outfit), var(--font-sans);
 }
 
 /* 主题变量 - 默认浅色模式 */
