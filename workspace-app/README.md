@@ -8,7 +8,9 @@
 - `/assets/**` → 图片与字体
 
 数据接口不在这里实现：`/api/*` 和 `/login*` 由 `server.mjs` 反向代理到旧 Next 站
-（默认 `http://127.0.0.1:5200`）。旧站继续提供它的 API 与老页面，新工作台只负责界面。
+（默认 `http://127.0.0.1:5200`）；登录页引用的 `/_next/*` 构建产物也一并代理，
+否则 `/login` 只能看到没样式、没交互的壳。旧站继续提供它的 API 与老页面，
+新工作台只负责界面。
 
 ## 本地启动
 
@@ -35,7 +37,7 @@ pnpm start          # 等价于 node server.mjs
 | --- | --- | --- |
 | `PORT` | `5300` | 监听端口 |
 | `HOST` | `127.0.0.1` | 监听地址；要让同一局域网访问就设 `0.0.0.0` |
-| `API_ORIGIN` | `http://127.0.0.1:5200` | 旧 Next 站的 origin，`/api/*`、`/login*` 转发目标 |
+| `API_ORIGIN` | `http://127.0.0.1:5200` | 旧 Next 站的 origin，`/api/*`、`/login*`、`/_next/*` 转发目标 |
 
 ```bash
 # 例：API 在另一台机器上
@@ -59,6 +61,10 @@ $env:PORT=5300; $env:API_ORIGIN='https://app.example.com'; node server.mjs
 - 支持 `HEAD`；未知路径返回 `text/plain` 的 404，不做 SPA fallback。
 - 代理保留 method / headers / body，双向流式转发，`/api/interview/chat`、
   `/api/interview/summary` 的 SSE 不会被缓冲（流式请求强制 `accept-encoding: identity`）。
+- `/_next/*`（旧站构建产物）只允许 `GET`/`HEAD`：其它方法返回 `405` + JSON；
+  上游 10 秒无响应返回 `502` + JSON（`upstream_timeout`），连不上返回
+  `next_assets_unavailable`。它不处理 WebSocket，Next dev 的 HMR 在反代后面不可用，
+  页面本身仍能加载。
 - 上游连不上时返回 `502` + JSON：`{ "error": "api_unavailable", ... }`。
 - 统一带安全头：`X-Content-Type-Options`、`X-Frame-Options: SAMEORIGIN`、
   `Referrer-Policy`、`Permissions-Policy`、`Cross-Origin-Opener-Policy`。
@@ -68,7 +74,9 @@ $env:PORT=5300; $env:API_ORIGIN='https://app.example.com'; node server.mjs
 
 ## 生产部署建议
 
-推荐**同域**部署，让反向代理把两条路径分开，而不是让浏览器跨域：
+推荐**同域**部署，让反向代理把路径分开，而不是让浏览器跨域。
+完整方案（拓扑对比、可直接复制的 nginx/systemd、SSE、缓存、OAuth、回滚、验收清单）
+见 [`../docs/workspace-app-deploy.md`](../docs/workspace-app-deploy.md)。最小骨架：
 
 ```nginx
 server {
@@ -82,27 +90,30 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    # SSE 不要缓冲
-    proxy_buffering off;
-    proxy_read_timeout 3600s;
   }
 
-  # 旧 Next 站的 API 与登录（由 5300 再转发，也可以直接指到 Next）
+  # 旧 Next 站的 API、登录页与登录页资源
   location /api/ {
     proxy_pass http://127.0.0.1:5200;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
-    proxy_buffering off;
+    proxy_buffering off;           # SSE 前提
     proxy_read_timeout 3600s;
   }
   location /login {
     proxy_pass http://127.0.0.1:5200;
   }
+  location /_next/ {
+    proxy_pass http://127.0.0.1:5200;
+  }
 }
 ```
 
-要点：`proxy_buffering off` 是 SSE 的前提；`proxy_read_timeout` 要够长，
-否则面试对话跑到一半会被网关掐断。同域之后 `config.js` 保持默认空值即可。
+要点：`proxy_buffering off` 只对 `/api/` 必要（SSE），静态文件不要关；
+`proxy_read_timeout` 要够长，否则面试对话跑到一半会被网关掐断；
+`/_next/` 必须一起反代，否则登录页只有壳。同域之后 `config.js` 保持默认空值即可。
+
+> 生产 Next 的端口以 `liorvix.service` 为准（当前文档写 5000）；上例的 5200 是本地 dev 端口。
 
 ## 与旧站的关系
 
@@ -119,14 +130,29 @@ rewrite 挂在 `/workspace/` 下，页面内资源路径全是 `/workspace/xxx`�
 也就是说旧站的 `/workspace` 已经不再提供页面（访问会 404）。想回到旧入口，把
 `next.config.ts` 里的 rewrite 加回去并把静态文件放回 `public/workspace/` 即可。
 
-## 迁移遗留
+## 已解决 / 仍遗留
 
-- **登录跳转**：401 会跳 `/login?next=...`，该地址目前代理回 Next 站，登录后
-  Next 会在它自己的 origin 上跳回 `next`。若两边不同域，需要在 Next 的登录页
-  加上「回跳到 5300」的白名单校验，否则 `next` 会被当作外部地址拒绝或拼错。
-- **登录页资源**：`/login` 返回的 HTML 引用了 `/_next/static/...`，这些路径不由
-  `server.mjs` 代理。真正把登录页放进独立前端之前，要么补 `/_next` 代理，
-  要么把登录页也搬过来。
+**已解决**
+
+- **登录页资源**：`server.mjs` 增加 `/_next/*` 代理（仅 GET/HEAD、10s 超时、失败 502 JSON）。
+  `GET /login` 返回的 HTML 所引用的 `/_next/static/*` 现在在 5300 上返回 200，
+  登录页的样式与脚本能加载、表单可见（实测见 `docs/workspace-app-deploy.md` §6）。
+- **登录页不再只有壳**：Next dev 的 HMR WebSocket 不代理（页面仍可加载，热更新不可用），
+  生产是静态产物，没有影响。
+- **SSE 不回退**：`/api/*` 的流式行为保持不变，实测 4 个事件间隔约 400ms 逐条到达。
+
+**仍遗留**
+
+- **登录回跳未闭环**：旧站 `/login` 不读取 `next`，登录成功一律
+  `router.replace('/home')`；`/auth/callback` 只接受站内相对路径。
+  因此 401 → `/login?next=...` 之后，登录会落在旧站自己的 `/home`，不会回到 5300。
+  本地 `loginBase=http://127.0.0.1:5399` 探针已复现：
+  `5314/ → 5399/login?next=%2F → 5399/home`。
+  最小修法（Next 登录页白名单 + 整页跳转，工作台侧 bridge 发绝对 `next`）写在
+  `docs/workspace-app-deploy.md` §4.3；**本次未修改 `src/`**，需要旧站任务排期。
+- **OAuth / 邮件验证链接仍锚定旧域**：登录页把回调写死为
+  `https://liorvix.com/auth/callback`，`AUTH_SITE_URL` 决定邮件链接的 origin。
+  新域登录态存在自己 origin 的 `localStorage`，旧域完成的 OAuth 不会被工作台读到。
+  迁移方案与代价见 `docs/workspace-app-deploy.md` §4.4。
 - **CSP**：仍未启用。工作台依赖内联脚本（主题初始化）与 `style.css` 里的内联样式，
   CSP 需要配合 nonce/hash 才能不打断渲染，属于单独一轮的工作。
-- **OAuth 回调**：Google 登录的回调域名仍然是 Next 站，跨域场景下要一并调整。

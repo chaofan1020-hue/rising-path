@@ -9,10 +9,14 @@
  *     (/ -> index.html, /assets/*, /app.js, ...)
  *   - /api/* and /login* are proxied to the Next app (default :5200), which
  *     keeps serving the old site's pages and all of its API routes
+ *   - /_next/* (the old site's build output) is proxied too, so the login page
+ *     booted through /login can load its JS/CSS instead of rendering a bare
+ *     shell. These are read-only assets: GET/HEAD only, 10s timeout.
  *
  * The proxy streams both directions: interview chat/summary answer with SSE
  * and must not be buffered, otherwise the "typing" effect turns into one
- * giant chunk at the end.
+ * giant chunk at the end. /_next/* deliberately does NOT stream forever — it
+ * is a static asset, not an event stream — so it gets a bounded timeout.
  *
  * Zero dependencies on purpose — `node server.mjs` is the whole install.
  *
@@ -36,6 +40,10 @@ const API_ORIGIN = (process.env.API_ORIGIN || 'http://127.0.0.1:5200').replace(/
 const UPSTREAM = new URL(API_ORIGIN);
 const UPSTREAM_LIB = UPSTREAM.protocol === 'https:' ? https : http;
 const UPSTREAM_PORT = UPSTREAM.port || (UPSTREAM.protocol === 'https:' ? 443 : 80);
+
+// Build output is served by a normal web server, not SSE: a stalled upstream
+// should fail in seconds, not hold a browser tab open until the OS gives up.
+const NEXT_ASSET_TIMEOUT_MS = 10_000;
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -89,6 +97,13 @@ function isProxyPath(pathname) {
   );
 }
 
+// Next's immutable build output. The login page is proxied from the Next app,
+// so its `/_next/static/*` references resolve on this origin only if we proxy
+// them; without this the page is an unstyled, non-interactive shell.
+function isNextAssetPath(pathname) {
+  return pathname === '/_next' || pathname.startsWith('/_next/');
+}
+
 // Only these are public. Everything else in this directory (server.mjs,
 // package.json, README.md, .env, .gitignore, ...) stays unreachable — a static
 // root that serves "whatever is in the folder" leaks source and secrets the
@@ -132,6 +147,20 @@ function sendPlain(res, status, body, method) {
     })
   );
   res.end(method === 'HEAD' ? undefined : payload);
+}
+
+function sendJson(res, status, payload, extraHeaders) {
+  const body = Buffer.from(JSON.stringify(payload) + '\n', 'utf8');
+  res.writeHead(
+    status,
+    securityFor({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    })
+  );
+  res.end(body);
 }
 
 async function serveStatic(req, res) {
@@ -180,7 +209,11 @@ async function serveStatic(req, res) {
   stream.pipe(res);
 }
 
-function proxy(req, res) {
+function proxy(req, res, options) {
+  const opts = options || {};
+  const timeoutMs = opts.timeoutMs || 0;
+  const kind = opts.kind || 'api';
+
   const incoming = req.headers;
   const headers = { ...incoming };
 
@@ -207,6 +240,7 @@ function proxy(req, res) {
   headers['x-forwarded-proto'] = incoming['x-forwarded-proto'] || 'http';
   headers['x-forwarded-host'] = incoming['x-forwarded-host'] || incoming.host || `${HOST}:${PORT}`;
 
+  let timedOut = false;
   const upstreamReq = UPSTREAM_LIB.request(
     {
       protocol: UPSTREAM.protocol,
@@ -246,21 +280,24 @@ function proxy(req, res) {
       res.destroy();
       return;
     }
-    const body = JSON.stringify({
-      error: 'api_unavailable',
-      message: '无法连接上游 API，请确认 Next 服务已启动并检查 API_ORIGIN。',
+    const label = kind === 'next' ? '上游 Next 静态资源' : '上游 API';
+    sendJson(res, 502, {
+      error: timedOut ? 'upstream_timeout' : kind === 'next' ? 'next_assets_unavailable' : 'api_unavailable',
+      message: timedOut
+        ? `${label}在 ${timeoutMs}ms 内没有响应（${API_ORIGIN}）。`
+        : `无法连接${label}，请确认 Next 服务已启动并检查 API_ORIGIN。`,
       origin: API_ORIGIN,
     });
-    res.writeHead(
-      502,
-      securityFor({
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': String(Buffer.byteLength(body)),
-        'Cache-Control': 'no-store',
-      })
-    );
-    res.end(body);
   });
+
+  // Bounded wait only where it was asked for. `/api` and `/login` stay
+  // unbounded: an interview SSE stream can legitimately idle between chunks.
+  if (timeoutMs > 0) {
+    upstreamReq.setTimeout(timeoutMs, () => {
+      timedOut = true;
+      upstreamReq.destroy(new Error(`upstream timeout after ${timeoutMs}ms`));
+    });
+  }
 
   req.on('error', () => upstreamReq.destroy());
   res.on('close', () => upstreamReq.destroy());
@@ -271,6 +308,15 @@ const server = http.createServer((req, res) => {
   const pathname = (req.url || '/').split('?')[0].split('#')[0];
   if (isProxyPath(pathname)) {
     proxy(req, res);
+    return;
+  }
+  if (isNextAssetPath(pathname)) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      sendJson(res, 405, { error: 'method_not_allowed', allow: ['GET', 'HEAD'] });
+      return;
+    }
+    proxy(req, res, { timeoutMs: NEXT_ASSET_TIMEOUT_MS, kind: 'next' });
     return;
   }
   serveStatic(req, res).catch((error) => {
@@ -288,6 +334,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[workspace] static  http://${HOST}:${PORT}/`);
   console.log(`[workspace] root    ${ROOT}`);
   console.log(`[workspace] api     /api/* /login* -> ${API_ORIGIN}`);
+  console.log(`[workspace] assets  /_next/* (GET/HEAD, ${NEXT_ASSET_TIMEOUT_MS}ms) -> ${API_ORIGIN}`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

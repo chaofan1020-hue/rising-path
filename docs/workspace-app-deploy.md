@@ -1,0 +1,596 @@
+# 独立工作台部署与登录方案
+
+> 适用对象：`workspace-app/`（`node server.mjs`，默认 `:5300`）作为独立站点上线，
+> 旧 Next 站（`src/`，生产 `liorvix.service`，默认 `:5000`）继续提供 API、登录页与老页面。
+>
+> 状态：2026-12-07 第一版。登录代理已改完并本地实测；**登录回跳只完成诊断与补丁方案，
+> 本次没有修改 `src/`**，需要下一次改动 + 域名/邮箱决策后才能闭环。
+>
+> 相关文档：[deployment.md](deployment.md)（旧站发布/回滚）、
+> [new-frontend-port-plan.md](new-frontend-port-plan.md)（工作台拆分背景）、
+> `workspace-app/README.md`（本地运行与代理行为）。
+
+---
+
+## 0. 结论
+
+1. **生产用同域反代，不要让浏览器跨域**：`https://app.liorvix.com/` 落新工作台，
+   `/api/`、`/login`、`/_next/` 由 nginx 反代到旧 Next。登录态（Supabase 会话在
+   `localStorage`）天然留在同一个 origin，不需要 CORS、不需要 token 跨域传递。
+2. **登录页资源已解决**：`server.mjs` 新增 `/_next/*` 代理（仅 GET/HEAD、10s 超时、
+   失败 502 JSON），`http://127.0.0.1:5300/login` 的 HTML 所引用的 `/_next/static/*`
+   已实测 200，页面不再只是壳。
+3. **登录回跳仍未闭环**：旧站 `/login` 根本不读 `next`（成功一律 `router.replace('/home')`），
+   `/auth/callback` 只接受站内相对路径。跨域回跳需要**两侧各一处小改**（Next 登录页白名单 +
+   bridge 发送绝对 `next`），见 §4.3；改完之前登录会落在旧站 `/home`，不会回到 5300。
+4. **OAuth / 邮件验证链接仍属于旧域**：登录页把回调写死为 `https://liorvix.com/auth/callback`，
+   `AUTH_SITE_URL` 又决定邮件链接的 origin。要不要整体迁到新域，需要先拍板，见 §4.4 与 §9。
+
+---
+
+## 1. 拓扑对比
+
+| 维度 | A. 同域反代（推荐） | B. API 子域 + CORS |
+| --- | --- | --- |
+| 形态 | `app.liorvix.com/` → 5300；`/api`、`/login`、`/_next` → Next | `app.liorvix.com` 静态；`api.liorvix.com` → Next，浏览器直连 |
+| 登录态 | Supabase 会话在 `localStorage`，同 origin 直接可读 | 两个 origin 各自一份 `localStorage`，需要 token 交接 |
+| CORS | 不需要 | 需要 `Access-Control-Allow-Origin`、`credentials`、预检；`Origin` 白名单 |
+| Cookie | 同域，无 `SameSite=None` 问题 | 若走 Cookie，需要 `SameSite=None; Secure` + 第三方 Cookie 政策风险 |
+| SSE | nginx `proxy_buffering off` 即可 | 同样要关缓冲，且浏览器 CORS 下更易被中间层缓冲 |
+| OAuth | 回调可留在同域 | 回调跨域，PKCE verifier 不在同一 origin，必须做交接 |
+| 运维 | 一台 nginx、两个 upstream，回滚只切 location | 多一个子域、DNS/证书/CORS 三处配置 |
+| 结论 | **首选** | 只在“静态站必须放 CDN/对象存储”时才考虑 |
+
+旧站与工作台共用一个 Next 实例时，同域反代不会引入跨域问题；`config.js` 的
+`apiBase` / `loginBase` 保持空串即可。
+
+---
+
+## 2. 生产拓扑（同域）
+
+```text
+                   ┌──────────────────────────────┐
+Browser ── HTTPS ──►  nginx  app.liorvix.com       │
+                   │                              │
+                   │  /              ──────────► 127.0.0.1:5300  node server.mjs
+                   │  /api/          ──────────► 127.0.0.1:5000  Next (liorvix.service)
+                   │  /login         ──────────► 127.0.0.1:5000
+                   │  /_next/...     ──────────► 127.0.0.1:5000
+                   └──────────────────────────────┘
+```
+
+- `5300` 只负责白名单内的静态文件（`index.html`、`app.js`、`bridge.js`、`config.js`、
+  `style.css`、`assets/**`），其余路径 404；`server.mjs` 自带的 `/api`、`/login`、
+  `/_next` 代理主要用于**本地直连 5300** 调试和“不经过 nginx 的兜底”。
+- 生产 nginx 直接反代 `/api`、`/login`、`/_next` 到 Next，少一跳，SSE 更容易确认没有被缓冲。
+- 旧站原域名（`liorvix.com`）与 `liorvix.service` **完全不动**；新站是并列的第二入口。
+
+> 生产 Next 的端口以 `liorvix.service` 为准（`docs/deployment.md`：`PORT=5000`）。
+> `server.mjs` 默认 `API_ORIGIN=http://127.0.0.1:5200` 是**本地开发**默认值，线上必须显式改。
+
+---
+
+## 3. nginx 配置样例（可直接复制）
+
+保存为 `/etc/nginx/sites-available/liorvix-app.conf`，再软链到 `sites-enabled/`。
+把域名、证书路径、Next 端口按实际环境替换。
+
+```nginx
+# /etc/nginx/sites-available/liorvix-app.conf
+upstream liorvix_workspace {
+    server 127.0.0.1:5300;
+    keepalive 16;
+}
+
+upstream liorvix_next {
+    # 生产 Next（liorvix.service）；本地 dev 是 5200
+    server 127.0.0.1:5000;
+    keepalive 16;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name app.liorvix.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name app.liorvix.com;
+
+    ssl_certificate     /etc/letsencrypt/live/app.liorvix.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.liorvix.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+
+    server_tokens off;
+    # 5300 与 Next 各自已经发 X-Content-Type-Options / X-Frame-Options /
+    # Referrer-Policy / Permissions-Policy / COOP，这里不要再重复加，避免出现两份
+    # 同名头。只在 TLS 终止层补 HSTS。
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 简历上传/附件
+    client_max_body_size 25m;
+
+    # ---- 旧 Next：API、登录页 ----
+    location /api/ {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+
+        # SSE（面试对话/总结）必须逐条下发，不能被 nginx 攒起来
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 登录页（含它的查询串 /login?next=...）
+    location = /login {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+    }
+    location ^~ /login/ {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+    }
+
+    # 邮件验证 / OAuth 回调（本次未改代码；若后续把认证迁到新域，
+    # 这一段就是让 /auth/callback 在新域完成所需的入口）
+    location ^~ /auth/ {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+    }
+
+    # Next 构建产物：文件名带内容哈希，可长缓存。
+    # 注意 nginx 的 add_header 是“整层覆盖”：本 location 一旦用了 add_header，
+    # server 层的 HSTS 就不再自动继承，所以这里必须重写一遍。
+    location /_next/static/ {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
+
+    # /_next/image 等其它路径交给 Next，缓存策略由 Next 自己决定
+    location /_next/ {
+        proxy_pass http://liorvix_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+    }
+
+    # 旧站管理后台不在新域暴露，避免 AUTH_SITE_URL 的单 origin 判断产生歧义
+    location ^~ /admin {
+        return 404;
+    }
+
+    # ---- 新工作台静态站 ----
+    location / {
+        proxy_pass http://liorvix_workspace;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        # 5300 对 index.html / app.js / style.css 发 no-store，对 assets/** 发
+        # max-age=3600。不要在这里开 proxy_cache，也不要改写 Cache-Control。
+        proxy_cache off;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+启用与校验：
+
+```bash
+sudo ln -s /etc/nginx/sites-available/liorvix-app.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+> `http2 on;` 需要 nginx ≥ 1.25.1；更老的版本改成 `listen 443 ssl http2;`（并把
+> `listen [::]:443 ssl;` 同步加上 `http2`）。
+
+### 3.1 静态缓存策略
+
+| 路径 | 谁发头 | 策略 | 原因 |
+| --- | --- | --- | --- |
+| `/`、`/index.html`、`app.js`、`bridge.js`、`config.js`、`style.css` | 5300 | `no-store` | 原地替换文件发布，旧 HTML 配新 JS 会直接白屏 |
+| `/assets/**` | 5300 | `public, max-age=3600` | 图片/字体，可短缓存 |
+| `/_next/static/**` | nginx（本节样例） | 1 年 + `immutable` | 文件名含内容哈希，换版本换文件名 |
+| `/api/**` | Next | 由接口自己控制 | 用户数据，禁止 CDN/代理缓存 |
+| `/login` | Next | 不缓存 | 登录页可能随版本变化 |
+
+> 不要给 `/` 加 `proxy_cache`。工作台没有构建哈希，“缓存住旧 app.js”正是迁移前
+> 旧站 `/workspace/` 必须用强制 `no-store` 绕过的问题。
+
+### 3.2 安全头
+
+- 5300 已发：`X-Content-Type-Options`、`X-Frame-Options: SAMEORIGIN`、
+  `Referrer-Policy`、`Permissions-Policy`、`Cross-Origin-Opener-Policy`。
+- Next 在 `next.config.ts` 的 `headers()` 里发同一组头。
+- nginx 只加 `Strict-Transport-Security`。如果要把安全头统一收口到 nginx，
+  必须先把 Node/Next 侧的对应头发删掉，否则会出现重复头（`X-Frame-Options` 尤其容易被
+  浏览器按更严格的一份处理）。
+- **CSP 仍未启用**（工作台依赖内联主题脚本与内联样式），不在本次范围。
+
+---
+
+## 4. 登录、回跳与 OAuth
+
+### 4.1 现状（代码证据）
+
+| 位置 | 行为 | 结论 |
+| --- | --- | --- |
+| `src/app/login/page.tsx:120-160` | 只读 `?mode=`、`?verify=1`，没有 `next` | `/login?next=...` 的 `next` 被静默忽略 |
+| `src/app/login/page.tsx:137,149,199,373,485` | 登录/注册/OTP 成功后一律 `router.replace('/home')` 或 `/ai-match` | 永远回旧站自己的路由 |
+| `src/app/auth/callback/page.tsx:93-95` | `next` 只接受 `/` 开头且非 `//` 的相对路径 | 绝对地址（含 `http://127.0.0.1:5300/...`）被丢弃，回落 `/home` |
+| `src/app/login/page.tsx:409-413` | OAuth 回调写死 `https://liorvix.com/auth/callback?next=/home` | 从新域发起的 OAuth 也会在旧域完成 |
+| `workspace-app/bridge.js:34-37` | 401 跳 `loginBase + '/login?next=' + encodeURIComponent(location.pathname + location.hash)` | 只发**相对路径**，不带 origin |
+
+本地实测（5300 上的真实 Next 登录页）：
+
+```text
+GET http://127.0.0.1:5300/login?next=%2Fjobs  -> 200 text/html 24444 bytes
+登录页渲染出表单（Email address / Password / Sign in），但地址栏的 next 从头到尾没被使用。
+```
+
+用 `loginBase=http://127.0.0.1:5399` 的探针（旧站用 stub 模拟“忽略 next、回 /home”）：
+
+```text
+导航序列：
+  http://127.0.0.1:5314/                        (工作台，API 返回 401)
+  http://127.0.0.1:5399/login?next=%2F          (401 跳登录，next 参数正确带出)
+  http://127.0.0.1:5399/home                    (登录“成功”，落在旧站首页)
+最终 origin: http://127.0.0.1:5399   -> 没有回到工作台
+```
+
+**结论**：旧站既不允许跨域 `next`，也没有在登录页实现 `next`。只改 5300 的代理无法闭环。
+
+### 4.2 为什么推荐先做同域，再谈跨域
+
+同域反代下，登录页本身就在 `app.liorvix.com` 上（由 `/login` 反代得到），
+`next=/jobs` 这类相对路径天然仍然指向新站；只要 Next 登录页**开始使用** `next`，
+并且用整页跳转而不是 Next 客户端路由，就能回到工作台。这样不需要跨域白名单。
+
+跨域（本地 `5300` + 旧站 `5200`）才额外需要“绝对 next + origin 白名单”。
+
+### 4.3 最小补丁方案（本次**未**修改 `src/`）
+
+> 下面是建议改法，落地时单独提交、单独验证。两处缺一不可。
+
+**(1) 新增 `src/lib/return-to.ts`**
+
+```ts
+const DEFAULT_NEXT = '/home';
+
+/**
+ * 只接受站内相对路径，或 origin 在显式白名单里的绝对 URL。
+ * 其他输入一律回落默认首页，避免开放重定向。
+ */
+export function resolveNext(
+  raw: string | null | undefined,
+  allowedOrigins: readonly string[],
+): string {
+  if (!raw) return DEFAULT_NEXT;
+  if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
+
+  try {
+    const url = new URL(raw);
+    const allowed = new Set(
+      allowedOrigins
+        .filter(Boolean)
+        .map((origin) => new URL(origin).origin),
+    );
+    return allowed.has(url.origin) ? url.toString() : DEFAULT_NEXT;
+  } catch {
+    return DEFAULT_NEXT;
+  }
+}
+```
+
+**(2) `src/app/login/page.tsx`**
+
+- 读 `next`（`useEffect` 里 `searchParams.get('next')`），用
+  `resolveNext(next, [window.location.origin, process.env.NEXT_PUBLIC_WORKSPACE_ORIGIN])`
+  存到 state/闭包；
+- 把 `router.replace('/home')` / `router.replace('/ai-match')` 换成
+  **`window.location.assign(target)`**。
+
+为什么必须整页跳转：登录页是 Next 渲染的，工作台的 `/` 不是 Next 路由。
+`router.replace('/')` 会让 Next 客户端去 `/` 拉 RSC payload，而 5300 只会返回
+`index.html`，拿不到 RSC 就会停在原地或报错。`window.location.assign` 是跨文档导航，
+把 `/` 重新交给 5300，才真正回到工作台。
+
+```ts
+// 登录成功分支（示例）
+const target = resolveNext(next, [
+  window.location.origin,
+  process.env.NEXT_PUBLIC_WORKSPACE_ORIGIN ?? '',
+]);
+window.location.assign(target);
+```
+
+**(3) `src/app/auth/callback/page.tsx`**
+
+```ts
+// 原来：next && next.startsWith('/') && !next.startsWith('//') ? next : '/home'
+const next = resolveNext(
+  searchParams.get('next') || hashParams.get('next'),
+  [window.location.origin, process.env.NEXT_PUBLIC_WORKSPACE_ORIGIN ?? ''],
+);
+if (mounted) window.location.replace(next);
+```
+
+**(4) `workspace-app/bridge.js`（由工作台任务改，本任务未动）**
+
+```js
+function loginUrl() {
+  var base = trimTrailingSlash(config().loginBase);
+  // 同源（base 为空）保持相对路径；跨域时必须把完整 URL 交出去，
+  // 否则 Next 端无从知道该回哪个 origin。
+  var next = base ? location.href : location.pathname + location.hash;
+  return base + '/login?next=' + encodeURIComponent(next);
+}
+```
+
+**(5) 环境变量**
+
+```bash
+# Next 侧（构建时内联，改了要重新 build）
+NEXT_PUBLIC_WORKSPACE_ORIGIN=https://app.liorvix.com   # 本地：http://127.0.0.1:5300
+```
+
+> 白名单里同时保留 `window.location.origin`，这样同域部署（登录页在 app 域）
+> 不需要额外配置；跨域本地调试才需要 `NEXT_PUBLIC_WORKSPACE_ORIGIN`。
+>
+> 不要用“任意 `http://`/`https://` 都放行”的实现，那会变成开放重定向。
+
+### 4.4 OAuth 与邮件验证链接
+
+这两条链路目前都锚定旧域，和“工作台同域登录”不是一回事：
+
+1. **OAuth（当前实现是 GitHub）**：`src/app/login/page.tsx:409-413` 把
+   `redirectTo` 写成 `https://liorvix.com/auth/callback?next=/home`。
+   从新域点“Continue with GitHub”，OAuth 仍在旧域完成，Supabase 把会话写进
+   旧域的 `localStorage`；新域读不到，用户看起来“登录了但工作台还是 401”。
+2. **邮件验证/重置链接**：`AUTH_SITE_URL` 决定邮件里的回调 origin
+   （`src/lib/auth-server.ts:73-113`）。它目前是**单值**：
+   - 设成旧域：邮件链接回旧域，新域拿不到会话；
+   - 设成新域：邮件链接回新域（需要把 `/auth/callback` 反代到 Next，样例里已预留
+     `location /auth/`），但旧站后台的 `isAllowedAdminOrigin` 也会用新域判断，
+     旧域 `/admin` 的写操作会被 403。
+
+**可选路线（需要拍板）**：
+
+| 方案 | 改动 | 影响 |
+| --- | --- | --- |
+| P1. 暂不迁 OAuth/邮件（最短路径） | 只做 §4.3 的 `next` 补丁 | 密码/OTP 登录可闭环；OAuth 与邮件链接仍落旧域，需用户手动回新站 |
+| P2. 认证整体迁到新域 | 登录页 `appOrigin` 改为 `window.location.origin` 或 env；`AUTH_SITE_URL=https://app.liorvix.com`；Supabase 回调白名单加新域；nginx 反代 `/auth/`；后台 `AUTH_SITE_URL` 单值限制需要一并处理 | 邮件/OAuth 都在新域完成，会话同域；旧站后台来源校验要改多 origin |
+| P3. 旧域完成 OAuth 后交接 token | 新增一次性兑换接口 + 新域接收页 | 组件最多、风险最高，P2 可行时不建议 |
+
+### 4.5 Cookie / token 存储注意
+
+- 工作台的会话来源是 Supabase 浏览器客户端，存储在 **`localStorage['liorvix.auth.session.v1']`**
+  （`workspace-app/bridge.js:9`、`src/lib/supabase-browser.ts:21`），**不是 Cookie**。
+  `localStorage` 按 origin 隔离：`liorvix.com` 与 `app.liorvix.com` 互不可见。
+- 因此“同域反代”是让登录态可用的前提；一旦 `/login` 跑在旧域，新域拿不到 token。
+- 管理员会话用 HttpOnly Cookie（`ADMIN_SESSION_COOKIE`），host-only；不要给新域复用，
+  也不要在新域暴露 `/admin`。
+- 不要把 `access_token` 放进 URL 查询串做跨域交接：会进浏览器历史、Referer 和日志。
+  真要做交接，用一次性、短 TTL、绑定 origin 的 POST 兑换。
+- 本地 `127.0.0.1`/`localhost` 下 `bridge.token()` 直接返回 `null`（开发免登录），
+  所以本地无法验证“带 Bearer 的登录态”，只能验证 401/跳转/参数，见 §6。
+
+---
+
+## 5. systemd / PM2 启动 `node server.mjs`
+
+### 5.1 systemd（推荐）
+
+`/etc/systemd/system/liorvix-workspace.service`：
+
+```ini
+[Unit]
+Description=Liorvix workspace (standalone static site)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/liorvix/workspace-app
+
+# 5300 只监听本机，由 nginx 对外；API_ORIGIN 指向生产 Next（liorvix.service）
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=5300
+Environment=API_ORIGIN=http://127.0.0.1:5000
+
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=3
+
+# 静态服务不需要写盘，也不需要额外 capability
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now liorvix-workspace.service
+sudo systemctl status liorvix-workspace.service --no-pager
+curl -fsS http://127.0.0.1:5300/ >/dev/null && echo "workspace ok"
+```
+
+> 如果 Node 不在 `/usr/bin/node`，`command -v node` 查到什么就写什么（systemd 不读 shell PATH）。
+> 环境变量也可以用 `EnvironmentFile=/etc/liorvix/workspace.env` 集中管理，
+> 注意该文件不要进 git。
+
+### 5.2 PM2（备选）
+
+```bash
+cd /opt/liorvix/workspace-app
+pm2 start server.mjs \
+  --name liorvix-workspace \
+  --time \
+  --update-env
+pm2 save
+pm2 startup   # 按提示执行它输出的 root 命令
+```
+
+等价 ecosystem 文件（环境更可控）：
+
+```js
+// /opt/liorvix/workspace-app/ecosystem.config.cjs
+module.exports = {
+  apps: [
+    {
+      name: 'liorvix-workspace',
+      script: 'server.mjs',
+      cwd: '/opt/liorvix/workspace-app',
+      instances: 1,
+      autorestart: true,
+      max_memory_restart: '256M',
+      env: {
+        NODE_ENV: 'production',
+        HOST: '127.0.0.1',
+        PORT: '5300',
+        API_ORIGIN: 'http://127.0.0.1:5000',
+      },
+    },
+  ],
+};
+```
+
+```bash
+pm2 start ecosystem.config.cjs && pm2 save
+```
+
+PM2 与 systemd 二选一，不要同时托管 5300，否则会抢端口/产生两份进程。
+
+---
+
+## 6. 本地验证记录（2026-12-07）
+
+| 项目 | 命令/方式 | 结果 |
+| --- | --- | --- |
+| 登录页 HTML | `GET http://127.0.0.1:5300/login?next=%2Fjobs` | `200`，`text/html`，24,444 bytes |
+| 登录页 CSS | `GET /_next/static/chunks/%5Broot-of-the-server%5D__0y0vchm._.css` | `200`，320,687 bytes |
+| 登录页 JS | `GET /_next/static/chunks/17p-_next_dist_1zog965._.js` | `200`，264,806 bytes |
+| 方法限制 | `POST` 同一 `/_next` 资源 | `405`，`Allow: GET HEAD`，JSON `method_not_allowed` |
+| 上游超时 | 上游只建连不响应，`GET /_next/...` | 10.1s 后 `502`，JSON `upstream_timeout` |
+| 上游宕机 | `API_ORIGIN` 指向关闭端口 | `502`，JSON `next_assets_unavailable`（`/api` 仍是 `api_unavailable`） |
+| SSE（经 5311 → `tmp/sse-upstream.mjs`） | 4 个事件时间戳 | `+408/+807/+1207/+1617ms`，间隔 `399/400/410ms`，**未缓冲** |
+| 登录回跳（`loginBase` 探针） | 临时探针 5314 → 5399（脚本未入库） | `next=%2F` 正确带出；登录后落 `5399/home`，**未回工作台** |
+
+复现 SSE：
+
+```bash
+node tmp/sse-upstream.mjs                         # 另开终端，监听 5998
+cd workspace-app && PORT=5311 API_ORIGIN=http://127.0.0.1:5998 node server.mjs
+node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
+```
+
+已知限制（本地）：
+
+- 只代理 `/_next/*` 的 GET/HEAD，**不代理 WebSocket**；Next dev 的
+  `/_next/webpack-hmr` 会连接失败，页面仍可加载，但热更新不可用。生产是静态产物，无影响。
+- `/_next/*` 的 404 原样透传；未知资源不会变成 200。
+- `/_next/*` 超时是 **10 秒空闲超时**，不是总时长；大文件慢速传输不会被误杀。
+- `bridge.token()` 在本机回环地址恒为 `null`，带登录态的接口只能到真实域名上验。
+
+---
+
+## 7. 回滚
+
+新站与旧站是**并列部署**，回滚不需要动数据：
+
+1. **nginx 切回**（秒级）：
+   ```bash
+   sudo cp /etc/nginx/sites-available/liorvix-app.conf.bak \
+           /etc/nginx/sites-available/liorvix-app.conf
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+   或者把 `app.liorvix.com` 的 DNS 指回旧站/摘掉记录。
+2. **停新站**（可选）：
+   ```bash
+   sudo systemctl disable --now liorvix-workspace.service
+   # PM2：pm2 stop liorvix-workspace && pm2 save
+   ```
+3. **代码回滚**：`workspace-app/` 与旧站同仓，直接
+   `git checkout <上一版> -- workspace-app`（或整仓回滚 `liorvix-deploy --rollback <sha>`），
+   5300 是静态服务，不需要 build。
+4. **验证**：`curl -fsS https://liorvix.com/`、`/login`、`/api/jobs` 正常；
+   `systemctl status liorvix.service` 仍是 `active`。
+
+> 旧站 `liorvix.service`、数据库、Supabase、OAuth 配置全程不动；因此回滚不会丢登录态
+> （登录态本来按 origin 存，切回旧域后用户看到的是旧域自己的会话）。
+
+---
+
+## 8. 验收清单（上线前 5 条）
+
+1. **静态站**：`curl -sI https://app.liorvix.com/` 返回 200，`Cache-Control` 含
+   `no-store`；`curl -sI https://app.liorvix.com/assets/favicon.svg` 返回 200 且
+   `max-age=3600`。响应头含 `X-Content-Type-Options`、`X-Frame-Options`、HSTS。
+2. **登录页资源**：`curl -s https://app.liorvix.com/login | grep -o '/_next/static/[^"]*'`
+   至少一条，且该 URL 直接 `curl -sI` 返回 200；浏览器打开 `/login`，Console 无
+   `/_next/*` 404，表单可见可交互。
+3. **SSE**：经线上域名 `curl -N -H 'Accept: text/event-stream'` 或真实面试对话，
+   事件按时间逐条到达（不是最后一次性吐出）；nginx 访问日志确认命中
+   `proxy_buffering off` 的 `/api/` location。
+4. **登录回跳**：未登录访问 `/jobs`（或任一受保护接口触发 401）→ 地址栏出现
+   `/login?next=...` → 登录成功后**回到 `app.liorvix.com` 的原路径**；
+   `localStorage['liorvix.auth.session.v1']` 在 `app.liorvix.com` 下存在。
+   （这条在 §4.3 补丁落地前会失败，属于已知遗留。）
+5. **旧站不受影响 + 可回滚**：`https://liorvix.com/`、`/login`、`/api/jobs` 正常，
+   `systemctl is-active liorvix.service` 为 `active`；nginx 配置已有 `.bak`，
+   按 §7 切回后新域名恢复为旧站/404 且无 5xx。
+
+---
+
+## 9. 仍需拍板的项
+
+1. **新站域名**：`app.liorvix.com` 是否可用？证书、DNS、Supabase 回调白名单都要跟着加。
+2. **生产 Next 端口**：确认 `liorvix.service` 的 `PORT`（文档写 5000），据此设
+   `API_ORIGIN`；本地才是 5200。
+3. **登录/OAuth 迁移批次**：先只做 §4.3 的 `next` 补丁（P1），还是同步把
+   OAuth/邮件链接迁到新域（P2）？P2 会牵动 `AUTH_SITE_URL` 的单 origin 限制与
+   旧站 `/admin` 来源校验。
+4. **登录页由谁维护**：`src/app/login/**` 属于旧站代码；工作台任务只能提方案。
+   §4.3 的补丁需要旧站任务排期。
+5. **CSP**：仍未启用，需 nonce/hash 配套，单独一轮。
