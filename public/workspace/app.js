@@ -1393,6 +1393,11 @@
     };
     lsSet(K_RES, resData);
   }
+  /* 服务端简历可用时，用它替换演示简历 */
+  if(window.LXR && LXR.resumesReady){
+    resData = { folders:[{id:'f0',name:'默认'}], items:(LXR.resumeItems||[]).slice() };
+    lsSet(K_RES, resData);
+  }
   /* 老数据回填：有岗位、有匹配分的都是当年 ATS 优化出来的版本 */
   var resBack = false;
   resData.items.forEach(function(it){
@@ -1403,6 +1408,11 @@
   });
   if(resBack) lsSet(K_RES, resData);
   var resCur = lsGet(K_RES_CUR, 'r0');
+  if(window.LXR && LXR.resumesReady){
+    var curHit = false;
+    resData.items.forEach(function(it){ if(it.id===resCur) curHit = true; });
+    if(!curHit){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
+  }
   function saveRes(){ lsSet(K_RES, resData); }
   function resFolderName(id){ for(var i=0;i<resData.folders.length;i++){ if(resData.folders[i].id===id) return resData.folders[i].name; } return '未分类'; }
   function nextResVer(k){ var n=1; resData.items.forEach(function(it){ if(it.jobKey===k) n=Math.max(n,(it.vnum||1)+1); }); return n; }

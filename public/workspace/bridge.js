@@ -254,6 +254,47 @@
     refreshSavedKeys();
   }
 
+  function mapResume(resume) {
+    var when = resume.updated_at || resume.created_at;
+    var date = when ? new Date(when) : null;
+    var upd = date && !Number.isNaN(date.getTime())
+      ? date.getMonth() + 1 + ' 月 ' + date.getDate() + ' 日'
+      : '未知';
+    return {
+      id: 'r' + resume.id,
+      name: resume.file_name || '简历 #' + resume.id,
+      folder: 'f0',
+      ver: resume.is_primary ? '主简历' : '原始简历',
+      vnum: 1,
+      size: '—',
+      upd: upd,
+      score: null,
+      jobKey: null,
+      job: '通用版',
+      accept: null,
+      realId: resume.id,
+    };
+  }
+
+  function loadResumes() {
+    return api('/api/resume')
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var items = (data.resumes || []).map(mapResume);
+        window.LXR.resumeItems = items;
+        window.LXR.resumesReady = true;
+        return items;
+      })
+      .catch(function (error) {
+        console.warn('[LXR] resumes unavailable', error);
+        window.LXR.resumeItems = [];
+        window.LXR.resumesReady = false;
+        return [];
+      });
+  }
+
   function loadFavorites() {
     return api('/api/favorites')
       .then(function (response) {
@@ -411,7 +452,7 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    Promise.all([loadJobs(''), loadFavorites()])
+    Promise.all([loadJobs(''), loadFavorites(), loadResumes()])
       .then(function () {
         loadApp();
       })
@@ -427,6 +468,9 @@
     loadMore: loadMore,
     toggleFavorite: toggleFavorite,
     favorites: loadFavorites,
+    resumes: loadResumes,
+    resumeItems: [],
+    resumesReady: false,
     favoriteIds: new Set(),
     favoritesReady: false,
     savedKeys: new Set(),
