@@ -5,7 +5,7 @@
 > **失效日期**：2027-01-31（季度结束归档）
 > **日期**：2026-12-07 · **状态**：执行中（WIRE-01/02/03 已完成，WIRE-04 进行中）
 >
-> **进展**：`/workspace/` 已可本地打开，8 视图正常、控制台 0 报错；`index.html` 42KB + `style.css` 101KB + `app.js` 185KB。桥接层已接通 `/api/jobs`：首屏 100 条真实岗位、真实总数 51 万+，演示数据不再出现。服务端分页/筛选留给 WIRE-04/05。
+> **进展**：`/workspace/` 已可本地打开，8 视图正常、控制台 0 报错；`index.html` 42KB + `style.css` 101KB + `app.js` 185KB。桥接层已接通 `/api/jobs`：首屏 100 条真实岗位、真实总数 51 万+，演示数据不再出现。**搜索已走服务端**（输入 `engineer` 返回 107,904 条匹配，清空后回到默认列表）；服务端分页与地区/职能筛选留给 WIRE-04 余量/WIRE-05。
 > **目标文件**：`new_front/liorvix-jobs.html`（6,029 行、8 个视图：jobs / ats / mock / pts / me / resume / msg / set）
 > **本地环境**：[local-dev.md](local-dev.md)（http://localhost:5200，只读代理 5439，dev-auth 自动登录）
 

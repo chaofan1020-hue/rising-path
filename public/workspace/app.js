@@ -139,6 +139,7 @@
 
   var S = {q:'', tab:'all', sort:'new', region:[], fn:[], level:[], mode:[], skills:[], payMin:0, payMax:0, postMin:0, postMax:0, auto:false, loose:true, visa:false, page:1};
   var PER = 10;
+  var searchSeq = 0;
   var lastSig = '';
   function filterSig(){
     return [S.q,S.tab,S.sort,S.region.join(','),S.fn.join(','),S.level.join(','),S.mode.join(','),
@@ -284,6 +285,8 @@
   function matchQuery(j){
     var q = S.q.trim().toLowerCase();
     if(!q) return true;
+    /* 服务端已经按关键词筛过这一页，别再用本地字段二次裁剪 */
+    if(window.LXR && LXR.query && LXR.query === q) return true;
     var hay = j.title+' '+j.c+' '+j.city+' '+j.ind+' '+(j.skills||[]).join(' ');
     return hay.toLowerCase().indexOf(q)>-1;
   }
@@ -747,7 +750,9 @@
       else if(activeFilters().length){ eb.hidden=false; eb.textContent='清空筛选'; eb.dataset.act='f'; }
       else { eb.hidden = true; }
     }
-    $('#cTot').textContent = l.length;
+    var serverTotal = (window.LXR && LXR.query && LXR.total) ? LXR.total : 0;
+    $('#cTot').textContent = serverTotal || l.length;
+    $('#cTot').title = serverTotal ? '服务端匹配总数；当前展示前 ' + JOBS.length + ' 条' : '';
     /* 分段计数跟着当前筛选/搜索走：其它分段临时切过去算一次再切回来 */
     $$('#seg button').forEach(function(b){
       var t = b.dataset.tab, n;
@@ -3401,7 +3406,28 @@
     }
   });
 
-  $('#q').addEventListener('input', function(e){ S.q = e.target.value; renderJobs(); });
+  var qTimer = 0;
+  $('#q').addEventListener('input', function(e){
+    S.q = e.target.value;
+    clearTimeout(qTimer);
+    if(!window.LXR || !LXR.searchJobs){ renderJobs(); return; }
+    qTimer = setTimeout(function(){
+      var seq = ++searchSeq;
+      var rows = $('#rows');
+      rows.style.opacity = '0.45';
+      LXR.searchJobs(S.q.trim()).then(function(result){
+        if(seq !== searchSeq) return;
+        JOBS = result.jobs;
+        S.page = 1;
+        rows.style.opacity = '';
+        renderJobs();
+      }).catch(function(){
+        if(seq !== searchSeq) return;
+        rows.style.opacity = '';
+        toast('搜索失败，请稍后重试');
+      });
+    }, 350);
+  });
   document.addEventListener('input', function(e){
     var el = e.target;
     if(!el || !el.classList || !el.classList.contains('frin')) return;
@@ -3429,7 +3455,10 @@
   $('#emptyReset').addEventListener('click', function(){
     if(this.dataset.act==='q'){
       S.q=''; var qi=$('#q'); if(qi) qi.value='';
-      S.page=1; renderJobs();
+      S.page=1;
+      if(window.LXR && LXR.searchJobs){
+        LXR.searchJobs('').then(function(result){ JOBS = result.jobs; renderJobs(); }).catch(function(){ renderJobs(); });
+      } else { renderJobs(); }
       return;
     }
     S.tab='all'; clearFilters(false);

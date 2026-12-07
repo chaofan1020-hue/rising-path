@@ -232,6 +232,33 @@
     };
   }
 
+  function loadJobs(query) {
+    var params = new URLSearchParams();
+    params.set('page', '1');
+    params.set('limit', String(PAGE_SIZE));
+    params.set('summary', '1');
+    if (query) params.set('search', query);
+    return api('/api/jobs?' + params.toString())
+      .then(function (response) {
+        return response.json();
+      })
+      .then(function (data) {
+        var jobs = (data.jobs || []).map(mapJob).filter(Boolean);
+        if (!jobs.length && !query) throw new Error('接口未返回岗位');
+        window.LRX_JOBS = jobs;
+        window.LXR.jobs = jobs;
+        window.LXR.raw = data;
+        window.LXR.pagination = data.pagination || null;
+        window.LXR.total = data.pagination ? data.pagination.total : jobs.length;
+        window.LXR.query = query || '';
+        return { jobs: jobs, total: window.LXR.total };
+      });
+  }
+
+  function searchJobs(query) {
+    return loadJobs(String(query || '').trim());
+  }
+
   function loadApp() {
     var script = document.createElement('script');
     script.src = '/workspace/app.js';
@@ -244,18 +271,8 @@
 
   function boot() {
     showOverlay('正在载入工作台…');
-    api('/api/jobs?page=1&limit=' + PAGE_SIZE + '&summary=1')
-      .then(function (response) {
-        return response.json();
-      })
-      .then(function (data) {
-        var jobs = (data.jobs || []).map(mapJob).filter(Boolean);
-        if (!jobs.length) throw new Error('接口未返回岗位');
-        window.LRX_JOBS = jobs;
-        window.LXR.jobs = jobs;
-        window.LXR.raw = data;
-        window.LXR.pagination = data.pagination || null;
-        window.LXR.mapJob = mapJob;
+    loadJobs('')
+      .then(function () {
         loadApp();
       })
       .catch(fail);
@@ -265,9 +282,12 @@
     api: api,
     token: token,
     mapJob: mapJob,
+    searchJobs: searchJobs,
     jobs: null,
     raw: null,
     pagination: null,
+    total: null,
+    query: '',
   };
 
   if (document.readyState === 'loading') {
