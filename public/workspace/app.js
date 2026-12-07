@@ -79,10 +79,13 @@
   /* 地区 / 技能这两个维度直接由数据长出来：数据集里有什么，筛选里就有什么 */
   var REGION_LABEL = {"US":"美国","CA":"加拿大","GB":"英国","UK":"英国","SG":"新加坡","JP":"日本",
     "CN":"中国","DE":"德国","FR":"法国","AU":"澳大利亚","IN":"印度","TW":"中国台湾","HK":"中国香港",
-    "IE":"爱尔兰","NL":"荷兰","Remote":"远程"};
+    "IE":"爱尔兰","NL":"荷兰","Remote":"远程","KR":"韩国","IL":"以色列","AE":"阿联酋","BR":"巴西",
+    "MX":"墨西哥","ZA":"南非","ES":"西班牙","IT":"意大利","SE":"瑞典","CH":"瑞士","PL":"波兰",
+    "TR":"土耳其","ID":"印尼","MY":"马来西亚","TH":"泰国","VN":"越南","PH":"菲律宾","NZ":"新西兰",
+    "Other":"其他"};
   var FL = {
     region:{},
-    fn:{"Software":"软件工程","AI":"AI / ML","Data":"数据","Infra":"基础设施","Product":"产品 / 设计"},
+    fn:{"Software":"软件工程","AI":"AI / ML","Data":"数据","Infra":"基础设施","Product":"产品 / 设计","Other":"其他"},
     level:{"New Grad":"New Grad","Entry":"初级","Mid":"中级","Senior":"高级","未标注":"未标注"},
     mode:{"Remote":"Remote","Hybrid":"Hybrid","Onsite":"Onsite","未标注":"未标注"},
     skills:{}
@@ -136,6 +139,7 @@
 
   var S = {q:'', tab:'all', sort:'new', region:[], fn:[], level:[], mode:[], skills:[], payMin:0, payMax:0, postMin:0, postMax:0, auto:false, loose:true, visa:false, page:1};
   var PER = 10;
+  var searchSeq = 0;
   var lastSig = '';
   function filterSig(){
     return [S.q,S.tab,S.sort,S.region.join(','),S.fn.join(','),S.level.join(','),S.mode.join(','),
@@ -203,7 +207,7 @@
     chk:   SV + '<path d="m4.8 12.6 4.6 4.6L19.4 6.6"/></svg>'
   };
 
-  var MFN = {Software:"软件工程", AI:"人工智能", Product:"产品", Infra:"基础设施", Data:"数据"};
+  var MFN = {Software:"软件工程", AI:"人工智能", Product:"产品", Infra:"基础设施", Data:"数据", Other:"其他"};
   function ago(m){
     if(m<60) return m+' 分钟前';
     var h=Math.round(m/60); if(h<24) return h+' 小时前';
@@ -281,6 +285,8 @@
   function matchQuery(j){
     var q = S.q.trim().toLowerCase();
     if(!q) return true;
+    /* 服务端已经按关键词筛过这一页，别再用本地字段二次裁剪 */
+    if(window.LXR && LXR.query && LXR.query === q) return true;
     var hay = j.title+' '+j.c+' '+j.city+' '+j.ind+' '+(j.skills||[]).join(' ');
     return hay.toLowerCase().indexOf(q)>-1;
   }
@@ -570,7 +576,7 @@
 
     /* 公司行：公司 / 平台 · 国家 */
     var regTxt = (j.region && REGION_LABEL[j.region]) ? REGION_LABEL[j.region] : '';
-    var compLine = esc(j.c) + '<span class="jsl">/</span>' + (plat ? esc(plat) : '') + (regTxt ? '<span class="jdot">·</span>' + esc(regTxt) : '');
+    var compLine = esc(j.c) + (plat ? '<span class="jsl">/</span>' + esc(plat) : '') + (regTxt ? '<span class="jdot">·</span>' + esc(regTxt) : '');
 
     var side = '';
     if(mi){
@@ -744,7 +750,9 @@
       else if(activeFilters().length){ eb.hidden=false; eb.textContent='清空筛选'; eb.dataset.act='f'; }
       else { eb.hidden = true; }
     }
-    $('#cTot').textContent = l.length;
+    var serverTotal = (window.LXR && LXR.query && LXR.total) ? LXR.total : 0;
+    $('#cTot').textContent = serverTotal || l.length;
+    $('#cTot').title = serverTotal ? '服务端匹配总数；当前展示前 ' + JOBS.length + ' 条' : '';
     /* 分段计数跟着当前筛选/搜索走：其它分段临时切过去算一次再切回来 */
     $$('#seg button').forEach(function(b){
       var t = b.dataset.tab, n;
@@ -3398,7 +3406,28 @@
     }
   });
 
-  $('#q').addEventListener('input', function(e){ S.q = e.target.value; renderJobs(); });
+  var qTimer = 0;
+  $('#q').addEventListener('input', function(e){
+    S.q = e.target.value;
+    clearTimeout(qTimer);
+    if(!window.LXR || !LXR.searchJobs){ renderJobs(); return; }
+    qTimer = setTimeout(function(){
+      var seq = ++searchSeq;
+      var rows = $('#rows');
+      rows.style.opacity = '0.45';
+      LXR.searchJobs(S.q.trim()).then(function(result){
+        if(seq !== searchSeq) return;
+        JOBS = result.jobs;
+        S.page = 1;
+        rows.style.opacity = '';
+        renderJobs();
+      }).catch(function(){
+        if(seq !== searchSeq) return;
+        rows.style.opacity = '';
+        toast('搜索失败，请稍后重试');
+      });
+    }, 350);
+  });
   document.addEventListener('input', function(e){
     var el = e.target;
     if(!el || !el.classList || !el.classList.contains('frin')) return;
@@ -3426,7 +3455,10 @@
   $('#emptyReset').addEventListener('click', function(){
     if(this.dataset.act==='q'){
       S.q=''; var qi=$('#q'); if(qi) qi.value='';
-      S.page=1; renderJobs();
+      S.page=1;
+      if(window.LXR && LXR.searchJobs){
+        LXR.searchJobs('').then(function(result){ JOBS = result.jobs; renderJobs(); }).catch(function(){ renderJobs(); });
+      } else { renderJobs(); }
       return;
     }
     S.tab='all'; clearFilters(false);
