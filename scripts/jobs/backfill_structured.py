@@ -72,11 +72,13 @@ def psql_copy(copy_sql: str, payload: str, timeout: int = 900) -> str:
     return proc.stdout
 
 
-def fetch(selection: str, offset: int, limit: int) -> list[dict]:
+def fetch(selection: str, after_id: int, limit: int) -> list[dict]:
+    # Keyset pagination, not OFFSET: every batch shrinks the selection (the rows it
+    # writes stop matching), so OFFSET would skip half of the corpus on each pass.
     sql = ("select coalesce(json_agg(row_to_json(t)), '[]') from ("
            "select id, coalesce(description,'') d, coalesce(requirements,'') r, "
            "coalesce(responsibilities,'') resp, coalesce(nice_to_have,'') nice "
-           + selection + " order by id limit %d offset %d) t" % (limit, offset))
+           + selection + " and id > %d order by id limit %d) t" % (after_id, limit))
     return json.loads(psql(sql))
 
 
@@ -97,16 +99,16 @@ def main() -> int:
     done = 0
     changed = 0
     skipped = 0
-    offset = 0
+    last_id = 0
     previews: list[str] = []
 
     while True:
         take = args.batch
         if args.limit:
-            take = min(take, args.limit - offset)
+            take = min(take, args.limit - done)
             if take <= 0:
                 break
-        rows = fetch(selection, offset, take)
+        rows = fetch(selection, last_id, take)
         if not rows:
             break
 
@@ -129,12 +131,12 @@ def main() -> int:
                     f"sections={ {k: len(v) for k, v in secs.items()} }")
 
         if args.dry_run:
-            print(f"[dry-run] offset={offset} fetched={len(rows)} "
+            print(f"[dry-run] after_id={last_id} fetched={len(rows)} "
                   f"would_write={len(payloads)} skipped={skipped}")
             for line in previews:
                 print(line)
             previews.clear()
-            offset += len(rows)
+            last_id = rows[-1]["id"]
             done += len(rows)
             if args.limit and done >= args.limit:
                 break
@@ -147,15 +149,15 @@ def main() -> int:
                 writer.writerow([jid, json.dumps(parsed, ensure_ascii=False)])
             body = buf.getvalue()
 
-            # jobs_v3.id is an integer, not a uuid; keep the staging key as text and
-            # compare with a cast so this works whatever the column type becomes.
+            # jobs_v3.id is an integer; join on the cast so the PK index is usable
+            # (a text join on j.id::text seq-scans 500k rows every batch).
             psql("drop table if exists tmp_struct_backfill; "
                  "create table tmp_struct_backfill (id text primary key, payload jsonb)")
             psql_copy("copy tmp_struct_backfill (id, payload) from stdin "
                       "with (format csv, quote '\"', escape '\"')", body)
             out = psql("update jobs_v3 j set requirements_structured = t.payload, "
                        "requirements_structured_at = now() "
-                       "from tmp_struct_backfill t where j.id::text = t.id "
+                       "from tmp_struct_backfill t where j.id = t.id::int "
                        + guard + " "
                        "returning 1")
             written = len([ln for ln in out.splitlines() if ln.strip()])
@@ -163,8 +165,8 @@ def main() -> int:
             psql("truncate tmp_struct_backfill")
 
         done += len(rows)
-        offset += len(rows)
-        print(f"offset={offset} fetched={len(rows)} written_this_batch={len(payloads)} "
+        last_id = rows[-1]["id"]
+        print(f"after_id={last_id} fetched={len(rows)} written_this_batch={len(payloads)} "
               f"total_written={changed} skipped={skipped}")
         if args.max and changed >= args.max:
             print(f"reached --max {args.max}")

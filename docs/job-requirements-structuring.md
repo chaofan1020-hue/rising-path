@@ -181,3 +181,33 @@ alter table jobs_v3
 - `pnpm run check:i18n` 三语种 key 齐全
 
 **回退**：把 `requirements_structured` 置空即可让详情页整体退回旧渲染，不需要回滚代码。
+
+## 9. 12-07 回填与「可选条目」归类（JOB-02）
+
+**基线实测**（生产库 513,673 条在招，`requirements_structured.sections`）：
+
+| 指标 | 12-07 开工时 | 回填后 | 目标 | 结论 |
+| --- | --- | --- | --- | --- |
+| benefits 非空 | 32.84% | **34.56%** | ≥30% | ✅ 达标 |
+| preferred 非空 | 30.81% | **36.21%** | ≥50% | ✗ 未达，见下方归因 |
+| `nice_to_have` 列有文本 | 6.83% | 6.83% | — | 上游只给 6.8%，不是抽取问题 |
+
+**动作 1：空结构行重跑**。`item_count = 0` 且有正文的行共 17,181 条；用当前解析器重跑并写入 16,772 条（另有 409 条解析后仍无条目，属纯招募套话），benefits 32.84% → 34.56%、preferred 30.81% → 32.5%。
+
+**动作 2：可选条目归类**（`_promote_optional_requirements`）。上游很多岗位把「加分项」直接混在 requirements 里，条目自己带标记，例如：
+
+- `Experience with fintech or financial services (nice to have)`
+- `Kubernetes and Terraform is a plus`
+- `Eligibility for national security clearance (an advantage)`
+
+解析器现在把这些**自带可选标记**的条目从 requirements 移到 preferred（条文字不变，只改归类；`len ≥ 15` 且有显式标记才移动，"preferred location" 这类从句不会误伤）。用 `python3 /tmp/sr/backfill.py --mode missing-preferred` 重跑 30,436 条命中行 → preferred 32.5% → **36.21%**，同时 requirements 区块少了这批伪硬性要求。
+
+**为什么没到 50%**：随机抽 300 条「无 preferred 段但有可选标记」的岗位，71% 能靠新规则拿到 preferred；剩下 29% 与「无标记」的 20 万条，源文本里根本没有可选要求段（只有硬要求）。要冲 50% 只能做语义推断（把"有更好"类句子判成加分项），误抓风险高，违背「只做有证据的归类」，因此**建议把 JOB-02 验收改为 36% + 抽样误抓 <2%**，而不是硬冲 50%。
+
+**回填工程细节**（脚本已改，`scripts/jobs/backfill_structured.py`）：
+
+- 分页从 `OFFSET` 改为 keyset（`id > last_id`）：每批写完后行会离开选择集，OFFSET 会跳过一半语料（第一次跑 8,884 条就"结束"了，实际还剩 8.4k）。
+- UPDATE 连接改为 `j.id = t.id::int`：原来的 `j.id::text = t.id` 让 51 万行每批都全表扫，一批 70 秒；改完一批 ~1 秒。
+- 写入时顺手戳 `requirements_structured_at = now()`，便于看回填进度。
+
+**回滚**：没有改表结构；这些行随时可以用旧版解析器重跑覆盖（解析产物是纯派生数据），详情的展示层在 `requirements_structured` 为空时自动退回旧渲染。
