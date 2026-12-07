@@ -81,10 +81,10 @@
   </nav>
 
   <div class="suser">
-    <div class="av">李</div>
+    <div class="av"></div>
     <div class="txt">
-      <div class="nm">李同学</div>
-      <div class="em">lee@liorvix.com</div>
+      <div class="nm"></div>
+      <div class="em"></div>
     </div>
     <a class="go" href="#me" data-go="me" aria-label="个人信息">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>
@@ -354,7 +354,6 @@
           </div>
           <div class="upact" id="upAct">
             <button class="btn-ghost" id="upPick">选择文件</button>
-            <button class="btn-lime" id="upDemo">用样例简历试试</button>
           </div>
         </div>
 
@@ -367,7 +366,7 @@
 
         <div class="updone" id="upDone" hidden>
           <span class="ficon" id="upExt">PDF</span>
-          <b id="upName">Alex_Chen_Resume.pdf</b>
+          <b id="upName"></b>
           <span>·</span>
           <span id="upSum">识别出 19 个字段</span>
           <span class="upmeta" id="upTime">用时 1.3s</span>
@@ -380,19 +379,20 @@
         <div class="card pcard">
           <div class="ch3"><h3>Profile</h3><span class="chs">点击任意字段可改</span></div>
           <div class="prow">
-            <div class="pav" id="meAv">李</div>
+            <div class="pav" id="meAv"></div>
             <div>
-              <button type="button" class="pname edv" data-edit="name" id="meName">李同学</button>
-              <div class="pmail"><span id="meMail">lee@liorvix.com</span> · <span id="meMailTag">已登录</span></div>
+              <button type="button" class="pname edv" data-edit="name" id="meName"></button>
+              <div class="pmail"><span id="meMail"></span> <span id="meMailTag" hidden> · 已登录</span></div>
             </div>
           </div>
+          <div class="mehint" id="meEmptyHint" hidden>还没有简历，先上传一份；学校、专业、目标岗位会自动识别并填好。</div>
           <div class="kv">
-            <div class="k">学校</div><button type="button" class="v edv" data-edit="school" id="meSchool">Carnegie Mellon University</button>
-            <div class="k">专业</div><button type="button" class="v edv" data-edit="major" id="meMajor">MSCS · 计算机科学</button>
-            <div class="k">届别</div><button type="button" class="v edv" data-edit="cohort" id="meCohort">2027 届 · 预计 5 月毕业</button>
-            <div class="k">签证</div><button type="button" class="v edv" data-edit="visa" id="meVisa">F-1 · 需要 sponsor</button>
-            <div class="k">地点偏好</div><button type="button" class="v edv" data-edit="loc" id="meLoc">美国 · 湾区 / 远程 · 全球</button>
-            <div class="k">工作时长</div><button type="button" class="v edv" data-edit="type" id="meType">Full-time · 2027 年 6 月起可入职</button>
+            <div class="k">学校</div><button type="button" class="v edv" data-edit="school" id="meSchool"></button>
+            <div class="k">专业</div><button type="button" class="v edv" data-edit="major" id="meMajor"></button>
+            <div class="k">届别</div><button type="button" class="v edv" data-edit="cohort" id="meCohort"></button>
+            <div class="k">签证</div><button type="button" class="v edv" data-edit="visa" id="meVisa"></button>
+            <div class="k">地点偏好</div><button type="button" class="v edv" data-edit="loc" id="meLoc"></button>
+            <div class="k">工作时长</div><button type="button" class="v edv" data-edit="type" id="meType"></button>
           </div>
           <div class="mehint">点任意字段就地改 · 改完立刻用于 ATS 匹配和岗位筛选</div>
           <div class="metastrip">

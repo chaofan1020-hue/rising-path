@@ -128,14 +128,16 @@
   var K_REAL_ATS = 'lrx_app_atsreal';
   var REAL_ATS = lsGet(K_REAL_ATS, null) || {};
   var mres = lsGet(K_MRES,{}) || {};
-  /* 下线岗位：真实环境由岗位源同步；这里种两条演示数据 */
+  /* 下线岗位：真实环境由岗位源同步，这里不再种演示数据。
+     旧版本曾把两条假岗位写进 lrx_app_off，读到时过滤掉；用户真实的下线记录保持不动。 */
   var K_OFF='lrx_app_off';
-  var offSeed = lsGet(K_OFF, null);
-  if(!offSeed){
-    offSeed = ['Aurora Bank|Quant Analyst, 2027 Summer Intern',
-               'Volt Robotics|Software Engineer, Robotics Simulation'];
-    lsSet(K_OFF, offSeed);
-  }
+  var OFF_DEMO_KEYS = ['Aurora Bank|Quant Analyst, 2027 Summer Intern',
+                       'Volt Robotics|Software Engineer, Robotics Simulation'];
+  var offSeedRaw = lsGet(K_OFF, null);
+  var offSeed = Array.isArray(offSeedRaw)
+    ? offSeedRaw.filter(function(k){ return OFF_DEMO_KEYS.indexOf(k) < 0; })
+    : [];
+  if(!Array.isArray(offSeedRaw) || offSeed.length !== offSeedRaw.length) lsSet(K_OFF, offSeed);
   var offJobs = new Set(offSeed);
 
   /* 积分：默认 1000，ATS −10 / Mock −20 */
@@ -2900,7 +2902,7 @@
         ? '还没有 ATS 优化版简历。做一次 ATS 优化，优化完成会自动归档到这里。'
         : resFilter
         ? '这个文件夹还没有简历。可以在 ATS 优化后保存一版，或把已有简历「移动」进来。'
-        : '还没有简历。ATS 优化保存的新版本会出现在这里。')+'</div>';
+        : '还没有简历，先上传一份；ATS 优化保存的新版本也会出现在这里。')+'</div>';
       return;
     }
     list.innerHTML = items.map(function(it){
@@ -2957,6 +2959,25 @@
     if(r && r.accMap) return r.accMap;
     return pvGuessAcc(it, ch);
   }
+  /* 预览抬头只用真实资料（meState / LXR.meProfile）；缺失字段留空，姓名缺失显示「未填写」，
+     不回落任何演示姓名 / 邮箱 / 城市 / GitHub。 */
+  function pvHeaderHTML(){
+    var d = meData();
+    var p = (window.LXR && LXR.meProfile) || {};
+    var name = String(d.name || p.name || '').trim();
+    var mail = String(d.mail || p.mail || '').trim();
+    var loc  = String(d.loc  || p.loc  || '').trim();
+    if(!name){
+      return '<div class="pvhd"><div class="pvnm">未填写</div>'
+        + '<div class="pvcx">还没有简历，先上传一份；预览抬头会自动填好</div></div>';
+    }
+    var line = [];
+    if(mail) line.push(esc(mail));
+    if(loc) line.push(esc(loc));
+    return '<div class="pvhd"><div class="pvnm">' + esc(name) + '</div>'
+      + (line.length ? '<div class="pvcx">' + line.join(' · ') + '</div>' : '')
+      + '</div>';
+  }
   function pvPaperHTML(it, hi){
     var j = it.jobKey ? findJob(it.jobKey) : null;
     var fnName = j ? j.fn : (it.job && it.job.indexOf('数据')>=0 ? 'Data Engineer' : 'Software Engineer');
@@ -2965,9 +2986,7 @@
     var acc = ch.length ? pvAccOf(it, ch) : null;
     var map = {};
     ch.forEach(function(c){ if(!c.add) map[c.sec+'|'+c.line] = c; });
-    var out = '<div class="pvpaper">'
-      + '<div class="pvhd"><div class="pvnm">李同学<span>LI TONGXUE</span></div>'
-      + '<div class="pvcx">lee@liorvix.com · 上海 / Toronto · github.com/litongxue</div></div>';
+    var out = '<div class="pvpaper">' + pvHeaderHTML();
     secs.forEach(function(sec, si){
       out += '<div class="pvsec"><div class="pvh">'+esc(sec.h)+'</div>';
       sec.lines.forEach(function(t, li){
@@ -3158,41 +3177,15 @@
 
   /* ==================================================== 个人信息：简历上传 → 自动填充 */
   var K_ME = 'lrx_app_me';
-  /* 未上传时的默认资料（演示用户）——所有字段都能在页面上直接改 */
-  var ME_DEF = {
-    av:'李', name:'李同学', mail:'lee@liorvix.com',
-    school:'Carnegie Mellon University', major:'MSCS · 计算机科学',
-    cohort:'2027 届 · 预计 5 月毕业', visa:'F-1 · 需要 sponsor',
-    loc:'美国 · 湾区 / 远程 · 全球', type:'Full-time · 2027 年 6 月起可入职',
-    roles:['Software Engineer','ML Engineer','Data Engineer'],
-    stack:['Python','C++','PyTorch','Kubernetes','SQL'],
-    salary:'', modePref:'', metrics:false,
-    fields:13, atsRuns:3, upd:'上次更新 · 2 天前'
-  };
-  /* 上传样例简历（NYU 2025 SDE Sample）后写入的资料；简历里没有薪资 → 期望薪资留空 */
-  var ME_RES = {
-    av:'A', name:'Alex Chen', mail:'alex.chen@email.com',
-    school:'New York University · Tandon School of Engineering',
-    major:'M.S. 计算机科学 · GPA 3.7/4.0',
-    cohort:'2025 届 · 5 月毕业',
-    visa:'F-1 · OPT / STEM OPT 可用',
-    loc:'纽约, NY · 可远程',
-    type:'Full-time · 2025 年 6 月起可入职',
-    roles:['Software Engineer','Backend Engineer','Platform Engineer'],
-    stack:['Java','Python','C++','TypeScript','Spring Boot','Kafka','Redis','PostgreSQL','Docker','Kubernetes'],
-    salary:'', modePref:'不限', metrics:true,
-    fields:19, atsRuns:3, upd:'刚刚从简历更新'
-  };
+  /* 资料结构版本：旧版本曾把演示身份写成已解析资料，升级时一次性丢弃本机缓存；
+     真实资料由服务端简历画像（LXR.meProfile）重建，不会回落成任何演示姓名/邮箱。 */
+  var ME_VER = 2;
   /* ==================================================== 简历解析：PDF / DOCX / TXT → 结构化字段
        全部在浏览器本地完成，不上传服务器；PDF 走 FlateDecode + ASCII85 解压后取文字，
        DOCX 解 zip 读 word/document.xml，TXT 直接读。解析不到就用文件名兜底。 */
+    /* 没有画像 / 没有简历时的空资料：所有身份字段留空，由上传解析或用户手动填写 */
     var ME_EMPTY = {av:'',name:'',mail:'',school:'',major:'',cohort:'',visa:'',loc:'',type:'',
-      roles:[],stack:[],salary:'',modePref:'',metrics:false,fields:0,atsRuns:3,upd:'刚刚从简历更新'};
-
-    /* 样例简历的解析结果（和真实解析同一条链路，只是数据写死） */
-    var DEMO_RESULT = {name:ME_RES.name, mail:ME_RES.mail, school:ME_RES.school, major:ME_RES.major,
-      cohort:ME_RES.cohort, visa:ME_RES.visa, loc:ME_RES.loc, type:ME_RES.type,
-      roles:ME_RES.roles.slice(), stack:ME_RES.stack.slice(), count:19};
+      roles:[],stack:[],salary:'',modePref:'',metrics:false,fields:0,atsRuns:0,upd:''};
 
     var SKILL_DICT = [
       ['C#',/\bC#/],['C++',/\bC\+\+/],['Java',/\bJava\b(?!Script)/],['Python',/\bPython\b/],
@@ -3483,13 +3476,22 @@
       });
     }
 
-  var meState = lsGet(K_ME, null) || { parsed:false };
-  /* 服务端有简历画像时，用真实资料覆盖演示身份；用户已改过的资料不覆盖 */
-  var demoIdentity = !meState.parsed || !meState.name || meState.name === '李同学' || meState.name === 'Alex Chen';
-  if(window.LXR && LXR.meProfile && demoIdentity){
+  var meState = lsGet(K_ME, null);
+  if(!meState){
+    meState = { parsed:false, ver:ME_VER };
+  }else if(meState.parsed && meState.ver !== ME_VER){
+    /* 旧版本可能把演示资料保存成「已解析」；一次性丢弃，交给服务端画像重建 */
+    meState = { parsed:false, ver:ME_VER };
+    lsSet(K_ME, meState);
+  }else if(meState.ver !== ME_VER){
+    meState.ver = ME_VER;
+    lsSet(K_ME, meState);
+  }
+  /* 服务端有简历画像时，用真实资料填充本机资料；用户已上传/改过的资料不覆盖 */
+  if(window.LXR && LXR.meProfile && !meState.parsed){
     var meProfile = LXR.meProfile;
     meState = {
-      parsed:true, name:meProfile.name || '我的简历', at:Date.now(),
+      parsed:true, ver:ME_VER, name:meProfile.name || '我的简历', at:Date.now(),
       fields:{ name:meProfile.name || '', mail:meProfile.mail || '', school:meProfile.school || '',
                major:meProfile.major || '', cohort:meProfile.cohort || '', visa:meProfile.visa || '',
                loc:meProfile.loc || '', type:meProfile.type || '', salary:'' },
@@ -3535,9 +3537,9 @@
   }
 
   function meData(){
-    var base = meState && meState.parsed ? (meState.fields ? ME_EMPTY : ME_RES) : ME_DEF;
     var d = {}, k;
-    for(k in base){ if(base.hasOwnProperty(k)) d[k] = base[k]; }
+    /* 空资料打底：没有画像/简历时所有身份字段都是空，绝不回落到演示身份 */
+    for(k in ME_EMPTY){ if(ME_EMPTY.hasOwnProperty(k)) d[k] = ME_EMPTY[k]; }
     if(meState.roles && meState.roles.length) d.roles = meState.roles.slice();
     if(meState.stack && meState.stack.length) d.stack = meState.stack.slice();
     var ed = meState.fields || {};
@@ -3548,8 +3550,14 @@
     d.modePref = d.modePref || '';
     d.av = avatarOf(d.name) || d.av;
     d.cc = ccOf(d.loc);
+    d.atsRuns = 0;
+    Object.keys(REAL_ATS || {}).forEach(function(){ d.atsRuns++; });
+    QUE.ats.forEach(function(x){ if(x.s === 'done') d.atsRuns++; });
     d.gaps = gapsOf(d);
-    d.pct = Math.max(60, 100 - d.gaps.length * 7 - (d.gaps.length ? 1 : 0));
+    var filled = !!(d.name || d.mail || d.school || d.major || d.cohort || d.visa || d.loc || d.type
+      || (d.roles && d.roles.length) || (d.stack && d.stack.length));
+    d.pct = filled ? Math.max(60, 100 - d.gaps.length * 7 - (d.gaps.length ? 1 : 0)) : 0;
+    d.filled = filled;
     return d;
   }
 
@@ -3568,8 +3576,12 @@
     var d = meData();
     $('#meAv').textContent = d.av;
     $('#meMail').textContent = d.mail;
+    var mailTag = $('#meMailTag');
+    if(mailTag) mailTag.hidden = !d.mail;
     var setMail = $('#setMail');
-    if(setMail) setMail.textContent = d.mail ? d.mail + ' · 已验证' : '未登录';
+    if(setMail) setMail.textContent = d.mail || '未登录';
+    var emptyHint = $('#meEmptyHint');
+    if(emptyHint) emptyHint.hidden = d.filled;
     Object.keys(ME_FIELDS).forEach(function(id){
       var el = document.getElementById(id); if(!el) return;
       if(el.getAttribute('data-editing') === '1') return;   /* 正在输入就别覆盖 */
@@ -3602,8 +3614,8 @@
     if(su){
       var av = su.querySelector('.av'), nm = su.querySelector('.nm'), em = su.querySelector('.em');
       if(av) av.textContent = d.av;
-      if(nm) nm.textContent = d.name;
-      if(em) em.textContent = d.mail;
+      if(nm) nm.textContent = d.name || '未填写';
+      if(em) em.textContent = d.mail || '还没有简历';
     }
   }
 
@@ -3786,17 +3798,17 @@
     }
 
     /* 上传入口：优先真实上传解析，服务端不可用（本地只读）时回退本机解析 */
-    function upRun(name, file, demo){
+    function upRun(name, file){
       if(meBusy) return;
-      if(!demo && file && window.LXR && LXR.uploadResume){
+      if(file && window.LXR && LXR.uploadResume){
         upRunServer(name, file);
         return;
       }
-      upRunLocal(name, file, demo);
+      upRunLocal(name, file);
     }
 
     /* 上传 → 本地解析 → 写入资料 → 重算筛选与匹配度 */
-    function upRunLocal(name, file, demo){
+    function upRunLocal(name, file){
       if(meBusy) return;
       meBusy = true;
       var low = String(name || '');
@@ -3811,7 +3823,7 @@
       function apply(){
         var r = parsed || {};
         meState = {
-          parsed:true, name:name, at:Date.now(),
+          parsed:true, ver:ME_VER, name:name, at:Date.now(),
           fields:{ name:r.name||'', mail:r.mail||'', school:r.school||'', major:r.major||'',
                    cohort:r.cohort||'', visa:r.visa||'', loc:r.loc||'', type:r.type||'', salary:'' },
           roles:(r.roles||[]).slice(), stack:(r.stack||[]).slice(),
@@ -3835,7 +3847,7 @@
       }
       tick();
 
-      (demo ? Promise.resolve(demo) : readResume(file)).then(function(r){
+      readResume(file).then(function(r){
         parsed = r;
         if(animDone) apply();
       }).catch(function(){
@@ -3868,7 +3880,7 @@
       }).then(function(resume){
         var r = LXR.mapResumeFacts(resume);
         meState = {
-          parsed:true, name:name, at:Date.now(),
+          parsed:true, ver:ME_VER, name:name, at:Date.now(),
           fields:{ name:r.name||'', mail:r.mail||'', school:r.school||'', major:r.major||'',
                    cohort:r.cohort||'', visa:r.visa||'', loc:r.loc||'', type:r.type||'', salary:'' },
           roles:(r.roles||[]).slice(), stack:(r.stack||[]).slice(),
@@ -3914,19 +3926,18 @@
   function initMe(){
     paintMe();
     if(meState.parsed){
-      var nm = meState.name || 'Alex_Chen_Resume.pdf';
+      var nm = meState.name || '简历';
       var ex = /\.docx$/i.test(nm) ? 'DOCX' : (/\.doc$/i.test(nm) ? 'DOC' : 'PDF');
-      upShowDone(nm, ex, '', meState.fieldsCount || 19, !meState.fieldsCount);
+      upShowDone(nm, ex, '', meState.fieldsCount || 0, false);
     }
     $('#upPick').addEventListener('click', function(){ $('#upFile').click(); });
-    $('#upDemo').addEventListener('click', function(){ upRun('Alex_Chen_Resume.pdf', null, DEMO_RESULT); });
     $('#upFile').addEventListener('change', function(e){
       var f = e.target.files && e.target.files[0];
       if(f) upRun(f.name, f);
       e.target.value = '';
     });
     $('#upReset').addEventListener('click', function(){
-      meState = { parsed:false };
+      meState = { parsed:false, ver:ME_VER };
       lsSet(K_ME, meState);
       $('#upDone').hidden = true;
       $('#upSteps').hidden = true;
