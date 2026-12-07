@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { JobAvailabilityStatus, JobLinkHealth } from '@/lib/job-link-health';
 import { isDisplayableJobDescription } from '@/lib/job-content';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -130,7 +131,7 @@ export function getJobSyncWritePolicy(env: {
   };
 }
 
-interface ExistingJob {
+export interface ExistingJob {
   id: number;
   job_url: string | null;
   company: string | null;
@@ -423,7 +424,7 @@ function makeSyncRecord(
   };
 }
 
-function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<JobSyncRecord, 'availability_status' | 'link_health' | 'last_link_error' | 'last_link_http_status' | 'availability_checked_at' | 'feed_has_date_posted'> {
+export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<JobSyncRecord, 'availability_status' | 'link_health' | 'last_link_error' | 'last_link_http_status' | 'availability_checked_at' | 'feed_has_date_posted'> {
   const {
     availability_status: _availabilityStatus,
     link_health: _linkHealth,
@@ -516,6 +517,30 @@ function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<JobSyncR
       }
       payload.field_evidence = { ...payload.field_evidence, fields: mergedFields };
     }
+  }
+  // A feed omission is still not a correction for a verified *official* deadline.
+  // The merge above deliberately keeps a `verified` evidence record when the feed
+  // has nothing to say; the columns must not fall behind it. Wiping the value while
+  // keeping the record left 7,861 active jobs that claim "verified" with no date.
+  // Scope stays narrow: only an official-source value survives, so the older
+  // "never resurrect inferred dates" rule still holds for feed dates.
+  const mergedEvidence = payload.field_evidence as { fields?: Record<string, unknown> } | undefined;
+  const deadlineEvidence = mergedEvidence?.fields?.deadline as { status?: unknown } | undefined;
+  const existingDeadlineSource = typeof existing?.deadline_source === 'string' ? existing.deadline_source : null;
+  if (payload.valid_through == null
+    && existing?.valid_through != null
+    && existingDeadlineSource != null
+    && /^official_(?:link_)?(?:description|payload|structured_field)$/.test(existingDeadlineSource)
+    && deadlineEvidence?.status === 'verified') {
+    payload.valid_through = existing.valid_through;
+    payload.deadline_source = existingDeadlineSource;
+  }
+
+  // Derived columns (0175). Off by default: until the migration is applied, a
+  // payload carrying them fails the whole row. When on, a title change re-derives
+  // the function on update as well, so the value never goes stale.
+  if (deriveFieldsEnabled()) {
+    Object.assign(payload as Record<string, unknown>, deriveJobFields(job));
   }
   return payload;
 }

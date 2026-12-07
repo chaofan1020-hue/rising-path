@@ -141,6 +141,8 @@
 | **W5** | ATS 优化 | 工作区 IA + 版本绑定 + 导出闭环；这是 G3 |
 | **W6** | 采集扩量（后台轨） | E4 长尾并行推进；E5 新适配器待决策；**不占主线程** |
 
+> **W3a 前端移植**：`new_front` 原型 → 线上站。**12-07 路线调整为 HTML 原地接线**（`liorvix-jobs.html` 直接托管、桥接现有 API），任务卡见 [new-frontend-port-plan.md](new-frontend-port-plan.md)（WIRE-01~14）。不占 W1a 主线程。
+
 ### 4.2 八周日历
 
 | 周 | 日期 | 主工作流 | 交付物 | 验收 |
@@ -310,13 +312,16 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 | --- | --- | --- | --- |
 | D1 | 公司主数据用**新表 `companies`**，不复用 `company_config` | **已定（12-04）** | 决定 W1a 的全部实现 |
 | D2 | 匿名浏览 20 条 + 公开定价 | **已批（12-07）**：先做 E1（匿名只读岗位详情 + 10 req/min/IP），公开定价另议 | 决定 G2；涉及 SEO 与转化 |
-| D3 | 设计语言统一到**一套**（建议：暖色品牌 + 中性工作区，二选一而非并存） | 待批 | 决定 W3 范围 |
+| D3 | 设计语言统一到 **new_front**（深青 / 荧光黄 / 纸灰 + Geist/Chivo Mono，一套 token，删页面级覆盖） | 待批（12-04 提出） | 决定 W3 范围；见 [new-frontend-port-plan.md](new-frontend-port-plan.md) |
 | D4 | 本季度不做语义检索 | 已定（本文） | 保护 W4 |
 | D5 | 埋点自建，不接第三方 SDK | **已定（12-04）** | 隐私与成本 |
 | D6 | 扩量 E5（6,855 板 / 3 个新适配器） | 待定 | 下季度再议，先做 E4 |
 | D7 | PAY / INT / APPLY / ADM / OPS 六组暂停 | **已定（12-04）** | 岗位主线交付前不做；COS 收权为唯一例外 |
 | D8 | Logo 来源：og:image 为底座 + 人工补头部 500 家 | **已定（12-04）** | 决定 JOB-11 的抓取顺序 |
 | D9 | 公司信息：官网 about 抽取，`profile_source_url` 必填，禁止模型生成 | **已定（12-04）** | 决定 JOB-12 的可信度 |
+| D10 | 首页基准取 `new_front/liorvix-home-fructus.html`（graphite 仅备选） | 待批（默认 fructus） | 后续首页任务，不在 WIRE 内 |
+| D11 | 工作台 IA 合一：8 视图一个壳，`/applications` 并入 jobs「已投」tab | 待批（默认按建议） | 由原型固定，见 WIRE-01 |
+| D12 | 前端换代方式：原地替换，不新建前端工程 | 待批（默认按建议） | 决定整个 WIRE 组；见计划 §2/§10 |
 
 > 决策只有两种状态：**待批 / 已定**。"再看看"不算状态，超过 3 天未批的决策，默认按建议执行并记录。
 
@@ -346,7 +351,7 @@ pnpm exec tsx scripts/verify-derived-columns.ts
 | 类别 | 文档 |
 | --- | --- |
 | A 总纲 | **MASTER-PLAN.md（本文）**、README.md、**BACKLOG.md（任务池）**、**EXECUTION-PLAN.md（分步审验手册）** |
-| B 手册 | deployment、job-company-onboarding-runbook、job-company-field-connector-runbook、job-freshness-and-link-reliability-solution、local-dev、ops/* |
+| B 手册 | deployment、job-company-onboarding-runbook、job-company-field-connector-runbook、job-freshness-and-link-reliability-solution、local-dev、new-frontend-port-plan、ops/* |
 | C 报告 | job-filter-benchmark / logic / baseline、job-information-benchmark-jobright、frontend-backend-audit、ats-optimize-audit、jobs-search-design-review、job-filter-s6/s7-dryrun |
 | D 日志 | job-acquisition-progress（169KB）、job-company-field-execution-log（182KB）、incidents/* |
 
