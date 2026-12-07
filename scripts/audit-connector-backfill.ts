@@ -59,7 +59,7 @@ async function activeCompanyJobs(company: string): Promise<JobRow[]> {
   const jobs: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,region,field_evidence,location_source,workplace_type,employment_category,experience_min_years,experience_max_years,experience_text,salary_range,salary_source,valid_through,deadline_source')
       .eq('source_system', 'collector_feed')
       .eq('company', company)

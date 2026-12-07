@@ -8,6 +8,7 @@ import {
   JOBS_FEED_SOURCE,
   type JobsFeedItem,
 } from '@/lib/jobs-feed';
+import { jobWriteTable } from '@/lib/job-write-source';
 import {
   syncJobRecords,
   type JobSyncRecord,
@@ -105,7 +106,7 @@ async function closeOne(client: SupabaseClient, row: FailureRow): Promise<void> 
     source_system: JOBS_FEED_SOURCE,
     updated_at: new Date().toISOString(),
   };
-  let query = client.from('jobs').update(closePayload).eq('source_system', JOBS_FEED_SOURCE)
+  let query = client.from(jobWriteTable()).update(closePayload).eq('source_system', JOBS_FEED_SOURCE)
     .eq('company', row.company || payloadValue(row, 'company') || '').eq('is_active', true);
   query = externalId ? query.eq('external_job_id', externalId) : query.eq('source_url', sourceUrl || '');
   const { data, error } = await query.select('id');
@@ -154,7 +155,7 @@ function jobFromDatabase(row: Record<string, unknown>): JobSyncRecord | null {
 async function repairSyncRecord(client: SupabaseClient, row: FailureRow): Promise<void> {
   const jobId = Number(row.payload?.job_id);
   if (!Number.isInteger(jobId) || jobId <= 0) throw new Error('失败记录缺少有效 job_id');
-  const { data, error } = await client.from('jobs').select('*').eq('id', jobId).maybeSingle();
+  const { data, error } = await client.from(jobWriteTable()).select('*').eq('id', jobId).maybeSingle();
   if (error) throw new Error(`读取待修复岗位失败: ${error.message}`);
   const job = jobFromDatabase((data || {}) as Record<string, unknown>);
   if (!job) throw new Error(`岗位 ${jobId} 不存在或字段不完整`);

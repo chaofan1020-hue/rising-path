@@ -49,7 +49,7 @@ async function readActiveJobs(): Promise<JobRow[]> {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,external_job_id,source_url,updated_at,created_at,is_active,is_closed')
       .eq('company', COMPANY)
       .eq('source_system', 'collector_feed')

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
+import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 // 解析岗位描述为结构化数据
 function parseJobDescription(text: string, title: string, company: string): {
@@ -99,7 +101,7 @@ export async function POST(request: NextRequest) {
 
     // 获取所有需要处理的岗位
     const { data: jobs, error } = await supabase
-      .from('jobs')
+      .from(jobReadTable())
       .select('id, title, company, description')
       .or('overview.is.null,overview.eq.')
       .eq('is_active', true)
@@ -127,7 +129,7 @@ export async function POST(request: NextRequest) {
       // 如果有解析出有效内容，更新数据库
       if (parsed.overview || parsed.responsibilities || parsed.requirements) {
         const { error: updateError } = await supabase
-          .from('jobs')
+          .from(jobWriteTable())
           .update({
             overview: parsed.overview,
             responsibilities: parsed.responsibilities,

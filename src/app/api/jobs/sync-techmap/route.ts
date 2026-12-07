@@ -3,6 +3,8 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { detectSponsorship } from '@/lib/utils';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
+import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 export async function POST(request: NextRequest) {
   try {
@@ -66,7 +68,7 @@ export async function POST(request: NextRequest) {
             
             // 检查是否已存在
             const { data: existing } = await supabase
-              .from('jobs')
+              .from(jobReadTable())
               .select('id')
               .eq('job_url', job.url || job.link)
               .single();
@@ -93,7 +95,7 @@ export async function POST(request: NextRequest) {
             const salary_range = extractSalary(description);
 
             const { error: insertError } = await supabase
-              .from('jobs')
+              .from(jobWriteTable())
               .insert({
                 title: (job.title || 'Unknown Position').substring(0, 200),
                 company: job.company || job.employer || 'Unknown Company',

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Backfill jobs_v3.requirements_structured for rows that HAVE a description but an
+empty structure.
+
+Runs ON the production host. Uses the deterministic parser in
+/tmp/sr/structured_requirements.py (pure python, no network, no model), pipes the
+parsed payloads through a staging table with COPY ... FROM STDIN (format csv) so
+nothing ever needs SQL literal escaping.
+
+  python3 /tmp/sr/backfill.py --dry-run --limit 5
+  python3 /tmp/sr/backfill.py --batch 500 --max 8000
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import subprocess
+import sys
+
+sys.path.insert(0, "/tmp/sr")
+from structured_requirements import parse_job  # noqa: E402
+
+PSQL = ["sudo", "-n", "docker", "exec", "-i", "liorvix-supabase-db",
+        "psql", "-U", "postgres", "-d", "postgres", "-X", "-v", "ON_ERROR_STOP=1"]
+
+SELECTION = ("from jobs_v3 where requirements_structured is not null "
+             "and coalesce(btrim(description), '') <> '' "
+             "and (requirements_structured->>'item_count')::int = 0")
+
+
+def psql(sql: str, stdin: str | None = None, timeout: int = 600) -> str:
+    proc = subprocess.run(PSQL + ["-tA", "-F", "\t", "-c", sql],
+                          input=stdin, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout)[:800])
+    return proc.stdout
+
+
+def psql_copy(copy_sql: str, payload: str, timeout: int = 900) -> str:
+    proc = subprocess.run(PSQL + ["-c", copy_sql], input=payload,
+                          capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout)[:800])
+    return proc.stdout
+
+
+def fetch(offset: int, limit: int) -> list[dict]:
+    sql = ("select coalesce(json_agg(row_to_json(t)), '[]') from ("
+           "select id, coalesce(description,'') d, coalesce(requirements,'') r, "
+           "coalesce(responsibilities,'') resp, coalesce(nice_to_have,'') nice "
+           + SELECTION + " order by id limit %d offset %d) t" % (limit, offset))
+    return json.loads(psql(sql))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--batch", type=int, default=500)
+    ap.add_argument("--max", type=int, default=0, help="0 = until exhausted")
+    ap.add_argument("--limit", type=int, default=0, help="only look at N rows total")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    total = psql("select count(*) " + SELECTION).strip()
+    print(f"candidates (description present, structure empty): {total}")
+
+    done = 0
+    changed = 0
+    skipped = 0
+    offset = 0
+    previews: list[str] = []
+
+    while True:
+        take = args.batch
+        if args.limit:
+            take = min(take, args.limit - offset)
+            if take <= 0:
+                break
+        rows = fetch(offset, take)
+        if not rows:
+            break
+
+        payloads: list[tuple[str, dict]] = []
+        for row in rows:
+            try:
+                parsed = parse_job(row["d"], row["r"], row["resp"], row["nice"])
+            except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
+                print(f"  parse error {row['id']}: {type(exc).__name__}: {exc}")
+                skipped += 1
+                continue
+            if not parsed or int(parsed.get("item_count") or 0) <= 0:
+                skipped += 1
+                continue
+            payloads.append((row["id"], parsed))
+            if len(previews) < 3:
+                secs = parsed.get("sections") or {}
+                previews.append(
+                    f"  {row['id']}: items={parsed.get('item_count')} "
+                    f"sections={ {k: len(v) for k, v in secs.items()} }")
+
+        if args.dry_run:
+            print(f"[dry-run] offset={offset} fetched={len(rows)} "
+                  f"would_write={len(payloads)} skipped={skipped}")
+            for line in previews:
+                print(line)
+            previews.clear()
+            offset += len(rows)
+            done += len(rows)
+            if args.limit and done >= args.limit:
+                break
+            continue
+
+        if payloads:
+            buf = io.StringIO()
+            writer = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            for jid, parsed in payloads:
+                writer.writerow([jid, json.dumps(parsed, ensure_ascii=False)])
+            body = buf.getvalue()
+
+            # jobs_v3.id is an integer, not a uuid; keep the staging key as text and
+            # compare with a cast so this works whatever the column type becomes.
+            psql("drop table if exists tmp_struct_backfill; "
+                 "create table tmp_struct_backfill (id text primary key, payload jsonb)")
+            psql_copy("copy tmp_struct_backfill (id, payload) from stdin "
+                      "with (format csv, quote '\"', escape '\"')", body)
+            out = psql("update jobs_v3 j set requirements_structured = t.payload "
+                       "from tmp_struct_backfill t where j.id::text = t.id "
+                       "and (j.requirements_structured->>'item_count')::int = 0 "
+                       "returning 1")
+            written = len([ln for ln in out.splitlines() if ln.strip()])
+            changed += written
+            psql("truncate tmp_struct_backfill")
+
+        done += len(rows)
+        offset += len(rows)
+        print(f"offset={offset} fetched={len(rows)} written_this_batch={len(payloads)} "
+              f"total_written={changed} skipped={skipped}")
+        if args.max and changed >= args.max:
+            print(f"reached --max {args.max}")
+            break
+        if len(rows) < take:
+            break
+
+    print(f"\nDONE rows_scanned={done} written={changed} skipped={skipped}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -33,6 +33,10 @@ const eslintConfig = defineConfig([
     // Local browser diagnostics are generated artifacts, not source files.
     '.playwright-cli/**',
     'output/playwright/**',
+    // Scratch scripts and probes (gitignored). They are not source and were the
+    // reason `pnpm validate` stayed red for weeks.
+    'tmp/**',
+    '.tmp/**',
   ]),
 ]);
 

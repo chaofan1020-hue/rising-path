@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
   try {
     const { data, error } = await auth.client
       .from('favorites')
-      .select('job_id, created_at, jobs!inner(id, title, company, region, is_active, is_closed)')
+      .select('job_id, created_at, jobs:jobs_v3!inner(id, title, company, region, is_active, is_closed)')
       .eq('user_id', auth.user.id)
       .eq('jobs.is_active', true)
       .eq('jobs.is_closed', false)

@@ -29,7 +29,7 @@ type SyncState = {
 async function main() {
   const client = getSupabaseClient();
   const { data: jobs, error: jobsError } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,company,job_url,valid_through,updated_at,is_closed')
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('is_active', false)

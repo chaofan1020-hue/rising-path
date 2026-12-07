@@ -2,11 +2,26 @@
 
 import { useState, useEffect } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Briefcase,
+  Calendar,
+  Clock,
+  ExternalLink,
+  Heart,
+  Loader2,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
+
+import { AutoApplyAssistant } from '@/components/auto-apply-assistant';
+import { AuthGuard } from '@/components/auth-guard';
+import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
+import PageBackButton from '@/components/page-back-button';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { Separator } from '@/components/ui/separator';
 import {
   Select,
   SelectContent,
@@ -14,45 +29,48 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  MapPin, 
-  Briefcase, 
-  Users,
-  Building2,
-  ExternalLink,
-  Clock,
-  DollarSign,
-  FileText,
-  Loader2,
-  Send,
-  Heart,
-  Sparkles,
-  Target,
-  CheckCircle,
-  Star,
-  GraduationCap,
-  AlertCircle,
-  Calendar,
-  ChevronRight,
-  ChevronDown,
-  Globe,
-  AlertTriangle,
-  Zap,
-  type LucideIcon,
-} from 'lucide-react';
-import Link from 'next/link';
-import { AuthGuard } from '@/components/auth-guard';
+import {
+  AiSummaryNote,
+  CompanyPanel,
+  DetailList,
+  DetailSection,
+  DetailTabs,
+  FactGrid,
+  FreeBadge,
+  JobDetailHeader,
+  JobPaper,
+  RailCard,
+  SalaryBenchmarkNote,
+  SalarySummary,
+  SimilarJobsPanel,
+  SkillChips,
+  SponsorshipPanel,
+  type GlanceFact,
+} from '@/components/job-detail/job-detail-ui';
+import { ResumeAvailabilityHint } from '@/components/resume-availability-hint';
 import { apiFetch } from '@/lib/api-client';
-import PageBackButton from '@/components/page-back-button';
-import { AutoApplyAssistant } from '@/components/auto-apply-assistant';
-import { useLanguage } from '@/lib/language-context';
-import { getJobDeadlineRemaining } from '@/lib/job-deadline';
-import { CompanyLogo } from '@/components/company-logo';
 import { pickEligibleResumeId } from '@/lib/resume-availability';
+import { readActiveResumeId, writeActiveResumeId } from '@/lib/active-resume';
+import type { SalaryBenchmark } from '@/lib/salary-benchmark';
+import { getJobDeadlineRemaining } from '@/lib/job-deadline';
+import {
+  buildJobCardV2,
+  formatRelativeTime,
+  formatSalaryView,
+  readEducation,
+  readIndustry,
+  readOverview,
+  readSkillSignals,
+} from '@/lib/job-card-v2';
+import {
+  getStructuredSections,
+  type RequirementSectionKey,
+  type StructuredRequirements,
+} from '@/lib/job-requirements-structure';
+import { useLanguage } from '@/lib/language-context';
 import { useResumeAvailability } from '@/hooks/use-resume-availability';
 import { useCreditPrices } from '@/hooks/use-credit-prices';
-import { ResumeAvailabilityHint } from '@/components/resume-availability-hint';
-import { readActiveResumeId, writeActiveResumeId } from '@/lib/active-resume';
+
 
 interface Job {
   id: number;
@@ -66,6 +84,7 @@ interface Job {
   overview?: string;
   responsibilities?: string;
   nice_to_have?: string;
+  requirements_structured?: StructuredRequirements | null;
   salary_range: string;
   job_url: string;
   logo_url?: string;
@@ -74,12 +93,19 @@ interface Job {
   posted_at?: string | null;
   created_at: string;
   valid_through?: string | null;
+  display_status?: 'listed' | 'enriched' | 'stale' | 'closed' | null;
   deadline_time_zone?: string | null;
   application_deadline?: string | null;
   job_type?: string;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
   experience_text?: string | null;
+  is_active?: boolean;
+  workplace_type?: string | null;
+  /** Field provenance, used to tell stated sponsorship from inferred/historical. */
+  field_evidence?: { fields?: Record<string, { status?: string | null; source?: string | null }> } | null;
+  /** Measured peer salary range, present only when the posting itself lists none. */
+  salary_benchmark?: SalaryBenchmark | null;
   // 公司信息
   company_info?: {
     id: number;
@@ -91,6 +117,16 @@ interface Job {
     headquarters?: string;
     industry?: string;
   };
+  // 公司档案（companies 表，官网抽取；缺失时字段为 null）
+  company_profile?: {
+    name: string;
+    domain: string | null;
+    description: string | null;
+    industry: string | null;
+    size_band: string | null;
+    hq_country: string | null;
+    profile_source_url?: string | null;
+  } | null;
 }
 
 function getDeadlineDate(value: string | null | undefined): Date | null {
@@ -172,23 +208,6 @@ const scoreBreakdownLabels: Array<{ key: string; label: string }> = [
   { key: 'profile_fit', label: 'jobDetail.scoreProfileFit' },
 ];
 
-// Badge variants（极简黑白灰：所有信息徽章统一中性灰底）
-function InfoBadge({ icon: Icon, children, variant = 'default' }: { icon: LucideIcon; children: React.ReactNode; variant?: 'default' | 'success' | 'warning' | 'info' }) {
-  const variants = {
-    default: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
-    success: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
-    warning: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
-    info: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
-  };
-  
-  return (
-    <Badge variant="outline" className={`${variants[variant]} rounded-md text-xs md:text-sm font-normal`}>
-      <Icon className="h-3 w-3 mr-1" />
-      {children}
-    </Badge>
-  );
-}
-
 // 内部组件
 function JobDetailContent() {
   const params = useParams();
@@ -196,7 +215,14 @@ function JobDetailContent() {
   const { t, locale } = useLanguage();
   const { actionLabel } = useCreditPrices();
   const [job, setJob] = useState<Job | null>(null);
+  // Parsed requirement sections, when the parser has run for this job. Falls back
+  // to the legacy pipe-separated fields below when absent.
+  const structuredSections = getStructuredSections(job?.requirements_structured);
+  const hasStructuredSections = structuredSections.length > 0;
   const [relatedJobs, setRelatedJobs] = useState<RelatedJob[]>([]);
+  // Total in-catalogue openings for this employer. Separate from `relatedJobs`,
+  // which is capped at four; this is what the sidebar quotes.
+  const [companyOpenRoles, setCompanyOpenRoles] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
@@ -209,8 +235,6 @@ function JobDetailContent() {
   const [matchError, setMatchError] = useState('');
   const [isFavorite, setIsFavorite] = useState(false);
   const [favoriteLoading, setFavoriteLoading] = useState(false);
-  const [showAllResponsibilities, setShowAllResponsibilities] = useState(false);
-  const [showAllRequirements, setShowAllRequirements] = useState(false);
   const [deadlineNow, setDeadlineNow] = useState(0);
 
   const requestedResumeId = searchParams.get('resumeId');
@@ -238,6 +262,8 @@ function JobDetailContent() {
           const relatedData = await relatedRes.json();
           const others = (relatedData.jobs || []).filter((j: Job) => j.id !== data.job.id);
           setRelatedJobs(others.slice(0, 4));
+          const total = Number(relatedData?.pagination?.total);
+          setCompanyOpenRoles(Number.isFinite(total) && total > 0 ? total : null);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : t('jobDetail.loadFailed'));
@@ -446,650 +472,566 @@ function JobDetailContent() {
     : null;
   const isNew = postedDays != null && postedDays <= 7;
   const isHot = (relatedJobs.length > 3);
+  const cardV2 = buildJobCardV2({
+    id: job.id,
+    title: job.title,
+    company: job.company,
+    region: job.region,
+    sponsorship: job.sponsorship,
+    employment_type: job.job_type,
+    employment_category: job.audience,
+    experience_min_years: job.experience_min_years,
+    experience_max_years: job.experience_max_years,
+    salary_range: job.salary_range,
+    posted_at: job.posted_at,
+    job_url: job.job_url,
+    requirements_structured: job.requirements_structured,
+    field_evidence: job.field_evidence,
+    workplace_type: job.workplace_type ?? null,
+    is_active: job.is_active !== false,
+  });
+
+  const salaryLabel = formatSalaryView(cardV2.salary, locale) ?? (job.salary_range?.trim() || null);
+  const workModelLabel = cardV2.location.workModel ? t(`jobCard.workModel.${cardV2.location.workModel}`) : null;
+  const levelLabel = cardV2.level ? t(`jobCard.level.${cardV2.level}`) : null;
+  const employmentLabel = cardV2.employment ? t(`jobCard.employment.${cardV2.employment}`) : null;
+  const locationLabel = cardV2.location.count
+    ? t('jobCard.locationsCount', { count: cardV2.location.count })
+    : cardV2.location.label;
+  // SSR renders the absolute date so hydration is deterministic; the relative
+  // label takes over once the minute ticker has a clock value.
+  const postedLabel = deadlineNow ? formatRelativeTime(job.posted_at, locale, deadlineNow) : postedAtLabel;
+
+  const deadlineValue = job.valid_through || job.application_deadline;
+  const deadlineLabel = formatDeadline(deadlineValue, job.deadline_time_zone);
+  const deadlineRemaining = formatDeadlineRemaining(deadlineValue, deadlineNow, t);
+  const experienceRequirement = formatExperienceRequirement(job, t);
+  const skills = readSkillSignals(job.requirements_structured, 8);
+  const companyIndustry = readIndustry(
+    job.company_profile?.industry ?? job.company_info?.industry ?? null,
+    4,
+  );
+
+  // `jobs.overview` is empty for essentially every feed row, so the page would
+  // open with no summary. Fall back to the employer's own opening paragraph:
+  // quoted verbatim and labelled as a quote, never paraphrased.
+  const curatedOverview = job.overview?.trim() || null;
+  const overviewText = curatedOverview ?? readOverview(job.description);
+  const overviewIsQuote = !curatedOverview && Boolean(overviewText);
+
+  // Structured facts the parser already extracted (degree, field). Section item
+  // counts stay out of the UI — they read as internal metrics, not as answers.
+  const education = readEducation(job.requirements_structured);
+  const degreeLabel = education.level ? t(`jobDetail.degree.${education.level}`) : null;
+  const glanceFacts = [
+    degreeLabel ? { label: t('jobDetail.education'), value: degreeLabel } : null,
+    education.field ? { label: t('jobDetail.major'), value: education.field } : null,
+  ].filter((fact): fact is GlanceFact => fact !== null);
+  const hasAnyBody = Boolean(
+    overviewText ||
+    job.description ||
+    hasStructuredSections ||
+    experienceRequirement ||
+    job.responsibilities ||
+    job.requirements ||
+    job.nice_to_have,
+  );
+  const facts = [salaryLabel, locationLabel, workModelLabel, levelLabel, employmentLabel]
+    .filter((value): value is string => Boolean(value));
+
+  const sectionTitle: Record<RequirementSectionKey, string> = {
+    responsibilities: t('jobDetail.responsibilities'),
+    requirements: t('jobDetail.requirements'),
+    preferred: t('jobDetail.niceToHave'),
+    physical: t('jobDetail.physicalRequirements'),
+    benefits: t('jobDetail.benefits'),
+  };
 
   return (
-    <div className="light-scope min-h-screen bg-white dark:bg-zinc-950">
-      <div className="container mx-auto px-4 py-4 md:py-8 max-w-4xl">
-        {/* 返回按钮 */}
+    <div className="light-scope min-h-screen bg-[#faf7f2] dark:bg-zinc-950">
+      <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6">
         <PageBackButton fallbackHref="/jobs" label={t('jobDetail.backToJobs')} className="mb-4" />
 
-        {/* 主卡片 - 核心信息 */}
-        <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-          <CardContent className="pt-4 md:pt-6">
-            {/* Header: Logo + Title */}
-            <div className="flex items-start gap-3 md:gap-4 mb-4">
-              <CompanyLogo company={job.company} logoUrl={job.logo_url} fallbackLogoUrl={job.logo_fallback_url} size="lg" />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex-1">
-                    <h1 className="text-xl md:text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 mb-1 line-clamp-2">{job.title}</h1>
-                    <p className="text-base md:text-lg text-zinc-500 dark:text-zinc-400 flex items-center gap-2">
-                      <Building2 className="h-4 w-4" />
-                      {job.company}
-                      {isNew && <Badge className="bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs hover:bg-zinc-900">{t('jobDetail.new')}</Badge>}
-                      {isHot && <Badge variant="outline" className="border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-300 text-xs">{t('jobDetail.hot')}</Badge>}
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+          <JobPaper>
+            <DetailTabs
+              items={[
+                { label: t('jobDetail.overview'), active: true },
+                ...(job.company
+                  ? [{ label: t('jobDetail.companyTab'), href: `/jobs?company=${encodeURIComponent(job.company)}` }]
+                  : []),
+              ]}
+              actions={
+                <>
+                  {job.job_url && (
+                    <a
+                      href={`/api/jobs/${job.id}/open`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hidden text-[13.5px] font-semibold text-[#3b3f46] hover:underline sm:inline dark:text-zinc-300"
+                    >
+                      {t('jobDetail.applyOnEmployerSite')}
+                    </a>
+                  )}
+                  <Button
+                    className="h-10 rounded-full bg-[#12100e] px-5 text-[12.5px] font-extrabold uppercase tracking-[0.06em] text-white hover:bg-[#241f1a] dark:bg-white dark:text-zinc-950"
+                    onClick={handleAutoApply}
+                    disabled={applying}
+                  >
+                    {applying ? (
+                      <>
+                        <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+                        {t('jobDetail.opening')}
+                      </>
+                    ) : (
+                      <>{applied ? t('jobDetail.autoApplyAgain') : t('jobDetail.autoApply')}</>
+                    )}
+                  </Button>
+                </>
+              }
+            />
+
+            <JobDetailHeader
+              title={job.title}
+              company={job.company}
+              logoUrl={job.logo_url}
+              fallbackLogoUrl={job.logo_fallback_url}
+              postedLabel={postedLabel}
+              facts={facts}
+              sponsorship={cardV2.sponsorship}
+              badges={
+                <>
+                  {isNew && (
+                    <span className="rounded-full bg-[#f8e9e2] px-2.5 py-[4px] text-[11px] font-bold text-[#4a2318]">
+                      {t('jobDetail.new')}
+                    </span>
+                  )}
+                  {isHot && (
+                    <span className="rounded-full border border-[#efe7dc] px-2.5 py-[4px] text-[11px] font-semibold text-[#6f675c]">
+                      {t('jobDetail.hot')}
+                    </span>
+                  )}
+                </>
+              }
+            />
+
+            {job.display_status === 'stale' && (
+              <div className="mx-5 mb-3 rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12.5px] text-amber-800 sm:mx-7 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                {locale === 'en'
+                  ? 'This posting has not been refreshed recently. It may no longer be open; confirm on the official site before applying.'
+                  : '该岗位近期未刷新，可能已停止招聘；申请前请以官方页面为准。'}
+              </div>
+            )}
+
+            <div className="mx-5 border-t border-[#efe7dc] sm:mx-7 dark:border-white/10" />
+
+            {/* -------------------------------------------------- posting body */}
+            <div>
+              <div>
+                {overviewText && (
+                  <DetailSection
+                    title={t('jobDetail.overview')}
+                    action={
+                      overviewIsQuote ? (
+                        <span className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground/70">
+                          {t('jobDetail.overviewFromJd')}
+                        </span>
+                      ) : (
+                        <AiSummaryNote />
+                      )
+                    }
+                  >
+                    <p className="text-[13.5px] leading-relaxed text-muted-foreground">{overviewText}</p>
+                  </DetailSection>
+                )}
+
+                {glanceFacts.length > 0 && (
+                  <DetailSection title={t('jobDetail.atAGlance')}>
+                    <FactGrid facts={glanceFacts} />
+                  </DetailSection>
+                )}
+
+                {experienceRequirement && (
+                  <DetailSection title={t('jobDetail.experienceRequirement')}>
+                    <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-muted-foreground">
+                      {experienceRequirement}
                     </p>
-                  </div>
-                </div>
+                  </DetailSection>
+                )}
+
+                {hasStructuredSections ? (
+                  <>
+                    {skills.length > 0 && (
+                      <DetailSection title={t('jobDetail.facetSkills')}>
+                        <SkillChips skills={skills} />
+                      </DetailSection>
+                    )}
+                    {structuredSections.map((section) => (
+                      <DetailSection
+                        key={section.key}
+                        title={sectionTitle[section.key]}
+                        subtitle={`${section.items.length}`}
+                      >
+                        <DetailList
+                          items={section.items}
+                          variant={section.key === 'requirements' ? 'check' : 'dot'}
+                        />
+                      </DetailSection>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {job.responsibilities && (
+                      <DetailSection title={t('jobDetail.responsibilities')}>
+                        <DetailList
+                          items={job.responsibilities.split('|').filter((item: string) => item.trim())}
+                        />
+                      </DetailSection>
+                    )}
+                    {job.requirements && (
+                      <DetailSection title={t('jobDetail.requirements')}>
+                        <DetailList
+                          items={job.requirements.split('|').filter((item: string) => item.trim())}
+                          variant="check"
+                        />
+                      </DetailSection>
+                    )}
+                    {job.nice_to_have && (
+                      <DetailSection title={t('jobDetail.niceToHave')}>
+                        <DetailList
+                          items={job.nice_to_have.split('|').filter((item: string) => item.trim())}
+                        />
+                      </DetailSection>
+                    )}
+                  </>
+                )}
+
+                {!job.overview && job.description && (
+                  <DetailSection title={t('jobDetail.description')}>
+                    <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-muted-foreground">
+                      {job.description}
+                    </div>
+                  </DetailSection>
+                )}
+
+                {!hasAnyBody && (
+                  <DetailSection title={t('jobDetail.description')}>
+                    <p className="text-[13.5px] leading-relaxed text-muted-foreground">
+                      {t('jobDetail.noDescription')}
+                    </p>
+                    {job.job_url && (
+                      <a
+                        href={job.job_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-3 inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-[12.5px] font-medium text-foreground transition-colors hover:bg-muted/60"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {t('jobDetail.viewOfficialDetails')}
+                      </a>
+                    )}
+                  </DetailSection>
+                )}
+
+                {!job.description && job.company.toLocaleLowerCase() === 'citadel' && job.job_url && (
+                  <DetailSection title={t('jobDetail.description')}>
+                    <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/20">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                        <p className="text-[12.5px] text-amber-900 dark:text-amber-200">
+                          {t('jobDetail.officialSourceUnavailable')}
+                        </p>
+                      </div>
+                      <a
+                        href={job.job_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-[12.5px] font-medium text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-900/50"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {t('jobDetail.viewOfficialDetails')}
+                      </a>
+                    </div>
+                  </DetailSection>
+                )}
               </div>
             </div>
 
-            {/* 关键信息标签 */}
-            <div className="flex flex-wrap gap-2 mb-4">
-              <InfoBadge icon={MapPin}>{job.region}</InfoBadge>
-              <InfoBadge icon={GraduationCap}>{job.audience || job.job_type || 'Entry-level'}</InfoBadge>
-              {job.direction && <InfoBadge icon={Briefcase}>{job.direction}</InfoBadge>}
-              {formatExperienceSummary(job, t) && <InfoBadge icon={Clock}>{formatExperienceSummary(job, t)}</InfoBadge>}
-              {job.salary_range && (
-                <InfoBadge icon={DollarSign} variant="success">{job.salary_range}</InfoBadge>
-              )}
-              {job.sponsorship && job.sponsorship !== 'unknown' && (
-                <Badge
-                  className={job.sponsorship === 'yes'
-                    ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 hover:bg-zinc-900 text-xs md:text-sm font-medium px-2 py-1'
-                    : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-zinc-100 text-xs md:text-sm font-medium px-2 py-1'
-                  }
-                >
-                  {job.sponsorship === 'yes' ? (
-                    <span className="flex items-center gap-1">
-                      <CheckCircle className="h-3 w-3" />
-                      {t('jobDetail.sponsorshipYes')}
-                    </span>
+            {/* -------------------------------------------------- AI match */}
+            <div>
+              <div>
+                <DetailSection title={t('jobDetail.scoreTitle')}>
+                  <p className="mb-4 text-[12.5px] leading-relaxed text-muted-foreground">
+                    {t('jobDetail.scoreDescription')}
+                  </p>
+
+                  {resumes.length === 0 ? (
+                    <ResumeAvailabilityHint
+                      status={availability.status}
+                      loading={resumesLoading}
+                      error={resumesError ? t('resume.listLoadFailed') : ''}
+                      onRetry={() => void reloadResumes(true)}
+                    />
                   ) : (
-                    <span className="flex items-center gap-1">
-                      <AlertTriangle className="h-3 w-3" />
-                      {t('jobDetail.sponsorshipNo')}
-                    </span>
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+                      <div className="min-w-0 flex-1">
+                        <label htmlFor="job-score-resume" className="mb-1.5 block text-[11.5px] font-medium text-muted-foreground">
+                          {t('jobDetail.selectConfirmedResume')}
+                        </label>
+                        <Select value={selectedResumeId} onValueChange={(value) => { setSelectedResumeId(value); writeActiveResumeId(Number(value)); }}>
+                          <SelectTrigger id="job-score-resume" className="h-10 w-full rounded-xl border-border">
+                            <SelectValue placeholder={t('jobDetail.selectResumePlaceholder')} />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {resumes.map((resume) => (
+                              <SelectItem key={resume.id} value={String(resume.id)}>
+                                {resume.file_name}
+                                {resume.user_info?.name ? ` · ${resume.user_info.name}` : ''}
+                                {resume.profile_version ? ` · v${resume.profile_version}` : ''}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <Button
+                        type="button"
+                        onClick={handleScore}
+                        disabled={!selectedResumeId || matchLoading}
+                        className="h-10 rounded-xl bg-zinc-900 px-5 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                      >
+                        {matchLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+                        {actionLabel(match ? t('jobDetail.rerate') : t('jobDetail.generateScore'), 'ai_match', t('credits.unit'))}
+                      </Button>
+                    </div>
                   )}
-                </Badge>
-              )}
+
+                  {matchError && (
+                    <div className="mt-4 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-[12.5px] text-foreground dark:bg-primary/15">
+                      {matchError}
+                    </div>
+                  )}
+
+                  {match && (
+                    <div className="mt-5 space-y-5 border-t border-border pt-5">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                        <div className="flex items-end gap-2">
+                          <span className="text-5xl font-semibold tracking-tight tabular-nums text-foreground">
+                            {match.match_score}
+                          </span>
+                          <span className="pb-1 text-[12px] text-muted-foreground">{t('jobDetail.matchPoints')}</span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[13px] leading-relaxed text-muted-foreground">{match.match_reason}</p>
+                          <p className="mt-1 text-[11.5px] text-muted-foreground/80">
+                            {t('jobDetail.scoreSnapshot', { version: match.resume_profile_version })}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
+                        {scoreBreakdownLabels.map(({ key, label }) => {
+                          const value = Math.max(0, Math.min(100, Number(match.score_breakdown?.[key] ?? 0)));
+                          return (
+                            <div key={key}>
+                              <div className="mb-1 flex items-center justify-between text-[11.5px] text-muted-foreground">
+                                <span>{t(label)}</span>
+                                <span className="font-medium tabular-nums text-foreground/85">{value}</span>
+                              </div>
+                              <Progress value={value} className="h-1.5" />
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {(match.evidence.length > 0 || match.key_gaps.length > 0) && (
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {match.evidence.length > 0 && (
+                            <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                              <h3 className="mb-1.5 text-[12.5px] font-medium text-emerald-900 dark:text-emerald-200">{t('jobDetail.evidence')}</h3>
+                              <ul className="list-disc space-y-1 pl-4 text-[11.5px] text-emerald-800 dark:text-emerald-300">
+                                {match.evidence.map((item) => <li key={item}>{item}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                          {match.key_gaps.length > 0 && (
+                            <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 dark:bg-primary/15">
+                              <h3 className="mb-1.5 text-[12.5px] font-medium text-foreground">{t('jobDetail.gaps')}</h3>
+                              <ul className="list-disc space-y-1 pl-4 text-[11.5px] text-foreground/80">
+                                {match.key_gaps.map((item) => <li key={item}>{item}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {match.suggestions && (
+                        <div className="rounded-xl border border-border bg-muted/40 p-3">
+                          <h3 className="mb-1.5 text-[12.5px] font-medium text-foreground">{t('jobDetail.suggestions')}</h3>
+                          <p className="text-[12.5px] leading-relaxed text-muted-foreground">{match.suggestions}</p>
+                        </div>
+                      )}
+
+                      <Button asChild variant="outline" className="h-10 rounded-xl border-border">
+                        <Link href={`/optimize?resumeId=${match.resume_id}&jobId=${job.id}&company=${encodeURIComponent(job.company)}&position=${encodeURIComponent(job.title)}&region=${encodeURIComponent(job.region)}&suggestions=${encodeURIComponent(match.suggestions || '')}`}>
+                          <Sparkles className="mr-2 h-4 w-4" />
+                          {t('jobDetail.optimizeForJob')}
+                        </Link>
+                      </Button>
+                    </div>
+                  )}
+                </DetailSection>
+              </div>
             </div>
 
-            {/* 截止日期与剩余时间：日期来自上游 valid_through，不做发布时间推算。 */}
-            {(() => {
-              const deadline = job.valid_through || job.application_deadline;
-              const formattedDeadline = formatDeadline(deadline, job.deadline_time_zone);
-              if (!formattedDeadline) return null;
-              const remaining = formatDeadlineRemaining(deadline, deadlineNow, t);
-              return (
-                <div className="mb-4 space-y-1.5 text-sm">
-                  <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
-                    <Calendar className="h-4 w-4" />
-                    <span>{t('jobs.deadlineLabel')}：{formattedDeadline}</span>
-                  </div>
-                  {remaining && (
-                    <p className="font-semibold text-red-600 dark:text-red-400">
-                      {remaining}
-                    </p>
-                  )}
+            {/* -------------------------------------------------- similar jobs */}
+            {relatedJobs.length > 0 && (
+              <div className="px-5 py-5 sm:px-7">
+                <h2 className="text-[21px] font-extrabold tracking-[-0.02em] text-[#12100e] sm:text-[22px] dark:text-white">
+                  {t('jobDetail.relatedJobs')}
+                </h2>
+                <div className="mt-2">
+                  <SimilarJobsPanel
+                    jobs={relatedJobs.map((related) => ({ id: related.id, title: related.title, location: related.region }))}
+                  />
                 </div>
-              );
-            })()}
+              </div>
+            )}
 
-            <Separator className="my-4 bg-zinc-100 dark:bg-zinc-800" />
+            <div className="mx-5 flex flex-wrap items-center justify-between gap-2 border-t border-[#efe7dc] py-4 text-[11.5px] text-[#6f675c] sm:mx-7 dark:border-white/10 dark:text-zinc-500">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="h-3 w-3" />
+                {t('jobDetail.posted')} {postedAtLabel ?? '—'}
+                {postedDays != null && (
+                  <span className="text-[#8b8378]">
+                    · {postedDays === 0 ? t('jobDetail.today') : t('jobDetail.daysAgo', { days: postedDays })}
+                  </span>
+                )}
+              </span>
+              <a
+                href={`/jobs?company=${encodeURIComponent(job.company)}`}
+                className="inline-flex items-center gap-1 hover:text-[#12100e] dark:hover:text-white"
+              >
+                <Briefcase className="h-3 w-3" />
+                {t('jobDetail.moreCompanyJobs', { company: job.company })}
+              </a>
+            </div>
+          </JobPaper>
 
-            {/* CTA 按钮 */}
-            <div className="flex flex-col sm:flex-row gap-3">
+          {/* ------------------------------------------------------------ rail */}
+          <aside className="space-y-4 lg:sticky lg:top-5 lg:self-start">
+            <RailCard title={t('jobDetail.autoApply')} badge={<FreeBadge />}>
               <Button
-                className="bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 flex-1"
+                className="h-11 w-full rounded-[10px] bg-[#12100e] text-[14px] font-bold text-white hover:bg-[#241f1a] dark:bg-white dark:text-zinc-950"
                 onClick={handleAutoApply}
                 disabled={applying}
               >
                 {applying ? (
                   <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     {t('jobDetail.opening')}
                   </>
-                ) : applied ? (
-                  <>
-                    <Zap className="h-4 w-4 mr-2" />
-                    {t('jobDetail.autoApplyAgain')}
-                  </>
                 ) : (
                   <>
-                    <Zap className="h-4 w-4 mr-2" />
-                    {t('jobDetail.autoApply')}
+                    <Zap className="mr-2 h-4 w-4" />
+                    {applied ? t('jobDetail.autoApplyAgain') : t('jobDetail.autoApply')}
                   </>
                 )}
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                title={isFavorite ? t('jobDetail.unfavorite') : t('jobDetail.favorite')}
-                aria-label={isFavorite ? t('jobDetail.unfavorite') : t('jobDetail.favorite')}
-                aria-pressed={isFavorite}
-                onClick={handleFavorite}
-                disabled={favoriteLoading}
-                className="h-11 w-11 flex-shrink-0 border-zinc-200 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
-              >
-                {favoriteLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Heart className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`} />
-                )}
-              </Button>
-              {job.job_url && (
-                <Button variant="outline" asChild className="flex-1 sm:flex-none border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                  <a href={`/api/jobs/${job.id}/open`} target="_blank" rel="noopener noreferrer">
-                    <ExternalLink className="h-4 w-4 mr-2" />
-                    {t('jobDetail.originalLink')}
-                  </a>
-                </Button>
-              )}
-            </div>
-            <AutoApplyAssistant
-              context={{
-                jobId: Number(params.id),
-                company: job.company,
-                title: job.title,
-                jobUrl: job.job_url,
-                resumeId: selectedResumeId ? Number(selectedResumeId) : undefined,
-              }}
-            />
-          </CardContent>
-        </Card>
-
-        {/* 目标岗位评分 */}
-        <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base text-zinc-900 dark:text-zinc-50">
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-zinc-900 dark:bg-white">
-                <Sparkles className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-              </span>
-              {t('jobDetail.scoreTitle')}
-            </CardTitle>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400">
-              {t('jobDetail.scoreDescription')}
-            </p>
-          </CardHeader>
-          <CardContent>
-            {resumes.length === 0 ? (
-              <ResumeAvailabilityHint
-                status={availability.status}
-                loading={resumesLoading}
-                error={resumesError ? t('resume.listLoadFailed') : ''}
-                onRetry={() => void reloadResumes(true)}
-              />
-            ) : (
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                <div className="min-w-0 flex-1">
-                  <label htmlFor="job-score-resume" className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                    {t('jobDetail.selectConfirmedResume')}
-                  </label>
-                <Select value={selectedResumeId} onValueChange={(value) => { setSelectedResumeId(value); writeActiveResumeId(Number(value)); }}>
-                    <SelectTrigger id="job-score-resume" className="h-10 w-full rounded-xl border-zinc-200 dark:border-zinc-700">
-                      <SelectValue placeholder={t('jobDetail.selectResumePlaceholder')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {resumes.map((resume) => (
-                        <SelectItem key={resume.id} value={String(resume.id)}>
-                          {resume.file_name}
-                          {resume.user_info?.name ? ` · ${resume.user_info.name}` : ''}
-                          {resume.profile_version ? ` · v${resume.profile_version}` : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div className="mt-2 flex gap-2">
                 <Button
                   type="button"
-                  onClick={handleScore}
-                  disabled={!selectedResumeId || matchLoading}
-                  className="h-10 rounded-xl bg-zinc-900 px-5 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  variant="outline"
+                  onClick={handleFavorite}
+                  disabled={favoriteLoading}
+                  aria-pressed={isFavorite}
+                  className="h-10 flex-1 rounded-[10px] border-[#efe7dc] text-[13px] font-semibold text-[#3b3f46]"
                 >
-                  {matchLoading ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  {favoriteLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Sparkles className="mr-2 h-4 w-4" />
+                    <>
+                      <Heart className={`mr-1.5 h-3.5 w-3.5 ${isFavorite ? 'fill-current text-[#c46a4a]' : ''}`} />
+                      {isFavorite ? t('jobDetail.unfavorite') : t('jobDetail.favorite')}
+                    </>
                   )}
-                  {actionLabel(match ? t('jobDetail.rerate') : t('jobDetail.generateScore'), 'ai_match', t('credits.unit'))}
                 </Button>
-              </div>
-            )}
-
-            {matchError && (
-              <div className="mt-4 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-sm text-foreground dark:bg-primary/15">
-                {matchError}
-              </div>
-            )}
-
-            {match && (
-              <div className="mt-5 space-y-5 border-t border-zinc-100 pt-5 dark:border-zinc-800">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-                  <div className="flex items-end gap-2">
-                    <span className="text-5xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-                      {match.match_score}
-                    </span>
-                    <span className="pb-1 text-sm text-zinc-400 dark:text-zinc-500">{t('jobDetail.matchPoints')}</span>
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">{match.match_reason}</p>
-                    <p className="mt-1 text-xs text-zinc-400 dark:text-zinc-500">
-                      {t('jobDetail.scoreSnapshot', { version: match.resume_profile_version })}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
-                  {scoreBreakdownLabels.map(({ key, label }) => {
-                    const value = Math.max(0, Math.min(100, Number(match.score_breakdown?.[key] ?? 0)));
-                    return (
-                      <div key={key}>
-                        <div className="mb-1 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                           <span>{t(label)}</span>
-                          <span className="font-medium text-zinc-700 dark:text-zinc-200">{value}</span>
-                        </div>
-                        <Progress value={value} className="h-1.5" />
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {(match.evidence.length > 0 || match.key_gaps.length > 0) && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {match.evidence.length > 0 && (
-                      <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
-                         <h3 className="mb-1.5 text-sm font-medium text-emerald-900 dark:text-emerald-200">{t('jobDetail.evidence')}</h3>
-                        <ul className="list-disc space-y-1 pl-4 text-xs text-emerald-800 dark:text-emerald-300">
-                          {match.evidence.map((item) => <li key={item}>{item}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                    {match.key_gaps.length > 0 && (
-                      <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 dark:bg-primary/15">
-                         <h3 className="mb-1.5 text-sm font-medium text-foreground">{t('jobDetail.gaps')}</h3>
-                        <ul className="list-disc space-y-1 pl-4 text-xs text-foreground/80">
-                          {match.key_gaps.map((item) => <li key={item}>{item}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
+                {job.job_url && (
+                  <Button variant="outline" asChild className="h-10 flex-1 rounded-[10px] border-[#efe7dc] text-[13px] font-semibold text-[#3b3f46]">
+                    <a href={`/api/jobs/${job.id}/open`} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                      {t('jobDetail.originalLink')}
+                    </a>
+                  </Button>
                 )}
-
-                {match.suggestions && (
-                  <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
-                    <h3 className="mb-1.5 text-sm font-medium text-zinc-900 dark:text-zinc-100">{t('jobDetail.suggestions')}</h3>
-                    <p className="text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">{match.suggestions}</p>
-                  </div>
-                )}
-
-                <Button asChild variant="outline" className="h-10 rounded-xl border-zinc-200 dark:border-zinc-700">
-                  <Link href={`/optimize?resumeId=${match.resume_id}&jobId=${job.id}&company=${encodeURIComponent(job.company)}&position=${encodeURIComponent(job.title)}&region=${encodeURIComponent(job.region)}&suggestions=${encodeURIComponent(match.suggestions || '')}`}>
-                    <Sparkles className="mr-2 h-4 w-4" />
-                    {t('jobDetail.optimizeForJob')}
-                  </Link>
-                </Button>
               </div>
-            )}
-          </CardContent>
-        </Card>
 
-        {/* 公司信息卡 */}
-        {job.company_info && (
-          <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-            <CardContent className="pt-4">
-              <div className="flex items-start gap-3">
-                <CompanyLogo
-                  company={job.company_info.company_name}
+              {job.salary_benchmark && !salaryLabel && (
+                <div className="mt-3">
+                  <SalaryBenchmarkNote benchmark={job.salary_benchmark} />
+                </div>
+              )}
+
+              {(deadlineLabel || deadlineRemaining) && (
+                <p className="mt-3 flex items-center gap-1.5 border-t border-[#f4eee5] pt-3 text-[12.5px] text-[#6f675c] dark:border-white/10 dark:text-zinc-400">
+                  <Calendar className="h-3.5 w-3.5" />
+                  {t('jobs.deadlineLabel')}：{deadlineLabel ?? '—'}
+                  {deadlineRemaining && <span className="font-semibold text-[#b4451f]">· {deadlineRemaining}</span>}
+                </p>
+              )}
+
+              <div className="mt-3 border-t border-[#f4eee5] pt-3 dark:border-white/10">
+                <AutoApplyAssistant
+                  context={{
+                    jobId: Number(params.id),
+                    company: job.company,
+                    title: job.title,
+                    jobUrl: job.job_url,
+                    resumeId: selectedResumeId ? Number(selectedResumeId) : undefined,
+                  }}
+                />
+              </div>
+            </RailCard>
+
+            {/* Employer. Profile facts come from the company's own site
+                (`companies` 表，阶段 D)：一句话、总部、行业、规模都带
+                profile_source_url 可复核；抽不到就显示「未提供」而不是猜。
+                `company_config` 仍是空表，company_info 只做旧数据的兜底。 */}
+            {(job.company_profile || job.company_info || job.company) && (
+              <RailCard>
+                <CompanyPanel
+                  name={job.company_info?.company_name || job.company}
                   logoUrl={job.logo_url}
                   fallbackLogoUrl={job.logo_fallback_url}
-                  size="md"
+                  oneLiner={job.company_profile?.description ?? job.company_info?.short_desc ?? null}
+                  headquarters={job.company_profile?.hq_country ?? job.company_info?.headquarters ?? null}
+                  industry={companyIndustry}
+                  employeeRange={job.company_profile?.size_band ?? null}
+                  website={job.company_profile?.domain ? `https://${job.company_profile.domain}` : null}
+                  careersHref={job.company_info?.careers_page ?? null}
+                  openRoles={companyOpenRoles}
+                  jobsHref={job.company ? `/jobs?company=${encodeURIComponent(job.company)}` : null}
                 />
-                <div className="flex-1">
-                  <h3 className="font-semibold text-base mb-1 text-zinc-900 dark:text-zinc-50">{job.company_info.company_name}</h3>
-                  {job.company_info.short_desc && (
-                    <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-2">{job.company_info.short_desc}</p>
-                  )}
-                  {job.company_info.headquarters && (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1 mb-1">
-                      <MapPin className="h-3 w-3" />
-                      {job.company_info.headquarters}
-                    </p>
-                  )}
-                  {job.company_info.industry && (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-2">
-                       {t('jobDetail.industry')}: {job.company_info.industry}
-                    </p>
-                  )}
-                </div>
-              </div>
-              {job.company_info.full_desc && (
-                <div className="mt-4 pt-4 border-t border-zinc-100 dark:border-zinc-800">
-                  <h4 className="font-medium text-sm mb-2 flex items-center gap-2 text-zinc-900 dark:text-zinc-50">
-                    <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                      <Building2 className="h-3 w-3 text-white dark:text-zinc-900" />
-                    </span>
-                     {t('jobDetail.companyIntro')}
-                  </h4>
-                  <p className="text-sm text-zinc-500 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap">
-                    {job.company_info.full_desc}
-                  </p>
-                </div>
-              )}
-              {job.company_info.careers_page && (
-                <div className="mt-4">
-                  <a
-                    href={job.company_info.careers_page}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-sm text-zinc-900 dark:text-zinc-100 hover:underline"
-                  >
-                    <Globe className="h-3 w-3" />
-                     {t('jobDetail.allCompanyJobs')}
-                    <ChevronRight className="h-3 w-3" />
-                  </a>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+              </RailCard>
+            )}
 
-        {/* 岗位概述 */}
-         {job.overview && (
-          <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none bg-zinc-50/80 dark:bg-zinc-900/40">
-            <CardContent className="pt-4">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-5 h-5 rounded-md bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                  <FileText className="h-3 w-3 text-white dark:text-zinc-900" />
-                </span>
-                 <span className="font-medium text-sm text-zinc-900 dark:text-zinc-50">{t('jobDetail.overview')}</span>
-              </div>
-              <p className="text-sm md:text-base text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                {job.overview}
-              </p>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* 经验要求：只显示官网正文或官方 ATS 字段中明确给出的要求。 */}
-         {formatExperienceRequirement(job, t) && (
-          <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base text-zinc-900 dark:text-zinc-50">
-                <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                  <Clock className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                </span>
-                 {t('jobDetail.experienceRequirement')}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-               <p className="whitespace-pre-wrap text-sm text-zinc-500 dark:text-zinc-400">{formatExperienceRequirement(job, t)}</p>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* 岗位职责 */}
-        {job.responsibilities && (() => {
-          const items = job.responsibilities.split('|').filter((item: string) => item.trim());
-          const initialCount = 5;
-          const showExpand = items.length > initialCount;
-          const displayItems = showExpand && !showAllResponsibilities ? items.slice(0, initialCount) : items;
-          
-          return (
-            <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-              <CardHeader className="pb-2">
-                <CardTitle className="flex items-center justify-between text-base">
-                  <span className="flex items-center gap-2 text-zinc-900 dark:text-zinc-50">
-                    <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                      <Target className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                    </span>
-                     {t('jobDetail.responsibilities')}
-                     <Badge variant="secondary" className="text-xs ml-1 bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-zinc-100">{items.length}{t('jobDetail.items')}</Badge>
-                  </span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-2">
-                  {displayItems.map((item: string, index: number) => (
-                    <li key={index} className="flex items-start gap-3">
-                      <span className="flex-shrink-0 w-5 h-5 rounded-full bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 flex items-center justify-center text-xs font-medium mt-0.5">
-                        {index + 1}
-                      </span>
-                      <span className="text-sm text-zinc-500 dark:text-zinc-400">{item.trim()}</span>
-                    </li>
-                  ))}
-                </ul>
-                {showExpand && (
-                  <Button
-                    variant="ghost"
-                    className="w-full mt-3 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                    onClick={() => setShowAllResponsibilities(!showAllResponsibilities)}
-                  >
-                    {showAllResponsibilities ? (
-                      <>
-                        <ChevronDown className="h-4 w-4 mr-1 rotate-180" />
-                         {t('jobDetail.collapse')}
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="h-4 w-4 mr-1" />
-                         {t('jobDetail.viewAllResponsibilities', { count: items.length })}
-                      </>
-                    )}
-                  </Button>
-                )}
-              </CardContent>
-            </Card>
-          );
-        })()}
-
-        {/* 任职要求 */}
-        {job.requirements && (() => {
-          const items = job.requirements.split('|').filter((item: string) => item.trim());
-          const initialCount = 5;
-          const showExpand = items.length > initialCount;
-          const displayItems = showExpand && !showAllRequirements ? items.slice(0, initialCount) : items;
-          
-          return (
-            <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-              <CardHeader className="pb-2">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <span className="flex items-center gap-2 text-zinc-900 dark:text-zinc-50">
-                    <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                      <CheckCircle className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                    </span>
-                     {t('jobDetail.requirements')}
-                     <Badge variant="secondary" className="text-xs ml-1 bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-zinc-100">{items.length}{t('jobDetail.items')}</Badge>
-                  </span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-2">
-                  {displayItems.map((item: string, index: number) => (
-                    <li key={index} className="flex items-start gap-3">
-                      <CheckCircle className="h-4 w-4 text-zinc-300 dark:text-zinc-600 flex-shrink-0 mt-1" />
-                      <span className="text-sm text-zinc-500 dark:text-zinc-400">{item.trim()}</span>
-                    </li>
-                  ))}
-                </ul>
-                {showExpand && (
-                  <Button
-                    variant="ghost"
-                    className="w-full mt-3 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                    onClick={() => setShowAllRequirements(!showAllRequirements)}
-                  >
-                    {showAllRequirements ? (
-                      <>
-                        <ChevronDown className="h-4 w-4 mr-1 rotate-180" />
-                         {t('jobDetail.collapse')}
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="h-4 w-4 mr-1" />
-                         {t('jobDetail.viewAllRequirements', { count: items.length })}
-                      </>
-                    )}
-                  </Button>
-                )}
-              </CardContent>
-            </Card>
-          );
-        })()}
-
-        {/* 加分项 */}
-        {job.nice_to_have && (
-          <Card className="mb-4 rounded-2xl border-dashed border-zinc-200 dark:border-zinc-800 shadow-none bg-zinc-50/80 dark:bg-zinc-900/40">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base text-zinc-900 dark:text-zinc-50">
-                <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                  <Star className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                </span>
-                 {t('jobDetail.niceToHave')}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <ul className="space-y-2">
-                {job.nice_to_have.split('|').filter((item: string) => item.trim()).map((item: string, index: number) => (
-                  <li key={index} className="flex items-start gap-3">
-                    <Star className="h-4 w-4 text-zinc-300 dark:text-zinc-600 flex-shrink-0 mt-1" />
-                    <span className="text-sm text-zinc-500 dark:text-zinc-400">{item.trim()}</span>
-                  </li>
-                ))}
-              </ul>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* 原始岗位描述 - 如果没有结构化数据 */}
-        {!job.overview && job.description && (
-          <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-base text-zinc-900 dark:text-zinc-50">
-                <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                  <FileText className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                </span>
-                 {t('jobDetail.description')}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="whitespace-pre-wrap text-sm text-zinc-500 dark:text-zinc-400">
-                {job.description}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {!job.description && job.company.toLocaleLowerCase() === 'citadel' && job.job_url && (
-          <Card className="mb-4 rounded-2xl border-amber-200 bg-amber-50/60 dark:border-amber-900/60 dark:bg-amber-950/20 shadow-none">
-            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
-                <p className="text-sm text-amber-900 dark:text-amber-200">
-                  {t('jobDetail.officialSourceUnavailable')}
-                </p>
-              </div>
-              <a
-                href={job.job_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-medium text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-900/50"
-              >
-                <ExternalLink className="h-4 w-4" />
-                {t('jobDetail.viewOfficialDetails')}
-              </a>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* 同公司其他岗位 - 优先跳转到公司招聘页面 */}
-        {(relatedJobs.length > 0 || job.company_info?.careers_page) && (
-          <Card className="mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center justify-between text-base">
-                <span className="flex items-center gap-2 text-zinc-900 dark:text-zinc-50">
-                  <span className="w-6 h-6 rounded-lg bg-zinc-900 dark:bg-white flex items-center justify-center flex-shrink-0">
-                    <Building2 className="h-3.5 w-3.5 text-white dark:text-zinc-900" />
-                  </span>
-                   {t('jobDetail.relatedJobs')} {relatedJobs.length > 0 && `(${relatedJobs.length})`}
-                </span>
-                {job.company_info?.careers_page && (
-                  <a
-                    href={job.company_info.careers_page}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 flex items-center gap-1 transition-colors"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <Globe className="h-3 w-3" />
-                     {t('jobDetail.viewAllJobs')}
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {relatedJobs.length > 0 ? (
-                <div className="space-y-2">
-                  {relatedJobs.map((relatedJob) => (
-                    <Link
-                      key={relatedJob.id}
-                      href={`/jobs/${relatedJob.id}`}
-                      className="flex items-center justify-between p-3 rounded-lg hover:bg-zinc-50 dark:hover:bg-zinc-800/60 transition-colors group"
-                    >
-                      <div>
-                        <p className="font-medium text-sm text-zinc-900 dark:text-zinc-50">{relatedJob.title}</p>
-                        <p className="text-xs text-zinc-400 dark:text-zinc-500 flex items-center gap-1 mt-0.5">
-                          <MapPin className="h-3 w-3" />
-                          {relatedJob.region}
-                        </p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-zinc-300 dark:text-zinc-600 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 transition-colors" />
-                    </Link>
-                  ))}
-                </div>
-              ) : job.company_info?.careers_page ? (
-                <a
-                  href={job.company_info.careers_page}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-2 p-4 rounded-lg bg-zinc-50 hover:bg-zinc-100 dark:bg-zinc-800/60 dark:hover:bg-zinc-800 transition-colors text-zinc-900 dark:text-zinc-100 font-medium"
-                >
-                  <Globe className="h-5 w-5" />
-                   {t('jobDetail.applyOnWebsite', { company: job.company })}
-                  <ExternalLink className="h-4 w-4" />
-                </a>
-              ) : null}
-            </CardContent>
-          </Card>
-        )}
-
-        {/* 底部信息 */}
-        <Card className="rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none">
-          <CardContent className="pt-4">
-            <div className="flex items-center justify-between text-xs text-zinc-400 dark:text-zinc-500">
-              <div className="flex items-center gap-1">
-                {postedAtLabel ? (
-                  <>
-                    <Clock className="h-3 w-3" />
-                    <span>{t('jobDetail.posted')} {postedAtLabel}</span>
-                    {postedDays != null && (
-                      <>
-                        <span className="mx-2">·</span>
-                        <span>{postedDays === 0 ? t('jobDetail.today') : t('jobDetail.daysAgo', { days: postedDays })}</span>
-                      </>
-                    )}
-                  </>
-                ) : null}
-              </div>
-              <Button variant="ghost" size="sm" className="h-7 text-xs text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-zinc-100" asChild>
-                <a href={`/jobs?company=${encodeURIComponent(job.company)}`}>
-                  <Briefcase className="h-3 w-3 mr-1" />
-                   {t('jobDetail.moreCompanyJobs', { company: job.company })}
-                </a>
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+            <RailCard title={t('jobDetail.sponsorshipTitle')}>
+              <SponsorshipPanel
+                kind={cardV2.sponsorship.kind}
+                basis={cardV2.sponsorship.basis}
+                companyName={job.company}
+              />
+            </RailCard>
+          </aside>
+        </div>
       </div>
     </div>
   );
 }
 
 export default function JobDetailPage() {
-  return (
-    <AuthGuard>
-      <JobDetailContent />
-    </AuthGuard>
-  );
+  // 决策 D2（12-07）：公开详情页开关打开时不套登录门禁；
+  // 投递/收藏等动作仍然各自要求登录。
+  const content = <JobDetailContent />;
+  if (isPublicJobDetailEnabled()) return content;
+  return <AuthGuard>{content}</AuthGuard>;
 }

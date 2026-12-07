@@ -21,6 +21,9 @@ export interface JobFeedState {
   reconcile_open_seen: number;
   last_incremental_success_at: string | null;
   last_reconcile_success_at: string | null;
+  last_page_at: string | null;
+  caught_up_at: string | null;
+  upstream_watermark_at: string | null;
   last_error: string | null;
   consecutive_failures: number;
   last_attempted_at: string | null;
@@ -38,6 +41,8 @@ export interface JobFeedRunResult extends JobsFeedSyncResult {
   duration_ms: number;
   stop_reason: 'page_budget' | 'time_budget' | null;
   reconciliation?: { missing: number; closed: number };
+  /** Time spent rebuilding facet counts at the end of the run, when it ran. */
+  facets_refreshed_ms?: number;
 }
 
 export function shouldHoldJobFeedCursor(result: Pick<JobsFeedSyncResult, 'fatal_failures'>): boolean {
@@ -200,6 +205,14 @@ async function releaseLease(client: SupabaseClient, owner: string, sourceSystem 
   if (error) console.error(`释放岗位同步租约失败: ${error.message}`);
 }
 
+function topCounts(counts: Record<string, number>, limit: number): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(counts)
+      .sort((left, right) => right[1] - left[1])
+      .slice(0, limit),
+  );
+}
+
 function emptyResult(mode: JobFeedSyncMode): JobFeedRunResult {
   return {
     mode,
@@ -220,6 +233,7 @@ function emptyResult(mode: JobFeedSyncMode): JobFeedRunResult {
     stop_reason: null,
     next_cursor: null,
     has_more: false,
+    upstream_watermark_at: null,
     open_seen: 0,
     skipped_by_reason: {},
     company_observations: {},
@@ -246,16 +260,26 @@ export async function runJobFeedSync(options: {
   if (mode === 'reconcile' && process.env.JOBS_ALLOW_FULL_RECONCILE !== 'true') {
     throw new Error('完整岗位对账默认关闭。它仅用于人工恢复审计，须显式设置 JOBS_ALLOW_FULL_RECONCILE=true');
   }
-  const incrementalPolicy = getIncrementalSyncPolicy();
-  const maxPages = Math.min(
-    Math.max(options.maxPages ?? (mode === 'reconcile' ? 1000 : incrementalPolicy.maxPages), 1),
-    mode === 'reconcile' ? 1000 : MAX_INCREMENTAL_PAGES,
-  );
   const owner = randomUUID();
   // `job_sync_state.source_system` is varchar(50). Keep company cursors
   // isolated without exceeding that persisted key limit.
   const stateSourceSystem = options.companyId ? `feed:company:${options.companyId}` : JOBS_FEED_SOURCE;
   const state = await getJobFeedState(client, stateSourceSystem);
+  const incrementalPolicy = getIncrementalSyncPolicy();
+  // A non-null cursor means the previous round stopped before the feed ended.
+  // Drain that backlog with the full catch-up budget; a null cursor means the
+  // normal steady path, which should stay small so one slow page cannot turn
+  // the 5-minute worker into a permanent catch-up loop.
+  const catchingUp = mode === 'incremental' && Boolean(state.cursor);
+  const defaultMaxPages = mode === 'reconcile'
+    ? 1000
+    : catchingUp
+      ? incrementalPolicy.maxPages
+      : Math.min(2, incrementalPolicy.maxPages);
+  const maxPages = Math.min(
+    Math.max(options.maxPages ?? defaultMaxPages, 1),
+    mode === 'reconcile' ? 1000 : MAX_INCREMENTAL_PAGES,
+  );
   await claimLease(client, owner, stateSourceSystem);
   const runId = await recordJobSyncRunStart(client, {
     source_system: stateSourceSystem,
@@ -356,9 +380,21 @@ export async function runJobFeedSync(options: {
       aggregate.write_fallback_rows += page.write_fallback_rows;
       aggregate.write_duration_ms += page.write_duration_ms;
       aggregate.open_seen += page.open_seen;
+      if (page.upstream_watermark_at
+        && (!aggregate.upstream_watermark_at || page.upstream_watermark_at > aggregate.upstream_watermark_at)) {
+        aggregate.upstream_watermark_at = page.upstream_watermark_at;
+      }
       for (const [reason, count] of Object.entries(page.skipped_by_reason)) {
         aggregate.skipped_by_reason[reason] = (aggregate.skipped_by_reason[reason] || 0) + count;
       }
+      if (page.region_filtered_by_country) {
+        const histogram = aggregate.region_filtered_by_country
+          || (aggregate.region_filtered_by_country = {});
+        for (const [country, count] of Object.entries(page.region_filtered_by_country)) {
+          histogram[country] = (histogram[country] || 0) + count;
+        }
+      }
+      if (page.region_filter_mode) aggregate.region_filter_mode = page.region_filter_mode;
       for (const [company, observation] of Object.entries(page.company_observations)) {
         const current = aggregate.company_observations[company] || {
           received: 0,
@@ -406,26 +442,42 @@ export async function runJobFeedSync(options: {
         throw new Error(`岗位同步第 ${aggregate.pages} 页发生 ${page.fatal_failures} 个页面级失败，已保留游标等待重试`);
       }
 
+      const pageAt = new Date().toISOString();
       if (mode === 'reconcile') {
         await updateState(client, {
           reconcile_cursor: page.has_more ? page.next_cursor : null,
           reconcile_pages: state.reconcile_pages + aggregate.pages,
           reconcile_open_seen: state.reconcile_open_seen + aggregate.open_seen,
+          last_page_at: pageAt,
+          ...(page.upstream_watermark_at ? { upstream_watermark_at: page.upstream_watermark_at } : {}),
+          ...(page.has_more ? {} : { caught_up_at: pageAt }),
           last_error: null,
           consecutive_failures: 0,
         }, stateSourceSystem);
       } else {
         await updateState(client, {
           cursor: page.has_more ? page.next_cursor : null,
+          last_page_at: pageAt,
+          ...(page.upstream_watermark_at ? { upstream_watermark_at: page.upstream_watermark_at } : {}),
           last_error: null,
           consecutive_failures: 0,
-          ...(page.has_more ? {} : { last_incremental_success_at: new Date().toISOString() }),
+          ...(page.has_more
+            ? {}
+            : { last_incremental_success_at: pageAt, caught_up_at: pageAt }),
         }, stateSourceSystem);
       }
 
       await recordFeedCompanyObservations(client, page.company_observations, page.next_cursor || null);
 
-      console.log(JSON.stringify({ phase: mode, page: aggregate.pages, ...page }));
+      // The region histogram is diagnostic only; keep the log line bounded and
+      // report the top countries so a full reconcile pass stays readable.
+      const pageForLog = page.region_filtered_by_country
+        ? {
+          ...page,
+          region_filtered_by_country: topCounts(page.region_filtered_by_country, 25),
+        }
+        : page;
+      console.log(JSON.stringify({ phase: mode, page: aggregate.pages, ...pageForLog }));
       if (!page.has_more) {
         aggregate.completed = true;
         break;
@@ -514,6 +566,22 @@ export async function runJobFeedSync(options: {
       write_duration_ms: aggregate.write_duration_ms,
       stop_reason: aggregate.stop_reason,
     });
+
+    // Facet counts are precomputed (migration 0173) and read by /api/jobs/facets;
+    // they go stale the moment the catalogue moves, so they are rebuilt once per
+    // run that actually changed something. Best-effort on purpose: a missing
+    // function means the database predates 0173, and that must not fail a sync
+    // that already wrote its rows.
+    if (aggregate.upserted > 0 || aggregate.closed > 0) {
+      const facetStartedAt = Date.now();
+      const { error: facetError } = await client.rpc('refresh_job_facets');
+      if (facetError) {
+        console.warn('refresh_job_facets 失败，计数将保持旧值直到下次同步', facetError.message);
+      } else {
+        aggregate.facets_refreshed_ms = Date.now() - facetStartedAt;
+      }
+    }
+
     return aggregate;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

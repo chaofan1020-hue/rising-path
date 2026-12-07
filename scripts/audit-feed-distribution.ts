@@ -45,13 +45,13 @@ async function main() {
     const companyRows = (companies || []) as Array<{ company_name?: unknown; job_count?: unknown }>;
     const cloudflare = companyRows.find((row) => text(row.company_name).toLowerCase() === 'cloudflare');
     const { count: activeCount, error: activeError } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('*', { count: 'exact', head: true })
       .eq('is_active', true)
       .eq('source_system', 'collector_feed');
     if (activeError) throw new Error(`读取 active 数量失败: ${activeError.message}`);
     const { data: cloudflareJobs, error: jobsError } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,company,region,job_url,is_active,is_closed,valid_through,updated_at')
       .ilike('company', '%Cloudflare%')
       .order('updated_at', { ascending: false })

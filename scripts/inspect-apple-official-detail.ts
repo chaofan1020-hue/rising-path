@@ -7,7 +7,7 @@ loadDotenv({ path: '.env.local' });
 async function main(): Promise<void> {
   const client = getSupabaseClient();
   const { data, error } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,external_job_id,title,job_url')
     .eq('company', 'Apple')
     .eq('source_system', 'collector_feed')

@@ -43,7 +43,7 @@ async function main() {
   for (const field of FIELDS) {
     const { count, error } = await withRetry(
       () => Promise.resolve(client
-        .from('jobs')
+        .from('jobs_v3')
         .select('*', { count: 'exact', head: true })
         .eq('source_system', JOBS_FEED_SOURCE)
         .eq('is_active', true)
@@ -59,7 +59,7 @@ async function main() {
   for (let offset = 0; ; offset += pageSize) {
     const { data: page, error } = await withRetry(
       () => Promise.resolve(client
-        .from('jobs')
+        .from('jobs_v3')
         .select('deadline_source, salary_source, location_source, employment_category, experience_min_years, experience_text')
         .eq('source_system', JOBS_FEED_SOURCE)
         .eq('is_active', true)

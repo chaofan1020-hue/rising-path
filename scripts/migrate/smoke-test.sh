@@ -80,7 +80,7 @@ fi
 echo
 echo "[3] PostgREST（anon 身份读公开岗位）"
 if [ -n "${ANON_KEY}" ]; then
-  expect_status "GET /rest/v1/jobs?select=id&limit=1" 200 "${SUPABASE_URL}/rest/v1/jobs?select=id&limit=1" \
+  expect_status "GET /rest/v1/jobs_v3?select=id&limit=1" 200 "${SUPABASE_URL}/rest/v1/jobs_v3?select=id&limit=1" \
     -H "apikey: ${ANON_KEY}" -H "Authorization: Bearer ${ANON_KEY}"
 else
   warn "ANON_KEY 未设置，跳过 PostgREST 检查"

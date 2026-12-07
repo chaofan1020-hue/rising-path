@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   const jobs: JobRow[] = [];
   for (let offset = 0; ; offset += 1_000) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,is_active,is_closed,external_job_id')
       .eq('company', 'JPMorgan Chase')
       .eq('source_system', 'collector_feed')

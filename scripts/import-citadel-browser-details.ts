@@ -129,7 +129,7 @@ async function main(): Promise<void> {
 
   const client = getSupabaseClient();
   const { data, error } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,company,job_url,source_url,description,requirements,responsibilities,region,is_active,is_closed,field_evidence')
     .eq('company', 'Citadel');
   if (error) throw new Error(`读取 Citadel 岗位失败: ${error.message}`);
@@ -182,7 +182,7 @@ async function main(): Promise<void> {
       result.would_update += 1;
       if (!write) continue;
       const { data: updated, error: updateError } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .update(patch)
         .eq('id', job.id)
         .eq('company', 'Citadel')
@@ -250,7 +250,7 @@ async function main(): Promise<void> {
     result.would_create += 1;
     if (!write) continue;
     const { data: created, error: createError } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .insert({ ...payload, last_verified_at: item.captured_at })
       .select('id,job_url');
     if (createError) throw new Error(`创建 Citadel 岗位 ${item.job_url} 失败: ${createError.message}`);

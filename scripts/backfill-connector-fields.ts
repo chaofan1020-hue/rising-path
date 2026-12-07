@@ -145,7 +145,7 @@ async function activeCompanyJobs(company: string, afterId: number | null): Promi
   const jobs: ExistingJob[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     let query = client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,external_job_id,region,location_source,workplace_type,employment_category,experience_min_years,experience_max_years,experience_text,salary_range,salary_source,valid_through,deadline_source,field_evidence')
       .eq('source_system', 'collector_feed')
       .eq('company', company)
@@ -317,7 +317,7 @@ async function main(): Promise<void> {
       fields: nextEvidence,
     };
     const { error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .update(patch)
       .eq('id', job.id)
       .eq('source_system', 'collector_feed')

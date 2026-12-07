@@ -6,6 +6,9 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { JobCardV2, JobCardListV2 } from '@/components/job-card-v2';
+import type { JobCardModel } from '@/lib/job-card';
+import { buildJobCardV2, type JobCardV2Model } from '@/lib/job-card-v2';
 import {
   Sheet,
   SheetContent,
@@ -20,6 +23,11 @@ import Link from 'next/link';
 import { AuthGuard } from '@/components/auth-guard';
 import { apiFetch } from '@/lib/api-client';
 import { Header1 } from '@/components/header1';
+import { JobGeoFilter, type JobFilterFacets } from '@/components/job-geo-filter';
+import { ActiveFilterChips, BrowseRail, FilterSelect, JobsSearchInput, ResultsCount } from '@/components/jobs-v2/jobs-browse';
+import { FUNCTION_VALUES } from '@/lib/job-filter-params';
+import { facetCountMap, useJobFacets } from '@/hooks/use-job-facets';
+import { browseSearchMatches, browseStateToFilters, buildBrowseUrl, readBrowseState } from '@/lib/job-filter-url';
 import { useLanguage } from '@/lib/language-context';
 import { getJobDeadlineRemaining } from '@/lib/job-deadline';
 import { formatLocationDisplay, localizeJobEnum } from '@/lib/job-display';
@@ -39,6 +47,7 @@ interface Job {
   logo_fallback_url?: string;
   sponsorship?: 'yes' | 'no' | 'unknown';
   employment_category?: string | null;
+  employment_type?: string | null;
   job_type?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
@@ -49,6 +58,10 @@ interface Job {
   is_active?: boolean;
   created_at: string;
   updated_at?: string;
+  /** Computed server-side in /api/jobs; the listing renders this, not raw columns. */
+  card?: JobCardModel;
+  /** Refined contract: company context + seniority + work model. */
+  card_v2?: JobCardV2Model;
 }
 
 function getDeadlineDate(value: string | null | undefined): Date | null {
@@ -829,12 +842,20 @@ function JobsContent() {
   const [totalJobsIsUnknown, setTotalJobsIsUnknown] = useState(false);
   const [hasMoreJobs, setHasMoreJobs] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
+  // 全量地区筛选：大洲与国家互斥（后端同时收到两者会做 AND）。
+  const [selectedContinents, setSelectedContinents] = useState<string[]>([]);
+  const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [selectedDirections, setSelectedDirections] = useState<string[]>([]);
+  // job_function (0175). The rail is single-select, so this is a string, not an
+  // array, even though the URL contract allows several.
+  const [selectedFunction, setSelectedFunction] = useState('');
   const [selectedJobType, setSelectedJobType] = useState('');
   const [selectedSponsorship, setSelectedSponsorship] = useState('');
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [draftRegions, setDraftRegions] = useState<string[]>([]);
+  const [draftContinents, setDraftContinents] = useState<string[]>([]);
+  const [draftCountries, setDraftCountries] = useState<string[]>([]);
   const [draftDirections, setDraftDirections] = useState<string[]>([]);
   const [draftJobType, setDraftJobType] = useState('');
   const [draftSponsorship, setDraftSponsorship] = useState('');
@@ -850,6 +871,65 @@ function JobsContent() {
   const [deadlineNow, setDeadlineNow] = useState(0);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+
+  // The list is statically rendered, so the query string is read in an effect
+  // rather than through useSearchParams (which would force a Suspense boundary
+  // around the whole page). `urlReady` gates the writer below: without it the
+  // first write would race the seeded state and blank the shared link.
+  const [urlReady, setUrlReady] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const seeded = readBrowseState(params);
+    if (seeded.q) setSearchTerm(seeded.q);
+    if (seeded.functions.length > 0) setSelectedFunction(seeded.functions[0]);
+    if (seeded.kinds.length > 0) setSelectedJobType(seeded.kinds[0]);
+    if (seeded.sponsors.length > 0) setSelectedSponsorship(seeded.sponsors[0]);
+    if (seeded.countries.length > 0) setSelectedCountries(seeded.countries);
+    if (seeded.continents.length > 0) setSelectedContinents(seeded.continents);
+    if (seeded.page > 0) setPage(seeded.page);
+    // Deep link from a job page's employer panel: /jobs?company=Acme pre-selects
+    // that employer.
+    const company = params.get('company')?.trim();
+    if (company) {
+      setSelectedCompanies([company]);
+      setDraftCompanies([company]);
+    }
+    setUrlReady(true);
+  }, []);
+
+  // Keep the address bar in step with the filters: a copied link reproduces the
+  // exact list, and Back returns to the previous filter set instead of the bare
+  // page. `replaceState` (not `pushState`) keeps typing in the search box from
+  // flooding the history stack.
+  useEffect(() => {
+    if (!urlReady) return;
+    const filters = browseStateToFilters({
+      q: searchTerm,
+      functions: selectedFunction ? [selectedFunction] : [],
+      kinds: selectedJobType ? [selectedJobType] : [],
+      sponsors: selectedSponsorship ? [selectedSponsorship] : [],
+      countries: selectedCountries,
+      continents: selectedContinents,
+      page,
+    });
+    if (browseSearchMatches(window.location.search, filters)) return;
+    window.history.replaceState(null, '', buildBrowseUrl(window.location.pathname, filters, window.location.search));
+  }, [urlReady, searchTerm, selectedFunction, selectedJobType, selectedSponsorship, selectedCountries, selectedContinents, page]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const seeded = readBrowseState(window.location.search);
+      setSearchTerm(seeded.q);
+      setSelectedJobType(seeded.kinds[0] ?? '');
+      setSelectedSponsorship(seeded.sponsors[0] ?? '');
+      setSelectedCountries(seeded.countries);
+      setSelectedContinents(seeded.continents);
+      setPage(seeded.page);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   
   // 动态配置
   const [configs, setConfigs] = useState<{
@@ -857,6 +937,8 @@ function JobsContent() {
     direction: JobConfig[];
     audience: JobConfig[];
   }>({ region: [], direction: [], audience: [] });
+  // 全量地区筛选选项：仅挂载时拉取一次；失败或后端未部署时保持 null，退回旧的固定地区 chips。
+  const [geoFacets, setGeoFacets] = useState<JobFilterFacets | null>(null);
   const jobsRequestIdRef = useRef(0);
   const jobsFetchedAtRef = useRef(0);
   const previousFilterKeyRef = useRef<string | null>(null);
@@ -872,16 +954,21 @@ function JobsContent() {
   useEffect(() => {
     if (filterOpen) {
       setDraftRegions(selectedRegions);
+      setDraftContinents(selectedContinents);
+      setDraftCountries(selectedCountries);
       setDraftDirections(selectedDirections);
       setDraftJobType(selectedJobType);
       setDraftSponsorship(selectedSponsorship);
       setDraftCompanies(selectedCompanies);
     }
-  }, [filterOpen, selectedRegions, selectedDirections, selectedJobType, selectedSponsorship, selectedCompanies]);
+  }, [filterOpen, selectedRegions, selectedContinents, selectedCountries, selectedDirections, selectedJobType, selectedSponsorship, selectedCompanies]);
 
   const clearFilters = useCallback(() => {
     setSelectedRegions([]);
+    setSelectedContinents([]);
+    setSelectedCountries([]);
     setSelectedDirections([]);
+    setSelectedFunction('');
     setSelectedJobType('');
     setSelectedSponsorship('');
     setSelectedCompanies([]);
@@ -890,6 +977,8 @@ function JobsContent() {
 
   const applyDraftFilters = () => {
     setSelectedRegions(draftRegions);
+    setSelectedContinents(draftContinents);
+    setSelectedCountries(draftCountries);
     setSelectedDirections(draftDirections);
     setSelectedJobType(draftJobType);
     setSelectedSponsorship(draftSponsorship);
@@ -898,19 +987,55 @@ function JobsContent() {
     setFilterOpen(false);
   };
 
+  // 大洲 / 国家 / 旧的固定地区三者互斥：选任一层都清空另外两层。
+  const handleDraftContinentsChange = (values: string[]) => {
+    setDraftContinents(values);
+    if (values.length > 0) {
+      setDraftCountries([]);
+      setDraftRegions([]);
+    }
+  };
+
+  const handleDraftCountriesChange = (values: string[]) => {
+    setDraftCountries(values);
+    if (values.length > 0) {
+      setDraftContinents([]);
+      setDraftRegions([]);
+    }
+  };
+
+  const handleDraftRegionsChange = (values: string[]) => {
+    setDraftRegions(values);
+    if (values.length > 0) {
+      setDraftContinents([]);
+      setDraftCountries([]);
+    }
+  };
+
   useEffect(() => {
     const timeoutId = window.setTimeout(() => setDebouncedSearchTerm(searchTerm), 300);
     return () => window.clearTimeout(timeoutId);
   }, [searchTerm]);
 
   const activeFilterCount = selectedRegions.length
+    + selectedContinents.length
+    + selectedCountries.length
     + selectedDirections.length
     + (selectedJobType ? 1 : 0)
     + (selectedSponsorship ? 1 : 0)
     + selectedCompanies.length;
 
+  const selectedContinentLabels = selectedContinents.map(
+    (value) => geoFacets?.continents.find((continent) => continent.value === value)?.label ?? value,
+  );
+  const selectedCountryNames = selectedCountries.map(
+    (code) => geoFacets?.countries.find((country) => country.code === code)?.name ?? code,
+  );
+
   const activeFilterSummaries = [
     selectedRegions.length > 0 ? { id: 'region', label: `${t('jobs.region')}: ${selectedRegions.join(', ')}` } : null,
+    selectedContinentLabels.length > 0 ? { id: 'continent', label: `${t('jobs.region')}: ${selectedContinentLabels.join(', ')}` } : null,
+    selectedCountryNames.length > 0 ? { id: 'country', label: `${t('jobs.region')}: ${selectedCountryNames.join(', ')}` } : null,
     selectedDirections.length > 0 ? { id: 'direction', label: `${t('jobs.direction')}: ${selectedDirections.join(', ')}` } : null,
     selectedCompanies.length > 0 ? { id: 'company', label: `${t('jobs.company')}: ${selectedCompanies.join(', ')}` } : null,
     selectedJobType ? { id: 'job-type', label: `${t('jobs.jobType')}: ${selectedJobType}` } : null,
@@ -927,8 +1052,14 @@ function JobsContent() {
     try {
       const params = new URLSearchParams();
       if (selectedRegions.length > 0) {
+        // region= 优先于 country/continent，界面层已保证三者互斥。
         selectedRegions.forEach(r => params.append('region', r));
+      } else if (selectedContinents.length > 0) {
+        selectedContinents.forEach(c => params.append('continent', c));
+      } else if (selectedCountries.length > 0) {
+        selectedCountries.forEach(c => params.append('country', c));
       }
+      if (selectedFunction) params.append('function', selectedFunction);
       if (selectedDirections.length > 0) {
         selectedDirections.forEach(d => params.append('direction', d));
       }
@@ -970,11 +1101,13 @@ function JobsContent() {
     } finally {
       if (requestId === jobsRequestIdRef.current) setLoading(false);
     }
-  }, [page, pageSize, debouncedSearchTerm, selectedRegions, selectedDirections, selectedCompanies, selectedJobType, selectedSponsorship]);
+  }, [page, pageSize, debouncedSearchTerm, selectedRegions, selectedContinents, selectedCountries, selectedDirections, selectedFunction, selectedCompanies, selectedJobType, selectedSponsorship]);
 
   const activeFilterKey = JSON.stringify([
     debouncedSearchTerm,
     selectedRegions,
+    selectedContinents,
+    selectedCountries,
     selectedDirections,
     selectedCompanies,
     selectedJobType,
@@ -1054,6 +1187,40 @@ function JobsContent() {
     fetchAppliedJobIds();
     fetchFavoriteJobIds();
   }, [fetchAppliedJobIds, fetchFavoriteJobIds]);
+
+  useEffect(() => {
+    // 全量地区筛选项只在挂载时拉一次；其他筛选变化会重新请求岗位列表，但不会再打这个接口。
+    let cancelled = false;
+    apiFetch('/api/jobs/filters', { cache: 'no-store' })
+      .then((response) => {
+        if (!response.ok) throw new Error(`Job filter facets request failed (${response.status})`);
+        return response.json() as Promise<Partial<JobFilterFacets>>;
+      })
+      .then((data) => {
+        if (cancelled || !data || data.unavailable === true) return;
+        if (!Array.isArray(data.continents) || !Array.isArray(data.countries)) return;
+        // 目录为空（或后端降级）时没有可选的地区，保留旧的固定地区 chips。
+        if (data.continents.length === 0 && data.countries.length === 0) return;
+        // 全量地区筛选器接管后，旧的固定地区选择不再有可编辑入口，清掉以免
+        // 出现“界面显示全部、实际仍带 region=”的幽灵筛选。
+        setSelectedRegions((current) => (current.length > 0 ? [] : current));
+        setDraftRegions((current) => (current.length > 0 ? [] : current));
+        setGeoFacets({
+          continents: data.continents,
+          countries: data.countries,
+          unplaced: Number(data.unplaced) || 0,
+          total: Number(data.total) || 0,
+          generated_at: typeof data.generated_at === 'string' ? data.generated_at : '',
+        });
+      })
+      .catch((error) => {
+        // 筛选项接口失败只影响地区筛选器（退回旧的固定地区 chips），不影响岗位列表。
+        if (!cancelled) console.error('Failed to fetch job filter facets:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const refresh = () => {
@@ -1196,10 +1363,134 @@ function JobsContent() {
     detailScrollRef.current?.scrollTo({ top: 0 });
   }, [selectedJobId]);
 
+  // S3: catalogue-wide facet counts, precomputed by refresh_job_facets() and
+  // served from job_facet_counts in ~0.2 ms. They answer "how many openings have
+  // this attribute", not "how many the current filter would leave" — the latter
+  // would need a GROUP BY per interaction.
+  const facets = useJobFacets();
+  const kindCounts = facetCountMap(facets, 'employment_kind');
+  const sponsorshipCounts = facetCountMap(facets, 'sponsorship');
+  const functionCounts = facetCountMap(facets, 'job_function');
+
+  // Only functions that actually have openings, in the canonical order rather
+  // than by count: a rail that reorders itself as the catalogue shifts is hard
+  // to use. The active one stays visible even if its count drops to zero.
+  //
+  // When the counts are unavailable the full vocabulary is shown without badges
+  // instead of an empty rail — otherwise a missing facets table would look like
+  // "this catalogue has no functions".
+  const functionRailItems = functionCounts
+    ? FUNCTION_VALUES
+      .map((value) => ({
+        key: value,
+        label: t(`jobs.function.${value}`),
+        count: functionCounts[value] ?? null,
+      }))
+      .filter((item) => item.key === selectedFunction || (item.count ?? 0) > 0)
+    : FUNCTION_VALUES.map((value) => ({
+      key: value,
+      label: t(`jobs.function.${value}`),
+      count: null,
+    }));
+
+  const railGroups = [
+    {
+      key: 'function',
+      label: t('jobs.function'),
+      items: [{ key: '', label: t('jobs.anyFunctions') }, ...functionRailItems],
+    },
+    {
+      key: 'region',
+      label: t('jobs.region'),
+      items: [
+        { key: '', label: t('jobs.anyRegions') },
+        ...(configs.region ?? []).map((item) => ({ key: item.config_value, label: item.config_value })),
+      ],
+    },
+  ];
+
+  // Every condition the user can see and remove, in the order they were added.
+  // Keeping this as one list means the chips row and the empty state cannot
+  // disagree about which filters are active.
+  const removeFilter = (apply: () => void) => {
+    apply();
+    setPage(0);
+  };
+
+  const activeFilterChips = [
+    searchTerm.trim() ? { id: 'q', label: `“${searchTerm.trim()}”`, onRemove: () => removeFilter(() => setSearchTerm('')) } : null,
+    selectedFunction ? { id: 'function', label: t(`jobs.function.${selectedFunction}`), onRemove: () => removeFilter(() => setSelectedFunction('')) } : null,
+    selectedJobType ? { id: 'jobType', label: localizeJobEnum(selectedJobType, t), onRemove: () => removeFilter(() => setSelectedJobType('')) } : null,
+    selectedSponsorship
+      ? {
+        id: 'sponsorship',
+        label: selectedSponsorship === 'yes'
+          ? t('jobs.sponsorshipYes')
+          : selectedSponsorship === 'no'
+            ? t('jobs.sponsorshipNo')
+            : t('jobs.sponsorshipUnknown'),
+        onRemove: () => removeFilter(() => setSelectedSponsorship('')),
+      }
+      : null,
+    ...selectedRegions.map((region) => ({
+      id: `region-${region}`,
+      label: region,
+      onRemove: () => removeFilter(() => setSelectedRegions((prev) => prev.filter((value) => value !== region))),
+    })),
+    ...selectedContinents.map((continent) => ({
+      id: `continent-${continent}`,
+      label: geoFacets?.continents.find((entry) => entry.value === continent)?.label ?? continent,
+      onRemove: () => removeFilter(() => setSelectedContinents((prev) => prev.filter((value) => value !== continent))),
+    })),
+    ...selectedCountries.map((code) => ({
+      id: `country-${code}`,
+      label: geoFacets?.countries.find((entry) => entry.code === code)?.name ?? code,
+      onRemove: () => removeFilter(() => setSelectedCountries((prev) => prev.filter((value) => value !== code))),
+    })),
+    ...selectedDirections.map((direction) => ({
+      id: `direction-${direction}`,
+      label: localizeJobEnum(direction, t),
+      onRemove: () => removeFilter(() => setSelectedDirections((prev) => prev.filter((value) => value !== direction))),
+    })),
+    ...selectedCompanies.map((company) => ({
+      id: `company-${company}`,
+      label: company,
+      onRemove: () => removeFilter(() => setSelectedCompanies((prev) => prev.filter((value) => value !== company))),
+    })),
+  ].filter((chip): chip is { id: string; label: string; onRemove: () => void } => chip !== null);
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setSelectedJobType('');
+    setSelectedSponsorship('');
+    setSelectedRegions([]);
+    setSelectedContinents([]);
+    setSelectedCountries([]);
+    setSelectedDirections([]);
+    setSelectedFunction('');
+    setSelectedCompanies([]);
+    setPage(0);
+  };
+
+  const railActive = selectedFunction || selectedDirections[0] || selectedRegions[0] || '';
+
+  const handleRailSelect = (groupKey: string, itemKey: string) => {
+    if (groupKey === 'function') {
+      setSelectedFunction(itemKey);
+    } else if (groupKey === 'direction') {
+      setSelectedDirections(itemKey ? [itemKey] : []);
+    } else {
+      setSelectedRegions(itemKey ? [itemKey] : []);
+      setSelectedContinents([]);
+      setSelectedCountries([]);
+    }
+    setPage(0);
+  };
+
   return (
-    <div className="min-h-screen bg-white dark:bg-white">
+    <div className="min-h-screen bg-[#faf7f2] dark:bg-zinc-950">
       <Header1 />
-      <main className="light-scope relative container mx-auto px-4 pt-20 pb-12 sm:px-6 md:pb-16">
+      <main className="light-scope relative mx-auto w-full max-w-[1200px] px-4 pb-12 pt-[5.5rem] sm:px-6 md:pb-16">
         {/* 深色模式顶部琥珀氛围光 */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 hidden h-80 bg-[radial-gradient(60%_60%_at_50%_0%,rgba(255,255,255,0.05),transparent_70%)] dark:block" />
         {/* Hero：单行紧凑头部 */}
@@ -1215,21 +1506,62 @@ function JobsContent() {
           </Link>
         </div>
 
+        <div className="grid gap-5 lg:grid-cols-[248px_minmax(0,1fr)] lg:items-start">
+          <aside className="hidden lg:sticky lg:top-20 lg:block">
+            <BrowseRail
+              railTitle={t('jobs.railTitle')}
+              railSubtitle={t('jobs.railSubtitle')}
+              groups={railGroups}
+              activeKey={railActive}
+              onSelect={handleRailSelect}
+            />
+          </aside>
+
+          <div className="min-w-0">
         {/* Filters */}
-        <Card className="relative mb-4 rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none bg-white dark:bg-zinc-950">
+        <Card className="relative mb-0 rounded-[18px] border-[#efe7dc] shadow-[0_1px_2px_rgba(36,26,16,0.04)] bg-white dark:border-white/10 dark:bg-white/[0.04]">
           <CardContent className="py-3">
             <div className="flex flex-wrap items-center gap-2 md:gap-3">
               {/* 搜索框 */}
-              <div className="relative w-full sm:w-64">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-400 dark:text-zinc-500" />
-                <Input
-                  placeholder={t('jobs.searchPlaceholder')}
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 h-8 border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs focus-visible:ring-zinc-300 dark:focus-visible:ring-zinc-600"
-                />
-              </div>
+              <JobsSearchInput
+                value={searchTerm}
+                onChange={setSearchTerm}
+                placeholder={t('jobs.searchPlaceholder')}
+                className="sm:max-w-[340px]"
+              />
               
+              <FilterSelect
+                label={t('jobs.jobType')}
+                value={selectedJobType}
+                options={jobTypeOptions.map((item) => ({
+                  value: item.config_value,
+                  label: localizeJobEnum(item.config_value, t),
+                  count: kindCounts?.[item.config_value] ?? null,
+                }))}
+                onChange={(value) => {
+                  setSelectedJobType(value);
+                  setPage(0);
+                }}
+                anyLabel={t('jobs.all')}
+                width="w-[150px]"
+              />
+
+              <FilterSelect
+                label={t('jobs.sponsorship')}
+                value={selectedSponsorship}
+                options={[
+                  { value: 'yes', label: t('jobs.sponsorshipYes'), count: sponsorshipCounts?.yes ?? null },
+                  { value: 'no', label: t('jobs.sponsorshipNo'), count: sponsorshipCounts?.no ?? null },
+                  { value: 'unknown', label: t('jobs.sponsorshipUnknown'), count: sponsorshipCounts?.unknown ?? null },
+                ]}
+                onChange={(value) => {
+                  setSelectedSponsorship(value);
+                  setPage(0);
+                }}
+                anyLabel={t('jobs.all')}
+                width="w-[168px]"
+              />
+
               {/* 集中筛选入口：草稿条件在点击应用前不会触发请求 */}
               <div className="flex flex-wrap items-center gap-2 md:gap-3">
                 <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
@@ -1251,7 +1583,18 @@ function JobsContent() {
                     </SheetHeader>
                     <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
                       <FilterSection label={t('jobs.region')} icon={MapPin}>
-                        <CheckboxOptions options={configs.region || []} selected={draftRegions} onChange={setDraftRegions} t={t} />
+                        {geoFacets ? (
+                          <JobGeoFilter
+                            facets={geoFacets}
+                            selectedContinents={draftContinents}
+                            selectedCountries={draftCountries}
+                            onContinentsChange={handleDraftContinentsChange}
+                            onCountriesChange={handleDraftCountriesChange}
+                          />
+                        ) : (
+                          /* 全量地区筛选项不可用时退回旧的固定目标市场 chips。 */
+                          <CheckboxOptions options={configs.region || []} selected={draftRegions} onChange={handleDraftRegionsChange} t={t} />
+                        )}
                       </FilterSection>
                       <FilterSection label={t('jobs.direction')} icon={Briefcase}>
                         <CheckboxOptions options={configs.direction || []} selected={draftDirections} onChange={setDraftDirections} t={t} />
@@ -1276,7 +1619,7 @@ function JobsContent() {
                       </FilterSection>
                     </div>
                     <SheetFooter className="border-t border-zinc-100 px-5 py-4 dark:border-zinc-800 sm:flex-row sm:justify-between">
-                      <Button type="button" variant="ghost" onClick={() => { setDraftRegions([]); setDraftDirections([]); setDraftJobType(''); setDraftSponsorship(''); setDraftCompanies([]); setBrandSearch(''); }}>
+                      <Button type="button" variant="ghost" onClick={() => { setDraftRegions([]); setDraftContinents([]); setDraftCountries([]); setDraftDirections([]); setDraftJobType(''); setDraftSponsorship(''); setDraftCompanies([]); setBrandSearch(''); }}>
                         <RotateCcw className="mr-2 h-4 w-4" />{t('jobs.reset')}
                       </Button>
                       <Button type="button" onClick={applyDraftFilters} className="bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">{t('jobs.apply')}</Button>
@@ -1302,8 +1645,24 @@ function JobsContent() {
           </CardContent>
         </Card>
 
+        {activeFilterChips.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <ActiveFilterChips
+              filters={activeFilterChips}
+              onClearAll={clearAllFilters}
+              clearAllLabel={t('jobs.clearAll')}
+              removeFilterLabel={t('jobs.removeFilter')}
+            />
+          </div>
+        )}
+
         {/* Results */}
         <div className="relative">
+          <ResultsCount
+            count={totalJobs}
+            noun={t('jobs.jobsUnit')}
+            loading={loading}
+          />
           {loading ? (
             <div className="text-center py-12 text-zinc-400">
               <Loader2 className="h-8 w-8 animate-spin mx-auto mb-2" />
@@ -1325,163 +1684,61 @@ function JobsContent() {
               </Button>
             </div>
           ) : filteredJobs.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-800 py-14 text-center text-zinc-400">
-              <Briefcase className="h-10 w-10 mx-auto mb-3 opacity-40" />
-              <p className="text-sm">{t('jobs.noJobs')}</p>
+            <div className="rounded-2xl border border-dashed border-zinc-200 py-14 text-center dark:border-zinc-800">
+              <Briefcase className="mx-auto mb-3 h-10 w-10 text-zinc-400 opacity-40" />
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('jobs.noJobs')}</p>
+              {activeFilterChips.length > 0 && (
+                <div className="mt-5">
+                  {/* An empty page is a dead end unless it names the condition to drop. */}
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('jobs.emptySuggestion')}</p>
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                    {activeFilterChips.slice(0, 3).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={chip.onRemove}
+                        className="rounded text-xs font-semibold text-[#a9633f] underline decoration-[#d6c9b6] underline-offset-4 transition-colors hover:text-[#12100e] hover:decoration-[#12100e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c46a4a]/40 dark:text-amber-300 dark:hover:text-white"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <>
-              {/* 移动端 / 平板（<lg）：全宽卡片流 */}
-              <div className="space-y-3 md:space-y-4 lg:hidden">
-                {filteredJobs.map((job) => (
-                  <Card key={job.id} className="rounded-2xl border-zinc-200 dark:border-zinc-800 shadow-none hover:shadow-xl hover:shadow-zinc-900/[0.06] dark:hover:shadow-black/30 transition-shadow duration-300 bg-white dark:bg-zinc-950">
-                    <CardContent className="pt-3 md:pt-4 pb-3">
-                      <div className="flex gap-3 md:gap-4">
-                        {/* 左侧内容区 */}
-                        <div className="flex-1 min-w-0 flex flex-col gap-2 md:gap-3">
-                          {/* 岗位信息 - 横向布局 */}
-                          <div className="flex items-start gap-3 md:gap-4">
-                            <CompanyLogo company={job.company} logoUrl={job.logo_url} fallbackLogoUrl={job.logo_fallback_url} />
-                            <div className="flex-1 min-w-0">
-                              <h3 className="font-semibold tracking-tight text-base md:text-lg text-zinc-900 dark:text-zinc-50 line-clamp-1">
-                                {job.title}
-                              </h3>
-                              <p className="text-sm text-zinc-500 dark:text-zinc-400 truncate">{job.company}</p>
-                            </div>
-                          </div>
-
-                          {/* 标签区 */}
-                          <JobBadges job={job} t={t} />
-
-                          {/* 描述 */}
-                          {job.description && (
-                            <p className="text-xs md:text-sm text-zinc-400 dark:text-zinc-500 line-clamp-2">
-                              {job.description}
-                            </p>
-                          )}
-                          {formatDeadlineRemaining(job.valid_through, deadlineNow, t) && (
-                            <p className="text-sm font-semibold text-red-600 dark:text-red-400">
-                              {formatDeadlineRemaining(job.valid_through, deadlineNow, t)}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* 右侧按钮区 - 垂直排列 */}
-                        <div className="flex flex-col gap-2 flex-shrink-0">
-                          <FavoriteButton
-                            isFavorite={favoriteJobIds.has(job.id)}
-                            loading={favoriteLoadingJobId === job.id}
-                            onFavorite={() => handleFavorite(job.id)}
-                            t={t}
-                          />
-                          {job.is_active !== false && (
-                            <Button
-                              size="sm"
-                              className="rounded-lg text-xs md:text-sm h-9 w-24 md:w-28 bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
-                              onClick={() => handleAdd(job.id)}
-                              disabled={applyingJobId === job.id || appliedJobIds.has(job.id)}
-                            >
-                              {applyingJobId === job.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : appliedJobIds.has(job.id) ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 mr-1" />
-                                  {t('jobs.added')}
-                                </>
-                              ) : (
-                                <>
-                                  <Plus className="h-3.5 w-3.5 mr-1" />
-                                  {t('jobs.add')}
-                                </>
-                              )}
-                            </Button>
-                          )}
-                          <Button size="sm" variant="outline" asChild className="rounded-lg text-xs md:text-sm h-9 whitespace-nowrap border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                            <Link href={`/jobs/${job.id}`}>
-                              {t('jobs.viewDetail')}
-                            </Link>
-                          </Button>
-                          {job.job_url && (
-                            <Button size="sm" variant="outline" asChild className="rounded-lg text-xs md:text-sm h-9 whitespace-nowrap border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                              <a href={`/api/jobs/${job.id}/open`} target="_blank" rel="noopener noreferrer">
-                                <ExternalLink className="h-3.5 w-3.5 mr-1 flex-shrink-0" />
-                                {t('jobs.originalLink')}
-                              </a>
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-                <JobsPagination
-                  page={page}
-                  totalJobs={totalJobs}
-                  totalJobsIsEstimate={totalJobsIsEstimate}
-                  totalJobsIsUnknown={totalJobsIsUnknown}
-                  hasMoreJobs={hasMoreJobs}
-                  loading={loading}
-                  onPageChange={setPage}
-                  t={t}
-                  className="mt-2"
-                />
-              </div>
-
-              {/* 桌面端（lg+）：主从布局 */}
-              <div className="hidden lg:flex lg:items-start lg:gap-6">
-                <div className="w-[400px] min-w-0 shrink-0 overflow-hidden">
-                  <div className="space-y-2">
-                    {filteredJobs.map((job) => (
-                      <JobListRow
-                        key={job.id}
-                        job={job}
-                        selected={selectedJob?.id === job.id}
-                        isFavorite={favoriteJobIds.has(job.id)}
-                        favoriteLoading={favoriteLoadingJobId === job.id}
-                        onSelect={setSelectedJobId}
-                        onFavorite={handleFavorite}
-                        t={t}
-                      />
-                    ))}
-                  </div>
-                  <JobsPagination
-                    page={page}
-                    totalJobs={totalJobs}
-                    totalJobsIsEstimate={totalJobsIsEstimate}
-                    totalJobsIsUnknown={totalJobsIsUnknown}
-                    hasMoreJobs={hasMoreJobs}
-                    loading={loading}
-                    onPageChange={setPage}
-                    t={t}
-                    className="mt-4"
+              {/* 岗位索引：整行进入站内岗位页，右侧箭头才是企业原页。 */}
+              <JobCardListV2 className="max-w-[880px]">
+                {filteredJobs.map((job, index) => (
+                  <JobCardV2
+                    key={job.id}
+                    card={job.card_v2 ?? buildJobCardV2(job)}
+                    priority={index < 6}
+                    isFavorite={favoriteJobIds.has(job.id)}
+                    favoriteLoading={favoriteLoadingJobId === job.id}
+                    adding={applyingJobId === job.id}
+                    added={appliedJobIds.has(job.id)}
+                    onFavorite={() => handleFavorite(job.id)}
+                    onAdd={() => handleAdd(job.id)}
                   />
-                </div>
-                <div
-                  ref={detailScrollRef}
-                  className="hidden min-w-0 flex-1 lg:mt-0 lg:block lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto"
-                >
-                  {selectedJob ? (
-                    <JobDetailPanel
-                      job={selectedJob}
-                      isFavorite={favoriteJobIds.has(selectedJob.id)}
-                      favoriteLoading={favoriteLoadingJobId === selectedJob.id}
-                      adding={applyingJobId === selectedJob.id}
-                      added={appliedJobIds.has(selectedJob.id)}
-                      deadlineNow={deadlineNow}
-                      onFavorite={handleFavorite}
-                      onAdd={handleAdd}
-                      t={t}
-                    />
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-zinc-800 py-14 text-center text-zinc-400">
-                      <Briefcase className="h-10 w-10 mx-auto mb-3 opacity-40" />
-                      <p className="text-sm">{t('jobs.noJobs')}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
+                ))}
+              </JobCardListV2>
+              <JobsPagination
+                page={page}
+                totalJobs={totalJobs}
+                totalJobsIsEstimate={totalJobsIsEstimate}
+                totalJobsIsUnknown={totalJobsIsUnknown}
+                hasMoreJobs={hasMoreJobs}
+                loading={loading}
+                onPageChange={setPage}
+                t={t}
+                className="mt-4"
+              />
             </>
           )}
+        </div>
+          </div>
         </div>
       </main>
     </div>

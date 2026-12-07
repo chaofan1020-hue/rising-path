@@ -5,7 +5,7 @@
 
 关联文档：
 
-- 迁移与回滚：[supabase-selfhost-migration-plan.md](./supabase-selfhost-migration-plan.md)（§12 运维、§13 回滚）
+- 迁移与回滚：`supabase-selfhost-migration-plan.md`（已归档）（§12 运维、§13 回滚）
 - 岗位同步排障：[job-company-field-connector-runbook.md](./job-company-field-connector-runbook.md)
 
 ---

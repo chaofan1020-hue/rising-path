@@ -62,7 +62,7 @@ async function scanLocal(): Promise<Map<string, { total: number; active: number;
   const client = getSupabaseClient();
   const rows: LocalRow[] = [];
   for (let offset = 0; ; offset += 1_000) {
-    const { data, error } = await client.from('jobs').select('company,external_job_id,is_active,is_closed').eq('source_system', 'collector_feed').range(offset, offset + 999);
+    const { data, error } = await client.from('jobs_v3').select('company,external_job_id,is_active,is_closed').eq('source_system', 'collector_feed').range(offset, offset + 999);
     if (error) throw new Error(`读取本地岗位失败: ${error.message}`);
     rows.push(...((data || []) as LocalRow[]));
     if (!data || data.length < 1_000) break;

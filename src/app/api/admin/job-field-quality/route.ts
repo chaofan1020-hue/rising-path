@@ -3,6 +3,7 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { isTrustedJobFieldSource } from '@/lib/job-field-provenance';
 import { JOB_COMPANY_FIELD_RULES } from '@/lib/job-company-field-rules';
+import { jobReadTable } from '@/lib/job-read-source';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
     const pageSize = 1_000;
     for (let offset = 0; offset < 50_000; offset += pageSize) {
       const { data, error } = await client
-        .from('jobs')
+        .from(jobReadTable())
         .select('company,valid_through,salary_range,region,deadline_source,salary_source,location_source,field_evidence,updated_at')
         .eq('source_system', 'collector_feed')
         .eq('is_active', true)

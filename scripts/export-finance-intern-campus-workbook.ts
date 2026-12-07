@@ -231,7 +231,7 @@ async function fetchRows() {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += 1_000) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select(SELECT_COLUMNS)
       .eq('is_active', true)
       .eq('is_closed', false)

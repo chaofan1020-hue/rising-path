@@ -197,9 +197,10 @@ elif [ "$FAILED_1H" -gt 0 ]; then
 fi
 
 section "[4] 岗位数据写入新鲜度"
-WRITE_AGE=$(num_or_minus_one "$(dbq "select coalesce(round(extract(epoch from (now() - max(updated_at))) / 60)::int, -1) from public.jobs")")
+# C6: public.jobs is archived; jobs_v3 is the live catalogue.
+WRITE_AGE=$(num_or_minus_one "$(dbq "select coalesce(round(extract(epoch from (now() - max(updated_at))) / 60)::int, -1) from public.jobs_v3")")
 if [ "$WRITE_AGE" -lt 0 ]; then
-  fail "读不到 jobs 表更新时间"
+  fail "读不到 jobs_v3 表更新时间"
 elif [ "$WRITE_AGE" -gt "$WRITE_MAX_MIN" ]; then
   fail "岗位数据已 ${WRITE_AGE} 分钟未更新（阈值 ${WRITE_MAX_MIN} 分钟）"
 elif [ "$WRITE_AGE" -gt "$WRITE_WARN_MIN" ]; then

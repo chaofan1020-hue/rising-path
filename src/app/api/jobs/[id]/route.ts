@@ -8,11 +8,16 @@ import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-f
 import { looksLikeBlockedPage, looksLikeClosedJobPage } from '@/lib/job-maintenance';
 import { nextLinkFailureCount, shouldCloseAfterLinkFailure } from '@/lib/job-link-health';
 import { isVerifiedField } from '@/lib/job-field-provenance';
+import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { requireJobAccess } from '@/lib/job-access';
+import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
+import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
+import { jobReadTable } from '@/lib/job-read-source';
+import { jobDeleteTables, jobWriteTable } from '@/lib/job-write-source';
 
 // 本地 logo 缓存
 let localLogosCache: Record<string, string> = {};
@@ -38,7 +43,41 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
     // Ignore lookup failures and use the deterministic remote fallback.
   }
 
+  // company_logos 只有人工/迁移的几十条；抓取管线的结果在 companies 表里。
+  try {
+    const { data } = await getSupabaseClient()
+      .from('companies')
+      .select('logo_url')
+      .eq('name', company)
+      .eq('logo_status', 'ok')
+      .not('logo_url', 'is', null)
+      .maybeSingle();
+    if (data?.logo_url) {
+      localLogosCache[company] = data.logo_url;
+      return data.logo_url;
+    }
+  } catch {
+    // 新表不存在时静默跳过，详情页照常回落 favicon。
+  }
+
   return null;
+}
+
+// 公司档案（阶段 D）：companies 表里由官网抽取的行业/规模/总部/一句话描述。
+// 与下面 logo 查询同一条 name 精确匹配——companies.name 就是岗位 company 的原值。
+async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
+  try {
+    const { data } = await getSupabaseClient()
+      .from('companies')
+      .select('name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url')
+      .eq('name', company)
+      .maybeSingle();
+    if (!data || data.profile_status === 'missing') return null;
+    return data;
+  } catch {
+    // 迁移未落地时详情页照常，不因档案缺失报错
+    return null;
+  }
 }
 
 // 刷新 logo 缓存
@@ -64,9 +103,14 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // 岗位详情同样是登录后权益，接口层必须挡住未登录访客
+    // 岗位详情默认是登录后权益；决策 D2 批准后可用开关放开匿名只读，
+    // 放开时按 10 次/分钟/IP 限流（登录用户不占桶）。
     const denied = await requireJobAccess(request);
-    if (denied) return denied;
+    if (denied) {
+      if (!isPublicJobDetailEnabled()) return denied;
+      const limited = await enforcePublicJobRateLimit(request);
+      if (limited) return limited;
+    }
     const client = getSupabaseClient();
     const { id } = await params;
     if (!/^\d+$/.test(id)) {
@@ -74,7 +118,7 @@ export async function GET(
     }
 
     const { data, error } = await client
-      .from('jobs')
+      .from(jobReadTable())
       .select('*, company_info:company_config(id, company_name, careers_page, logo_url, short_desc, full_desc, headquarters, industry)')
       .eq('id', id)
       .eq('is_active', true)
@@ -136,7 +180,7 @@ export async function GET(
           if (Object.keys(detailPatch).length > 0) {
             detailPatch.updated_at = checkedAt;
             const { error: detailUpdateError } = await client
-              .from('jobs')
+              .from(jobWriteTable())
               .update(detailPatch)
               .eq('id', Number(id))
               .eq('is_active', true);
@@ -183,7 +227,7 @@ export async function GET(
             .eq('job_id', Number(id));
           if (isClosed) {
             await client
-              .from('jobs')
+              .from(jobWriteTable())
               .update({ is_active: false, is_closed: true, updated_at: checkedAt })
               .eq('id', Number(id))
               .eq('is_active', true);
@@ -205,6 +249,8 @@ export async function GET(
       ? resolveDisplayLogoUrls(data.company, data.job_url, storedLogo)
       : { logo_url: null, logo_fallback_url: null };
 
+    const companyProfile = data.company ? await getCompanyProfile(data.company) : null;
+
     const sanitized = sanitizeJobContent({
       ...data,
       logo_url,
@@ -221,8 +267,17 @@ export async function GET(
       || !isDisplayableJobDeadline(sanitized.valid_through, typeof sanitized.deadline_source === 'string' ? sanitized.deadline_source : null, deadlineSourceType)) sanitized.valid_through = null;
     if (!isVerifiedField(sanitized.salary_range, typeof sanitized.salary_source === 'string' ? sanitized.salary_source : null)) sanitized.salary_range = null;
     if (!isVerifiedField(sanitized.region, typeof sanitized.location_source === 'string' ? sanitized.location_source : null)) sanitized.region = '未注明';
+    // Only when the posting itself has no salary: a labelled peer statistic, never
+    // a substitute for the job's own number.
+    const salaryBenchmark = sanitized.salary_range
+      ? null
+      : await loadSalaryBenchmark(client, {
+          direction: typeof sanitized.direction === 'string' ? sanitized.direction : null,
+          country_code: typeof sanitized.country_code === 'string' ? sanitized.country_code : null,
+          experience_min_years: sanitized.experience_min_years,
+        });
     return NextResponse.json({
-      job: sanitized,
+      job: { ...sanitized, salary_benchmark: salaryBenchmark, company_profile: companyProfile },
       linkCheck,
     });
   } catch (error) {
@@ -247,10 +302,10 @@ export async function PUT(
       return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
     }
     const body = sanitizeJobContent(await request.json());
-    const { data: beforeData } = await client.from('jobs').select('*').eq('id', id).maybeSingle();
+    const { data: beforeData } = await client.from(jobReadTable()).select('*').eq('id', id).maybeSingle();
 
     const { data, error } = await client
-      .from('jobs')
+      .from(jobWriteTable())
       .update({
         ...body,
         updated_at: new Date().toISOString(),
@@ -296,7 +351,7 @@ export async function DELETE(
       return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
     }
 
-    const { data: beforeData } = await client.from('jobs').select('id,title,company,region,direction,audience,is_active').eq('id', id).maybeSingle();
+    const { data: beforeData } = await client.from(jobReadTable()).select('id,title,company,region,direction,audience,is_active').eq('id', id).maybeSingle();
 
     // 先删除关联的 ai_matches 记录
     const aiMatchesDelete = await client
@@ -319,14 +374,17 @@ export async function DELETE(
       .eq('job_id', id);
     if (fieldsDelete.error) throw new Error(`删除网申字段失败: ${fieldsDelete.error.message}`);
 
-    // 最后删除岗位
-    const { error } = await client
-      .from('jobs')
-      .delete()
-      .eq('id', id);
+    // 最后删除岗位。jobs 的前向影子会跟着删 v3 行，但反向影子故意不镜像
+    // DELETE（避免误删归档表），所以切到 v3 写之后必须两张表都删。
+    for (const table of jobDeleteTables()) {
+      const { error } = await client
+        .from(table)
+        .delete()
+        .eq('id', id);
 
-    if (error) {
-      throw new Error(`删除岗位失败: ${error.message}`);
+      if (error) {
+        throw new Error(`删除岗位失败 (${table}): ${error.message}`);
+      }
     }
 
     await recordAdminAuditEvent({

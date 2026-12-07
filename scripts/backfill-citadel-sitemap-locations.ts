@@ -59,7 +59,7 @@ async function main(): Promise<void> {
   }
   const client = getSupabaseClient();
   const { data, error } = await client
-    .from('jobs')
+    .from('jobs_v3')
     .select('id,title,company,source_url,region,location_source,field_evidence')
     .eq('company', 'Citadel')
     .eq('is_active', true)
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   if (write) {
     for (const row of candidates) {
       const { data: updated, error: updateError } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .update({
           location_source: 'official_payload',
           field_evidence: locationEvidence(row, verifiedAt),

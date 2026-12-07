@@ -83,7 +83,7 @@ export async function GET(request: NextRequest) {
     let query = client
       .from('applications')
       .select(
-        'id, job_id, resume_id, user_id, status, notes, submitted_at, created_at, updated_at, jobs(title, company, region, direction), resumes(file_name)',
+        'id, job_id, resume_id, user_id, status, notes, submitted_at, created_at, updated_at, jobs:jobs_v3(title, company, region, direction), resumes(file_name)',
         { count: 'exact' },
       )
       .order('created_at', { ascending: false })

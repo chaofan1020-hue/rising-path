@@ -8,7 +8,7 @@ import {
 } from '@/lib/job-sync';
 import { jobHtmlToPlainText, sanitizeJobContent } from '@/lib/job-content';
 import { normalizeWorkplace, parseExperience } from '@/lib/job-connectors/utils';
-import { isTargetRegion } from '@/lib/job-region-scope';
+import { isTargetRegion, regionFilterDisabled, regionFilterMode } from '@/lib/job-region-scope';
 import { resolveJobDeadline } from '@/lib/job-deadline';
 import { fieldEvidence as buildFieldEvidence } from '@/lib/job-field-provenance';
 import { hasOfficialCompanyHost, isCompanyFieldEvidenceTrusted } from '@/lib/job-company-field-rules';
@@ -18,15 +18,42 @@ import {
 } from '@/lib/job-link-health';
 import { enrichGreenhouseOffices } from '@/lib/greenhouse-location-enrichment';
 import { enrichAshbyLocations } from '@/lib/ashby-location-enrichment';
+import { jobWriteTable } from '@/lib/job-write-source';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
+export const JOBS_FEED_V2_CLIENT_ENABLED = process.env.JOBS_FEED_V2_ENABLED !== 'false';
+
+/**
+ * The v2 feed mixes the ATS lane (rows with a `source_key`) with the legacy
+ * official-source lane (rows without one). The ATS sync deliberately drops the
+ * legacy rows, because a full ATS pass should not pay for records it does not
+ * own. `JOBS_FEED_ALLOW_LEGACY=true` opts into ingesting that lane as well; the
+ * legacy rows carry no `source_key`, land in `lane = 'legacy'`, and keep the
+ * `source_tier` default, so the same payload builder handles both.
+ */
+export function legacyFeedEnabled(): boolean {
+  return process.env.JOBS_FEED_ALLOW_LEGACY === 'true';
+}
+
+/** True while the feed must stay ATS-only (legacy lane opt-in not granted). */
+function atsOnlyFeed(): boolean {
+  return JOBS_FEED_V2_CLIENT_ENABLED && !legacyFeedEnabled();
+}
 const DEFAULT_PAGE_SIZE = 500;
 const MAX_PAGES_PER_RUN = 1000;
 
 export interface JobsFeedItem {
   id: string;
   external_job_id?: string | null;
+  source_key?: string | null;
+  apply_url?: string | null;
+  source_updated_at?: string | null;
+  snapshot_id?: string | null;
+  source_tier?: string | null;
+  is_list_only?: boolean | null;
+  first_seen_at?: string | null;
+  last_seen_at?: string | null;
   company_name?: string | null;
   title?: string | null;
   description?: string | null;
@@ -81,6 +108,7 @@ interface FeedPage {
   next_cursor?: string | null;
   has_more?: boolean;
   contract_version?: string;
+  generated_at?: string | null;
 }
 
 export function isValidFeedPage(value: unknown): value is FeedPage {
@@ -105,8 +133,17 @@ export interface JobsFeedSyncResult {
   write_duration_ms: number;
   next_cursor: string | null;
   has_more: boolean;
+  upstream_watermark_at: string | null;
   open_seen: number;
   skipped_by_reason: Record<string, number>;
+  /**
+   * Only populated when `JOBS_FEED_REGION_FILTER=count`. Maps the observed
+   * country fragment of every record the ingestion gate would have discarded
+   * to the number of records seen, so one reconcile pass can size the
+   * full-sync delta before the filter is switched off.
+   */
+  region_filtered_by_country?: Record<string, number>;
+  region_filter_mode?: string;
   company_observations: Record<string, {
     received: number;
     upserted: number;
@@ -133,6 +170,18 @@ function getFeedConfig() {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
+}
+
+function feedTimestamp(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function feedTier(value: unknown): string | null {
+  const tier = text(value).toUpperCase();
+  return ['S', 'A', 'B', 'C'].includes(tier) ? tier : null;
 }
 
 const POSTED_MONTHS: Record<string, number> = {
@@ -380,6 +429,7 @@ type CloseMatchField = 'external_job_id' | 'source_url' | 'job_url';
 async function closeJobsByField(
   client: SupabaseClient,
   company: string,
+  sourceKey: string,
   values: string[],
   field: CloseMatchField,
   closePayload: Record<string, unknown>,
@@ -389,10 +439,11 @@ async function closeJobsByField(
   const failures: JobSyncFailureInput[] = [];
   for (const batch of chunks([...new Set(values)], 100)) {
     const { data, error } = await client
-      .from('jobs')
+      .from(jobWriteTable())
       .update(closePayload)
       .eq('source_system', JOBS_FEED_SOURCE)
       .eq('company', company)
+      .eq('source_key', sourceKey)
       .eq('is_active', true)
       .in(field, batch)
       .select('id');
@@ -407,10 +458,11 @@ async function closeJobsByField(
     for (const value of batch) {
       try {
         const single = await client
-          .from('jobs')
+          .from(jobWriteTable())
           .update(closePayload)
           .eq('source_system', JOBS_FEED_SOURCE)
           .eq('company', company)
+          .eq('source_key', sourceKey)
           .eq('is_active', true)
           .eq(field, value)
           .select('id');
@@ -487,11 +539,16 @@ function extractExperience(item: JobsFeedItem): { min: number | null; max: numbe
   ], item.level);
 }
 
+export function shouldSkipClosedLegacyItem(item: JobsFeedItem): boolean {
+  return JOBS_FEED_V2_CLIENT_ENABLED && !text(item.source_key);
+}
+
 export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const title = text(item.title);
   const company = text(item.company_name);
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
+  if (atsOnlyFeed() && !text(item.source_key)) return null;
 
   // Normalize rich text before writing it to the shared jobs table. The feed
   // frequently returns HTML (and sometimes encoded HTML), so keeping the raw
@@ -508,7 +565,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   ]);
   const rawCountry = normalizeFeedLocation(item.country);
   const location = joinLocationParts([rawLocation, rawCountry]) || '未注明';
-  if (!isTargetRegion(rawLocation, rawCountry)) return null;
+  if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
   const requirements = required.length > 0
     ? required.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n')
     : '';
@@ -592,6 +649,24 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     ? (text(item.workplace_type) || inferredWorkplace.workplaceType || '').slice(0, 50) || null
     : null;
   const now = new Date().toISOString();
+  // `source_tier` is NOT NULL on both job tables. ATS rows always carry a tier
+  // from the feed; legacy official-source rows do not, so they fall back to the
+  // same 'B' the legacy lane already uses instead of sending an explicit null.
+  const tier = feedTier(item.source_tier);
+  const sourceTier = tier ?? (text(item.source_key) ? null : 'B');
+  const v2Fields = JOBS_FEED_V2_CLIENT_ENABLED
+    ? {
+      source_key: text(item.source_key) || null,
+      apply_url: text(item.apply_url) || null,
+      source_updated_at: feedTimestamp(item.source_updated_at),
+      first_seen_at: feedTimestamp(item.first_seen_at) || now,
+      last_seen_at: feedTimestamp(item.last_seen_at) || now,
+      snapshot_id: text(item.snapshot_id) || null,
+      source_tier: sourceTier,
+      is_list_only: item.is_list_only === true,
+      display_status: 'listed',
+    }
+    : {};
   const fieldEvidence = {
     version: 1,
     source_type: typeof item.source_evidence?.source_type === 'string' ? item.source_evidence.source_type : null,
@@ -608,6 +683,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   };
 
   return {
+    ...v2Fields,
     title: title.substring(0, 255),
     company: company.substring(0, 255),
     region: location.substring(0, 100),
@@ -656,11 +732,15 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   };
 }
 
-function normalizeSkipReason(item: JobsFeedItem): string | null {
+export function normalizeSkipReason(item: JobsFeedItem): string | null {
   if (!text(item.title)) return 'missing_title';
   if (!text(item.company_name)) return 'missing_company';
   if (!text(item.source_url)) return 'missing_source_url';
-  if (!isTargetRegion(
+  // Rows without a source_key belong to the legacy lane. The ATS-only client
+  // drops them so a full pass never spends its cursor on another lane's
+  // records; `JOBS_FEED_ALLOW_LEGACY=true` opts that lane back in.
+  if (atsOnlyFeed() && !text(item.source_key)) return 'not_ats_source';
+  if (!regionFilterDisabled() && !isTargetRegion(
     [
       normalizeFeedLocation(item.location),
       normalizeFeedLocation(item.offices),
@@ -669,6 +749,36 @@ function normalizeSkipReason(item: JobsFeedItem): string | null {
     normalizeFeedLocation(item.country),
   )) return 'outside_target_region';
   return null;
+}
+
+/**
+ * Buckets the country fragment of a record the region gate discarded. The
+ * feed's `country` field is often a city or a bare state code rather than a
+ * country, so normalization prefers the country field and falls back to the
+ * last location segment; the histogram is diagnostic, not authoritative.
+ */
+export function regionFilteredCountryKey(item: JobsFeedItem): string {
+  const country = normalizeFeedLocation(item.country);
+  if (country) return country.toLowerCase();
+  const location = normalizeFeedLocation(item.location)
+    || normalizeFeedLocation(item.offices)
+    || normalizeFeedLocation(item.official_location);
+  if (!location) return '(empty)';
+  const parts = location.split(',').map((part) => part.trim()).filter(Boolean);
+  return (parts[parts.length - 1] || location).toLowerCase();
+}
+
+function recordRegionFilteredCountry(result: JobsFeedSyncResult, item: JobsFeedItem): void {
+  if (regionFilterMode() !== 'count') return;
+  const bucket = result.region_filtered_by_country || (result.region_filtered_by_country = {});
+  const key = regionFilteredCountryKey(item);
+  // The feed exposes ~10k distinct `country` values; cap the histogram so a
+  // single logged page cannot balloon the journal while staying diagnostic.
+  if (!(key in bucket) && Object.keys(bucket).length >= 400) {
+    bucket['(other)'] = (bucket['(other)'] || 0) + 1;
+    return;
+  }
+  bucket[key] = (bucket[key] || 0) + 1;
 }
 
 function incrementSkipReason(result: JobsFeedSyncResult, reason: string): void {
@@ -703,6 +813,11 @@ export function isClosedItem(item: JobsFeedItem, now = Date.now()): boolean {
 async function fetchPage(cursor?: string, since?: string, includeClosed = true, companyId?: string): Promise<FeedPage> {
   const config = getFeedConfig();
   const params = new URLSearchParams({ include_closed: String(includeClosed) });
+  // The downstream source is ATS-only in v2. Keeping the filter server-side
+  // reduces the feed from ~540k rows to ~128k and prevents legacy rows from
+  // occupying pages, while `JOBS_FEED_SCOPE=all` is the explicit rollback.
+  const scope = (process.env.JOBS_FEED_SCOPE || (JOBS_FEED_V2_CLIENT_ENABLED ? 'ats' : 'all')).toLowerCase();
+  if (scope === 'ats') params.set('scope', 'ats');
   if (cursor) params.set('cursor', cursor);
   if (since) params.set('since', since);
   if (companyId) params.set('company_id', companyId);
@@ -873,9 +988,11 @@ export async function syncJobsFeed(
     write_duration_ms: 0,
     next_cursor: cursor || null,
     has_more: false,
+    upstream_watermark_at: null,
     open_seen: 0,
     skipped_by_reason: {},
     company_observations: {},
+    region_filter_mode: regionFilterMode(),
   };
 
   while (hasMore && result.pages < maxPages) {
@@ -886,6 +1003,10 @@ export async function syncJobsFeed(
     const items = await enrichAshbyLocations(greenhouseEnriched);
     result.pages += 1;
     result.received += items.length;
+    const pageGeneratedAt = feedTimestamp(page.generated_at);
+    if (pageGeneratedAt && (!result.upstream_watermark_at || pageGeneratedAt > result.upstream_watermark_at)) {
+      result.upstream_watermark_at = pageGeneratedAt;
+    }
 
     for (const item of items) {
       const observed = companyObservation(result, text(item.company_name));
@@ -893,35 +1014,52 @@ export async function syncJobsFeed(
     }
 
     const openItems: JobSyncRecord[] = [];
-    const closeSourcesByCompany = new Map<string, string[]>();
-    const closeExternalIdsByCompany = new Map<string, string[]>();
+    type CloseGroup = {
+      company: string;
+      sourceKey: string;
+      externalIds: string[];
+      sourceUrls: string[];
+    };
+    const closeGroups = new Map<string, CloseGroup>();
     for (const item of items) {
       if (isClosedItem(item)) {
+        // v2 ATS feed owns only ATS lifecycle. Legacy rows have no source_key
+        // and are one-time imported into their own lane; letting an ATS close
+        // event touch them would re-create cross-lane closures.
+        if (shouldSkipClosedLegacyItem(item)) {
+          incrementSkipReason(result, 'not_ats_source');
+          const observed = companyObservation(result, text(item.company_name));
+          if (observed) observed.skipped += 1;
+          continue;
+        }
         const observed = companyObservation(result, text(item.company_name));
         const sourceUrl = text(item.source_url);
         const externalJobId = text(item.external_job_id) || text(item.id);
+        const company = text(item.company_name);
+        const sourceKey = text(item.source_key);
         if (!sourceUrl && !externalJobId) {
           incrementSkipReason(result, 'closed_without_identity');
           if (observed) observed.skipped += 1;
           continue;
         }
-        const company = text(item.company_name);
-        if (company && sourceUrl) {
-          const urls = closeSourcesByCompany.get(company) || [];
-          urls.push(sourceUrl);
-          closeSourcesByCompany.set(company, urls);
+        if (!company || !sourceKey) {
+          incrementSkipReason(result, 'not_ats_source');
+          if (observed) observed.skipped += 1;
+          continue;
         }
-        if (company && externalJobId) {
-          const ids = closeExternalIdsByCompany.get(company) || [];
-          ids.push(externalJobId);
-          closeExternalIdsByCompany.set(company, ids);
-        }
+        const key = `${company}\u0000${sourceKey}`;
+        const group = closeGroups.get(key) || { company, sourceKey, externalIds: [], sourceUrls: [] };
+        if (sourceUrl) group.sourceUrls.push(sourceUrl);
+        if (externalJobId) group.externalIds.push(externalJobId);
+        closeGroups.set(key, group);
         continue;
       }
       const normalized = normalizeFeedItem(item);
       if (normalized) openItems.push(normalized);
       else {
-        incrementSkipReason(result, normalizeSkipReason(item) || 'invalid_record');
+        const skipReason = normalizeSkipReason(item) || 'invalid_record';
+        incrementSkipReason(result, skipReason);
+        if (skipReason === 'outside_target_region') recordRegionFilteredCountry(result, item);
         const observed = companyObservation(result, text(item.company_name));
         if (observed) observed.skipped += 1;
       }
@@ -936,28 +1074,32 @@ export async function syncJobsFeed(
     };
     const closedJobIds = new Set<number>();
     const closeFailures: JobSyncFailureInput[] = [];
-    // Stable IDs survive ATS URL rotations, so use them before URL fallbacks.
-    for (const [company, externalIds] of closeExternalIdsByCompany) {
-      const outcome = await closeJobsByField(client, company, externalIds, 'external_job_id', closePayload, 'close');
-      for (const id of outcome.closedIds) closedJobIds.add(id);
-      closeFailures.push(...outcome.failures);
-    }
-    // Older records can predate external IDs. Preserve both URL fallbacks so
-    // close events can still find a job after the feed changed its URL field.
-    for (const [company, sourceUrls] of closeSourcesByCompany) {
-      const outcome = await closeJobsByField(client, company, sourceUrls, 'source_url', closePayload, 'close');
-      for (const id of outcome.closedIds) closedJobIds.add(id);
-      closeFailures.push(...outcome.failures);
-    }
-    for (const [company, sourceUrls] of closeSourcesByCompany) {
-      const outcome = await closeJobsByField(client, company, sourceUrls, 'job_url', closePayload, 'close');
-      for (const id of outcome.closedIds) closedJobIds.add(id);
-      closeFailures.push(...outcome.failures);
+    // A close event may only close rows in its own ATS lane. Without the
+    // source_key predicate, a close for (company, external_id) can hit a
+    // legacy row that shares the same company and ID.
+    for (const group of closeGroups.values()) {
+      if (group.externalIds.length > 0) {
+        const outcome = await closeJobsByField(client, group.company, group.sourceKey, group.externalIds, 'external_job_id', closePayload, 'close');
+        for (const id of outcome.closedIds) closedJobIds.add(id);
+        closeFailures.push(...outcome.failures);
+      }
+      // Older records can predate external IDs. Preserve both URL fallbacks so
+      // close events can still find a job after the feed changed its URL field.
+      if (group.sourceUrls.length > 0) {
+        const outcome = await closeJobsByField(client, group.company, group.sourceKey, group.sourceUrls, 'source_url', closePayload, 'close');
+        for (const id of outcome.closedIds) closedJobIds.add(id);
+        closeFailures.push(...outcome.failures);
+      }
+      if (group.sourceUrls.length > 0) {
+        const outcome = await closeJobsByField(client, group.company, group.sourceKey, group.sourceUrls, 'job_url', closePayload, 'close');
+        for (const id of outcome.closedIds) closedJobIds.add(id);
+        closeFailures.push(...outcome.failures);
+      }
     }
     result.closed += closedJobIds.size;
-    for (const [company, externalIds] of closeExternalIdsByCompany) {
-      const observed = companyObservation(result, company);
-      if (observed) observed.closed += externalIds.length;
+    for (const group of closeGroups.values()) {
+      const observed = companyObservation(result, group.company);
+      if (observed) observed.closed += group.externalIds.length;
     }
     if (closedJobIds.size > 0) {
       const { error: syncStateError } = await client

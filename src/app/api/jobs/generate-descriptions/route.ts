@@ -4,6 +4,8 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { createTextProviderClient, type TextProviderClient } from '@/lib/ai/text-provider';
 import { invokeTrackedTextGeneration } from '@/lib/ai-usage';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
+import { jobWriteTable } from '@/lib/job-write-source';
+import { jobReadTable } from '@/lib/job-read-source';
 
 interface Job {
   id: number;
@@ -56,7 +58,7 @@ export async function POST(request: NextRequest) {
     
     // 获取所有岗位
     const { data: allJobs, error } = await supabase
-      .from("jobs")
+      .from(jobReadTable())
       .select("id, title, company, description")
       .order("id");
 
@@ -78,7 +80,7 @@ export async function POST(request: NextRequest) {
         const fullDescription = `${job.title}\n${job.company}\n\n${newDescription}`;
 
         const { error: updateError } = await supabase
-          .from("jobs")
+          .from(jobWriteTable())
           .update({ description: fullDescription })
           .eq("id", job.id);
 
@@ -118,7 +120,7 @@ export async function GET(request: NextRequest) {
     const supabase = getSupabaseClient();
     
     const { data: jobs, error } = await supabase
-      .from("jobs")
+      .from(jobReadTable())
       .select("id, title, company, description")
       .order("id");
 

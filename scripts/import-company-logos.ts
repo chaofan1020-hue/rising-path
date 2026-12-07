@@ -90,7 +90,7 @@ async function loadCompanies(): Promise<CompanyCandidate[]> {
 
   for (let offset = 0; offset < 50_000; offset += PAGE_SIZE) {
     const { data, error } = await supabase
-      .from('jobs')
+      .from('jobs_v3')
       .select('company, job_url')
       .eq('is_active', true)
       .range(offset, offset + PAGE_SIZE - 1);

@@ -25,8 +25,10 @@ function jobKey(company: string, externalJobId: string): string {
   return `${company}\u0000${externalJobId}`;
 }
 
+// Postgrest 的 builder 类型在 .eq() 之后会变，这里只做计数过滤，保持宽松签名。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function countWhere(client: ReturnType<typeof getSupabaseClient>, extra?: (q: any) => any) {
-  let query = client.from('jobs').select('*', { count: 'exact', head: true }).eq('is_active', true).eq('source_system', 'collector_feed');
+  let query = client.from('jobs_v3').select('*', { count: 'exact', head: true }).eq('is_active', true).eq('source_system', 'collector_feed');
   if (extra) query = extra(query);
   const { count, error } = await query;
   if (error) throw new Error(error.message);
@@ -64,7 +66,7 @@ async function loadUsJobs(client: ReturnType<typeof getSupabaseClient>) {
   while (true) {
     const { data, error } = await withRetry(`load-us-jobs-${offset}`, async () => {
       const result = await client
-        .from('jobs')
+        .from('jobs_v3')
         .select('id,company,external_job_id,posted_at')
         .eq('is_active', true)
         .eq('source_system', 'collector_feed')
@@ -133,7 +135,7 @@ async function main() {
     const chunk = pending.slice(index, index + CHUNK_SIZE);
     const results = await Promise.all(chunk.map((row) => withRetry(`update-${row.id}`, async () => {
       const { error, data } = await client
-        .from('jobs')
+        .from('jobs_v3')
         .update({ posted_at: row.posted_at })
         .eq('id', row.id)
         .eq('is_active', true)
@@ -148,7 +150,7 @@ async function main() {
   let cleared = 0;
   for (const id of futureIds) {
     await withRetry(`clear-${id}`, async () => {
-      const { error } = await client.from('jobs').update({ posted_at: null }).eq('id', id).eq('is_active', true);
+      const { error } = await client.from('jobs_v3').update({ posted_at: null }).eq('id', id).eq('is_active', true);
       if (error) throw new Error(error.message);
     });
     cleared += 1;

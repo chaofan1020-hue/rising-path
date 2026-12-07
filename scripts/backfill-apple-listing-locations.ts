@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   const rows: JobRow[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
     const { data, error } = await client
-      .from('jobs')
+      .from('jobs_v3')
       .select('id,title,company,job_url,source_url,region,location_source,field_evidence')
       .eq('company', 'Apple')
       .eq('source_system', 'collector_feed')
@@ -107,7 +107,7 @@ async function main(): Promise<void> {
         let updatedIds: Array<{ id: number }> | null = null;
         for (let attempt = 1; attempt <= WRITE_RETRIES; attempt += 1) {
           const { data: updated, error: updateError } = await client
-            .from('jobs')
+            .from('jobs_v3')
             .update({
               location_source: 'official_payload',
               field_evidence: locationEvidence(row, verifiedAt, evidenceUrl),

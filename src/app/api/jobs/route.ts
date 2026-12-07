@@ -6,9 +6,15 @@ import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-conte
 import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
+import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
+import { buildJobCardModel } from '@/lib/job-card';
+import { buildJobCardV2 } from '@/lib/job-card-v2';
 import { requireJobAccess } from '@/lib/job-access';
+import { POSTED_INTERVAL_MS, parseJobFilters } from '@/lib/job-filter-params';
+import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
+import { jobWriteTable } from '@/lib/job-write-source';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -24,11 +30,12 @@ const localLogosCache: Record<string, string> = {};
 let listingViewRetryAt = 0;
 let regionListingRetryAt = 0;
 let targetRegionRetryAt = 0;
+let countryIndexRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
-const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
-const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
 // 地区映射：将具体地区映射到所属大地区
 const regionMapping: Record<string, string> = {
@@ -181,12 +188,43 @@ function isEntryLevelJobCompatible(job: Record<string, unknown>): boolean {
 }
 
 type ListingQueryOptions = {
+  /** Use jobs_search_v1 (canonical vocabulary); set false after a downgrade. */
+  canonical: boolean;
   listingView: boolean;
   regionIndex: boolean;
   targetIndex: boolean;
+  countryIndex: boolean;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | null {
+// D4/D5: country and continent live on `jobs_v3` only (see migration 0161), so
+// they are unusable while the read switch is off and the archive path still
+// reads `public.jobs`. They also have to degrade on their own when a rolling
+// deploy serves this code before the migration lands.
+const FILTER_CONTINENTS = new Set(['north_america', 'south_america', 'europe', 'asia', 'africa', 'oceania']);
+
+function parseCountryFilter(values: string[]): string[] {
+  const codes = new Set<string>();
+  for (const value of values) {
+    for (const part of value.split(',')) {
+      const code = part.trim().toUpperCase();
+      if (/^[A-Z]{2}$/.test(code)) codes.add(code);
+    }
+  }
+  return [...codes];
+}
+
+function parseContinentFilter(values: string[]): string[] {
+  const continents = new Set<string>();
+  for (const value of values) {
+    for (const part of value.split(',')) {
+      const name = part.trim().toLowerCase();
+      if (FILTER_CONTINENTS.has(name)) continents.add(name);
+    }
+  }
+  return [...continents];
+}
+
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | null {
   const code = error.code || '';
   const message = error.message || '';
   // 42P01 undefined_table, 42703 undefined_column, PGRST204/205 schema cache.
@@ -196,6 +234,7 @@ function detectMissingStructure(error: { code?: string; message?: string }): 'vi
   if (code === '42703' || code === 'PGRST204') {
     if (/region_market|region_group/i.test(message)) return 'region';
     if (/matches_target_region/i.test(message)) return 'target';
+    if (/country_code|continent/i.test(message)) return 'country';
   }
   return null;
 }
@@ -219,7 +258,15 @@ export async function GET(request: NextRequest) {
     const jobType = searchParams.get('job_type');
     const sponsorship = searchParams.get('sponsorship');
     const status = searchParams.get('status') || 'active';
-    const regionScope = searchParams.get('region_scope') || 'target';
+    // D5: the catalog now holds every region, so the default listing must not
+    // hide non-target postings any more. `region_scope=target` stays available
+    // as an explicit opt-in (AI match scoping still uses the target index).
+    const regionScope = searchParams.get('region_scope') || 'all';
+    const countries = parseCountryFilter(searchParams.getAll('country'));
+    const continents = parseContinentFilter(searchParams.getAll('continent'));
+    // An explicit country/continent pick is a complete geography statement: it
+    // replaces (not combines with) the default target-region narrowing.
+    const explicitGeo = countries.length > 0 || continents.length > 0;
     const search = searchParams.get('search')?.trim() || '';
     const summaryOnly = searchParams.get('summary') === '1';
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
@@ -231,11 +278,37 @@ export async function GET(request: NextRequest) {
     const requestedOffset = Number.parseInt(offsetParam || '0', 10);
     const offset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
 
+    // S2: canonical filter vocabulary (0173/0174). The browse UI writes
+    // `kind`/`mode`/`band`/`salary`/`posted`; the legacy `job_type` is folded
+    // into the same predicate so both spellings hit one index instead of two
+    // different code paths drifting apart.
+    const canonical = parseJobFilters(searchParams);
+    const canonicalKinds = canonical.kinds.length > 0
+      ? canonical.kinds
+      : (jobType && ['实习', '校招', '社招', '兼职', '合同'].includes(jobType) ? [jobType] : []);
+    const wantsCanonical = canonicalKinds.length > 0
+      || canonical.functions.length > 0
+      || canonical.modes.length > 0
+      || canonical.bands.length > 0
+      || canonical.hasSalary
+      || canonical.posted !== null;
+
     const company = searchParams.get('company')?.trim() || '';
-    const targetScopeRequested = regions.length === 0 && regionScope !== 'all';
+    const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
     const entryLevelFilter = jobType === '实习' || jobType === '校招';
     const rangeEnd = entryLevelFilter ? offset + (pageLimit * 3) : offset + pageLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
+
+    // A planner estimate was 19 % off on the unfiltered catalogue (268,813 shown
+    // while the facet panel next to it said 330,449), so the two disagreed.
+    // Exact counts cost 15-160 ms as long as an index serves every predicate
+    // (jobs_v3_active_display_idx and friends); they only get expensive when a
+    // text or ILIKE predicate forces a scan, which is the case the original
+    // planned-count comment warned about. So: exact when everything is
+    // indexable, planned otherwise.
+    const textFiltered = Boolean(search) || Boolean(company) || exactCompanies.length > 0;
+    const regionTextScan = regions.length > 0 && !regionListingFilter;
+    const exactCountSafe = !textFiltered && !regionTextScan && !entryLevelFilter;
 
     // Keep the public listing usable while a deployment is applying the target
     // region / listing view migration. The indexed path is fast; the fallback
@@ -250,9 +323,21 @@ export async function GET(request: NextRequest) {
       // estimated in the response. Widen the projection to `string` so the
       // generated parser does not instantiate a union of both row shapes.
       const columns: string = summaryOnly ? SUMMARY_COLUMNS : DETAIL_COLUMNS;
+      // C2 (0163) backfilled the ~99k historical closed rows into jobs_v3 and made
+      // the two tables dual-write, so the archive no longer needs to bypass the
+      // read switch. Until 0163 landed this branch read public.jobs directly;
+      // keeping it would now split the catalogue across two tables again.
+      // Canonical predicates only exist on jobs_search_v1 (0174), so that view
+      // replaces the listing projection whenever one of them is requested.
+      const useCanonical = options.canonical && wantsCanonical;
+      const source = useCanonical
+        ? 'jobs_search_v1'
+        : options.listingView
+          ? jobListingReadTable()
+          : jobReadTable();
       let query = client
-        .from(options.listingView ? 'jobs_listing' : 'jobs')
-        .select(columns, { count: 'planned' });
+        .from(source)
+        .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
 
       if (diverseFeed) {
         query = query
@@ -267,10 +352,28 @@ export async function GET(request: NextRequest) {
 
       if (status === 'closed') query = query.eq('is_active', false);
       else if (status !== 'all') query = query.eq('is_active', true);
+      // Stale is a display state, not a lifecycle state. Hide it from the
+      // default catalog while keeping the row (and detail page) reachable.
+      if (status !== 'all') query = query.in('display_status', ['listed', 'enriched']);
 
       if (audience && audience !== '全部') query = query.eq('audience', audience);
       if (jobType && jobType !== '全部') query = query.eq('job_type', jobType);
       if (sponsorship && sponsorship !== '全部') query = query.eq('sponsorship', sponsorship);
+
+      // Canonical vocabulary: equality on derived columns, which are covered by
+      // jobs_v3_active_{kind,mode,band,country_kind}_posted_idx. Measured 0.3 ms
+      // for country+kind versus 312 ms for the old ILIKE form.
+      if (useCanonical) {
+        if (canonical.functions.length > 0) query = query.in('job_function', canonical.functions);
+        if (canonicalKinds.length > 0) query = query.in('employment_kind', canonicalKinds);
+        if (canonical.modes.length > 0) query = query.in('workplace_mode', canonical.modes);
+        if (canonical.bands.length > 0) query = query.in('experience_band', canonical.bands);
+        if (canonical.hasSalary) query = query.eq('has_salary', true);
+        if (canonical.posted) {
+          const since = new Date(Date.now() - POSTED_INTERVAL_MS[canonical.posted]).toISOString();
+          query = query.gte('posted_at', since);
+        }
+      }
       if (exactCompanies.length > 0) query = query.in('company', exactCompanies);
       if (company) query = query.ilike('company', `%${escapePostgrestSearchTerm(company)}%`);
 
@@ -297,10 +400,18 @@ export async function GET(request: NextRequest) {
           }
           if (regionClauses.size > 0) query = query.or([...regionClauses].join(','));
         }
-      } else if (regionScope !== 'all') {
+      } else if (!explicitGeo && regionScope !== 'all') {
         query = options.targetIndex
           ? query.eq('matches_target_region', true)
           : query.or(targetRegionPostgrestClauses().join(','));
+      }
+
+      // Country / continent facets (D4/D5). They live on jobs_v3 (0161), not on
+      // public.jobs, so every read path — archive included since 0163 — has to
+      // target the read table for these filters to bind.
+      if (options.countryIndex) {
+        if (countries.length > 0) query = query.in('country_code', countries);
+        if (continents.length > 0) query = query.in('continent', continents);
       }
 
       if (directions.length > 0) query = query.in('direction', expandMappedValues(directions, directionMapping));
@@ -310,9 +421,11 @@ export async function GET(request: NextRequest) {
     };
 
     const options: ListingQueryOptions = {
+      canonical: wantsCanonical,
       listingView: Date.now() >= listingViewRetryAt,
       regionIndex: Date.now() >= regionListingRetryAt,
       targetIndex: Date.now() >= targetRegionRetryAt,
+      countryIndex: Date.now() >= countryIndexRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -331,6 +444,13 @@ export async function GET(request: NextRequest) {
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      // Before giving up on the listing view, drop only the canonical predicates:
+      // a rollback of 0174 should degrade to legacy filtering, not to an error.
+      if (options.canonical) {
+        options.canonical = false;
+        result = await buildQuery(options);
+        continue;
+      }
       if (missing === 'view' && options.listingView) {
         listingViewRetryAt = retryAt;
         options.listingView = false;
@@ -340,6 +460,9 @@ export async function GET(request: NextRequest) {
       } else if (missing === 'target' && options.targetIndex) {
         targetRegionRetryAt = retryAt;
         options.targetIndex = false;
+      } else if (missing === 'country' && options.countryIndex) {
+        countryIndexRetryAt = retryAt;
+        options.countryIndex = false;
       } else {
         break;
       }
@@ -350,6 +473,7 @@ export async function GET(request: NextRequest) {
       if (options.listingView) listingViewRetryAt = 0;
       if (options.regionIndex && regionListingFilter) regionListingRetryAt = 0;
       if (options.targetIndex && targetScopeRequested) targetRegionRetryAt = 0;
+      if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
     }
 
     const { data, error, count } = result;
@@ -358,8 +482,14 @@ export async function GET(request: NextRequest) {
       console.error('Jobs listing query failed', {
         code: error.code,
         message: error.message,
-        filters: { regions, directions, jobType, sponsorship, status, hasSearch: Boolean(search), offset },
-        indexes: { listingView: options.listingView, regionIndex: options.regionIndex, targetIndex: options.targetIndex },
+        filters: { regions, directions, functions: canonical.functions, jobType, sponsorship, status, countries, continents, hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
+        canonical: options.canonical,
+        indexes: {
+          listingView: options.listingView,
+          regionIndex: options.regionIndex,
+          targetIndex: options.targetIndex,
+          countryIndex: options.countryIndex,
+        },
       });
       if (error.message.includes('Requested range not satisfiable')) {
         return NextResponse.json({
@@ -395,23 +525,41 @@ export async function GET(request: NextRequest) {
       : filteredCandidates.slice(0, pageLimit);
 
     // A short page proves the exact total without a COUNT(*) over the whole
-    // index. A full page keeps the planner estimate and is labelled as such.
-    const exactTotal = !entryLevelFilter && jobRows.length <= pageLimit
+    // index. Otherwise an indexable query already carries the exact count from
+    // PostgREST; only the scan-prone queries keep the planner estimate.
+    const shortPageTotal = !entryLevelFilter && jobRows.length <= pageLimit
       ? offset + jobRows.length
       : null;
+    const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
 
     // 为每个岗位添加分类信息和 logo
     const companies = [...new Set(filteredJobs.map((job) => String((job as { company?: unknown }).company || '')).filter(Boolean))];
     const missingCompanies = companies.filter((company) => !localLogosCache[company]);
     if (missingCompanies.length > 0) {
-      const { data: logoRows } = await client
-        .from('company_logos')
-        .select('company_name, logo_url')
-        .in('company_name', missingCompanies);
-      for (const row of logoRows || []) {
-        if (row.logo_url) localLogosCache[row.company_name] = row.logo_url;
+      // company_logos（人工/迁移）+ companies（抓取管线）一起读，前者优先。
+      const stored = await fetchStoredCompanyLogos(client, missingCompanies);
+      for (const [companyName, logoUrl] of stored) {
+        if (!localLogosCache[companyName]) localLogosCache[companyName] = logoUrl;
       }
     }
+    // Employer context for the refined card: one extra batched read per page.
+    // A missing row only leaves the company line bare — it never breaks the card.
+    const companyMeta = new Map<string, { short_desc: string | null; industry: string | null; headquarters: string | null }>();
+    if (companies.length > 0) {
+      const { data: metaRows } = await client
+        .from('company_config')
+        .select('company_name, short_desc, industry, headquarters')
+        .in('company_name', companies);
+      for (const row of (metaRows || []) as Array<{
+        company_name: string;
+        short_desc: string | null;
+        industry: string | null;
+        headquarters: string | null;
+      }>) {
+        companyMeta.set(row.company_name, row);
+      }
+    }
+
     const jobsWithLogo = filteredJobs.map((job) => {
       const sanitizedJob = sanitizeJobContent(job);
       if (!isDisplayableJobDescription(sanitizedJob.description)) sanitizedJob.description = null;
@@ -426,19 +574,96 @@ export async function GET(request: NextRequest) {
       const visibleDeadline = isVerifiedField(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null)
         && isDisplayableJobDeadline(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null, deadlineSourceType);
       const visibleLocation = isVerifiedField(sanitizedJob.region, typeof sanitizedJob.location_source === 'string' ? sanitizedJob.location_source : null);
+      // The card is the site's primary surface now, so the server computes exactly
+      // what it renders. The raw requirements blob is stripped below: the browser
+      // only receives the three skill chips it needs.
+      const cardSource = sanitizedJob as unknown as {
+        id: number;
+        title: string | null;
+        company: string | null;
+        sponsorship: string | null;
+        employment_type: string | null;
+        employment_category: string | null;
+        experience_min_years: number | null;
+        experience_max_years: number | null;
+        salary_range: string | null;
+        posted_at: string | null;
+        first_seen_at: string | null;
+        created_at: string | null;
+        job_url: string | null;
+        apply_url: string | null;
+        source_url: string | null;
+        requirements_structured: { facets?: { skills?: unknown } } | null;
+        field_evidence: { fields?: Record<string, { status?: string | null; source?: string | null }> } | null;
+      };
+      const card = buildJobCardModel({
+        id: cardSource.id,
+        title: cardSource.title,
+        company: cardSource.company,
+        region: visibleLocation ? sanitizedJob.region : null,
+        sponsorship: cardSource.sponsorship,
+        employment_type: cardSource.employment_type,
+        employment_category: cardSource.employment_category,
+        experience_min_years: cardSource.experience_min_years,
+        experience_max_years: cardSource.experience_max_years,
+        salary_range: visibleSalary ? cardSource.salary_range : null,
+        posted_at: cardSource.posted_at,
+        first_seen_at: cardSource.first_seen_at,
+        created_at: cardSource.created_at,
+        job_url: cardSource.job_url,
+        apply_url: cardSource.apply_url,
+        source_url: cardSource.source_url,
+        requirements_structured: cardSource.requirements_structured,
+        field_evidence: cardSource.field_evidence,
+      });
+      const { requirements_structured: _rawStructured, ...jobWithoutRawStructure } = sanitizedJob;
+      const logos = resolveDisplayLogoUrls(
+        job.company,
+        typeof job.job_url === 'string' ? job.job_url : null,
+        localLogosCache[job.company] || null,
+      );
+      const meta = companyMeta.get(String(job.company ?? ''));
+      const cardV2 = buildJobCardV2({
+        id: cardSource.id,
+        title: cardSource.title,
+        company: cardSource.company,
+        region: visibleLocation ? sanitizedJob.region : null,
+        sponsorship: cardSource.sponsorship,
+        employment_type: cardSource.employment_type,
+        employment_category: cardSource.employment_category,
+        experience_min_years: cardSource.experience_min_years,
+        experience_max_years: cardSource.experience_max_years,
+        salary_range: visibleSalary ? cardSource.salary_range : null,
+        posted_at: cardSource.posted_at,
+        first_seen_at: cardSource.first_seen_at,
+        created_at: cardSource.created_at,
+        job_url: cardSource.job_url,
+        apply_url: cardSource.apply_url,
+        source_url: cardSource.source_url,
+        requirements_structured: cardSource.requirements_structured,
+        field_evidence: cardSource.field_evidence,
+        workplace_type: (sanitizedJob as { workplace_type?: string | null }).workplace_type ?? null,
+        is_active: sanitizedJob.is_active !== false,
+        company_meta: {
+          name: String(job.company ?? ''),
+          short_desc: meta?.short_desc ?? null,
+          industry: meta?.industry ?? null,
+          headquarters: meta?.headquarters ?? null,
+          logo_url: logos.logo_url,
+          logo_fallback_url: logos.logo_fallback_url,
+        },
+      });
       return {
-        ...sanitizedJob,
+        ...jobWithoutRawStructure,
+        card,
+        card_v2: cardV2,
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? sanitizedJob.region : '未注明',
         ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
         region_category: visibleLocation ? getRegionCategory(job.region) : '未注明',
         direction_category: getDirectionCategory(job.direction),
-        ...resolveDisplayLogoUrls(
-          job.company,
-          typeof job.job_url === 'string' ? job.job_url : null,
-          localLogosCache[job.company] || null,
-        ),
+        ...logos,
       };
     });
 
@@ -482,7 +707,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { data: duplicate } = await client
-      .from('jobs')
+      .from(jobReadTable())
       .select('id, title, company')
       .ilike('title', body.title.trim())
       .ilike('company', body.company.trim())
@@ -502,7 +727,7 @@ export async function POST(request: NextRequest) {
       Object.entries(body).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]),
     );
     const { data, error } = await client
-      .from('jobs')
+      .from(jobWriteTable())
       .insert({ ...normalizedBody, sponsorship })
       .select()
       .single();
