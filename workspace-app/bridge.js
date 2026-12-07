@@ -378,6 +378,9 @@
     var upd = date && !Number.isNaN(date.getTime())
       ? date.getMonth() + 1 + ' 月 ' + date.getDate() + ' 日'
       : '未知';
+    var segmentation = resume.segmentation && typeof resume.segmentation === 'object' ? resume.segmentation : null;
+    var profile = resume.profile && typeof resume.profile === 'object' ? resume.profile : null;
+    var intention = (profile && profile.intention) || {};
     return {
       id: 'r' + resume.id,
       name: resume.file_name || '简历 #' + resume.id,
@@ -391,6 +394,14 @@
       job: '通用版',
       accept: null,
       realId: resume.id,
+      // AI 选岗筛选条的默认值：只带和筛选直接相关的小字段，不把整份
+      // profile 写进 localStorage（简历页会把 resumeItems 缓存成 resData）。
+      match: {
+        regions: Array.isArray(segmentation && segmentation.regions) ? segmentation.regions.slice(0, 8) : [],
+        careerStage: (segmentation && segmentation.careerStage) || null,
+        visaStatus: typeof intention.visaStatus === 'string' ? intention.visaStatus : '',
+        roles: Array.isArray(intention.roles) ? intention.roles.slice(0, 4) : [],
+      },
       // 详情页的匹配分只在「画像已确认」时请求：未确认时接口会 409，
       // 前端应当直接给引导而不是打一次必然失败的请求。
       confirmed: resume.processing_status === 'ready' && resume.segmentation_confirmed === true,
@@ -616,6 +627,9 @@
           var error = new Error(message);
           error.status = response.status;
           if (data && data.code) error.code = data.code;
+          // 429 的 Retry-After 交给调用方做倒计时，避免前端自己猜等待时间。
+          var retryAfter = Number(response.headers.get('Retry-After'));
+          if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = retryAfter;
           throw error;
         });
       }
@@ -649,6 +663,15 @@
       onEvent,
       options
     );
+  }
+
+  /* ---------- AI 选岗：POST /api/ai/match（stream:true）----------
+   * 服务端只发 `data:` 帧，事件类型在 payload.type 里：
+   * stage / ranked / explanation / done / error。readSse 已经能拆，
+   * 这里只做一次语义化的包装，选项透传 AbortController.signal。
+   */
+  function matchJobs(payload, onEvent, options) {
+    return ssePost('/api/ai/match', payload, onEvent, options);
   }
 
   function waitForResume(id, onStatus) {
@@ -920,6 +943,7 @@
     readSse: readSse,
     interviewChat: interviewChat,
     interviewSummary: interviewSummary,
+    matchJobs: matchJobs,
     mapResumeFacts: resumeFacts,
     resumeItems: [],
     resumesReady: false,

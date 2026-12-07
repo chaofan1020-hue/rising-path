@@ -48,6 +48,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <span>岗位搜索</span>
     </a>
+    <a class="nv" href="#match" data-go="match" aria-label="AI 选岗" title="AI 选岗">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 3.2 12.4 8l4.8 1.8-4.8 1.8-1.8 4.8-1.8-4.8L4 9.8 8.8 8Z"/><path d="m17.8 14.4.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9Z"/></svg>
+      <span>AI 选岗</span>
+    </a>
     <a class="nv" href="#ats" data-go="ats" aria-label="ATS 优化" title="ATS 优化">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="m9.5 15 1.8 1.8 3.2-3.6"/></svg>
       <span>ATS 优化</span>
@@ -137,7 +141,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </button>
             <div class="pop" id="sortPop" style="position:absolute;left:auto;right:0;top:calc(100% + 7px)">
-              <button data-sort="match" id="sortMatch">匹配度优先</button>
+              <button data-sort="match" id="sortMatch" disabled aria-disabled="true" title="列表不再本地计算匹配分，请到「AI 选岗」查看服务端结果">匹配度优先<span class="sortnote">需 AI 选岗</span></button>
               <button data-sort="new" class="on">最新发布</button>
               <button data-sort="fresh">今日新增优先</button>
               <button data-sort="pay">薪资从高到低</button>
@@ -190,6 +194,21 @@
         </div>
       </div>
       </div>
+    </section>
+
+    <!-- AI 选岗 -->
+    <section class="view" id="v-match">
+      <div class="vhead">
+        <div>
+          <h1>AI 选岗</h1>
+          <div class="sub">分数由服务端确定性评分给出，模型只写理由 · 同简历版本内可比</div>
+        </div>
+        <div class="vactions">
+          <span class="today" id="matchBal">积分 —</span>
+          <button class="btn-ghost" type="button" data-go="pts">积分流水</button>
+        </div>
+      </div>
+      <div id="matchBody"></div>
     </section>
 
     <!-- ATS 优化 -->

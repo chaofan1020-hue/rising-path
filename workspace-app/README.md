@@ -72,6 +72,25 @@ $env:PORT=5300; $env:API_ORIGIN='https://app.example.com'; node server.mjs
   `config.js`、`style.css` 和 `assets/**` 会被服务。`server.mjs`、`package.json`、
   `README.md`、`.env`、`.gitignore` 一律 404（`assets/../server.mjs` 这类路径同样被挡）。
 
+## AI 选岗（`#match`）
+
+`#match` 是唯一展示「匹配分」的视图，数据只来自 `POST /api/ai/match`（`stream: true`）：
+
+- 必须有**已确认画像**的简历（`segmentation_confirmed = true`）；没有就只给上传/确认引导，
+  不填演示数据（接口在未确认时返回 `409`，前端同样按引导处理）。
+- 筛选栏（地区 / 方向 / 岗位类型 / 赞助）的默认值由 `LXR.resumeItems[].match` 推导
+  （segmentation 的地区与阶段、画像的 target roles、签证状态），推导不出来就留空。
+- 请求体：`{ resumeId, regions[], directions[], jobTypes[], sponsorship?, locale:'zh', stream:true, reportLimit }`；
+  `regions` 是中文地区标签，`directions` 是 `jobs.direction` 取值，`jobTypes` 是 `实习|校招|社招`。
+- SSE 没有 `event:` 名，只有 `data: {json}`，按 `payload.type` 分发：
+  `stage`（`retrieval|ranking|explaining|complete` + `current/total`）、`ranked`、`explanation`、`done`、`error`。
+- 卡片上的分数、`recommendation_type`、`evidence`、`key_gaps`、六维 `score_breakdown`
+  全部原样展示；`blocked` 一律不显示「可投」，`explain_status:'pending'` 显示「解释生成中」并可重试。
+- 错误按状态码给可读提示：`402/429` 显示余额与「去积分」，`409` 引导确认画像，
+  `429` 用 `Retry-After` 倒计时，`504` 保留已出的结果并允许重试；取消（`AbortController`）不残留加载态。
+- **列表卡不再有本地匹配分**：`app.js` 里旧的本地评分函数已删除，排序菜单的「匹配度优先」
+  置灰并标注「需 AI 选岗」，不会再出现前端自己算的分数。
+
 ## 生产部署建议
 
 推荐**同域**部署，让反向代理把路径分开，而不是让浏览器跨域。
