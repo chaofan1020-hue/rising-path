@@ -33,10 +33,6 @@ const eslintConfig = defineConfig([
     // Local browser diagnostics are generated artifacts, not source files.
     '.playwright-cli/**',
     'output/playwright/**',
-    // Vendored standalone workspace shell (workspace-app/): plain browser JS
-    // shipped as-is, not Next/React module source. The React-hooks lint rules do
-    // not model its `useAts` helper and flagged it the day it was committed.
-    'workspace-app/**',
     // Scratch scripts and probes (gitignored). They are not source and were the
     // reason `pnpm validate` stayed red for weeks.
     'tmp/**',
