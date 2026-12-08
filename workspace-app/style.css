@@ -463,7 +463,7 @@
   .jsk span{font-size:11px;line-height:1.5;padding:1px 7px;border-radius:999px;background:var(--sur-gh);border:1px solid var(--line-soft);color:var(--muted)}
   .jsk span.more{color:var(--muted-2);font-family:var(--mono)}
   html[data-theme="dark"] .jsk span{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.08)}
-  .jtagline{display:flex;align-items:center;gap:8px;margin-right:auto;min-width:0}
+  .jtagline{display:flex;align-items:center;gap:8px;margin-right:auto;min-width:0;flex:1 1 auto}
   .jnew{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:999px;background:var(--hi-bg);color:var(--hi-fg);font-size:11px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
   html[data-theme="dark"] .jnew{background:rgba(228,242,34,.16);color:#DFF06A}
   .jm{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;line-height:1.3;color:var(--ink);opacity:.86;min-width:0;max-width:100%;
@@ -477,8 +477,10 @@
   html[data-theme="dark"] .jm{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.09)}
   html[data-theme="dark"] .jm.pay{background:rgba(228,242,34,.18);border-color:rgba(228,242,34,.3);color:#E9F67F}
   html[data-theme="dark"] .job:hover .jm:not(.pay){background:rgba(255,255,255,.09)}
-  .jfoot{display:flex;align-items:center;gap:8px;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft)}
-  .jfoot .ago{margin-right:0;font-size:12px}
+  /* 窄屏时页脚换行而不是把 .ago 压成逐字竖排：时间单行，操作按钮整体落到下一行并右对齐 */
+  .jfoot{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:4px 8px;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft)}
+  .jfoot .ago{margin-right:0;font-size:12px;white-space:nowrap}
+  .jfoot .acts{flex:0 0 auto}
   .jfoot .ico{width:30px;height:30px}
   .jfoot .ico svg{width:14px;height:14px}
   .jfoot .act{height:30px;font-size:12px}
