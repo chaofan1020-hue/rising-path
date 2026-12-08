@@ -134,6 +134,95 @@ server {
 
 > 生产 Next 的端口以 `liorvix.service` 为准（当前文档写 5000）；上例的 5200 是本地 dev 端口。
 
+## 上线前预检
+
+上线前一条命令把「站点在跑 / `/api` 反代通 / 5 个安全头没漏 / 旧 `/workspace` 已下线 /
+生产匿名接口是否收紧 / `API_ORIGIN` 与登录白名单有没有配歪」全查一遍，
+不用再手抄一堆 `curl`：
+
+```bash
+cd workspace-app
+node scripts/preflight.mjs            # 人读输出
+node scripts/preflight.mjs --json     # 给 CI / 部署脚本（有 FAIL 时同样 exit 1）
+```
+
+零依赖、只发只读 `GET`、不需要登录态；默认打本地 `http://127.0.0.1:5300`。
+查生产就换环境变量（`WORKSPACE_URL` / `API_ORIGIN` / `NODE_ENV` / `WORKSPACE_ALLOWED_ORIGINS`）：
+
+```bash
+WORKSPACE_URL=https://app.liorvix.com \
+API_ORIGIN=http://127.0.0.1:5000 \
+NODE_ENV=production \
+WORKSPACE_ALLOWED_ORIGINS=https://app.liorvix.com \
+node scripts/preflight.mjs
+```
+
+PowerShell 里等价写法：
+
+```powershell
+$env:WORKSPACE_URL='https://app.liorvix.com'; $env:NODE_ENV='production'
+$env:API_ORIGIN='http://127.0.0.1:5000'; $env:WORKSPACE_ALLOWED_ORIGINS='https://app.liorvix.com'
+node scripts/preflight.mjs
+```
+
+本地 dev 全绿（旧 Next 在 5200 上跑着）：
+
+```text
+Liorvix workspace 上线前预检
+  target  http://127.0.0.1:5300
+  api     http://127.0.0.1:5200
+  env     development
+  node    v24.20.0
+
+PASS  首页 HTML          200 · text/html; charset=utf-8 · 21ms
+PASS  健康检查           200 · 189ms
+PASS  鉴权配置           200 · url=http://127.0.0.1:5439
+PASS  安全响应头         5/5 · X-Content-Type-Options=nosniff · X-Frame-Options=SAMEORIGIN · ...
+PASS  旧路径 /workspace   404（旧入口已下线）
+PASS  匿名读接口         匿名 200 · NODE_ENV=development，非生产不要求 401
+PASS  同源 / 反代        反代形态：API_ORIGIN 是内网上游 http://127.0.0.1:5200，浏览器只访问 ...
+PASS  登录白名单         未设置，使用默认本地白名单 http://127.0.0.1:5300 / http://localhost:5300
+
+8 PASS / 0 WARN / 0 FAIL — 通过
+```
+
+`NODE_ENV=production` 时删掉「匿名读接口」的宽容分支：匿名 `200` 会变成 WARN
+（岗位是公共数据，默认就允许游客读，确认即可），白名单没覆盖本站 origin 也会 WARN。
+端口写错立刻红，并 `exit 1`：
+
+```text
+$ WORKSPACE_URL=http://127.0.0.1:5399 node scripts/preflight.mjs
+FAIL  首页 HTML          GET / 无法访问：连接被拒绝（服务未启动，或端口不对）
+FAIL  健康检查           GET /api/health 无法访问：连接被拒绝（服务未启动，或端口不对）
+...
+WARN  同源 / 反代        反代形态：API_ORIGIN 是内网上游 ...；经 .../api/health 的探测未通过，反代可能没配好
+1 PASS / 1 WARN / 6 FAIL — 有 6 条失败，先修再上线（exit 1）
+```
+
+8 项检查：
+
+| # | 项 | 通过条件 | FAIL 时先看 |
+| --- | --- | --- | --- |
+| a | 首页 HTML | `GET /` 200 且 `Content-Type: text/html` | 5300 是否在跑、nginx 是否指错 |
+| b | 健康检查 | `GET /api/health` 200 | `API_ORIGIN` 与旧 Next（502 = 上游不可达） |
+| c | 鉴权配置 | `GET /api/auth/config` 200 且含 `url` | 旧站 env（Supabase URL/anon key） |
+| d | 安全响应头 | 首页带齐 5 个安全头 | 是否绕过 5300 直出了静态文件 |
+| e | 旧路径 `/workspace` | 返回 404 | `next.config.ts` rewrite、nginx 是否又挂回旧入口 |
+| f | 匿名读接口 | 生产期望 401；200 在**生产**只报 WARN | 是否真的需要收紧鉴权（默认公共数据） |
+| g | 同源 / 反代 | `API_ORIGIN` 同源，或是内网上游且 `/api/health` 探测通过 | `config.js` 的 `apiBase`、nginx `/api/` 段 |
+| h | 登录白名单 | 生产配置里包含本站 origin | 旧 Next 进程的 `WORKSPACE_ALLOWED_ORIGINS` |
+
+读法：`FAIL` 必导致 `exit 1`，必须修；`WARN` 只提示，确认符合预期后可上线。
+两点容易踩：
+
+- **登录白名单读的是运行预检这个进程的 env**，而真正消费它的是**旧 Next 进程**
+  （`/api/auth/config`、`/login`）。生产上要在 `liorvix.service` 的环境里也配上，
+  否则预检这里的 PASS 不代表线上生效。
+- 预检查的是**浏览器实际访问的那个 origin**。用 `127.0.0.1:5300` 跑就等于在测
+  反代前的直连形态；要验域名、证书、nginx 分流，就把 `WORKSPACE_URL` 写成线上域名。
+
+生产环境变量模板见 [`deploy/production.env.example`](./deploy/production.env.example)。
+
 ## 与旧站的关系
 
 迁移前的状态：工作台是 `public/workspace/` 里的静态文件，由 `next.config.ts` 的

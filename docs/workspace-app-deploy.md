@@ -542,7 +542,10 @@ curl -fsS http://127.0.0.1:5300/ >/dev/null && echo "workspace ok"
 
 > 如果 Node 不在 `/usr/bin/node`，`command -v node` 查到什么就写什么（systemd 不读 shell PATH）。
 > 环境变量也可以用 `EnvironmentFile=/etc/liorvix/workspace.env` 集中管理，
-> 注意该文件不要进 git。
+> 注意该文件不要进 git。模板见
+> [`workspace-app/deploy/production.env.example`](../workspace-app/deploy/production.env.example)：
+> `NODE_ENV` / `PORT` / `HOST` / `API_ORIGIN` / `WORKSPACE_ALLOWED_ORIGINS` 五项都带注释，
+> 开头写清了「生产必须同域反代」的四段路径分流。
 
 ### 5.2 PM2（备选）
 
@@ -671,6 +674,90 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
    `systemctl is-active liorvix.service` 为 `active`；nginx 配置已有 `.bak`，
    按 §7 切回后新域名恢复为旧站/404 且无 5xx。
 
+### 8.1 一条命令预检（`scripts/preflight.mjs`，2026-12-08）
+
+§8 的 5 条是验收口径；执行时用脚本一把跑完，省掉手抄 curl，也避免「上线前忘了配
+域名 / `NODE_ENV` / 登录白名单」这类只靠记性才不出错的项。
+
+```bash
+cd /opt/liorvix/workspace-app
+node scripts/preflight.mjs            # 人读
+node scripts/preflight.mjs --json     # CI / 部署脚本（有 FAIL 时同样 exit 1）
+```
+
+零依赖（Node ≥ 20 自带 `fetch`）、只发只读 `GET`、不需要登录态，也不写任何文件。
+四个环境变量都是可选：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `WORKSPACE_URL` | `http://127.0.0.1:5300` | 被测站点 origin；**要验域名/证书/nginx 分流就写线上域名** |
+| `API_ORIGIN` | `http://127.0.0.1:5200` | 反代上游；用来判断「同源还是内网上游」并给 502 定位提示 |
+| `NODE_ENV` | `development` | `production` 才断言匿名读接口（生产 200 降级为 WARN，不 FAIL） |
+| `WORKSPACE_ALLOWED_ORIGINS` | 未设置 | 登录回跳白名单；生产未覆盖本站 origin 会给 WARN |
+
+8 项检查（顺序即执行顺序）：
+
+| # | 项 | 通过条件 | FAIL 时先看 |
+| --- | --- | --- | --- |
+| a | 首页 HTML | `GET /` 200 且 `Content-Type` 含 `text/html` | 5300 是否在跑、nginx `proxy_pass` |
+| b | 健康检查 | `GET /api/health` 200 | `502` = `API_ORIGIN` 或 `liorvix.service` 不对 |
+| c | 鉴权配置 | `GET /api/auth/config` 200 且含 `url` | 旧站 env 里的 Supabase URL / anon key |
+| d | 安全响应头 | 首页带齐 5 个：XFO / Referrer / Permissions / COOP / nosniff | 是否绕过 5300 由 nginx 直出了静态 |
+| e | 旧路径 `/workspace` | 返回 **404** | `next.config.ts` 的 rewrite、nginx 是否又把旧入口挂回来 |
+| f | 匿名读接口 | 生产期望 401；200 在**生产**只 WARN、dev 视为正常 | 是否真要收紧鉴权（岗位默认公共数据） |
+| g | 同源 / 反代 | `API_ORIGIN` 同源；或为内网上游且 `/api/health` 探测通过 | `config.js` 的 `apiBase`、nginx `/api/` 段 |
+| h | 登录白名单 | 生产配置里包含本站 origin | 旧 **Next** 进程的 `WORKSPACE_ALLOWED_ORIGINS` |
+
+读法：**FAIL 必 exit 1，必须修；WARN 只提示，确认符合预期即可上线。**
+`--json` 输出 `{ ok, generatedAt, nodeVersion, target, summary:{pass,warn,fail}, checks:[{id,label,status,detail}] }`，
+适合 `node scripts/preflight.mjs --json > preflight.json` 留档或塞进上线流水线。
+
+本地 dev（旧 Next 在 5200）全绿的样子：
+
+```text
+Liorvix workspace 上线前预检
+  target  http://127.0.0.1:5300
+  api     http://127.0.0.1:5200
+  env     development
+  node    v24.20.0
+
+PASS  首页 HTML          200 · text/html; charset=utf-8 · 21ms
+PASS  健康检查           200 · 189ms
+PASS  鉴权配置           200 · url=http://127.0.0.1:5439
+PASS  安全响应头         5/5 · X-Content-Type-Options=nosniff · X-Frame-Options=SAMEORIGIN · ...
+PASS  旧路径 /workspace   404（旧入口已下线）
+PASS  匿名读接口         匿名 200 · NODE_ENV=development，非生产不要求 401
+PASS  同源 / 反代        反代形态：API_ORIGIN 是内网上游 http://127.0.0.1:5200，浏览器只访问 ...
+PASS  登录白名单         未设置，使用默认本地白名单 http://127.0.0.1:5300 / http://localhost:5300
+
+8 PASS / 0 WARN / 0 FAIL — 通过
+```
+
+故意把端口写错（`WORKSPACE_URL=http://127.0.0.1:5399`）时的失败场景：
+
+```text
+FAIL  首页 HTML          GET / 无法访问：连接被拒绝（服务未启动，或端口不对）
+FAIL  健康检查           GET /api/health 无法访问：连接被拒绝（服务未启动，或端口不对）
+FAIL  鉴权配置           GET /api/auth/config 无法访问：连接被拒绝（服务未启动，或端口不对）
+FAIL  安全响应头         首页不可达，无法检查安全头
+FAIL  旧路径 /workspace   GET /workspace 无法访问：连接被拒绝（服务未启动，或端口不对）
+FAIL  匿名读接口         GET /api/jobs?limit=1 无法访问：连接被拒绝（服务未启动，或端口不对）
+WARN  同源 / 反代        反代形态：API_ORIGIN 是内网上游 ...；经 .../api/health 的探测未通过，反代可能没配好
+PASS  登录白名单         未设置，使用默认本地白名单 ...
+
+1 PASS / 1 WARN / 6 FAIL — 有 6 条失败，先修再上线（exit 1）
+```
+
+两个必须知道的边界：
+
+1. **白名单读的是跑预检这个进程的 env**，真正消费它的是旧 Next 进程
+   （`/api/auth/config`、`/login` 都在旧站）。生产要在 `liorvix.service` 的环境里
+   （`/opt/liorvix/.env.local` 或 unit 的 `Environment=`）也配上，否则本机 PASS
+   不代表线上生效；`deploy/production.env.example` 里的注释已标明这一点。
+2. **它只测「此刻可达的那个部署」**：形态 B（nginx 直出静态，没有 5300）要把
+   `WORKSPACE_URL` 指向域名；反过来，用 `127.0.0.1:5300` 跑就绕过了 nginx，
+   域名、证书、`/api/` 反代分流都没被覆盖。
+
 ---
 
 ## 9. 仍需拍板的项
@@ -717,3 +804,10 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
   docker/systemd，`docker build` 与 systemd 启动未执行。nginx 配置已用官方 nginx 1.26.3
   跑过 `nginx -t` 并做了静态白名单/反代/SSE 冒烟，`node server.mjs`（5310）也单独做过
   静态与反代冒烟。
+
+**2026-12-08 追加（同样没改 `src/` 与前端文件）**：
+
+| 文件 | 说明 |
+| --- | --- |
+| [`workspace-app/scripts/preflight.mjs`](../workspace-app/scripts/preflight.mjs) | 上线前预检：8 项 PASS/WARN/FAIL、`--json`、FAIL 时 `exit 1`；零依赖只读 GET（详见 §8.1） |
+| [`workspace-app/deploy/production.env.example`](../workspace-app/deploy/production.env.example) | 生产环境变量模板：`NODE_ENV` / `PORT` / `HOST` / `API_ORIGIN` / `WORKSPACE_ALLOWED_ORIGINS`，注释写清同域反代的四段路径分流与白名单由旧站进程消费 |
