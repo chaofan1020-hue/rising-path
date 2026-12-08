@@ -970,10 +970,20 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
  * GET /api/jobs — public job listing.
  *
  * Access is checked per request (the cached payload must never leak to an
- * anonymous caller), then the normalized query is served from a short TTL
- * cache. The payload carries no per-user fields, so hits are shared across
- * users; failures are not cached. See `@/lib/jobs-list-cache` for the key
- * normalization, single-flight and eviction rules.
+ * anonymous caller), then the normalized query is served from a
+ * stale-while-revalidate cache. The payload carries no per-user fields, so hits
+ * are shared across users; failures are not cached. See
+ * `@/lib/jobs-list-cache` for the key normalization, single-flight, background
+ * refresh and eviction rules.
+ *
+ * The response says which phase served it:
+ *   - `X-Jobs-Cache: hit` — fresh entry, no database work;
+ *   - `X-Jobs-Cache: stale` — previous payload returned immediately while one
+ *     refresh runs in the background, with `X-Jobs-Cache-Age: <seconds>`;
+ *   - `X-Jobs-Cache: miss` — blocked on a computation (cold key or the stale
+ *     window was exhausted).
+ * Only public catalogue data is stored; the access check above still runs on
+ * every request, and nothing user-specific is ever cached.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -984,19 +994,28 @@ export async function GET(request: NextRequest) {
     const searchParams = request.nextUrl.searchParams;
     const cacheKey = buildJobsListCacheKey(searchParams);
     const startedAt = Date.now();
-    const lookup = await getJobsListCached(
-      cacheKey,
-      () => computeJobsList(searchParams),
-      (outcome) => outcome.ok,
-    );
+    // A background refresh may outlive this request, so it gets its own copy of
+    // the query parameters instead of reading the request's object afterwards.
+    const loadListing = () => computeJobsList(new URLSearchParams(searchParams));
+    const lookup = await getJobsListCached(cacheKey, loadListing, (outcome) => outcome.ok);
     const outcome = lookup.value;
-    // One line per recomputed listing (at most one per key per TTL, 15 s by
-    // default): this is the number to watch when the first screen is slow
-    // again, and it proves a burst of requests produced a single query.
+    // One line per recomputed listing (a cold key, or one stale window per
+    // key): this is the number to watch when the first screen is slow again,
+    // and it proves a burst of requests produced a single query.
     // Request-local failures are excluded: they were not stored.
     if (outcome.ok && lookup.status === 'miss' && !lookup.coalesced) {
       console.info('[jobs-list] recomputed listing', {
         ms: Date.now() - startedAt,
+        key: cacheKey.slice(0, 240),
+      });
+    }
+    // A stale serve returns instantly; log one line when it also starts the
+    // background refresh, so a slow first screen can be told apart from a
+    // request that never reached the database.
+    if (lookup.status === 'stale' && lookup.revalidating) {
+      console.info('[jobs-list] served stale listing, refreshing in background', {
+        ms: Date.now() - startedAt,
+        ageSeconds: Math.floor((lookup.ageMs ?? 0) / 1000),
         key: cacheKey.slice(0, 240),
       });
     }
@@ -1016,6 +1035,11 @@ export async function GET(request: NextRequest) {
         // reuse it for a moment.
         'Cache-Control': 'private, max-age=5',
         'X-Jobs-Cache': lookup.status,
+        // How old the served payload is. Only meaningful (and only sent) for a
+        // stale serve: it is what tells "refresh is running, data is N s old".
+        ...(lookup.status === 'stale'
+          ? { 'X-Jobs-Cache-Age': String(Math.max(0, Math.floor((lookup.ageMs ?? 0) / 1000))) }
+          : {}),
         // This request joined another request's in-flight load instead of
         // querying the database again.
         ...(lookup.coalesced ? { 'X-Jobs-Cache-Coalesced': '1' } : {}),

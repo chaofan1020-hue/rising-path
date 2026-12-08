@@ -1,28 +1,54 @@
 /**
- * Short-lived, process-local cache for the public job listing (GET /api/jobs).
+ * Stale-while-revalidate cache for the public job listing (GET /api/jobs).
  *
  * The listing is the new site's first-screen bottleneck: the same unfiltered
  * page (`?page=1&limit=100&summary=1`) measured 4.2-15.9 s locally, and every
  * visitor paid that cost again. The payload is public catalogue data — the
  * route adds no per-user fields (favorites / applied ids are merged by the
  * client from separate endpoints), so one normalized query result can be
- * served to everybody for a few seconds.
+ * served to everybody.
  *
- * Two guards keep the cache from becoming a liability:
- *   - single-flight: concurrent requests for one key share one in-flight load,
- *     so a burst of N requests costs one query instead of N;
- *   - bounded size: at most 200 keys are retained; expired entries are pruned
- *     first, then the oldest are dropped.
+ * A plain TTL cache was not enough: the payload stayed useful for seconds, but
+ * *recomputing it after expiry* still cost 18-41 s whenever the database or the
+ * gateway was slow, and every unlucky visitor blocked for that whole time. So
+ * an entry has two lifetimes:
  *
- * Failures are never cached: the in-flight entry is removed when the loader
- * rejects, so the next request retries instead of pinning an error for 15 s.
+ *   - `freshUntil` (default 60 s, `JOBS_LIST_CACHE_TTL_MS`): served as a plain
+ *     hit, no database work at all.
+ *   - `staleUntil` (default 300 s after the fresh window,
+ *     `JOBS_LIST_CACHE_STALE_MS`): the old payload is served *immediately*
+ *     while exactly one refresh runs in the background. This is the window
+ *     that removes the 18-41 s stall; the worst case becomes "first screen is
+ *     up to a few minutes old" instead of "first screen does not load".
+ *
+ * Once `staleUntil` has passed the entry is dropped and the next request takes
+ * the old blocking path (load once, share with the concurrent burst).
+ *
+ * Guards that keep the cache from becoming a liability:
+ *   - single-flight per key: a burst of N requests for one key (fresh miss or
+ *     stale refresh) costs one load instead of N;
+ *   - at most `JOBS_LIST_CACHE_MAX_BACKGROUND_REFRESHES` (5) refreshes run at
+ *     the same time per process, so a slow database is not hammered by one
+ *     refresh per cached key;
+ *   - bounded size: at most 200 keys are retained; entries past `staleUntil`
+ *     are pruned first, then the least recently stored are dropped.
+ *
+ * Failures are never cached: a rejected loader removes the in-flight entry, and
+ * a failed *background* refresh leaves the stale entry in place (it stays
+ * servable until `staleUntil`) instead of turning the request into a 500.
  *
  * Note the cache is per process. Several workers/instances each keep their own
- * copy, so the effective staleness is `JOBS_LIST_CACHE_TTL_MS` per instance.
+ * copy, so the effective staleness is per instance and bounded by
+ * `freshUntil + staleUntil` on each of them.
  */
 
 export const JOBS_LIST_CACHE_MAX_ENTRIES = 200;
-export const JOBS_LIST_CACHE_DEFAULT_TTL_MS = 15_000;
+/** Fresh window: hits younger than this need no database work (default 60 s). */
+export const JOBS_LIST_CACHE_DEFAULT_TTL_MS = 60_000;
+/** Extra window after the fresh window during which the old payload is served. */
+export const JOBS_LIST_CACHE_DEFAULT_STALE_MS = 300_000;
+/** Concurrent background refreshes allowed per process. */
+export const JOBS_LIST_CACHE_MAX_BACKGROUND_REFRESHES = 5;
 const KEY_VERSION = 'v1';
 
 /**
@@ -63,24 +89,47 @@ const SCALAR_KEYS = [
 
 type Entry = {
   value: unknown;
-  expiresAt: number;
   storedAt: number;
+  freshUntil: number;
+  /** `freshUntil` plus the stale window; after this the payload is unusable. */
+  staleUntil: number;
+};
+
+type LoadOutcome =
+  | { ok: true; value: unknown }
+  | { ok: false; error: unknown };
+
+type InflightLoad = {
+  promise: Promise<LoadOutcome>;
+  /** A background refresh is not awaited by any request. */
+  background: boolean;
 };
 
 const entries = new Map<string, Entry>();
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, InflightLoad>();
+let backgroundRefreshes = 0;
 
-export type JobsListCacheStatus = 'hit' | 'miss';
+export type JobsListCacheStatus = 'hit' | 'stale' | 'miss';
 
 export type JobsListCacheLookup<T> = {
   value: T;
   status: JobsListCacheStatus;
   /** True when this request joined another request's in-flight load. */
   coalesced: boolean;
+  /** Age of the served entry in ms (`hit` and `stale` only). */
+  ageMs?: number;
+  /**
+   * `stale` only: true when this lookup started the one background refresh for
+   * the key. False when a refresh was already running or the concurrency cap
+   * was reached.
+   */
+  revalidating?: boolean;
 };
 
 export type JobsListCacheStats = {
   hits: number;
+  /** Requests served from the stale window (payload returned, refresh running). */
+  stales: number;
   misses: number;
   /** Requests that shared another request's in-flight load (a subset of misses). */
   coalesced: number;
@@ -88,32 +137,57 @@ export type JobsListCacheStats = {
   evictions: number;
   /** Loader rejections; never stored. */
   failures: number;
+  refreshesStarted: number;
+  refreshesCompleted: number;
+  /** Background refresh rejections; the stale entry is kept. */
+  refreshesFailed: number;
+  /** Stale requests that found no refresh slot (per-key or concurrency cap). */
+  refreshesSkipped: number;
   entries: number;
   inflight: number;
 };
 
 const stats: JobsListCacheStats = {
   hits: 0,
+  stales: 0,
   misses: 0,
   coalesced: 0,
   stores: 0,
   evictions: 0,
   failures: 0,
+  refreshesStarted: 0,
+  refreshesCompleted: 0,
+  refreshesFailed: 0,
+  refreshesSkipped: 0,
   entries: 0,
   inflight: 0,
 };
 
 /**
- * TTL in milliseconds. `JOBS_LIST_CACHE_TTL_MS` overrides the 15 s default; an
- * unparsable or negative value falls back to the default. `0` disables storing
- * new results (coalescing still applies to a concurrent burst) which is handy
- * as an operational kill switch.
+ * Fresh window in milliseconds. `JOBS_LIST_CACHE_TTL_MS` overrides the 60 s
+ * default; an unparsable or negative value falls back to the default. `0`
+ * disables storing new results (and therefore stale serving too), which is
+ * handy as an operational kill switch.
  */
 export function jobsListCacheTtlMs(): number {
   const raw = process.env.JOBS_LIST_CACHE_TTL_MS;
   if (raw === undefined || raw.trim() === '') return JOBS_LIST_CACHE_DEFAULT_TTL_MS;
   const parsed = Number(raw.trim());
   if (!Number.isFinite(parsed) || parsed < 0) return JOBS_LIST_CACHE_DEFAULT_TTL_MS;
+  return Math.floor(parsed);
+}
+
+/**
+ * Stale window in milliseconds, measured from the end of the fresh window.
+ * `JOBS_LIST_CACHE_STALE_MS` overrides the 5 min default; an unparsable or
+ * negative value falls back to the default. `0` turns stale serving off, which
+ * restores the old "expired entries block" behaviour.
+ */
+export function jobsListCacheStaleMs(): number {
+  const raw = process.env.JOBS_LIST_CACHE_STALE_MS;
+  if (raw === undefined || raw.trim() === '') return JOBS_LIST_CACHE_DEFAULT_STALE_MS;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) return JOBS_LIST_CACHE_DEFAULT_STALE_MS;
   return Math.floor(parsed);
 }
 
@@ -125,12 +199,18 @@ export function jobsListCacheStatsSnapshot(): JobsListCacheStats {
 export function resetJobsListCacheForTests(): void {
   entries.clear();
   inflight.clear();
+  backgroundRefreshes = 0;
   stats.hits = 0;
+  stats.stales = 0;
   stats.misses = 0;
   stats.coalesced = 0;
   stats.stores = 0;
   stats.evictions = 0;
   stats.failures = 0;
+  stats.refreshesStarted = 0;
+  stats.refreshesCompleted = 0;
+  stats.refreshesFailed = 0;
+  stats.refreshesSkipped = 0;
 }
 
 function normalizeCommaList(key: string, values: string[]): string[] {
@@ -157,6 +237,9 @@ function normalizeCommaList(key: string, values: string[]): string[] {
  * route would use, multi-value parameters are sorted (their order does not
  * change the result set) and empty scalar values behave like absent ones,
  * exactly as they do in the route.
+ *
+ * The stale window reuses the same key/version: an entry's payload does not
+ * depend on which lifetime phase a reader is in, so no key change is needed.
  */
 export function buildJobsListCacheKey(params: URLSearchParams): string {
   const pairs: Array<[string, string[]]> = [];
@@ -192,14 +275,14 @@ export function buildJobsListCacheKey(params: URLSearchParams): string {
 
 function prune(now: number): void {
   for (const [key, entry] of entries) {
-    if (entry.expiresAt <= now) {
+    if (entry.staleUntil <= now) {
       entries.delete(key);
       stats.evictions += 1;
     }
   }
 }
 
-function store(key: string, value: unknown, expiresAt: number): void {
+function store(key: string, value: unknown, ttl: number, staleMs: number): void {
   // Re-insert so Map iteration order stays "least recently stored first".
   if (entries.has(key)) entries.delete(key);
   const now = Date.now();
@@ -213,18 +296,100 @@ function store(key: string, value: unknown, expiresAt: number): void {
       stats.evictions += 1;
     }
   }
-  entries.set(key, { value, expiresAt, storedAt: now });
+  const freshUntil = now + ttl;
+  entries.set(key, {
+    value,
+    storedAt: now,
+    freshUntil,
+    staleUntil: freshUntil + staleMs,
+  });
   stats.stores += 1;
+}
+
+/**
+ * Register one load for `key` and return its promise. Every outcome is captured
+ * as a value so the promise itself never rejects; the caller decides whether a
+ * failure is request-local (throw) or absorbed (background refresh).
+ *
+ * The loader starts one microtask after registration: that lets
+ * `inflight.set(key, ...)` happen first even if the loader returns synchronously,
+ * so the entry is always removed by this load's own `finally`.
+ */
+function trackLoad(
+  key: string,
+  background: boolean,
+  loader: () => Promise<unknown>,
+  isCacheable: (value: unknown) => boolean,
+  ttl: number,
+  staleMs: number,
+): Promise<LoadOutcome> {
+  const promise = (async (): Promise<LoadOutcome> => {
+    await Promise.resolve();
+    try {
+      const value = await loader();
+      if (ttl > 0 && isCacheable(value)) store(key, value, ttl, staleMs);
+      if (background) stats.refreshesCompleted += 1;
+      return { ok: true, value };
+    } catch (error) {
+      stats.failures += 1;
+      if (background) stats.refreshesFailed += 1;
+      return { ok: false, error };
+    } finally {
+      inflight.delete(key);
+      if (background) backgroundRefreshes -= 1;
+    }
+  })();
+  if (background) backgroundRefreshes += 1;
+  inflight.set(key, { promise, background });
+  return promise;
+}
+
+/**
+ * Kick off the one background refresh for a stale key. Returns false when a
+ * refresh is already running or the concurrency cap has been reached; the
+ * caller still serves the stale payload, it just does not start anything.
+ */
+function startBackgroundRefresh<T>(
+  key: string,
+  loader: () => Promise<T>,
+  isCacheable: (value: T) => boolean,
+  ttl: number,
+  staleMs: number,
+): boolean {
+  if (inflight.has(key)) {
+    stats.refreshesSkipped += 1;
+    return false;
+  }
+  if (backgroundRefreshes >= JOBS_LIST_CACHE_MAX_BACKGROUND_REFRESHES) {
+    // A slow database is not made worse by a burst of page-shaped queries;
+    // the entry stays servable until `staleUntil` and the next stale request
+    // after a slot frees up starts the refresh.
+    stats.refreshesSkipped += 1;
+    return false;
+  }
+  stats.refreshesStarted += 1;
+  trackLoad(key, true, loader as () => Promise<unknown>, isCacheable as (value: unknown) => boolean, ttl, staleMs);
+  return true;
 }
 
 /**
  * Serve `key` from the cache, join an in-flight load for the same key, or run
  * `loader` exactly once for the concurrent burst.
  *
+ * Three outcomes:
+ *   - `hit`: inside the fresh window, returned without using the loader;
+ *   - `stale`: past the fresh window but inside the stale window; the previous
+ *     payload is returned immediately and one background refresh is started
+ *     (`revalidating`), so the caller never waits for the slow database;
+ *   - `miss`: nothing usable cached (or stale window exhausted); the loader
+ *     runs (or is awaited from a concurrent request) and the request blocks,
+ *     exactly like the previous TTL-only behaviour.
+ *
  * `isCacheable` lets the caller veto storage of results that are not a
  * successful listing payload (validation errors, timeouts). Such results are
  * still returned to the caller and to anyone who joined the same load, they
- * just never become a cache entry.
+ * just never become a cache entry — and a vetoed background refresh leaves the
+ * stale entry untouched instead of replacing it.
  */
 export async function getJobsListCached<T>(
   key: string,
@@ -232,15 +397,29 @@ export async function getJobsListCached<T>(
   isCacheable: (value: T) => boolean = () => true,
 ): Promise<JobsListCacheLookup<T>> {
   const ttl = jobsListCacheTtlMs();
+  const staleMs = jobsListCacheStaleMs();
   const now = Date.now();
 
   if (ttl > 0) {
     const cached = entries.get(key);
-    if (cached && cached.expiresAt > now) {
+    if (cached && cached.freshUntil > now) {
       stats.hits += 1;
-      return { value: cached.value as T, status: 'hit', coalesced: false };
+      return { value: cached.value as T, status: 'hit', coalesced: false, ageMs: now - cached.storedAt };
+    }
+    if (cached && cached.staleUntil > now) {
+      stats.stales += 1;
+      const revalidating = startBackgroundRefresh(key, loader, isCacheable, ttl, staleMs);
+      return {
+        value: cached.value as T,
+        status: 'stale',
+        coalesced: false,
+        ageMs: now - cached.storedAt,
+        revalidating,
+      };
     }
     if (cached) {
+      // Past the stale window (or the stale window is disabled): the payload is
+      // no longer trustworthy, so the next request has to wait for a fresh one.
       entries.delete(key);
       stats.evictions += 1;
     }
@@ -250,23 +429,20 @@ export async function getJobsListCached<T>(
   if (pending) {
     stats.misses += 1;
     stats.coalesced += 1;
-    return { value: (await pending) as T, status: 'miss', coalesced: true };
+    const outcome = await pending.promise;
+    if (!outcome.ok) throw outcome.error;
+    return { value: outcome.value as T, status: 'miss', coalesced: true };
   }
 
   stats.misses += 1;
-  const load = (async () => {
-    try {
-      const value = await loader();
-      if (ttl > 0 && isCacheable(value)) store(key, value, Date.now() + ttl);
-      return value;
-    } catch (error) {
-      stats.failures += 1;
-      throw error;
-    } finally {
-      inflight.delete(key);
-    }
-  })();
-  inflight.set(key, load);
-
-  return { value: await load, status: 'miss', coalesced: false };
+  const outcome = await trackLoad(
+    key,
+    false,
+    loader as () => Promise<unknown>,
+    isCacheable as (value: unknown) => boolean,
+    ttl,
+    staleMs,
+  );
+  if (!outcome.ok) throw outcome.error;
+  return { value: outcome.value as T, status: 'miss', coalesced: false };
 }
