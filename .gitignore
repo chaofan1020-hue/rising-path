@@ -60,6 +60,7 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 .eslintcache
 .stylelintcache
 .npm
+.pnpm-store/
 .yarn/cache
 .yarn/unplugged
 .yarn/build-state.yml
