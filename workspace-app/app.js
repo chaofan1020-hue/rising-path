@@ -5,10 +5,13 @@
   /* ==================================================== 数据 */
   /* 岗位只有一条来源：bridge.js 从 GET /api/jobs 拿到的 window.LRX_JOBS。
      接口失败或空结果时这里就是空数组，岗位视图会显示「暂时加载不到岗位」+
-     重试按钮，绝不回落到任何内联演示岗位。 */
-  var JOBS = Array.isArray(window.LRX_JOBS) ? window.LRX_JOBS : [];
+     重试按钮，绝不回落到任何内联演示岗位。app.js 现在先于数据注入：解析时
+     可能还没有岗位，等 bridge 的 `lxr:jobs` / `lxr:bootstrap` 事件到达后再
+     用 refreshBridgeState() 把 JOBS 换掉并重绘，不重复绑定任何事件。 */
+  var JOBS = Array.isArray(window.LRX_JOBS) ? window.LRX_JOBS.slice() : [];
 
-  /* 地区 / 技能这两个维度直接由数据长出来：数据集里有什么，筛选里就有什么 */
+  /* 地区 / 技能这两个维度直接由数据长出来：数据集里有什么，筛选里就有什么。
+     数据可能晚到，所以这里做成可重复调用的 buildDims()。 */
   var REGION_LABEL = {"US":"美国","CA":"加拿大","GB":"英国","UK":"英国","SG":"新加坡","JP":"日本",
     "CN":"中国","DE":"德国","FR":"法国","AU":"澳大利亚","IN":"印度","TW":"中国台湾","HK":"中国香港",
     "IE":"爱尔兰","NL":"荷兰","Remote":"远程","KR":"韩国","IL":"以色列","AE":"阿联酋","BR":"巴西",
@@ -22,8 +25,10 @@
     mode:{"Remote":"Remote","Hybrid":"Hybrid","Onsite":"Onsite","未标注":"未标注"},
     skills:{}
   };
-  (function buildDims(){
+  function buildDims(){
     var rc = {}, sc = {};
+    FL.region = {};
+    FL.skills = {};
     JOBS.forEach(function(j){
       if(j.region) rc[j.region] = (rc[j.region]||0)+1;
       (j.skills||[]).forEach(function(s){ sc[s] = (sc[s]||0)+1; });
@@ -34,7 +39,8 @@
     Object.keys(sc).sort(function(a,b){ return sc[b]-sc[a]; }).slice(0,12).forEach(function(k){
       FL.skills[k] = k;
     });
-  })();
+  }
+  buildDims();
   var FLABEL = {region:"地区",fn:"职能",level:"届别",mode:"工作方式",skills:"技能"};
   var FN_DIRECTION = {"Software":"SDE","AI":"ML/AI","Data":"Data","Product":"PM","Infra":"Infra"};
   var SORTS = [{k:"match",t:"匹配度优先"},{k:"new",t:"最新发布"},{k:"fresh",t:"今日新增优先"},{k:"pay",t:"薪资从高到低"}];
@@ -50,15 +56,21 @@
 
   var QUE = {ats: lsGet(K_ATS,[]), mock: lsGet(K_MOCK,[])};
   var saved = new Set(lsGet(K_SAVED,[]));
-  /* 服务端收藏是准绳；本地只读模式下保留本机收藏，避免刷新丢失 */
-  if(window.LXR && LXR.favoritesReady){
+  /* 服务端收藏是准绳；本地只读模式下保留本机收藏，避免刷新丢失。
+     收藏可能晚于 app.js 到达，所以做成可重复调用；bridgeApplied.favorites
+     保证服务端快照只合入一次，之后以本地乐观更新为准。 */
+  var bridgeApplied = { favorites:false, credits:false, resumes:false, profile:false };
+  function applyBridgeFavorites(){
+    if(!(window.LXR && LXR.favoritesReady)) return false;
     if(location.hostname === 'localhost' || location.hostname === '127.0.0.1'){
       (LXR.savedKeys || new Set()).forEach(function(k){ saved.add(k); });
     } else {
       saved = new Set(LXR.savedKeys || []);
     }
     lsSet(K_SAVED, Array.from(saved));
+    return true;
   }
+  if(applyBridgeFavorites()){ bridgeApplied.favorites = true; }
   var opt = new Set(lsGet(K_OPT,[]));
   var K_REAL_ATS = 'lrx_app_atsreal';
   var REAL_ATS = lsGet(K_REAL_ATS, null) || {};
@@ -73,7 +85,7 @@
   var PTS = null;
   var PLOG = [];
   try{ localStorage.removeItem('lrx_app_pts'); localStorage.removeItem('lrx_app_plog'); }catch(e){}
-  if(window.LXR && LXR.creditsReady && LXR.credits) applyCredits(LXR.credits);
+  if(window.LXR && LXR.creditsReady && LXR.credits){ applyCredits(LXR.credits); bridgeApplied.credits = true; }
   function applyCredits(credits){
     if(!credits) return;
     var METRIC_LABEL = {resume_parse:'简历解析', resume_optimize:'简历优化', resume_score:'简历评分',
@@ -96,6 +108,8 @@
   var S = {q:'', tab:'all', sort:'new', region:[], fn:[], level:[], mode:[], skills:[], payMin:0, payMax:0, postMin:0, postMax:0, auto:false, loose:true, visa:false, page:1};
   var PER = 10;
   var searchSeq = 0;
+  /* 服务端筛选请求在飞时，桥接层的增量事件不要用旧列表覆盖筛选结果 */
+  var serverFilterPending = 0;
   var lastSig = '';
   function filterSig(){
     return [S.q,S.tab,S.sort,S.region.join(','),S.fn.join(','),S.level.join(','),S.mode.join(','),
@@ -1171,7 +1185,65 @@
     }
   }
 
+  /* 首屏骨架：岗位接口没回来时不立刻铺占位块，等 300ms 后再出现——
+     接口够快（本地缓存/预取）时用户完全不会看到骨架闪烁。 */
+  var skeletonTimer = 0;
+  var skeletonDue = false;
+  function isJobsPending(){
+    return !!window.LXR && !window.LXR.jobsReady && !window.LXR.jobsError;
+  }
+  function scheduleSkeleton(){
+    if(skeletonTimer || skeletonDue) return;
+    if(!isJobsPending()) return;
+    skeletonTimer = setTimeout(function(){
+      skeletonTimer = 0;
+      if(!isJobsPending()) return;
+      skeletonDue = true;
+      renderJobs();
+    }, 300);
+  }
+  function jobsSkeletonHTML(){
+    var card =
+      '<div class="jskel-card" aria-hidden="true">'
+      + '<div class="jskel-top">'
+      +   '<span class="jskel-av jskel-pulse"></span>'
+      +   '<div class="jskel-meta">'
+      +     '<span class="jskel-line jskel-pulse" style="width:52%"></span>'
+      +     '<span class="jskel-line jskel-pulse" style="width:31%"></span>'
+      +   '</div>'
+      + '</div>'
+      + '<span class="jskel-line jskel-pulse" style="width:78%"></span>'
+      + '<span class="jskel-line jskel-pulse" style="width:64%"></span>'
+      + '<div class="jskel-tags">'
+      +   '<span class="jskel-pill jskel-pulse"></span>'
+      +   '<span class="jskel-pill jskel-pulse"></span>'
+      +   '<span class="jskel-pill jskel-pulse"></span>'
+      + '</div>'
+      + '</div>';
+    var cards = '';
+    for(var i = 0; i < 5; i++) cards += card;
+    return '<div id="jobsSkeleton" class="jskel" role="status" aria-live="polite">'
+      + '<p class="jskel-text">正在加载岗位…</p>'
+      + cards
+      + '</div>';
+  }
+  function renderJobsSkeleton(){
+    var rows = $('#rows');
+    if(!rows) return;
+    if(!$('#jobsSkeleton')) rows.innerHTML = jobsSkeletonHTML();
+    rows.setAttribute('aria-busy', 'true');
+    var jerr = $('#jerror'); if(jerr) jerr.hidden = true;
+    var jempty = $('#jempty'); if(jempty) jempty.hidden = true;
+    var pager = $('#pager'); if(pager) pager.hidden = true;
+  }
+
   function renderJobs(){
+    if(isJobsPending()){
+      if(skeletonDue) renderJobsSkeleton();
+      return;
+    }
+    var rowsEl = $('#rows');
+    if(rowsEl) rowsEl.removeAttribute('aria-busy');
     var l = jobFiltered();
     var sig = filterSig();
     if(sig !== lastSig){ lastSig = sig; S.page = 1; }
@@ -1686,19 +1758,25 @@
   }
   var resCleaned = resData.items.filter(function(it){ return !!(it && it.realId); });
   if(resCleaned.length !== resData.items.length){ resData.items = resCleaned; lsSet(K_RES, resData); }
-  if(window.LXR && LXR.resumesReady){
+  var resCur = lsGet(K_RES_CUR, '');
+  function normalizeResCur(){
+    var curHit = false;
+    resData.items.forEach(function(it){ if(it.id===resCur) curHit = true; });
+    if(!curHit){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
+  }
+  /* 简历接口可能晚于 app.js 到达：到达后把服务端简历列表合并进本机文件夹结构。
+     只合入一次，上传/删除/移动之后以本机 resData 为准。 */
+  function applyBridgeResumes(){
+    if(!(window.LXR && LXR.resumesReady)) return false;
     resData = {
       folders: resData.folders.length ? resData.folders : [{id:'f0',name:'默认'}],
       items: (LXR.resumeItems || []).slice()
     };
     lsSet(K_RES, resData);
+    normalizeResCur();
+    return true;
   }
-  var resCur = lsGet(K_RES_CUR, '');
-  (function(){
-    var curHit = false;
-    resData.items.forEach(function(it){ if(it.id===resCur) curHit = true; });
-    if(!curHit){ resCur = resData.items.length ? resData.items[0].id : ''; lsSet(K_RES_CUR, resCur); }
-  })();
+  if(applyBridgeResumes()){ bridgeApplied.resumes = true; } else { normalizeResCur(); }
   function saveRes(){ lsSet(K_RES, resData); }
   function resFolderName(id){ for(var i=0;i<resData.folders.length;i++){ if(resData.folders[i].id===id) return resData.folders[i].name; } return '未分类'; }
   var atsOpt = null, optTimer = null;
@@ -3885,8 +3963,10 @@
     meState.ver = ME_VER;
     lsSet(K_ME, meState);
   }
-  /* 服务端有简历画像时，用真实资料填充本机资料；用户已上传/改过的资料不覆盖 */
-  if(window.LXR && LXR.meProfile && !meState.parsed){
+  /* 服务端有简历画像时，用真实资料填充本机资料；用户已上传/改过的资料不覆盖。
+     画像可能晚于 app.js 到达，所以在 refreshBridgeState() 里可以再调一次。 */
+  function applyBridgeProfile(){
+    if(!(window.LXR && LXR.meProfile && !meState.parsed)) return false;
     var meProfile = LXR.meProfile;
     meState = {
       parsed:true, ver:ME_VER, name:meProfile.name || '我的简历', at:Date.now(),
@@ -3897,7 +3977,9 @@
       fieldsCount:meProfile.fieldsCount || 0, upd:meProfile.upd || '来自简历'
     };
     lsSet(K_ME, meState);
+    return true;
   }
+  if(applyBridgeProfile()){ bridgeApplied.profile = true; }
   var meBusy = false;
 
   function avatarOf(name){
@@ -4851,7 +4933,9 @@
     var seq = ++searchSeq;
     var rows = $('#rows');
     if(rows) rows.style.opacity = '0.45';
+    serverFilterPending += 1;
     LXR.filterJobs(serverParams()).then(function(result){
+      serverFilterPending = Math.max(0, serverFilterPending - 1);
       if(seq !== searchSeq) return;
       JOBS = result.jobs;
       S.page = 1;
@@ -4859,6 +4943,7 @@
       renderJobs();
       if($('#fdrawer').classList.contains('on')) renderFilterBody();
     }).catch(function(){
+      serverFilterPending = Math.max(0, serverFilterPending - 1);
       if(seq !== searchSeq) return;
       if(rows) rows.style.opacity = '';
       toast('筛选失败，请稍后重试');
@@ -5042,6 +5127,93 @@
   });
   applyMini(lsGet(K_MINI,false));
 
+  /* ==================================================== 桥接层增量数据 */
+  var bridgeRefreshTimer = 0;
+  var bridgeRefreshMode = 'data';
+  function scheduleBridgeRefresh(mode){
+    if(mode === 'jobs') bridgeRefreshMode = 'jobs';
+    else if(bridgeRefreshMode !== 'jobs') bridgeRefreshMode = mode;
+    if(bridgeRefreshTimer) return;
+    bridgeRefreshTimer = setTimeout(function(){
+      bridgeRefreshTimer = 0;
+      var next = bridgeRefreshMode;
+      bridgeRefreshMode = 'data';
+      refreshBridgeState(next);
+    }, 0);
+  }
+  function hasSavedServerFilters(){
+    return !!(S.q.trim() || S.region.length || S.fn.length || S.visa);
+  }
+  function syncMeCard(){
+    if(!bridgeApplied.profile || !meState.parsed) return;
+    var done = $('#upDone');
+    if(!done || !done.hidden) return;
+    var nm = meState.name || '简历';
+    var ex = /\.docx$/i.test(nm) ? 'DOCX' : (/\.doc$/i.test(nm) ? 'DOC' : 'PDF');
+    upShowDone(nm, ex, '', meState.fieldsCount || 0, false);
+  }
+  /* 桥接层每拿到一块数据就调一次：只重跑渲染，不重复绑定事件。
+     mode='jobs' 表示岗位首屏数据刚换过（可触发一次服务端筛选），
+     mode='data' 表示收藏/画像/积分/简历晚到，只增量刷新对应视图。 */
+  function refreshBridgeState(mode){
+    var lxr = window.LXR;
+    if(!lxr){
+      if(mode === 'init') scheduleSkeleton();
+      return;
+    }
+    JOBS = Array.isArray(lxr.jobs) ? lxr.jobs.slice()
+      : (Array.isArray(window.LRX_JOBS) ? window.LRX_JOBS.slice() : []);
+    buildDims();
+    if(lxr.favoritesReady && !bridgeApplied.favorites){
+      bridgeApplied.favorites = true;
+      applyBridgeFavorites();
+    }
+    if(lxr.creditsReady && lxr.credits && !bridgeApplied.credits){
+      bridgeApplied.credits = true;
+      applyCredits(lxr.credits);
+    }
+    if(lxr.resumesReady && !bridgeApplied.resumes){
+      bridgeApplied.resumes = true;
+      applyBridgeResumes();
+    }
+    if(lxr.meProfile && !bridgeApplied.profile){
+      bridgeApplied.profile = applyBridgeProfile() || bridgeApplied.profile;
+    }
+    var jobsArrived = lxr.jobsReady === true || !!lxr.jobsError;
+    var jobsMode = mode === 'jobs' || (mode === 'init' && jobsArrived);
+    if(jobsArrived){
+      skeletonDue = false;
+      if(skeletonTimer){ clearTimeout(skeletonTimer); skeletonTimer = 0; }
+    }
+    if(!jobsArrived){
+      scheduleSkeleton();
+      renderJobs();
+    } else if(jobsMode && lxr.jobsReady && hasSavedServerFilters() && lxr.filterJobs){
+      applyServerFilters();
+    } else if(serverFilterPending === 0){
+      renderJobs();
+    }
+    renderPoints();
+    paintBadges();
+    paintMe();
+    syncMeCard();
+    renderQueue('ats');
+    renderQueue('mock');
+    renderRes();
+    renderMatchBalance();
+    if(view === 'match') renderMatch();
+    /* 桥接数据会写 localStorage（收藏/简历快照）。这些写入是本页自己造成的，
+       不能让 1.5s 的兜底轮询当成「别的标签页改过」再重绘一次——那会把正在
+       打开详情/编辑的用户手里的 DOM 换掉。 */
+    if(typeof stampOf === 'function') _syncStamp = stampOf();
+  }
+  ['lxr:jobs','lxr:favorites','lxr:profile','lxr:credits','lxr:resumes','lxr:bootstrap'].forEach(function(name){
+    window.addEventListener(name, function(){
+      /* 数据到齐的通知只做一次全量增量刷新；岗位事件保留「可重新筛选」语义 */
+      scheduleBridgeRefresh(name === 'lxr:jobs' ? 'jobs' : 'data');
+    });
+  });
+
   /* ==================================================== 初始化 */
   /* 旧版本把本地演示分数写进了队列（h / score / hit）；这里一次性清掉，
      只保留「已完成 + 时间 + 一句状态」这一层真实状态。 */
@@ -5059,8 +5231,9 @@
   syncFilterMode();
   // 列表排序只用服务端能解释的口径（最新发布），匹配度在「AI 选岗」里看
   if(S.sort === 'match') S.sort = 'new';
-  if((S.q.trim() || S.region.length || S.fn.length || S.visa) && window.LXR && LXR.filterJobs) applyServerFilters();
-  else renderJobs();
+  // 岗位可能还没到：先渲染（未到时是 300ms 后出现的骨架），服务端筛选交给
+  // refreshBridgeState('init') / `lxr:jobs`，避免和 bridge 的首屏请求重复打接口。
+  renderJobs();
   renderPoints();
   paintBadges();
   initMe();
@@ -5077,6 +5250,9 @@
   initSet();
   var hv = location.hash.replace('#','');
   if(hv && $('#v-'+hv)) go(hv);
+  /* 数据可能在上面的解析期间已经到齐：用当前 LXR 快照补一次渲染。
+     还没到齐时这里只负责把 300ms 骨架定时器挂上。 */
+  refreshBridgeState('init');
   /* 多开标签页时，别让某个旧标签把手里的旧队列写回去 */
   function syncStore(){
     QUE.ats = lsGet(K_ATS,[]); QUE.mock = lsGet(K_MOCK,[]);

@@ -1,13 +1,28 @@
 /*
  * LXR bridge: loads real data from the existing Next API and boots the
- * prototype app. Runs before app.js; app.js reads window.LRX_JOBS at parse
- * time, so the script is injected only after the first page of jobs arrives.
+ * prototype app. app.js is injected immediately so the static shell paints
+ * before any API response; jobs are the only blocking dataset and the list
+ * renders a skeleton until they arrive. Every response then publishes a
+ * `lxr:*` CustomEvent and app.js re-renders the matching slice (no event
+ * bindings are repeated). `lxr:bootstrap` fires once all datasets settle.
  */
 (function () {
   'use strict';
 
   var SESSION_KEY = 'liorvix.auth.session.v1';
   var PAGE_SIZE = 100;
+
+  // One-time guard: a failed boot must be retryable without injecting app.js
+  // twice (which would duplicate every listener bound inside its IIFE).
+  var appLoaded = false;
+
+  function emit(name, detail) {
+    try {
+      window.dispatchEvent(new CustomEvent(name, { detail: detail || {} }));
+    } catch (e) {
+      /* CustomEvent is available in every supported browser; ignore exotic hosts. */
+    }
+  }
 
   // Deployment config, injected by /config.js (loaded before this file) as
   // `window.WORKSPACE_CONFIG = { apiBase: '', loginBase: '' }`. Empty defaults
@@ -151,8 +166,7 @@
           'background:transparent;color:#001D21;font:inherit;cursor:pointer'
       );
       btn.onclick = function () {
-        showOverlay('正在载入工作台…');
-        boot();
+        retryBoot();
       };
       overlay.appendChild(btn);
     }
@@ -741,12 +755,14 @@
         var data = payload && payload.data ? payload.data : payload;
         window.LXR.credits = data || null;
         window.LXR.creditsReady = true;
+        emit('lxr:credits', { credits: window.LXR.credits });
         return data;
       })
       .catch(function (error) {
         console.warn('[LXR] credits unavailable', error);
         window.LXR.credits = null;
         window.LXR.creditsReady = false;
+        emit('lxr:credits', { error: true });
         return null;
       });
   }
@@ -758,11 +774,13 @@
       })
       .then(function (payload) {
         window.LXR.profile = payload && payload.data ? payload.data : payload;
+        emit('lxr:profile', { profile: window.LXR.profile });
         return window.LXR.profile;
       })
       .catch(function (error) {
         console.warn('[LXR] profile unavailable', error);
         window.LXR.profile = null;
+        emit('lxr:profile', { error: true });
         return null;
       });
   }
@@ -779,12 +797,14 @@
         window.LXR.resumeItems = items;
         window.LXR.meProfile = primary ? mapMeProfile(primary) : null;
         window.LXR.resumesReady = true;
+        emit('lxr:resumes', { items: items, profile: window.LXR.meProfile });
         return items;
       })
       .catch(function (error) {
         console.warn('[LXR] resumes unavailable', error);
         window.LXR.resumeItems = [];
         window.LXR.resumesReady = false;
+        emit('lxr:resumes', { error: true });
         return [];
       });
   }
@@ -803,12 +823,14 @@
         window.LXR.favoriteIds = ids;
         window.LXR.favoritesReady = true;
         refreshSavedKeys();
+        emit('lxr:favorites', { ids: Array.from(ids) });
         return ids;
       })
       .catch(function (error) {
         console.warn('[LXR] favorites unavailable', error);
         window.LXR.favoriteIds = window.LXR.favoriteIds || new Set();
         refreshSavedKeys();
+        emit('lxr:favorites', { error: true });
         return window.LXR.favoriteIds;
       });
   }
@@ -935,23 +957,87 @@
   }
 
   function loadApp() {
+    if (appLoaded) return;
+    appLoaded = true;
+    // Never block the shell on data: the static HTML already contains the
+    // navigation + view chrome, and app.js paints its skeleton immediately.
+    hideOverlay();
     var script = document.createElement('script');
     script.src = '/app.js';
-    script.onload = hideOverlay;
+    script.onload = function () {
+      window.LXR.appReady = true;
+      // A fast jobs failure may already have painted the error overlay; never
+      // let app.js finishing its own load erase that error.
+      if (!window.LXR.jobsError) hideOverlay();
+      emit('lxr:app', { ready: true });
+    };
     script.onerror = function () {
       fail(new Error('app.js 加载失败'));
     };
     document.body.appendChild(script);
   }
 
-  function boot() {
-    showOverlay('正在载入工作台…');
-    Promise.all([loadJobs(''), loadFavorites(), loadProfile(), loadCredits()])
-      .then(loadResumes)
-      .then(function () {
-        loadApp();
+  // Snapshot handed to app.js on `lxr:bootstrap`. The same values stay on
+  // window.LXR, so a late listener can rebuild state from LXR alone.
+  function bootstrapPayload() {
+    return {
+      at: Date.now(),
+      jobs: window.LXR.jobs,
+      jobsReady: window.LXR.jobsReady === true,
+      jobsError: window.LXR.jobsError || null,
+      total: window.LXR.total,
+      favoritesReady: window.LXR.favoritesReady === true,
+      favoriteIds: Array.from(window.LXR.favoriteIds || []),
+      profile: window.LXR.profile,
+      credits: window.LXR.credits,
+      creditsReady: window.LXR.creditsReady === true,
+      resumeItems: window.LXR.resumeItems,
+      meProfile: window.LXR.meProfile,
+      resumesReady: window.LXR.resumesReady === true,
+    };
+  }
+
+  // Jobs gate the list. Favorites / profile / credits / resumes load in
+  // parallel and only refresh their own slice when they land.
+  function startData() {
+    var jobs = loadJobs('')
+      .then(function (result) {
+        window.LXR.jobsReady = true;
+        window.LXR.jobsError = null;
+        hideOverlay();
+        emit('lxr:jobs', { jobs: window.LXR.jobs, total: window.LXR.total });
+        return result;
       })
-      .catch(fail);
+      .catch(function (error) {
+        window.LXR.jobsReady = false;
+        window.LXR.jobsError = error;
+        emit('lxr:jobs', { error: true, message: error && error.message ? error.message : '岗位加载失败' });
+        throw error;
+      });
+
+    var rest = Promise.all([loadFavorites(), loadProfile(), loadCredits(), loadResumes()]);
+
+    return Promise.all([jobs, rest])
+      .then(function () {
+        window.LXR.bootstrap = bootstrapPayload();
+        emit('lxr:bootstrap', window.LXR.bootstrap);
+      })
+      .catch(function (error) {
+        window.LXR.bootstrap = bootstrapPayload();
+        emit('lxr:bootstrap', window.LXR.bootstrap);
+        fail(error);
+      });
+  }
+
+  function retryBoot() {
+    showOverlay('正在加载岗位…');
+    if (!appLoaded) loadApp();
+    startData();
+  }
+
+  function boot() {
+    loadApp();
+    startData();
   }
 
   window.LXR = {
@@ -995,6 +1081,10 @@
     query: '',
     filters: { regions: [], directions: [], sponsorship: '' },
     serverActive: false,
+    jobsReady: false,
+    jobsError: null,
+    appReady: false,
+    bootstrap: null,
   };
 
   if (document.readyState === 'loading') {
