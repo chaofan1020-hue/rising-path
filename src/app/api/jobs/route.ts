@@ -15,6 +15,7 @@ import { requireJobAccess } from '@/lib/job-access';
 import { POSTED_INTERVAL_MS, parseJobFilters } from '@/lib/job-filter-params';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { buildJobsListCacheKey, getJobsListCached } from '@/lib/jobs-list-cache';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -189,11 +190,46 @@ function withoutSummaryNoise(job: Record<string, unknown>): Record<string, unkno
   return rest;
 }
 
-function badRequest(message: string, code: string) {
-  return NextResponse.json(
-    { error: message, code },
-    { status: 400, headers: { 'Cache-Control': 'private, no-store, max-age=0' } },
-  );
+type JobsListPagination = {
+  offset: number;
+  limit: number;
+  returned: number;
+  total: number;
+  total_is_estimate: boolean;
+  total_is_unknown?: boolean;
+  has_more: boolean;
+};
+
+/**
+ * The listing computation returns a plain payload instead of a `NextResponse`,
+ * because the whole GET result is shared through the short TTL cache. A
+ * `NextResponse` body stream can only be read once, so the cache must hold the
+ * JSON value and each request builds its own response on top of it.
+ *
+ * `ok: false` is never stored in the cache (see GET below): validation errors
+ * and timeouts stay request-local.
+ */
+type JobsListSuccess = { ok: true; body: { jobs: unknown[]; pagination: JobsListPagination } };
+type JobsListFailure = {
+  ok: false;
+  status: number;
+  body: Record<string, unknown>;
+  cacheControl: string;
+};
+type JobsListOutcome = JobsListSuccess | JobsListFailure;
+
+const NO_STORE = 'private, no-store, max-age=0';
+
+function listingFailure(
+  body: Record<string, unknown>,
+  status = 400,
+  cacheControl = NO_STORE,
+): JobsListFailure {
+  return { ok: false, status, body, cacheControl };
+}
+
+function badRequest(message: string, code: string): JobsListFailure {
+  return listingFailure({ error: message, code });
 }
 
 type SummaryHeavyFields = {
@@ -337,13 +373,16 @@ function isStatementTimeout(error: { code?: string; message?: string }): boolean
   return error.code === '57014' || /statement timeout|canceling statement/i.test(error.message || '');
 }
 
-export async function GET(request: NextRequest) {
-  try {
-    // 未登录访客不返回岗位数据（页面已跳登录页，接口也必须一致）
-    const denied = await requireJobAccess(request);
-    if (denied) return denied;
+/**
+ * Build the listing payload for one normalized query.
+ *
+ * The caller (`GET`) has already checked access and resolved the cache key, so
+ * this function is a pure "compute" step: it either returns a payload that is
+ * safe to share across requests (the route adds no per-user fields) or a
+ * request-local failure descriptor. It never caches anything itself.
+ */
+async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListOutcome> {
     const client = getSupabaseClient();
-    const searchParams = request.nextUrl.searchParams;
 
     // 获取多选参数（地区和方向支持多选）
     const regions = searchParams.getAll('region');
@@ -663,18 +702,19 @@ export async function GET(request: NextRequest) {
         },
       });
       if (error.message.includes('Requested range not satisfiable')) {
-        return NextResponse.json({
-          jobs: [],
-          pagination: { offset, limit: pageLimit, returned: 0, total: 0, total_is_estimate: true, has_more: false },
-        });
+        return {
+          ok: true,
+          body: {
+            jobs: [],
+            pagination: { offset, limit: pageLimit, returned: 0, total: 0, total_is_estimate: true, has_more: false },
+          },
+        };
       }
       if (isStatementTimeout(error)) {
         // Surface a retryable condition instead of a generic 500 so the client
-        // can offer "try again" rather than an empty result list.
-        return NextResponse.json(
-          { error: '岗位查询超时，请稍后重试', retryable: true },
-          { status: 503, headers: { 'Cache-Control': 'private, no-store, max-age=0' } },
-        );
+        // can offer "try again" rather than an empty result list. Not cached:
+        // the next request should hit the database again.
+        return listingFailure({ error: '岗位查询超时，请稍后重试', retryable: true }, 503);
       }
       throw new Error(`查询岗位失败: ${error.message}`);
     }
@@ -905,23 +945,81 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({
-      jobs: jobsWithLogo,
-      pagination: {
-        offset,
-        limit: pageLimit,
-        returned: jobsWithLogo.length,
-        total: exactTotal ?? count ?? 0,
-        total_is_estimate: exactTotal === null,
-        // The planner has no statistics for the derived market column, so its
-        // estimate for a market filter is unreliable (it falls back to the
-        // default 0.5% selectivity). Tell the client to show only the page
-        // number instead of a misleading count.
-        total_is_unknown: exactTotal === null && regionListingFilter !== null,
-        has_more: hasMore,
+    return {
+      ok: true,
+      body: {
+        jobs: jobsWithLogo,
+        pagination: {
+          offset,
+          limit: pageLimit,
+          returned: jobsWithLogo.length,
+          total: exactTotal ?? count ?? 0,
+          total_is_estimate: exactTotal === null,
+          // The planner has no statistics for the derived market column, so its
+          // estimate for a market filter is unreliable (it falls back to the
+          // default 0.5% selectivity). Tell the client to show only the page
+          // number instead of a misleading count.
+          total_is_unknown: exactTotal === null && regionListingFilter !== null,
+          has_more: hasMore,
+        },
       },
-    }, {
-      headers: { 'Cache-Control': 'private, no-store, max-age=0' },
+    };
+}
+
+/**
+ * GET /api/jobs — public job listing.
+ *
+ * Access is checked per request (the cached payload must never leak to an
+ * anonymous caller), then the normalized query is served from a short TTL
+ * cache. The payload carries no per-user fields, so hits are shared across
+ * users; failures are not cached. See `@/lib/jobs-list-cache` for the key
+ * normalization, single-flight and eviction rules.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    // 未登录访客不返回岗位数据（页面已跳登录页，接口也必须一致）
+    const denied = await requireJobAccess(request);
+    if (denied) return denied;
+
+    const searchParams = request.nextUrl.searchParams;
+    const cacheKey = buildJobsListCacheKey(searchParams);
+    const startedAt = Date.now();
+    const lookup = await getJobsListCached(
+      cacheKey,
+      () => computeJobsList(searchParams),
+      (outcome) => outcome.ok,
+    );
+    const outcome = lookup.value;
+    // One line per recomputed listing (at most one per key per TTL, 15 s by
+    // default): this is the number to watch when the first screen is slow
+    // again, and it proves a burst of requests produced a single query.
+    // Request-local failures are excluded: they were not stored.
+    if (outcome.ok && lookup.status === 'miss' && !lookup.coalesced) {
+      console.info('[jobs-list] recomputed listing', {
+        ms: Date.now() - startedAt,
+        key: cacheKey.slice(0, 240),
+      });
+    }
+
+    if (!outcome.ok) {
+      return NextResponse.json(outcome.body, {
+        status: outcome.status,
+        headers: { 'Cache-Control': outcome.cacheControl },
+      });
+    }
+
+    return NextResponse.json(outcome.body, {
+      headers: {
+        // Catalogue data is not user-specific, but the endpoint still requires
+        // auth: `private` keeps intermediaries from serving one user's cached
+        // copy to an anonymous visitor, while `max-age=5` lets the browser
+        // reuse it for a moment.
+        'Cache-Control': 'private, max-age=5',
+        'X-Jobs-Cache': lookup.status,
+        // This request joined another request's in-flight load instead of
+        // querying the database again.
+        ...(lookup.coalesced ? { 'X-Jobs-Cache-Coalesced': '1' } : {}),
+      },
     });
   } catch (error) {
     console.error('Error fetching jobs:', error);
