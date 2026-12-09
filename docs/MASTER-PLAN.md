@@ -115,11 +115,11 @@
 
 ### Phase 0：双仓止血与基线锁定（预计 1–2 天）
 
-| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 回滚方案 |
-| --- | --- | --- | --- | --- |
-| **P0-1** | 清理双仓未提交 WIP（按主题拆提交：`0181_job_taxonomy` / `enrichment` / `liorvix-web` 基线） | 双仓 | 两仓 `git status` 干净；根仓 `pnpm run validate` 全绿；`liorvix-web` `node --check app.js` 与 `bridge.js` 通过 | `git revert <sha>`（不混改数据与 UI） |
-| **P0-2** | 恢复 `job_facet_counts` 刷新任务 & 确认双仓本地联调 | 根仓 | 查表 `job_facet_counts.refreshed_at` 距今 `< 24h`；`node scripts/preflight.mjs` 在 `5300+5200` 下 **8 PASS / 0 FAIL** | 恢复原 cron/timer 配置 |
-| **P0-3** | 清除 `liorvix-web` 残留假 UI（移除 `#nbMsg` 写死的 `2`、隐藏 `#v-set` 假禁用开关） | `liorvix-web` | grep 确认页面无硬编码未读数 `2` 与「即将开放」假开关；预检 8/8 通过 | `git revert <sha>` |
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 状态与实证 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| **P0-1** | 清理双仓未提交 WIP（按主题拆提交：`0181_job_taxonomy` / `enrichment` / `liorvix-web` 基线） | 双仓 | 两仓 `git status` 干净；根仓 `pnpm run validate` 全绿；`liorvix-web` `node --check app.js` 与 `bridge.js` 通过 | ✅ **已完成（2026-12-09）**：根仓拆分提交 `7e22a76`/`3a14534`/`6b50d04`（`tsc`/`eslint`/`i18n`/3 项岗位单测全绿）；`liorvix-web` 提交 `17fcf04`/`6771f3b` | `git revert <sha>`（不混改数据与 UI） |
+| **P0-2** | 恢复 `job_facet_counts` 刷新任务 & 确认双仓本地联调 | 根仓 | 查表 `job_facet_counts.refreshed_at` 距今 `< 24h`；`node scripts/preflight.mjs` 在 `5300+5200` 下 **8 PASS / 0 FAIL** | 🟡 **本地联调已过，生产刷新待执行**：`5439+5200+5300` 下 `preflight.mjs` **8 PASS / 0 FAIL**；实测 `/api/jobs/facets` 中 `employment_kind` 已实时（`535,221`），其余维度仍停在 12-04 冻结值（`517,732`），需在生产环境执行 `refresh_job_facets()` 并恢复同步触发 | 恢复原 cron/timer 配置 |
+| **P0-3** | 清除 `liorvix-web` 残留假 UI（移除 `#nbMsg` 写死的 `2`、隐藏 `#v-set` 假禁用开关） | `liorvix-web` | grep 确认页面无硬编码未读数 `2` 与「即将开放」假开关；预检 8/8 通过 | ✅ **已完成（2026-12-09）**：提交 `e9f937b`；`index.html` 假 UI 匹配归零；`smoke.spec.ts` **6/6 PASS**（补齐 3 个词表 mock）；`preflight.mjs` **8 PASS / 0 FAIL** | `git revert <sha>` |
 
 ---
 
@@ -230,3 +230,4 @@
 ## 7. 周记（每周五记录三行）
 
 - **2026-12-09（文档与规划大清理）**：删除 54 份过期文档及 2 个旧截图目录；确立 `liorvix-web`（前端）+ 根仓（后端数据）双仓边界；锁定「岗位治理 + 筛选 + AI 选岗 + 前端美化 + ATS」五阶段终极总纲。
+- **2026-12-09（Phase 0 推进）**：完成 P0-1 双仓拆分提交与根仓门禁全绿、P0-3 清除假消息/假设置开关及 `smoke.spec.ts` 6/6 PASS、P0-2 本地 `5439+5200+5300` 联调 `preflight.mjs` 8 PASS / 0 FAIL；确认 `/api/jobs/facets` 仅 `employment_kind` 实时（`535,221`），其余维度仍停在 `517,732` 待生产刷新。
