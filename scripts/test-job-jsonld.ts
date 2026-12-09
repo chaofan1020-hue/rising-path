@@ -84,4 +84,12 @@ assert.equal(jobSeoDescription({ id: 5, title: 't', company: 'Xero', region: 'AU
 assert.equal(jobSeoDescription({ id: 6, title: 'Job', company: 'Xero' }), 'Job · Xero — Liorvix 岗位详情');
 assert.equal(jobSeoDescription({ id: 7, title: 'Job', company: 'Xero', region: 'AU' }), 'Job · Xero · AU — Liorvix 岗位详情');
 
+// 占位地点（未注明/unknown）不能混进 addressLocality 或拼接进描述，重复地名须清洗
+const placeholderRegion = buildJobPostingJsonLd({ id: 8, title: 'Backend Engineer', company: 'Acme', region: '未注明' });
+assert.equal(placeholderRegion.jobLocation, undefined);
+assert.equal(placeholderRegion.description, 'Backend Engineer · Acme');
+assert.equal(jobSeoDescription({ id: 8, title: 'Backend Engineer', company: 'Acme', region: '未注明' }), 'Backend Engineer · Acme — Liorvix 岗位详情');
+const repeatedCity = buildJobPostingJsonLd({ id: 9, title: 'Engineer', company: 'Xero', region: 'Melbourne, Melbourne' });
+assert.equal(repeatedCity.jobLocation?.address.addressLocality, 'Melbourne');
+
 console.log('job json-ld tests passed');

@@ -3,6 +3,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { buildJobCardV2, type JobCardV2Model } from '@/lib/job-card-v2';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { isVerifiedField } from '@/lib/job-field-provenance';
+import { cleanJobLocation, isMissingLocationText } from '@/lib/job-location';
 import { requireJobAccess } from '@/lib/job-access';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
@@ -106,7 +107,8 @@ function isDisplayableStatus(value: string | null | undefined): boolean {
 function buildCard(row: SimilarJobRow, meta: CompanyMetaRow | undefined, storedLogo: string | null): JobCardV2Model {
   // 与列表接口同一道字段门禁：没证据的薪资/地区不上卡片。
   const visibleSalary = isVerifiedField(row.salary_range, row.salary_source) ? row.salary_range : null;
-  const visibleRegion = isVerifiedField(row.region, row.location_source) ? row.region : null;
+  const cleanedRegion = cleanJobLocation(row.region);
+  const visibleRegion = cleanedRegion && isVerifiedField(cleanedRegion, row.location_source) ? cleanedRegion : null;
   const configuredLogo = meta && meta.logo_status === 'ok' ? meta.logo_url : null;
   const logos = resolveDisplayLogoUrls(row.company || '', row.job_url, configuredLogo || storedLogo);
   return buildJobCardV2({
@@ -233,7 +235,7 @@ export async function GET(
     // 同方向的两级放宽并行发，省一轮串行等待；结果按「同地区 → 同国家」顺序合并，
     // 保证更贴近的岗位排在前面。
     const directionRounds: Array<{ reason: SimilarReason; promise: Promise<SimilarJobRow[]> }> = [];
-    if (direction && region && region !== '未注明') {
+    if (direction && region && !isMissingLocationText(region)) {
       directionRounds.push({
         reason: 'like_direction',
         promise: fetchRows(() => visible().eq('direction', direction).eq('region', region)),
@@ -252,7 +254,7 @@ export async function GET(
     if (picked.length < limit) {
       if (country) {
         await collect(() => visible().eq('country_code', country), 'like_region');
-      } else if (region && region !== '未注明') {
+      } else if (region && !isMissingLocationText(region)) {
         await collect(() => visible().eq('region', region), 'like_region');
       }
     }

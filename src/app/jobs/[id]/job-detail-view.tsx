@@ -54,6 +54,7 @@ import { readActiveResumeId, writeActiveResumeId } from '@/lib/active-resume';
 import type { SalaryBenchmark } from '@/lib/salary-benchmark';
 import { getJobDeadlineRemaining } from '@/lib/job-deadline';
 import { formatEmploymentKind } from '@/lib/job-employment-kind';
+import { formatJobLocation, parseJobLocations } from '@/lib/job-location';
 import {
   buildJobCardV2,
   formatRelativeTime,
@@ -77,7 +78,8 @@ interface Job {
   id: number;
   title: string;
   company: string;
-  region: string;
+  region: string | null;
+  country_code?: string | null;
   direction: string;
   audience: string;
   description: string | null;
@@ -175,7 +177,7 @@ function formatExperienceRequirement(job: Pick<Job, 'experience_min_years' | 'ex
 interface RelatedJob {
   id: number;
   title: string;
-  region: string;
+  region: string | null;
 }
 
 interface ResumeOption {
@@ -513,9 +515,12 @@ function JobDetailContent({
   const workModelLabel = cardV2.location.workModel ? t(`jobCard.workModel.${cardV2.location.workModel}`) : null;
   const levelLabel = cardV2.level ? t(`jobCard.level.${cardV2.level}`) : null;
   const employmentLabel = formatEmploymentKind(cardV2.employment, t);
+  const formattedLocation = formatJobLocation(cardV2.location.label, locale);
   const locationLabel = cardV2.location.count
     ? t('jobCard.locationsCount', { count: cardV2.location.count })
-    : cardV2.location.label;
+    : formattedLocation
+      ? `${formattedLocation}${cardV2.location.extra > 0 ? ` +${cardV2.location.extra}` : ''}`
+      : null;
   // SSR renders the absolute date so hydration is deterministic; the relative
   // label takes over once the minute ticker has a clock value.
   const postedLabel = deadlineNow ? formatRelativeTime(job.posted_at, locale, deadlineNow) : postedAtLabel;
@@ -890,7 +895,7 @@ function JobDetailContent({
                       )}
 
                       <Button asChild variant="outline" className="h-10 rounded-xl border-border">
-                        <Link href={`/optimize?resumeId=${match.resume_id}&jobId=${job.id}&company=${encodeURIComponent(job.company)}&position=${encodeURIComponent(job.title)}&region=${encodeURIComponent(job.region)}&suggestions=${encodeURIComponent(match.suggestions || '')}`}>
+                        <Link href={`/optimize?resumeId=${match.resume_id}&jobId=${job.id}&company=${encodeURIComponent(job.company)}&position=${encodeURIComponent(job.title)}&region=${encodeURIComponent(job.region || '')}&suggestions=${encodeURIComponent(match.suggestions || '')}`}>
                           <Sparkles className="mr-2 h-4 w-4" />
                           {t('jobDetail.optimizeForJob')}
                         </Link>
@@ -909,7 +914,11 @@ function JobDetailContent({
                 </h2>
                 <div className="mt-2">
                   <SimilarJobsPanel
-                    jobs={relatedJobs.map((related) => ({ id: related.id, title: related.title, location: related.region }))}
+                    jobs={relatedJobs.map((related) => ({
+                      id: related.id,
+                      title: related.title,
+                      location: formatJobLocation(parseJobLocations(related.region)[0] ?? related.region, locale),
+                    }))}
                   />
                 </div>
               </div>

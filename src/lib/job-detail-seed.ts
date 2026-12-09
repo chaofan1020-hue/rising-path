@@ -2,6 +2,8 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { jobReadTable } from '@/lib/job-read-source';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { JOB_DETAIL_COLUMNS, JOB_DETAIL_COMPANY_JOIN, buildJobDetailPayload } from '@/lib/job-detail-payload';
+import { isVerifiedField } from '@/lib/job-field-provenance';
+import { cleanJobLocation } from '@/lib/job-location';
 
 /**
  * 详情页首屏数据（E4b）：服务端先把岗位渲染出来，客户端不用等 /api/jobs 回来才有内容。
@@ -23,14 +25,15 @@ export interface JobDetailSeed {
   title: string;
   company: string;
   job: Record<string, unknown>;
-  relatedJobs: Array<{ id: number; title: string; region: string }>;
+  relatedJobs: Array<{ id: number; title: string; region: string | null }>;
   companyOpenRoles: number | null;
 }
 
 interface RelatedJobSeed {
   id: number;
   title: string;
-  region: string;
+  region: string | null;
+  location_source?: string | null;
 }
 
 interface CompanySeedRow {
@@ -59,7 +62,7 @@ async function loadRelatedJobs(
     const [list, count] = await Promise.all([
       client
         .from(jobReadTable())
-        .select('id,title,region')
+        .select('id,title,region,location_source')
         .eq('is_active', true)
         .eq('company', company)
         .neq('id', currentId)
@@ -74,7 +77,11 @@ async function loadRelatedJobs(
     const jobs = (list.data ?? []) as RelatedJobSeed[];
     const total = typeof count.count === 'number' ? count.count : null;
     return {
-      relatedJobs: jobs.map((job) => ({ id: job.id, title: job.title, region: job.region })),
+      relatedJobs: jobs.map((job) => {
+        const cleaned = cleanJobLocation(job.region);
+        const verified = Boolean(cleaned) && isVerifiedField(cleaned, job.location_source);
+        return { id: job.id, title: job.title, region: verified ? cleaned : null };
+      }),
       companyOpenRoles: total !== null && total > 0 ? total : null,
     };
   } catch {

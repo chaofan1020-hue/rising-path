@@ -30,7 +30,7 @@ function toJsonLdInput(seed: JobDetailSeed): JobJsonLdInput {
     requirements: field('requirements'),
     created_at: field('created_at'),
     valid_through: field('valid_through'),
-    job_type: field('job_type'),
+    job_type: field('employment_kind') || field('job_type') || field('employment_type'),
     company_domain: ((job.company_profile as { domain?: string } | null)?.domain) ?? null,
   };
 }

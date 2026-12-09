@@ -102,6 +102,28 @@ const verifiedSalary = buildJobDetailPayload({
 });
 assert.equal(verifiedSalary.salary_range, '€80,000 - €95,000');
 
+// 未验证或占位地区禁止伪造“未注明”；重复地名片段统一清洗；用工类型与列表同源。
+const unverifiedRegion = buildJobDetailPayload({
+  ...rawRow,
+  region: '未注明',
+  location_source: null,
+  job_type: 'Internship',
+});
+assert.equal(unverifiedRegion.region, null, '未验证/占位地区不得回写未注明');
+assert.equal(unverifiedRegion.region_verified, false);
+assert.equal(unverifiedRegion.employment_kind, '实习');
+
+const repeatedCity = buildJobDetailPayload({
+  ...rawRow,
+  region: 'Melbourne, Melbourne',
+  location_source: 'official_payload',
+  job_type: null,
+  employment_type: null,
+});
+assert.equal(repeatedCity.region, 'Melbourne');
+assert.equal(repeatedCity.region_verified, true);
+assert.equal(repeatedCity.employment_kind, 'unknown');
+
 // 有结构化分段且正文可用时，三个扁平文本列不再重复下发。
 const structuredRow = {
   ...rawRow,

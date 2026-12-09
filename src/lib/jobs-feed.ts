@@ -568,7 +568,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     item.offices,
   ]);
   const rawCountry = normalizeFeedLocation(item.country);
-  const location = joinLocationParts([rawLocation, rawCountry]) || '未注明';
+  const location = joinLocationParts([rawLocation, rawCountry]) || 'unknown';
   if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
   const requirements = required.length > 0
     ? required.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n')

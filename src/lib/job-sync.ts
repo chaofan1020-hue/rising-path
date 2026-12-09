@@ -5,6 +5,7 @@ import { isDisplayableJobDescription } from '@/lib/job-content';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
 import { deriveDirectionFieldsEnabled } from '@/lib/job-direction';
+import { isMissingLocationText } from '@/lib/job-location';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -395,8 +396,7 @@ export function jobContentHash(job: JobSyncRecord): string {
 }
 
 function isMissingJobLocation(value: string | null | undefined): boolean {
-  const normalized = (value || '').trim();
-  return !normalized || normalized === '未注明';
+  return isMissingLocationText(value);
 }
 
 function isOfficialPageLocationSource(source: string | null | undefined): boolean {

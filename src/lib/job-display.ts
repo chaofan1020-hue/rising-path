@@ -1,18 +1,9 @@
+import { cleanJobLocation } from './job-location';
+
 // 岗位/地区文本的展示层清洗：合并重复拼接的地区片段
 // 数据库中部分岗位的 region 字段存在 "Melbourne, Melbourne" 这类重复拼接，展示时在此兜底去重
 export function formatLocationDisplay(value: string | null | undefined): string {
-  if (!value) return '';
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const part of value.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(trimmed);
-  }
-  return result.join(', ');
+  return cleanJobLocation(value);
 }
 
 // 数据库中的枚举值以简体中文为规范存储（实习/校招/社招/留学生/未注明），展示时按语言本地化

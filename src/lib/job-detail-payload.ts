@@ -1,6 +1,8 @@
 import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { isVerifiedField } from '@/lib/job-field-provenance';
+import { resolveEmploymentKind } from '@/lib/job-employment-kind';
+import { cleanJobLocation } from '@/lib/job-location';
 
 /**
  * 岗位详情的显式列白名单（jobs_v3）。
@@ -158,9 +160,18 @@ export function buildJobDetailPayload(
   if (!isVerifiedField(sanitized.salary_range, typeof sanitized.salary_source === 'string' ? sanitized.salary_source : null)) {
     sanitized.salary_range = null;
   }
-  if (!isVerifiedField(sanitized.region, typeof sanitized.location_source === 'string' ? sanitized.location_source : null)) {
-    sanitized.region = '未注明';
-  }
+  const asString = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+  const cleanedRegion = cleanJobLocation(asString(sanitized.region));
+  const regionVerified = Boolean(cleanedRegion)
+    && isVerifiedField(cleanedRegion, asString(sanitized.location_source));
+  sanitized.region = regionVerified ? cleanedRegion : null;
+  sanitized.region_verified = regionVerified;
+  sanitized.employment_kind = resolveEmploymentKind(
+    asString(sanitized.employment_kind),
+    asString(sanitized.job_type),
+    asString(sanitized.employment_type),
+    asString(sanitized.employment_category),
+  ) ?? 'unknown';
 
   // 经验区间已经用结构化数字表达时，重复的文本段不再下发（单条可占 400 B）。
   if (sanitized.experience_text != null

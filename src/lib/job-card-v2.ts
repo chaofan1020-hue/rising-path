@@ -29,6 +29,7 @@ import {
   resolveEmploymentKindForDisplay,
   type EmploymentKindCode,
 } from './job-employment-kind';
+import { parseJobLocations } from './job-location';
 
 /* ------------------------------------------------------------------- types */
 
@@ -542,30 +543,7 @@ export function readCompanyMeta(
  * paired back up instead of yielding four fragments.
  */
 export function readLocations(raw: string | null | undefined): string[] {
-  const text = (raw ?? '').trim();
-  if (!text) return [];
-
-  let parts = text.split(/[;；|]+/).map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 1 && (text.match(/,/g)?.length ?? 0) >= 3) {
-    const segments = text.split(',').map((part) => part.trim()).filter(Boolean);
-    if (segments.length % 2 === 0) {
-      const paired: string[] = [];
-      for (let index = 0; index < segments.length; index += 2) {
-        paired.push(`${segments[index]}, ${segments[index + 1]}`);
-      }
-      parts = paired;
-    }
-  }
-
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of parts) {
-    const key = part.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(part);
-  }
-  return out;
+  return parseJobLocations(raw);
 }
 
 export function buildJobCardV2(job: JobCardV2Input): JobCardV2Model {

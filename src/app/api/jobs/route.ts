@@ -8,6 +8,7 @@ import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audi
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
+import { cleanJobLocation } from '@/lib/job-location';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { buildJobCardModel } from '@/lib/job-card';
 import { buildJobCardV2 } from '@/lib/job-card-v2';
@@ -876,7 +877,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         : null;
       const visibleDeadline = isVerifiedField(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null)
         && isDisplayableJobDeadline(sanitizedJob.valid_through, typeof sanitizedJob.deadline_source === 'string' ? sanitizedJob.deadline_source : null, deadlineSourceType);
-      const visibleLocation = isVerifiedField(sanitizedJob.region, typeof sanitizedJob.location_source === 'string' ? sanitizedJob.location_source : null);
+      const cleanedRegion = cleanJobLocation(typeof sanitizedJob.region === 'string' ? sanitizedJob.region : null);
+      const visibleLocation = Boolean(cleanedRegion) && isVerifiedField(
+        cleanedRegion,
+        typeof sanitizedJob.location_source === 'string' ? sanitizedJob.location_source : null,
+      );
       // The card is the site's primary surface now, so the server computes exactly
       // what it renders. The raw requirements blob is stripped below: the browser
       // only receives the three skill chips it needs.
@@ -904,7 +909,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         id: cardSource.id,
         title: cardSource.title,
         company: cardSource.company,
-        region: visibleLocation ? sanitizedJob.region : null,
+        region: visibleLocation ? cleanedRegion : null,
         sponsorship: cardSource.sponsorship,
         employment_type: cardSource.employment_type,
         employment_category: cardSource.employment_category,
@@ -934,7 +939,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         id: cardSource.id,
         title: cardSource.title,
         company: cardSource.company,
-        region: visibleLocation ? sanitizedJob.region : null,
+        region: visibleLocation ? cleanedRegion : null,
         sponsorship: cardSource.sponsorship,
         employment_kind: (sanitizedJob as { employment_kind?: string | null }).employment_kind ?? null,
         job_type: cardSource.job_type,
@@ -977,9 +982,10 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         employment_kind: cardV2.employment ?? 'unknown',
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
-        region: visibleLocation ? sanitizedJob.region : '未注明',
+        region: visibleLocation ? cleanedRegion : null,
+        region_verified: visibleLocation,
         ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
-        region_category: visibleLocation ? getRegionCategory(job.region) : '未注明',
+        region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null,
         direction_category: getDirectionCategory(job.direction),
         ...logos,
       };

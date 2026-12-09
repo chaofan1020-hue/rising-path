@@ -6,6 +6,8 @@
  * 但比填一个假的强。
  */
 
+import { cleanJobLocation } from '@/lib/job-location';
+
 export interface JobJsonLdInput {
   id: number;
   title: string;
@@ -75,7 +77,7 @@ export function siteBaseUrl(): string {
 }
 
 export function buildJobPostingJsonLd(input: JobJsonLdInput): JobPostingJsonLd {
-  const region = plainText(input.region);
+  const region = cleanJobLocation(plainText(input.region));
   const domain = plainText(input.company_domain);
   const description = plainText(input.description)
     || plainText(input.requirements)
@@ -131,7 +133,7 @@ export function jobSeoDescription(input: JobJsonLdInput, maxLength = 160): strin
   const raw = plainText(input.description) || plainText(input.requirements);
   const normalized = raw.replace(/\s+/g, ' ').trim();
   if (!normalized) {
-    const region = plainText(input.region);
+    const region = cleanJobLocation(plainText(input.region));
     const facts = [plainText(input.title), plainText(input.company), region].filter(Boolean).join(' · ');
     return `${facts} — Liorvix 岗位详情`.trim();
   }
