@@ -219,10 +219,15 @@ function normalizeCommaList(key: string, values: string[]): string[] {
     for (const part of raw.split(',')) {
       const trimmed = part.trim();
       if (!trimmed) continue;
-      // Match the route: country codes are upper-case, continents lower-case.
-      if (key === 'country') out.add(trimmed.toUpperCase());
-      else if (key === 'continent') out.add(trimmed.toLowerCase());
-      else out.add(trimmed);
+      // Match the route: country codes are upper-case (except `unknown`),
+      // continents/modes/bands/functions are lower-case.
+      if (key === 'country') {
+        out.add(trimmed.toLowerCase() === 'unknown' ? 'unknown' : trimmed.toUpperCase());
+      } else if (key === 'continent' || key === 'mode' || key === 'band' || key === 'function') {
+        out.add(trimmed.toLowerCase());
+      } else {
+        out.add(trimmed);
+      }
     }
   }
   return [...out].sort();
@@ -266,8 +271,13 @@ export function buildJobsListCacheKey(params: URLSearchParams): string {
   const search = (params.get('q') || params.get('search') || '').trim();
   if (search) pairs.push(['q', [search]]);
 
-  const sponsorship = (params.get('sponsorship') || params.get('sponsor') || '').trim();
-  if (sponsorship && sponsorship !== '全部') pairs.push(['sponsorship', [sponsorship.toLowerCase()]]);
+  const rawSponsorship = params.getAll('sponsorship').length > 0
+    ? params.getAll('sponsorship')
+    : params.getAll('sponsor');
+  const sponsorships = normalizeCommaList('sponsorship', rawSponsorship)
+    .filter((value) => value !== '全部')
+    .map((value) => value.toLowerCase());
+  if (sponsorships.length > 0) pairs.push(['sponsorship', [...new Set(sponsorships)].sort()]);
 
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return `${KEY_VERSION}|${JSON.stringify(pairs)}`;

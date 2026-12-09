@@ -12,7 +12,11 @@ import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { buildJobCardModel } from '@/lib/job-card';
 import { buildJobCardV2 } from '@/lib/job-card-v2';
 import { requireJobAccess } from '@/lib/job-access';
-import { POSTED_INTERVAL_MS, parseJobFilters } from '@/lib/job-filter-params';
+import {
+  type FilterEnumParamName,
+  POSTED_INTERVAL_MS,
+  inspectJobFilterParams,
+} from '@/lib/job-filter-params';
 import {
   LEGACY_DIRECTION_BY_CODE,
   canonicalDirectionFilterEnabled,
@@ -41,13 +45,21 @@ let countryIndexRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
-const SUMMARY_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const GEO_INDEX_COLUMNS = ',country_code,continent';
+const SUMMARY_COLUMNS = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 // The card projection without the three heavy columns (JD text, structured
 // requirements, field provenance). They are ~0.6 MB for 100 rows and the
 // gateway serves each large column slowly, so summary=1 fetches them in a
 // second round trip keyed by the page's ids instead (see GET below).
-const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
-const DETAIL_COLUMNS = 'id,title,company,region,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
+const DETAIL_COLUMNS = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+
+function listingColumns(summaryOnly: boolean, summaryLightProjection: boolean, includeCountryColumns: boolean): string {
+  const base = summaryOnly
+    ? (summaryLightProjection ? SUMMARY_COLUMNS_LIGHT : SUMMARY_COLUMNS)
+    : DETAIL_COLUMNS;
+  return includeCountryColumns ? base : base.replace(GEO_INDEX_COLUMNS, '');
+}
 
 // 地区映射：将具体地区映射到所属大地区
 const regionMapping: Record<string, string> = {
@@ -205,7 +217,19 @@ function compactListDescription(value: unknown): string {
 
 type ListingSort = 'relevance' | 'new' | 'latest' | 'posted' | 'salary';
 const LISTING_SORTS = new Set<ListingSort>(['relevance', 'new', 'latest', 'posted', 'salary']);
-const SPONSORSHIP_FILTER_VALUES = new Set(['yes', 'no', 'unknown']);
+const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
+  function: 'INVALID_FUNCTION',
+  kind: 'INVALID_KIND',
+  job_type: 'INVALID_KIND',
+  mode: 'INVALID_MODE',
+  band: 'INVALID_BAND',
+  country: 'INVALID_COUNTRY',
+  continent: 'INVALID_CONTINENT',
+  sponsor: 'INVALID_SPONSORSHIP',
+  sponsorship: 'INVALID_SPONSORSHIP',
+  posted: 'INVALID_POSTED',
+  salary: 'INVALID_SALARY',
+};
 
 /**
  * `summary=1` feeds card grids (100 rows per page), so anything the card cannot
@@ -258,8 +282,8 @@ function listingFailure(
   return { ok: false, status, body, cacheControl };
 }
 
-function badRequest(message: string, code: string): JobsListFailure {
-  return listingFailure({ error: message, code });
+function badRequest(message: string, code: string, extra?: Record<string, unknown>): JobsListFailure {
+  return listingFailure({ error: message, code, ...extra });
 }
 
 type SummaryHeavyFields = {
@@ -332,34 +356,6 @@ type ListingQueryOptions = {
   countryIndex: boolean;
 };
 
-// D4/D5: country and continent live on `jobs_v3` only (see migration 0161), so
-// they are unusable while the read switch is off and the archive path still
-// reads `public.jobs`. They also have to degrade on their own when a rolling
-// deploy serves this code before the migration lands.
-const FILTER_CONTINENTS = new Set(['north_america', 'south_america', 'europe', 'asia', 'africa', 'oceania']);
-
-function parseCountryFilter(values: string[]): string[] {
-  const codes = new Set<string>();
-  for (const value of values) {
-    for (const part of value.split(',')) {
-      const code = part.trim().toUpperCase();
-      if (/^[A-Z]{2}$/.test(code)) codes.add(code);
-    }
-  }
-  return [...codes];
-}
-
-function parseContinentFilter(values: string[]): string[] {
-  const continents = new Set<string>();
-  for (const value of values) {
-    for (const part of value.split(',')) {
-      const name = part.trim().toLowerCase();
-      if (FILTER_CONTINENTS.has(name)) continents.add(name);
-    }
-  }
-  return [...continents];
-}
-
 function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | null {
   const code = error.code || '';
   const message = error.message || '';
@@ -395,23 +391,33 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const regions = searchParams.getAll('region');
     const directions = searchParams.getAll('direction');
     const audience = searchParams.get('audience');
-    // `sponsorship` is the storage column name and stays the canonical query
-    // key; `sponsor` is the documented short alias. They must not diverge.
-    const sponsorshipRaw = (searchParams.get('sponsorship') || searchParams.get('sponsor') || '').trim();
-    if (sponsorshipRaw && sponsorshipRaw !== '全部' && !SPONSORSHIP_FILTER_VALUES.has(sponsorshipRaw.toLowerCase())) {
+    const canonicalKindEnabled = (process.env.JOBS_CANONICAL_KIND ?? 'true').toLowerCase() !== 'false';
+    const inspectedFilters = inspectJobFilterParams(searchParams);
+    const invalidEnum = inspectedFilters.invalid.find(
+      (item) => !(item.param === 'job_type' && !canonicalKindEnabled),
+    );
+    if (invalidEnum) {
+      const code = FILTER_ENUM_ERROR_CODES[invalidEnum.param];
       return badRequest(
-        `sponsorship/sponsor 参数无效：支持 yes/no/unknown（收到 "${sponsorshipRaw}"）`,
-        'INVALID_SPONSORSHIP',
+        `${invalidEnum.param} 参数无效：支持 ${invalidEnum.allowed.join('/')}（收到 "${invalidEnum.values.join(', ')}"）`,
+        code,
+        {
+          param: invalidEnum.param,
+          invalid_values: invalidEnum.values,
+          allowed_values: invalidEnum.allowed,
+        },
       );
     }
-    const sponsorship = sponsorshipRaw && sponsorshipRaw !== '全部' ? sponsorshipRaw.toLowerCase() : null;
+    const canonical = inspectedFilters.filters;
+    const sponsors = canonical.sponsors;
+    const sponsorship = sponsors[0] ?? null;
     const status = searchParams.get('status') || 'active';
     // D5: the catalog now holds every region, so the default listing must not
     // hide non-target postings any more. `region_scope=target` stays available
     // as an explicit opt-in (AI match scoping still uses the target index).
     const regionScope = searchParams.get('region_scope') || 'all';
-    const countries = parseCountryFilter(searchParams.getAll('country'));
-    const continents = parseContinentFilter(searchParams.getAll('continent'));
+    const countries = canonical.countries;
+    const continents = canonical.continents;
     // An explicit country/continent pick is a complete geography statement: it
     // replaces (not combines with) the default target-region narrowing.
     const explicitGeo = countries.length > 0 || continents.length > 0;
@@ -434,7 +440,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // silently treating `?page=-3` as page 1 is what "pretend it worked" means.
     let pageNumber: number | null = null;
     if (pageParam !== null && pageParam.trim() !== '') {
-      const parsedPage = Number.parseInt(pageParam, 10);
+      const trimmedPage = pageParam.trim();
+      const parsedPage = /^\d+$/.test(trimmedPage) ? Number.parseInt(trimmedPage, 10) : Number.NaN;
       if (!Number.isFinite(parsedPage) || parsedPage < 1) {
         return badRequest('page 参数无效：需为 ≥ 1 的整数（第一页为 page=1）', 'INVALID_PAGE');
       }
@@ -462,7 +469,6 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // compared with `job_type` directly, so `?kind=实习` and `?job_type=实习`
     // return the same rows. `JOBS_CANONICAL_KIND=false` is the rollback switch:
     // it restores the old raw-column predicate for a fast revert.
-    const canonical = parseJobFilters(searchParams);
     const canonicalKinds = canonical.kinds;
     const requestedDirectionCodes = resolveDirectionCodes(searchParams.getAll('direction_code'));
     const directionCodesForFilter = requestedDirectionCodes.length > 0
@@ -470,7 +476,6 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       : canonicalDirectionFilterEnabled()
         ? resolveDirectionCodes(directions)
         : [];
-    const canonicalKindEnabled = (process.env.JOBS_CANONICAL_KIND ?? 'true').toLowerCase() !== 'false';
     const wantsCanonical = canonicalKinds.length > 0
       || directionCodesForFilter.length > 0
       || canonical.functions.length > 0
@@ -510,9 +515,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // statement timeout. It is sufficient for pagination and is marked as
       // estimated in the response. Widen the projection to `string` so the
       // generated parser does not instantiate a union of both row shapes.
-      const columns: string = summaryOnly
-        ? (summaryLightProjection ? SUMMARY_COLUMNS_LIGHT : SUMMARY_COLUMNS)
-        : DETAIL_COLUMNS;
+      const columns: string = listingColumns(summaryOnly, summaryLightProjection, options.countryIndex);
       // C2 (0163) backfilled the ~99k historical closed rows into jobs_v3 and made
       // the two tables dual-write, so the archive no longer needs to bypass the
       // read switch. Until 0163 landed this branch read public.jobs directly;
@@ -572,7 +575,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         const legacyKind = searchParams.get('job_type');
         if (legacyKind && legacyKind !== '全部') query = query.eq('job_type', legacyKind);
       }
-      if (sponsorship && sponsorship !== '全部') query = query.eq('sponsorship', sponsorship);
+      if (sponsors.length === 1) query = query.eq('sponsorship', sponsors[0]);
+      else if (sponsors.length > 1) query = query.in('sponsorship', sponsors);
 
       // Canonical vocabulary: equality on derived columns, which are covered by
       // jobs_v3_active_{kind,mode,band,country_kind}_posted_idx. Measured 0.3 ms
@@ -628,7 +632,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // public.jobs, so every read path — archive included since 0163 — has to
       // target the read table for these filters to bind.
       if (options.countryIndex) {
-        if (countries.length > 0) query = query.in('country_code', countries);
+        const isoCountries = countries.filter((code) => code !== 'unknown');
+        const includeUnknownCountry = countries.includes('unknown');
+        if (includeUnknownCountry && isoCountries.length === 0) {
+          query = query.is('country_code', null);
+        } else if (includeUnknownCountry && isoCountries.length > 0) {
+          query = query.or(`country_code.in.(${isoCountries.join(',')}),country_code.is.null`);
+        } else if (isoCountries.length > 0) {
+          query = query.in('country_code', isoCountries);
+        }
         if (continents.length > 0) query = query.in('continent', continents);
       }
 

@@ -225,7 +225,7 @@ export default function PreviewJobsV2() {
       sponsors: sponsor ? [sponsor] : [],
       countries: country ? [country] : [],
       continents: [],
-      page: 0,
+      page: 1,
     });
     if (browseSearchMatches(window.location.search, filters)) {
       setSearch(window.location.search);

@@ -12,17 +12,22 @@
  */
 
 import {
+  DEFAULT_LIMIT,
   EMPTY_JOB_FILTERS,
   type EmploymentKind,
+  type ExperienceBand,
   type JobFilters,
+  type JobSort,
+  type PostedWindow,
   type SponsorSignal,
+  type WorkplaceMode,
   parseJobFilters,
   serializeJobFilters,
 } from './job-filter-params';
 
-/** Every key this module owns. `search` is the legacy alias of `q`, and
- * `job_type` is the legacy alias of `kind` (kept readable for one release, then
- * rewritten to `kind` so old share links stop carrying two spellings). */
+/** Every key this module owns. `search` is the legacy alias of `q`,
+ * `job_type` is the legacy alias of `kind`, and `sponsorship` is the alias
+ * of `sponsor` (kept readable and rewritten to canonical keys). */
 export const MANAGED_PARAMS = [
   'q',
   'search',
@@ -34,6 +39,7 @@ export const MANAGED_PARAMS = [
   'country',
   'continent',
   'sponsor',
+  'sponsorship',
   'salary',
   'posted',
   'sort',
@@ -45,20 +51,38 @@ export type BrowseState = {
   q: string;
   functions: string[];
   kinds: string[];
+  modes: string[];
+  bands: string[];
   sponsors: string[];
   countries: string[];
   continents: string[];
+  hasSalary: boolean;
+  posted: PostedWindow | null;
+  sort: JobSort;
+  limit: number;
   page: number;
 };
+
+export type BrowseStateInput = Omit<
+  BrowseState,
+  'modes' | 'bands' | 'hasSalary' | 'posted' | 'sort' | 'limit'
+> &
+  Partial<Pick<BrowseState, 'modes' | 'bands' | 'hasSalary' | 'posted' | 'sort' | 'limit'>>;
 
 export const EMPTY_BROWSE_STATE: BrowseState = {
   q: '',
   functions: [],
   kinds: [],
+  modes: [],
+  bands: [],
   sponsors: [],
   countries: [],
   continents: [],
-  page: 0,
+  hasSalary: false,
+  posted: null,
+  sort: 'relevance',
+  limit: DEFAULT_LIMIT,
+  page: 1,
 };
 
 type QueryInput = string | URLSearchParams;
@@ -74,27 +98,39 @@ export function readBrowseState(input: QueryInput): BrowseState {
     q: filters.q,
     functions: filters.functions,
     kinds: filters.kinds,
+    modes: filters.modes,
+    bands: filters.bands,
     sponsors: filters.sponsors,
     countries: filters.countries,
     continents: filters.continents,
+    hasSalary: filters.hasSalary,
+    posted: filters.posted,
+    sort: filters.sort,
+    limit: filters.limit,
     page: filters.page,
   };
 }
 
 /**
- * Component state -> filters. Dimensions the page does not expose yet keep their
- * contract defaults, so a future control only has to fill in its own field.
+ * Component state -> filters. Missing optional dimensions keep their defaults
+ * from `base` so simpler callers still compose cleanly without dropping URL state.
  */
-export function browseStateToFilters(state: BrowseState, base: JobFilters = EMPTY_JOB_FILTERS): JobFilters {
+export function browseStateToFilters(state: BrowseStateInput, base: JobFilters = EMPTY_JOB_FILTERS): JobFilters {
   return {
     ...base,
     q: state.q.trim(),
     functions: state.functions as JobFilters['functions'],
     kinds: state.kinds as EmploymentKind[],
+    modes: (state.modes ?? base.modes) as WorkplaceMode[],
+    bands: (state.bands ?? base.bands) as ExperienceBand[],
     sponsors: state.sponsors as SponsorSignal[],
     countries: state.countries,
     continents: state.continents,
-    page: state.page,
+    hasSalary: state.hasSalary ?? base.hasSalary,
+    posted: state.posted ?? base.posted,
+    sort: state.sort ?? base.sort,
+    limit: state.limit ?? base.limit,
+    page: Math.max(1, state.page),
   };
 }
 

@@ -11,8 +11,11 @@
  *   ?q=backend&function=engineering,data&kind=实习,校招&mode=remote&band=0-1&country=US,GB
  *   &continent=north_america&sponsor=yes&salary=1&posted=7d&sort=posted&page=1
  *
- * Unknown values are dropped instead of rejected: links outlive deployments,
- * and a stale `?mode=Remote` should degrade to "no mode filter", not 400.
+ * Values outside the active enum vocabulary are dropped by `parseJobFilters`
+ * (keeping browser URL state resilient across deployments) and reported by
+ * `inspectJobFilterParams` so the API route can return explicit HTTP 400
+ * errors instead of silently ignoring invalid filters and returning the whole
+ * catalogue.
  */
 
 import {
@@ -22,16 +25,18 @@ import {
 } from './job-employment-kind';
 
 export const KIND_VALUES = EMPLOYMENT_KIND_CODES;
-export const MODE_VALUES = ['remote', 'hybrid', 'onsite'] as const;
-export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+'] as const;
-export const SPONSOR_VALUES = ['yes', 'no'] as const;
+export const MODE_VALUES = ['remote', 'hybrid', 'onsite', 'unknown'] as const;
+export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+', 'unknown'] as const;
+export const SPONSOR_VALUES = ['yes', 'no', 'unknown'] as const;
 export const POSTED_VALUES = ['24h', '7d', '30d'] as const;
 export const SORT_VALUES = ['relevance', 'posted', 'salary'] as const;
 export const CONTINENT_VALUES = ['north_america', 'europe', 'asia', 'oceania', 'south_america', 'africa'] as const;
 
 /**
- * Title-derived function (migration 0175). `unknown` is deliberately absent: it is
- * 38% of the catalogue and filtering by "I don't know" is not a user intent.
+ * Title-derived function (migration 0175/0177). `unknown` is part of the
+ * canonical API & facet contract so `?function=unknown` matches the unclassified
+ * bucket instead of being ignored; UI navigation rails may hide `unknown`
+ * via `UI_FUNCTION_VALUES` unless explicitly selected.
  */
 export const FUNCTION_VALUES = [
   'engineering',
@@ -47,7 +52,12 @@ export const FUNCTION_VALUES = [
   'hr',
   'trades',
   'admin',
+  'unknown',
 ] as const;
+
+export const UI_FUNCTION_VALUES = FUNCTION_VALUES.filter(
+  (value): value is Exclude<(typeof FUNCTION_VALUES)[number], 'unknown'> => value !== 'unknown',
+);
 
 export type EmploymentKind = (typeof KIND_VALUES)[number];
 export type WorkplaceMode = (typeof MODE_VALUES)[number];
@@ -74,7 +84,7 @@ export interface JobFilters {
 }
 
 export const DEFAULT_LIMIT = 20;
-export const MAX_LIMIT = 50;
+export const MAX_LIMIT = 200;
 const MAX_MULTI = 20;
 
 export const EMPTY_JOB_FILTERS: JobFilters = {
@@ -89,7 +99,7 @@ export const EMPTY_JOB_FILTERS: JobFilters = {
   hasSalary: false,
   posted: null,
   sort: 'relevance',
-  page: 0,
+  page: 1,
   limit: DEFAULT_LIMIT,
 };
 
@@ -113,18 +123,47 @@ function readOne(input: QueryInput, key: string): string | undefined {
 }
 
 /** Keep only allow-listed values, trimmed, de-duplicated, capped. */
-function pick<T extends string>(values: string[], allowed: readonly T[]): T[] {
-  const allowedSet = new Set<string>(allowed);
+function isAllSentinel(raw: string): boolean {
+  const trimmed = raw.trim();
+  return !trimmed || trimmed === '全部';
+}
+
+export function normalizeCountryFilterValue(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '全部') return null;
+  if (trimmed.toLowerCase() === 'unknown') return 'unknown';
+  const upper = trimmed.toUpperCase();
+  return /^[A-Z]{2}$/.test(upper) ? upper : null;
+}
+
+function pickNormalized<T extends string>(
+  values: string[],
+  normalize: (raw: string) => T | null,
+): { accepted: T[]; invalid: string[] } {
   const seen = new Set<string>();
-  const out: T[] = [];
+  const accepted: T[] = [];
+  const invalid: string[] = [];
   for (const raw of values) {
-    const value = raw.trim();
-    if (!allowedSet.has(value) || seen.has(value)) continue;
-    seen.add(value);
-    out.push(value as T);
-    if (out.length >= MAX_MULTI) break;
+    if (isAllSentinel(raw)) continue;
+    const normalized = normalize(raw);
+    if (!normalized) {
+      const trimmed = raw.trim();
+      if (trimmed && !invalid.includes(trimmed)) invalid.push(trimmed);
+      continue;
+    }
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    if (accepted.length < MAX_MULTI) accepted.push(normalized);
   }
-  return out;
+  return { accepted, invalid };
+}
+
+function makeAllowListNormalizer<T extends string>(allowed: readonly T[], caseInsensitive = true): (raw: string) => T | null {
+  const allowedSet = new Set<string>(allowed);
+  return (raw: string) => {
+    const candidate = caseInsensitive ? raw.trim().toLowerCase() : raw.trim();
+    return allowedSet.has(candidate) ? (candidate as T) : null;
+  };
 }
 
 function clampInt(value: string | undefined, fallback: number, min: number, max: number): number {
@@ -133,57 +172,132 @@ function clampInt(value: string | undefined, fallback: number, min: number, max:
   return Math.min(Math.max(parsed, min), max);
 }
 
+export type FilterEnumParamName =
+  | 'function'
+  | 'kind'
+  | 'job_type'
+  | 'mode'
+  | 'band'
+  | 'country'
+  | 'continent'
+  | 'sponsor'
+  | 'sponsorship'
+  | 'posted'
+  | 'salary';
+
+export type InvalidJobFilterParam = {
+  param: FilterEnumParamName;
+  values: string[];
+  allowed: readonly string[];
+};
+
+export type InspectedJobFilters = {
+  filters: JobFilters;
+  invalid: InvalidJobFilterParam[];
+};
+
+const SALARY_TRUE_VALUES = new Set(['1', 'true', 'yes']);
+const SALARY_FALSE_VALUES = new Set(['0', 'false', 'no']);
+const normalizeFunction = makeAllowListNormalizer(FUNCTION_VALUES);
+const normalizeMode = makeAllowListNormalizer(MODE_VALUES);
+const normalizeBand = makeAllowListNormalizer(BAND_VALUES);
+const normalizeContinent = makeAllowListNormalizer(CONTINENT_VALUES);
+const normalizeSponsor = makeAllowListNormalizer(SPONSOR_VALUES);
+const normalizePosted = makeAllowListNormalizer(POSTED_VALUES);
+
 /**
- * `kind` is the canonical parameter; `job_type` is the legacy alias kept for one
- * release so old share links keep working. Both go through the taxonomy
- * normalizer, so `?kind=intern`, `?kind=实习` and `?job_type=Internship` are the
- * same filter. Unknown spellings are dropped (never rejected).
+ * Parse query parameters and collect any invalid non-empty enum values instead
+ * of silently ignoring them. Browser URL readers use `parseJobFilters` so stale
+ * links degrade harmlessly; API routes inspect `invalid` to return HTTP 400.
  */
-function pickEmploymentKinds(input: QueryInput): EmploymentKind[] {
-  const seen = new Set<string>();
-  const out: EmploymentKind[] = [];
-  // `kind` wins when both are present; the legacy alias is only a fallback for
-  // links written before T1, never a second AND-ed source.
-  const canonical = readAll(input, 'kind');
-  const rawKinds = canonical.length > 0 ? canonical : readAll(input, 'job_type');
-  for (const raw of rawKinds) {
-    const code: EmploymentKindCode | null = normalizeEmploymentKind(raw);
-    if (!code || seen.has(code)) continue;
-    seen.add(code);
-    out.push(code);
-    if (out.length >= MAX_MULTI) break;
+export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
+  const q = (readOne(input, 'q') ?? readOne(input, 'search') ?? '').trim().slice(0, 120);
+  const invalid: InvalidJobFilterParam[] = [];
+
+  const functionsResult = pickNormalized(readAll(input, 'function'), normalizeFunction);
+  if (functionsResult.invalid.length > 0) {
+    invalid.push({ param: 'function', values: functionsResult.invalid, allowed: FUNCTION_VALUES });
   }
-  return out;
+
+  // `kind` wins when both are present; `job_type` is kept as the legacy alias.
+  const canonicalKindRaw = readAll(input, 'kind');
+  const usesLegacyKind = canonicalKindRaw.length === 0;
+  const rawKinds = usesLegacyKind ? readAll(input, 'job_type') : canonicalKindRaw;
+  const kindsResult = pickNormalized(rawKinds, (raw) => normalizeEmploymentKind(raw));
+  if (kindsResult.invalid.length > 0) {
+    invalid.push({ param: usesLegacyKind ? 'job_type' : 'kind', values: kindsResult.invalid, allowed: KIND_VALUES });
+  }
+
+  const modesResult = pickNormalized(readAll(input, 'mode'), normalizeMode);
+  if (modesResult.invalid.length > 0) {
+    invalid.push({ param: 'mode', values: modesResult.invalid, allowed: MODE_VALUES });
+  }
+
+  const bandsResult = pickNormalized(readAll(input, 'band'), normalizeBand);
+  if (bandsResult.invalid.length > 0) {
+    invalid.push({ param: 'band', values: bandsResult.invalid, allowed: BAND_VALUES });
+  }
+
+  const countriesResult = pickNormalized(readAll(input, 'country'), normalizeCountryFilterValue);
+  if (countriesResult.invalid.length > 0) {
+    invalid.push({ param: 'country', values: countriesResult.invalid, allowed: ['ISO-3166 alpha-2', 'unknown'] });
+  }
+
+  const continentsResult = pickNormalized(readAll(input, 'continent'), normalizeContinent);
+  if (continentsResult.invalid.length > 0) {
+    invalid.push({ param: 'continent', values: continentsResult.invalid, allowed: CONTINENT_VALUES });
+  }
+
+  const rawSponsorship = readAll(input, 'sponsorship');
+  const usesCanonicalSponsorship = rawSponsorship.length > 0;
+  const rawSponsors = usesCanonicalSponsorship ? rawSponsorship : readAll(input, 'sponsor');
+  const sponsorsResult = pickNormalized(rawSponsors, normalizeSponsor);
+  if (sponsorsResult.invalid.length > 0) {
+    invalid.push({
+      param: usesCanonicalSponsorship ? 'sponsorship' : 'sponsor',
+      values: sponsorsResult.invalid,
+      allowed: SPONSOR_VALUES,
+    });
+  }
+
+  const salaryRaw = (readOne(input, 'salary') ?? '').trim();
+  const salaryLower = salaryRaw.toLowerCase();
+  const hasSalary = SALARY_TRUE_VALUES.has(salaryLower);
+  if (salaryRaw && salaryRaw !== '全部' && !hasSalary && !SALARY_FALSE_VALUES.has(salaryLower)) {
+    invalid.push({ param: 'salary', values: [salaryRaw], allowed: ['1', '0', 'true', 'false'] });
+  }
+
+  const postedRaw = (readOne(input, 'posted') ?? '').trim();
+  const posted = !isAllSentinel(postedRaw) ? normalizePosted(postedRaw) : null;
+  if (!isAllSentinel(postedRaw) && posted === null) {
+    invalid.push({ param: 'posted', values: [postedRaw], allowed: POSTED_VALUES });
+  }
+
+  const sortRaw = (readOne(input, 'sort') ?? '').trim().toLowerCase();
+  const sort = (SORT_VALUES as readonly string[]).includes(sortRaw) ? (sortRaw as JobSort) : 'relevance';
+
+  return {
+    filters: {
+      q,
+      functions: functionsResult.accepted,
+      kinds: kindsResult.accepted,
+      modes: modesResult.accepted,
+      bands: bandsResult.accepted,
+      countries: countriesResult.accepted,
+      continents: continentsResult.accepted,
+      sponsors: sponsorsResult.accepted,
+      hasSalary,
+      posted,
+      sort,
+      page: clampInt(readOne(input, 'page'), 1, 1, 501),
+      limit: clampInt(readOne(input, 'limit'), DEFAULT_LIMIT, 1, MAX_LIMIT),
+    },
+    invalid,
+  };
 }
 
 export function parseJobFilters(input: QueryInput): JobFilters {
-  const q = (readOne(input, 'q') ?? readOne(input, 'search') ?? '').trim().slice(0, 120);
-  const countries = pick(
-    readAll(input, 'country').map((value) => value.trim().toUpperCase()),
-    // Country codes are ISO-3166 alpha-2; the DB stores uppercase.
-    Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i)).flatMap((a) =>
-      Array.from({ length: 26 }, (_, i) => a + String.fromCharCode(65 + i)),
-    ),
-  );
-
-  const postedRaw = (readOne(input, 'posted') ?? '').trim();
-  const sortRaw = (readOne(input, 'sort') ?? '').trim();
-
-  return {
-    q,
-    functions: pick(readAll(input, 'function'), FUNCTION_VALUES),
-    kinds: pickEmploymentKinds(input),
-    modes: pick(readAll(input, 'mode'), MODE_VALUES),
-    bands: pick(readAll(input, 'band'), BAND_VALUES),
-    countries,
-    continents: pick(readAll(input, 'continent'), CONTINENT_VALUES),
-    sponsors: pick(readAll(input, 'sponsor'), SPONSOR_VALUES),
-    hasSalary: ['1', 'true', 'yes'].includes((readOne(input, 'salary') ?? '').trim().toLowerCase()),
-    posted: (POSTED_VALUES as readonly string[]).includes(postedRaw) ? (postedRaw as PostedWindow) : null,
-    sort: (SORT_VALUES as readonly string[]).includes(sortRaw) ? (sortRaw as JobSort) : 'relevance',
-    page: clampInt(readOne(input, 'page'), 0, 0, 500),
-    limit: clampInt(readOne(input, 'limit'), DEFAULT_LIMIT, 1, MAX_LIMIT),
-  };
+  return inspectJobFilterParams(input).filters;
 }
 
 /** Only non-default values are written, so shared links stay short and stable. */
@@ -200,7 +314,7 @@ export function serializeJobFilters(filters: JobFilters): URLSearchParams {
   if (filters.hasSalary) params.set('salary', '1');
   if (filters.posted) params.set('posted', filters.posted);
   if (filters.sort !== 'relevance') params.set('sort', filters.sort);
-  if (filters.page > 0) params.set('page', String(filters.page));
+  if (filters.page > 1) params.set('page', String(filters.page));
   if (filters.limit !== DEFAULT_LIMIT) params.set('limit', String(filters.limit));
   return params;
 }
@@ -211,6 +325,8 @@ export function toggleValue<T extends string>(values: T[], value: T): T[] {
 
 export type FilterDescriptor =
   | { op: 'in'; column: string; values: string[] }
+  | { op: 'is_null'; column: string }
+  | { op: 'in_or_null'; column: string; values: string[] }
   | { op: 'eq'; column: string; value: string | boolean }
   | { op: 'gte'; column: string; value: string }
   | { op: 'text'; columns: string[]; value: string };
@@ -235,7 +351,17 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
   if (filters.kinds.length) out.push({ op: 'in', column: 'employment_kind', values: filters.kinds });
   if (filters.modes.length) out.push({ op: 'in', column: 'workplace_mode', values: filters.modes });
   if (filters.bands.length) out.push({ op: 'in', column: 'experience_band', values: filters.bands });
-  if (filters.countries.length) out.push({ op: 'in', column: 'country_code', values: filters.countries });
+  if (filters.countries.length) {
+    const isoCodes = filters.countries.filter((code) => code !== 'unknown');
+    const includeUnknown = filters.countries.includes('unknown');
+    if (includeUnknown && isoCodes.length === 0) {
+      out.push({ op: 'is_null', column: 'country_code' });
+    } else if (includeUnknown && isoCodes.length > 0) {
+      out.push({ op: 'in_or_null', column: 'country_code', values: isoCodes });
+    } else {
+      out.push({ op: 'in', column: 'country_code', values: isoCodes });
+    }
+  }
   if (filters.continents.length) out.push({ op: 'in', column: 'continent', values: filters.continents });
   if (filters.sponsors.length) out.push({ op: 'in', column: 'sponsorship', values: filters.sponsors });
   if (filters.hasSalary) out.push({ op: 'eq', column: 'has_salary', value: true });

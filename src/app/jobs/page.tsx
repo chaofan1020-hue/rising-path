@@ -25,7 +25,15 @@ import { apiFetch } from '@/lib/api-client';
 import { Header1 } from '@/components/header1';
 import { JobGeoFilter, type JobFilterFacets } from '@/components/job-geo-filter';
 import { ActiveFilterChips, BrowseRail, FilterSelect, JobsSearchInput, ResultsCount } from '@/components/jobs-v2/jobs-browse';
-import { FUNCTION_VALUES, KIND_VALUES } from '@/lib/job-filter-params';
+import {
+  DEFAULT_LIMIT,
+  FUNCTION_VALUES,
+  KIND_VALUES,
+  type ExperienceBand,
+  type JobSort,
+  type PostedWindow,
+  type WorkplaceMode,
+} from '@/lib/job-filter-params';
 import { formatEmploymentKind, resolveEmploymentKindForDisplay } from '@/lib/job-employment-kind';
 import { facetCountMap, useJobFacets } from '@/hooks/use-job-facets';
 import { browseSearchMatches, browseStateToFilters, buildBrowseUrl, readBrowseState } from '@/lib/job-filter-url';
@@ -575,22 +583,22 @@ function JobsPagination({
   t: (key: string, params?: Record<string, string | number>) => string;
   className?: string;
 }) {
-  if (totalJobs <= 0 && !hasMoreJobs && page === 0) return null;
+  if (totalJobs <= 0 && !hasMoreJobs && page <= 1) return null;
   return (
     <div className={`flex flex-col items-center gap-3 text-xs md:text-sm text-zinc-400 dark:text-zinc-500 ${className ?? ''}`}>
       <span>
         {!totalJobsIsUnknown && totalJobs > 0 && (
           <>{t('jobs.foundJobs')} {totalJobsIsEstimate ? t('jobs.estimatedPrefix') : ''}{totalJobs} {t('jobs.jobsUnit')} · </>
         )}
-        {t('jobs.pageOf', { page: page + 1 })}
+        {t('jobs.pageOf', { page })}
       </span>
       <div className="flex items-center gap-2">
         <Button
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => onPageChange(Math.max(0, page - 1))}
-          disabled={page === 0 || loading}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+          disabled={page <= 1 || loading}
           aria-label={t('jobs.previous')}
         >
           <ChevronLeft className="h-4 w-4 mr-1" />{t('jobs.previous')}
@@ -851,7 +859,7 @@ function JobsContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(1);
   const pageSize = 30;
   const [totalJobs, setTotalJobs] = useState(0);
   const [totalJobsIsEstimate, setTotalJobsIsEstimate] = useState(false);
@@ -867,6 +875,12 @@ function JobsContent() {
   const [selectedFunction, setSelectedFunction] = useState('');
   const [selectedJobType, setSelectedJobType] = useState('');
   const [selectedSponsorship, setSelectedSponsorship] = useState('');
+  const [selectedModes, setSelectedModes] = useState<WorkplaceMode[]>([]);
+  const [selectedBands, setSelectedBands] = useState<ExperienceBand[]>([]);
+  const [selectedHasSalary, setSelectedHasSalary] = useState(false);
+  const [selectedPosted, setSelectedPosted] = useState<PostedWindow | null>(null);
+  const [selectedSort, setSelectedSort] = useState<JobSort>('relevance');
+  const [selectedLimit, setSelectedLimit] = useState<number | null>(null);
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [draftRegions, setDraftRegions] = useState<string[]>([]);
@@ -903,7 +917,17 @@ function JobsContent() {
     if (seeded.sponsors.length > 0) setSelectedSponsorship(seeded.sponsors[0]);
     if (seeded.countries.length > 0) setSelectedCountries(seeded.countries);
     if (seeded.continents.length > 0) setSelectedContinents(seeded.continents);
-    if (seeded.page > 0) setPage(seeded.page);
+    if (seeded.modes.length > 0) setSelectedModes(seeded.modes as WorkplaceMode[]);
+    if (seeded.bands.length > 0) setSelectedBands(seeded.bands as ExperienceBand[]);
+    if (seeded.hasSalary) setSelectedHasSalary(true);
+    if (seeded.posted) setSelectedPosted(seeded.posted);
+    if (seeded.sort !== 'relevance') setSelectedSort(seeded.sort);
+    if (params.has('limit')) setSelectedLimit(seeded.limit);
+    if (seeded.page > 1) setPage(seeded.page);
+    const urlRegions = params.getAll('region').map((value) => value.trim()).filter(Boolean);
+    if (urlRegions.length > 0) setSelectedRegions(urlRegions);
+    const urlDirections = params.getAll('direction').map((value) => value.trim()).filter(Boolean);
+    if (urlDirections.length > 0) setSelectedDirections(urlDirections);
     // Deep link from a job page's employer panel: /jobs?company=Acme pre-selects
     // that employer.
     const company = params.get('company')?.trim();
@@ -924,24 +948,57 @@ function JobsContent() {
       q: searchTerm,
       functions: selectedFunction ? [selectedFunction] : [],
       kinds: selectedJobType ? [selectedJobType] : [],
+      modes: selectedModes,
+      bands: selectedBands,
       sponsors: selectedSponsorship ? [selectedSponsorship] : [],
       countries: selectedCountries,
       continents: selectedContinents,
+      hasSalary: selectedHasSalary,
+      posted: selectedPosted,
+      sort: selectedSort,
+      limit: selectedLimit ?? DEFAULT_LIMIT,
       page,
     });
     if (browseSearchMatches(window.location.search, filters)) return;
     window.history.replaceState(null, '', buildBrowseUrl(window.location.pathname, filters, window.location.search));
-  }, [urlReady, searchTerm, selectedFunction, selectedJobType, selectedSponsorship, selectedCountries, selectedContinents, page]);
+  }, [
+    urlReady,
+    searchTerm,
+    selectedFunction,
+    selectedJobType,
+    selectedSponsorship,
+    selectedCountries,
+    selectedContinents,
+    selectedModes,
+    selectedBands,
+    selectedHasSalary,
+    selectedPosted,
+    selectedSort,
+    selectedLimit,
+    page,
+  ]);
 
   useEffect(() => {
     const onPopState = () => {
-      const seeded = readBrowseState(window.location.search);
+      const params = new URLSearchParams(window.location.search);
+      const seeded = readBrowseState(params);
       setSearchTerm(seeded.q);
+      setSelectedFunction(seeded.functions[0] ?? '');
       setSelectedJobType(seeded.kinds[0] ?? '');
       setSelectedSponsorship(seeded.sponsors[0] ?? '');
       setSelectedCountries(seeded.countries);
       setSelectedContinents(seeded.continents);
+      setSelectedModes(seeded.modes as WorkplaceMode[]);
+      setSelectedBands(seeded.bands as ExperienceBand[]);
+      setSelectedHasSalary(seeded.hasSalary);
+      setSelectedPosted(seeded.posted);
+      setSelectedSort(seeded.sort);
+      setSelectedLimit(params.has('limit') ? seeded.limit : null);
       setPage(seeded.page);
+      setSelectedRegions(params.getAll('region').map((value) => value.trim()).filter(Boolean));
+      setSelectedDirections(params.getAll('direction').map((value) => value.trim()).filter(Boolean));
+      const company = params.get('company')?.trim();
+      setSelectedCompanies(company ? [company] : []);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -987,8 +1044,13 @@ function JobsContent() {
     setSelectedFunction('');
     setSelectedJobType('');
     setSelectedSponsorship('');
+    setSelectedModes([]);
+    setSelectedBands([]);
+    setSelectedHasSalary(false);
+    setSelectedPosted(null);
+    setSelectedSort('relevance');
     setSelectedCompanies([]);
-    setPage(0);
+    setPage(1);
   }, []);
 
   const applyDraftFilters = () => {
@@ -999,7 +1061,7 @@ function JobsContent() {
     setSelectedJobType(draftJobType);
     setSelectedSponsorship(draftSponsorship);
     setSelectedCompanies(draftCompanies);
-    setPage(0);
+    setPage(1);
     setFilterOpen(false);
   };
 
@@ -1037,8 +1099,13 @@ function JobsContent() {
     + selectedContinents.length
     + selectedCountries.length
     + selectedDirections.length
+    + (selectedFunction ? 1 : 0)
     + (selectedJobType ? 1 : 0)
     + (selectedSponsorship ? 1 : 0)
+    + selectedModes.length
+    + selectedBands.length
+    + (selectedHasSalary ? 1 : 0)
+    + (selectedPosted ? 1 : 0)
     + selectedCompanies.length;
 
   const selectedContinentLabels = selectedContinents.map(
@@ -1082,12 +1149,19 @@ function JobsContent() {
       if (selectedCompanies.length > 0) {
         selectedCompanies.forEach(company => params.append('company_exact', company));
       }
+      const effectiveLimit = selectedLimit ?? pageSize;
       if (selectedJobType) params.append('kind', selectedJobType);
       if (selectedSponsorship) params.append('sponsorship', selectedSponsorship);
+      if (selectedModes.length > 0) selectedModes.forEach(mode => params.append('mode', mode));
+      if (selectedBands.length > 0) selectedBands.forEach(band => params.append('band', band));
+      if (selectedHasSalary) params.set('salary', '1');
+      if (selectedPosted) params.set('posted', selectedPosted);
+      if (selectedSort !== 'relevance') params.set('sort', selectedSort);
       if (debouncedSearchTerm.trim()) params.set('search', debouncedSearchTerm.trim());
       params.set('diverse', '1');
-      params.set('limit', String(pageSize));
-      params.set('offset', String(page * pageSize));
+      params.set('limit', String(effectiveLimit));
+      params.set('page', String(page));
+      params.set('offset', String((page - 1) * effectiveLimit));
 
       const response = await apiFetch(`/api/jobs?${params.toString()}`, { cache: 'no-store' });
       const data = await response.json();
@@ -1117,25 +1191,50 @@ function JobsContent() {
     } finally {
       if (requestId === jobsRequestIdRef.current) setLoading(false);
     }
-  }, [page, pageSize, debouncedSearchTerm, selectedRegions, selectedContinents, selectedCountries, selectedDirections, selectedFunction, selectedCompanies, selectedJobType, selectedSponsorship]);
+  }, [
+    page,
+    pageSize,
+    selectedLimit,
+    debouncedSearchTerm,
+    selectedRegions,
+    selectedContinents,
+    selectedCountries,
+    selectedDirections,
+    selectedFunction,
+    selectedCompanies,
+    selectedJobType,
+    selectedSponsorship,
+    selectedModes,
+    selectedBands,
+    selectedHasSalary,
+    selectedPosted,
+    selectedSort,
+  ]);
 
   const activeFilterKey = JSON.stringify([
     debouncedSearchTerm,
     selectedRegions,
     selectedContinents,
     selectedCountries,
+    selectedFunction,
     selectedDirections,
     selectedCompanies,
     selectedJobType,
     selectedSponsorship,
+    selectedModes,
+    selectedBands,
+    selectedHasSalary,
+    selectedPosted,
+    selectedSort,
+    selectedLimit,
   ]);
 
   useEffect(() => {
     const filtersChanged = previousFilterKeyRef.current !== null
       && previousFilterKeyRef.current !== activeFilterKey;
     previousFilterKeyRef.current = activeFilterKey;
-    if (filtersChanged && page !== 0) {
-      setPage(0);
+    if (filtersChanged && page !== 1) {
+      setPage(1);
       return;
     }
     void fetchJobs();
@@ -1395,19 +1494,21 @@ function JobsContent() {
   // When the counts are unavailable the full vocabulary is shown without badges
   // instead of an empty rail — otherwise a missing facets table would look like
   // "this catalogue has no functions".
-  const functionRailItems = functionCounts
+  const functionRailItems = (functionCounts
     ? FUNCTION_VALUES
       .map((value) => ({
         key: value,
         label: t(`jobs.function.${value}`),
         count: functionCounts[value] ?? null,
       }))
-      .filter((item) => item.key === selectedFunction || (item.count ?? 0) > 0)
-    : FUNCTION_VALUES.map((value) => ({
-      key: value,
-      label: t(`jobs.function.${value}`),
-      count: null,
-    }));
+      .filter((item) => item.key === selectedFunction || (item.key !== 'unknown' && (item.count ?? 0) > 0))
+    : FUNCTION_VALUES
+      .filter((value) => value !== 'unknown' || value === selectedFunction)
+      .map((value) => ({
+        key: value,
+        label: t(`jobs.function.${value}`),
+        count: null,
+      })));
 
   const railGroups = [
     {
@@ -1430,7 +1531,7 @@ function JobsContent() {
   // disagree about which filters are active.
   const removeFilter = (apply: () => void) => {
     apply();
-    setPage(0);
+    setPage(1);
   };
 
   const activeFilterChips = [
@@ -1447,6 +1548,22 @@ function JobsContent() {
             : t('jobs.sponsorshipUnknown'),
         onRemove: () => removeFilter(() => setSelectedSponsorship('')),
       }
+      : null,
+    ...selectedModes.map((mode) => ({
+      id: `mode-${mode}`,
+      label: t(`jobs.mode.${mode}`),
+      onRemove: () => removeFilter(() => setSelectedModes((prev) => prev.filter((value) => value !== mode))),
+    })),
+    ...selectedBands.map((band) => ({
+      id: `band-${band}`,
+      label: band,
+      onRemove: () => removeFilter(() => setSelectedBands((prev) => prev.filter((value) => value !== band))),
+    })),
+    selectedHasSalary
+      ? { id: 'salary', label: t('jobs.salaryOnly'), onRemove: () => removeFilter(() => setSelectedHasSalary(false)) }
+      : null,
+    selectedPosted
+      ? { id: 'posted', label: t(`jobs.posted.${selectedPosted}`), onRemove: () => removeFilter(() => setSelectedPosted(null)) }
       : null,
     ...selectedRegions.map((region) => ({
       id: `region-${region}`,
@@ -1484,8 +1601,13 @@ function JobsContent() {
     setSelectedCountries([]);
     setSelectedDirections([]);
     setSelectedFunction('');
+    setSelectedModes([]);
+    setSelectedBands([]);
+    setSelectedHasSalary(false);
+    setSelectedPosted(null);
+    setSelectedSort('relevance');
     setSelectedCompanies([]);
-    setPage(0);
+    setPage(1);
   };
 
   const railActive = selectedFunction || selectedDirections[0] || selectedRegions[0] || '';
@@ -1500,7 +1622,7 @@ function JobsContent() {
       setSelectedContinents([]);
       setSelectedCountries([]);
     }
-    setPage(0);
+    setPage(1);
   };
 
   return (
@@ -1600,13 +1722,30 @@ function JobsContent() {
                     <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
                       <FilterSection label={t('jobs.region')} icon={MapPin}>
                         {geoFacets ? (
-                          <JobGeoFilter
-                            facets={geoFacets}
-                            selectedContinents={draftContinents}
-                            selectedCountries={draftCountries}
-                            onContinentsChange={handleDraftContinentsChange}
-                            onCountriesChange={handleDraftCountriesChange}
-                          />
+                          <div className="space-y-3">
+                            {draftRegions.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {draftRegions.map((region) => (
+                                  <button
+                                    key={region}
+                                    type="button"
+                                    onClick={() => handleDraftRegionsChange(draftRegions.filter((value) => value !== region))}
+                                    className="inline-flex items-center gap-1 rounded-md border border-zinc-900 bg-zinc-900 px-2.5 py-1 text-xs text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+                                  >
+                                    <span>{localizeJobEnum(region, t)}</span>
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <JobGeoFilter
+                              facets={geoFacets}
+                              selectedContinents={draftContinents}
+                              selectedCountries={draftCountries}
+                              onContinentsChange={handleDraftContinentsChange}
+                              onCountriesChange={handleDraftCountriesChange}
+                            />
+                          </div>
                         ) : (
                           /* 全量地区筛选项不可用时退回旧的固定目标市场 chips。 */
                           <CheckboxOptions options={configs.region || []} selected={draftRegions} onChange={handleDraftRegionsChange} t={t} />

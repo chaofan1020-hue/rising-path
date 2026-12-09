@@ -14,6 +14,7 @@ import { toFilterDescriptors } from '@/lib/job-filter-params';
 export interface JobQueryBuilder {
   eq(column: string, value: unknown): JobQueryBuilder;
   in(column: string, values: readonly unknown[]): JobQueryBuilder;
+  is?(column: string, value: null): JobQueryBuilder;
   gte(column: string, value: unknown): JobQueryBuilder;
   or(filters: string): JobQueryBuilder;
   order(column: string, options?: { ascending?: boolean; nullsFirst?: boolean }): JobQueryBuilder;
@@ -34,6 +35,12 @@ export function descriptorToPostgrest(descriptor: FilterDescriptor): string | nu
     case 'text': {
       const term = escapePostgrestValue(descriptor.value);
       return descriptor.columns.map((column) => `${column}.ilike.%${term}%`).join(',');
+    }
+    case 'is_null':
+      return `${descriptor.column}.is.null`;
+    case 'in_or_null': {
+      const values = descriptor.values.map(escapePostgrestValue).join(',');
+      return `${descriptor.column}.in.(${values}),${descriptor.column}.is.null`;
     }
     default:
       return null;
@@ -58,6 +65,8 @@ export function applyJobFilters<T extends JobQueryBuilder>(
   for (const descriptor of toFilterDescriptors(filters, now)) {
     if (descriptor.op === 'in') {
       next = next.in(descriptor.column, descriptor.values);
+    } else if (descriptor.op === 'is_null') {
+      next = typeof next.is === 'function' ? next.is(descriptor.column, null) : next.or(`${descriptor.column}.is.null`);
     } else if (descriptor.op === 'eq') {
       next = next.eq(descriptor.column, descriptor.value);
     } else if (descriptor.op === 'gte') {
@@ -71,6 +80,6 @@ export function applyJobFilters<T extends JobQueryBuilder>(
   next = next.order('posted_at', { ascending: false, nullsFirst: false });
   next = next.order('id', { ascending: false });
 
-  const from = filters.page * filters.limit;
+  const from = (Math.max(1, filters.page) - 1) * filters.limit;
   return next.range(from, from + filters.limit - 1) as T;
 }
