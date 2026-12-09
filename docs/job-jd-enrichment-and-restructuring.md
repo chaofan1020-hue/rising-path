@@ -304,6 +304,7 @@ curl -s "https://<站点>/api/jobs/<id>" | jq '.job.requirements_structured.sect
     "…既有 sections / facets / item_count / section_count 原样保留…": "…",
     "llm": {
       "version": "jd-llm-v1",
+      "mode": "full",
       "at": "2026-12-09T00:00:00.000Z",
       "input_hash": "…",
       "summary": "…",
@@ -317,7 +318,7 @@ curl -s "https://<站点>/api/jobs/<id>" | jq '.job.requirements_structured.sect
 }
 ```
 
-- `buildStructuredPatch` 在 `llm.version` 与 `input_hash` 都相同时返回 `null`，CLI 计为 `skipped_current`；提示词版本升级（改 `LLM_EXTRACTION_VERSION`）会重跑同样正文。
+- `buildStructuredPatch` 在 `llm.version` 与 `input_hash` 都相同时返回 `null`，CLI 计为 `skipped_current`；提示词版本升级（改 `LLM_EXTRACTION_VERSION` / `LLM_META_VERSION`）会重跑同样正文。
 - 同一轮内按 `input_hash` 去重：相同正文只调用一次模型，后续命中 `cache_hits`（并发中的同 hash 由 in-flight promise 合并，不会重复计费）。
 - 成本常量：输入 **¥0.15 / 百万 token**，输出 **¥1.5 / 百万 token**。
 
@@ -326,7 +327,59 @@ cost      = prompt_tokens / 1e6 × 0.15 + completion_tokens / 1e6 × 1.5   （�
 per 1k JD = cost / calls × 1000
 ```
 
-### 3.5.4 命令
+### 3.5.4 两种模式：`full` 与 `meta`
+
+同一条证据闸门，两套提示词、两个版本串（文案在 `src/lib/job-llm-prompts.ts`，由 `job-llm-extraction.ts` re-export）：
+
+| 模式 | 提示词 | 输出上限 | 版本串 | 产出 |
+|---|---|---|---|---|
+| `full`（默认） | `EXTRACTION_PROMPT` | 4,000 | `jd-llm-v1` | summary + 四段 sections + skills + 6 维 meta |
+| `meta` | `META_EXTRACTION_PROMPT` | 600（截断时自动翻倍重试） | `jd-meta-v1` | summary + skills + 6 维 meta，明确禁止输出 sections |
+
+为什么需要轻量模式：
+
+- 长 JD 的 full 调用单条 60–180 秒；旧默认 `--timeout=60000` 会把请求 abort 再重试，实测掉到 3 分钟/行，6 并发几分钟又会被 DashScope 429 节流。
+- 最新 2 万 id 窗口里 `facets.skills` 为空 6,433 行、`workplace_type` 为空 11,729 行；四段 sections 大多已被段落解析器覆盖（提拔时大量 `existing_items`）。真正缺的是 6 维元数据 + skills，meta 模式只买这部分，输出预算从 4,000 降到 600。
+- 写入仍然只落 `requirements_structured.llm`，`--promote` 走同一条提拔层，可写列不变（`workplace_type` / `experience_min_years`）。
+
+行为差异：
+
+- `(version, input_hash)` 幂等键按模式分开：full 跑过的行在 meta 下会重抽一次（反之亦然）；同一模式下同 hash 仍是 `skipped_current`。
+- meta 不输出 sections，`buildStructuredPatch` 因此**合并**旧 `llm.sections`；新行完全不写 `sections` 键，既有 sections 不会被吞掉。
+- 429：响应带 `Retry-After` 就按其秒数等待（上限 60s），否则退回指数退避；重试计入 `retries`。
+- `finish_reason=length` 视为截断：同一次调用把 `max_tokens` 翻倍重试（600→1,200→2,400，上限 4,000），计入 `truncated` / `retries`。600 对「一岗多城、技能清单很长」的 JD 不够；不重试会整条解析失败。
+- 写入前会重读该行并合并并发写入的 `sections` / `field_evidence`（`mergeConcurrentSections` / `mergeConcurrentEvidence`），避免两轮抽取重叠时用旧快照清掉对方刚填的段落。
+- 统计块新增 `mode`、`rows_per_minute`（付费抽取条数 / 抽取阶段耗时）、`cost_per_1k`。
+
+meta 模式生产实测（2026-12-09 16:33–16:39 +08，最新 300 条，6 并发，`--promote --apply`，日志 `.tmp/extraction-batch/meta-apply-300.log`）：
+
+| 项 | 数值 |
+|---|---|
+| 扫描 / 选中 / 写入 | 400 行 / 300 条 / **229 条** |
+| 模型调用 / 缓存命中 / 解析失败 / HTTP 错误 / 截断重试 | 295 / 5 / 67 / 0 / 0 |
+| 提拔 | 55 行 55 个字段：`facets.skills` 54、`experience_min_years` 1、sections 0、`workplace_type` 0 |
+| tokens | 325,933（输入）+ 136,932（输出）= 462,865 |
+| 成本 | **¥0.2543**，按本轮 **¥0.86 / 千条** |
+| 吞吐 | **46.2 行/分**（229 条 / 297.3 秒抽取阶段） |
+| 证据拒绝（逐字段丢弃） | 513 条：skills 65、summary 33、workplace_mode 67、experience_band 32、min_years_exp 78、salary_quote 76、start_term 82、visa_statement 80 |
+| 未写入的 71 条 | 67 条是 600 token 截断导致的解析失败（保住了原有 full 载荷，本轮重试后见下）；其余为同正文去重 |
+
+截断重试复跑（2026-12-09 16:46–16:52，`--limit=80 --mode=meta --promote --apply --concurrency=6`，日志 `.tmp/extraction-batch/meta-recovery-80.log`）：
+
+| 项 | 数值 |
+|---|---|
+| 选中 / 写入 / 解析失败 | 80 / **80** / **0** |
+| 截断重试 / 429 重试 / HTTP 错误 | 57 / 0 / 0 |
+| 提拔 | 10 行 11 个字段：`facets.skills` 9、`workplace_type` 1、`experience_min_years` 1 |
+| tokens | 117,068 + 54,773 = 171,841 |
+| 成本 | **¥0.0997**，按本轮 **¥1.33 / 千条**（截断行多付一次翻倍调用） |
+| 吞吐 | 17.4 行/分（80 条 / 275.6 秒） |
+
+复跑 80 条选中全部写入、0 解析失败；复跑后最新 300 行窗口里已没有 `jd-llm-v1` 残留（`full` 0 行），首轮 67 条截断失败均已恢复。截断行占比高时吞吐会从 46 行/分降到 17 行/分、单条成本从 ¥0.86 升到 ¥1.33/千条，这是「不丢整条」的代价，仍远低于 full 模式。
+
+写后回库核验（最新 300 行窗口，`requirements_structured.llm.mode='meta'` 284 行、`full` 0 行、窗口内 16 行是跑批期间新入库未抽取）：抽 5 行确认 `mode='meta'`、`version='jd-meta-v1'`、`input_hash` 64 位，且 top-level `sections` 与跑前快照一致（0 行被清空）。首轮跑批与另一条 full 跑批重叠时曾有 3 行 top-level `sections` 被旧快照覆盖；写入前合并补丁上线后用 full 模式复跑该 3 行，`sections.responsibilities` / `preferred` 已恢复，末态丢失行数为 0。
+
+### 3.5.5 命令
 
 ```bash
 # 生产只读预演（默认 dry-run，读 UPSTREAM_SUPABASE_URL，不写库）
@@ -340,13 +393,19 @@ per 1k JD = cost / calls × 1000
 
 # 单公司 / 从旧到新
 .\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=50 --company="Anthropic" --order=oldest
+
+# 轻量元数据模式：只抽 summary + skills + 6 维 meta，不抽 sections（详见 §3.5.4）
+.\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=300 --mode=meta --promote --apply --concurrency=6 --timeout=180000 --order=newest
 ```
 
 | 参数 | 默认 | 作用 |
 |---|---|---|
 | `--limit` | `25` | 本轮最多抽取多少条 |
-| `--apply` | 关闭 | 不传即 dry-run；写入只带 `requirements_structured` 一列 |
+| `--apply` | 关闭 | 不传即 dry-run；写入只带 `requirements_structured` 一个键（加 `--promote` 时另有可提拔列） |
+| `--mode` | `full` | `full` / `meta`，见 §3.5.4 |
 | `--concurrency` | `2` | 并发请求数（1–8） |
+| `--timeout` | `180000` | 单请求超时（毫秒）；旧默认 60s 会把长 JD 的 full 调用 abort 再重试 |
+| `--retries` | `2` | 429/5xx/网络错误后的重试次数 |
 | `--model` | `qwen-flash` | 兼容模式模型名 |
 | `--company` | 空 | 按公司精确过滤 |
 | `--order` | `newest` | `newest` / `oldest`，keyset 分页 |
@@ -357,12 +416,13 @@ per 1k JD = cost / calls × 1000
 
 脚本严禁写 `description` / `is_active` / `is_closed` / `display_status` / `last_seen_at`；更新语句只包含 `{ requirements_structured: patch }`。
 
-### 3.5.5 验收与回滚
+### 3.5.6 验收与回滚
 
 验收（2026-12-09）：
 
 ```bash
-pnpm run test:job-llm-extraction   # 14 PASS / 0 FAIL（不联网）
+pnpm run test:job-llm-extraction   # 19 PASS / 0 FAIL（不联网；含 4 条 meta 模式断言）
+pnpm run test:job-llm-promotion    # 16 PASS / 0 FAIL（不联网）
 pnpm run ts-check                  # 0 error
 eslint src/lib/job-llm-extraction.ts scripts/jd-grounded-extraction.ts scripts/test-job-llm-extraction.ts
 # 生产只读核对（跑前/跑后各一次，期望均为 0）：

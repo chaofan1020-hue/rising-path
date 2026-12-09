@@ -10,6 +10,8 @@
 import assert from 'node:assert/strict';
 
 import {
+  LLM_EXTRACTION_VERSION,
+  LLM_META_VERSION,
   buildStructuredPatch,
   hashJdText,
   normalizeJdText,
@@ -18,6 +20,7 @@ import {
   type RawExtraction,
   type VerifiedExtraction,
 } from '../src/lib/job-llm-extraction';
+import { mergeConcurrentSections } from '../src/lib/job-llm-write-merge';
 
 const JD = `<h2>About the role</h2>
 <p>We are hiring a Senior Backend Engineer to build our ingestion platform.</p>
@@ -268,6 +271,99 @@ test('patch builder does not mutate the existing payload', () => {
   assert.deepEqual(existing.sections, { responsibilities: ['keep me'] });
   assert.deepEqual(existing.facets, { skills: ['SQL'] });
   assert.equal(existing.llm, null);
+});
+
+test('meta payload parses: summary + skills + 6 meta fields, no sections', () => {
+  const body = JSON.stringify({
+    summary: {
+      value: 'Senior backend role building the ingestion platform.',
+      evidence: 'We are hiring a Senior Backend Engineer to build our ingestion platform.',
+    },
+    skills: [
+      { value: 'TypeScript', evidence: 'TypeScript and Node.js' },
+      { value: 'Kubernetes', evidence: 'Experience with Kubernetes' },
+    ],
+    meta: {
+      workplace_mode: { value: 'hybrid', evidence: 'This role is hybrid' },
+      experience_band: { value: 'senior', evidence: 'Senior Backend Engineer' },
+      min_years_exp: { value: 5, evidence: '5+ years of experience' },
+      salary_quote: { value: '$150,000 to $180,000 per year', evidence: 'competitive salary of $150,000 to $180,000 per year' },
+      start_term: { value: 'Summer 2026', evidence: 'Start date: Summer 2026.' },
+      visa_statement: { value: 'sponsor', evidence: 'Visa sponsorship is available' },
+    },
+  });
+  const parsed = parseExtractionPayload(body);
+  assert.ok(parsed);
+  assert.equal(parsed.sections, undefined);
+  const result = verifyEvidence(parsed, JD);
+  assert.equal(result.summary, 'Senior backend role building the ingestion platform.');
+  assert.deepEqual(result.skills, ['TypeScript', 'Kubernetes']);
+  assert.equal(result.meta.workplace_mode, 'hybrid');
+  assert.equal(result.meta.min_years_exp, 5);
+});
+
+test('meta payload without sections verifies cleanly and yields empty sections', () => {
+  const metaOnly: RawExtraction = {
+    summary: valid.summary,
+    skills: valid.skills,
+    meta: valid.meta,
+  };
+  const result = verifyEvidence(metaOnly, JD);
+  assert.deepEqual(result.sections, {});
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(result.skills, ['TypeScript', 'Kubernetes']);
+});
+
+test('fabricated skill evidence is dropped, neighbours survive', () => {
+  const invented = parseExtractionPayload(JSON.stringify({
+    skills: [
+      { value: 'Rust', evidence: 'We write Rust and Go every day.' },
+      { value: 'TypeScript', evidence: 'TypeScript and Node.js' },
+    ],
+  }));
+  assert.ok(invented);
+  const result = verifyEvidence(invented, JD);
+  assert.deepEqual(result.skills, ['TypeScript']);
+  assert.ok(result.rejected.includes('skills[0]'));
+});
+
+test('meta and full modes keep separate idempotency keys and never drop sections', () => {
+  const verified: VerifiedExtraction = verifyEvidence(valid, JD);
+  const full = buildStructuredPatch(null, verified, { version: LLM_EXTRACTION_VERSION, inputHash: 'hash-a' });
+  assert.ok(full);
+  assert.equal(full.llm?.mode, 'full');
+  assert.equal(full.llm?.version, 'jd-llm-v1');
+
+  const metaExtraction = { ...verified, sections: {}, mode: 'meta' as const };
+  const meta = buildStructuredPatch(full, metaExtraction, { version: LLM_META_VERSION, inputHash: 'hash-a' });
+  assert.ok(meta);
+  assert.equal(meta.llm?.version, 'jd-meta-v1');
+  assert.equal(meta.llm?.mode, 'meta');
+  // The meta pass emits no sections, so the full pass's sections must survive.
+  assert.deepEqual(meta.llm?.sections, verified.sections);
+  // Same (version, hash) is a no-op; the full version key is still `current`.
+  assert.equal(
+    buildStructuredPatch(meta, metaExtraction, { version: LLM_META_VERSION, inputHash: 'hash-a' }),
+    null,
+  );
+  assert.ok(buildStructuredPatch(meta, verified, { version: LLM_EXTRACTION_VERSION, inputHash: 'hash-a' }));
+  // A meta pass on a fresh row writes no `sections` key at all.
+  const fresh = buildStructuredPatch(null, metaExtraction, { version: LLM_META_VERSION, inputHash: 'hash-b' });
+  assert.equal(fresh?.llm?.sections, undefined);
+});
+
+test('a concurrent section fill survives a stale rebase', () => {
+  const planned = { requirements: ['ours'] };
+  const merged = mergeConcurrentSections(
+    planned,
+    { preferred: ['filled by another pass'], requirements: ['theirs'] },
+    new Set(['sections.requirements']),
+  );
+  // The key this plan writes stays ours; the key it never touched is adopted.
+  assert.deepEqual(merged.sections.requirements, ['ours']);
+  assert.deepEqual(merged.sections.preferred, ['filled by another pass']);
+  assert.equal(merged.changed, true);
+  assert.equal(mergeConcurrentSections({ requirements: ['x'] }, { requirements: ['y'] }, new Set()).changed, false);
 });
 
 console.log(`\n${passed} PASS, ${failures.length} FAIL`);

@@ -13,8 +13,10 @@
 import { createHash } from 'node:crypto';
 
 import type { StructuredRequirements } from './job-requirements-structure';
-/** Bump when the prompt or the accepted field set changes. */
-export const LLM_EXTRACTION_VERSION = 'jd-llm-v1';
+import type { LlmMode } from './job-llm-prompts';
+
+export { EXTRACTION_PROMPT, LLM_EXTRACTION_VERSION, LLM_META_VERSION, META_EXTRACTION_PROMPT } from './job-llm-prompts';
+export type { LlmMode };
 /** Sections the model may emit. `benefits` stays with the paragraph parser. */
 export const LLM_SECTION_KEYS = ['responsibilities', 'requirements', 'preferred', 'physical'] as const;
 export type LlmSectionKey = (typeof LLM_SECTION_KEYS)[number];
@@ -57,10 +59,13 @@ export interface VerifiedExtraction {
 }
 export interface LlmStructuredPayload {
   version: string;
+  /** Which prompt produced this block; absent means `full` (pre-mode rows). */
+  mode?: LlmMode;
   at: string;
   input_hash: string;
   summary: string | null;
-  sections: Partial<Record<LlmSectionKey, string[]>>;
+  /** Omitted by a meta-mode pass that found nothing to keep. */
+  sections?: Partial<Record<LlmSectionKey, string[]>>;
   skills: string[];
   meta: LlmMeta;
   evidence: Record<string, string>;
@@ -125,45 +130,6 @@ function quoteFor(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   return normalizeJdText(value) || null;
 }
-/**
- * Chinese instruction block. The schema is deliberately redundant with the
- * TypeScript types: the model only sees this text, so every field name, enum
- * value and the "no evidence -> null" rule is spelled out here.
- */
-export const EXTRACTION_PROMPT = `你是岗位描述（JD）的结构化抽取器。只做抽取，不做推测。
-
-【硬规则】
-1. 每个字段都必须给出 evidence：从 JD 原文中逐字复制的连续片段。禁止改写、翻译、拼接或用省略号。
-2. 找不到原文依据的字段，整个字段输出 null（不要写 {"value":null,"evidence":null}）。
-3. 薪资、截止日期、经验年限、工作地点、签证/身份结论，JD 没有明确写出就一律 null。禁止用常识、公司惯例或职位级别推断。
-4. salary_quote 只能复制包含具体金额的原文（必须含数字）；只有 "competitive salary" 之类没有金额的表述时输出 null。
-5. min_years_exp 只能是 JD 明确写出的最低年限数字；"senior"、"experienced" 不能换算成年限。
-6. visa_statement 只在 JD 明确表态时填写：sponsor（提供担保）、no_sponsorship（不提供）、clearance（需安全许可）；态度不明或没提就 null。
-7. summary 用 JD 原文语言写一句不超过 40 词的事实性概括，evidence 用支撑该概括的原文句。
-8. 每个 sections 数组最多 12 条，skills 最多 20 个，每条只放一个要点；重复项合并。
-9. 只输出一个 JSON 对象，不要 Markdown 围栏，不要解释文字。
-
-【输出 JSON schema】
-{
-  "summary": {"value": "string", "evidence": "string"},
-  "sections": {
-    "responsibilities": [{"value": "string", "evidence": "string"}],
-    "requirements": [{"value": "string", "evidence": "string"}],
-    "preferred": [{"value": "string", "evidence": "string"}],
-    "physical": [{"value": "string", "evidence": "string"}]
-  },
-  "skills": [{"value": "string", "evidence": "string"}],
-  "meta": {
-    "workplace_mode": {"value": "onsite|hybrid|remote", "evidence": "string"},
-    "experience_band": {"value": "new_grad|intern|mid|senior", "evidence": "string"},
-    "min_years_exp": {"value": 0, "evidence": "string"},
-    "salary_quote": {"value": "string", "evidence": "string"},
-    "start_term": {"value": "string", "evidence": "string"},
-    "visa_statement": {"value": "sponsor|no_sponsorship|clearance|unknown", "evidence": "string"}
-  }
-}
-
-没有任何内容的 section 输出空数组或 null。`;
 function stripFence(text: string): string | null {
   const match = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   return match ? match[1].trim() : null;
@@ -375,7 +341,8 @@ export function verifyEvidence(raw: RawExtraction, sourceText: string): Verified
  * Additive patch for `jobs_v3.requirements_structured`. Existing sections,
  * facets and counters are preserved verbatim; extraction lives under one `llm`
  * key so it can be deleted without touching parser output. Same version + same
- * hash means "already current", hence null.
+ * hash means "already current", hence null. The two prompt versions carry
+ * different strings, so a meta pass and a full pass never mask each other.
  */
 export function buildStructuredPatch(
   existing: LlmStructuredRequirements | null | undefined,
@@ -386,15 +353,24 @@ export function buildStructuredPatch(
   if (previous && previous.version === options.version && previous.input_hash === options.inputHash) {
     return null;
   }
+  const mode: LlmMode = extraction.mode ?? 'full';
+  // A meta pass emits no sections; merging keeps whatever a previous full pass
+  // stored instead of wiping it, while an explicit section still wins.
+  const sections: Partial<Record<LlmSectionKey, string[]>> = mode === 'meta'
+    ? { ...(previous?.sections ?? {}), ...(extraction.sections ?? {}) }
+    : { ...(extraction.sections ?? {}) };
   const llm: LlmStructuredPayload = {
     version: options.version,
+    mode,
     at: options.at ?? new Date().toISOString(),
     input_hash: options.inputHash,
     summary: extraction.summary ?? null,
-    sections: extraction.sections ?? {},
     skills: extraction.skills ?? [],
     meta: extraction.meta,
     evidence: extraction.evidence ?? {},
   };
+  // No sections means no `sections` key: the UI already has parser output and
+  // an empty block would only make the payload look extracted twice.
+  if (Object.keys(sections).length > 0) llm.sections = sections;
   return { ...(existing ?? {}), llm };
 }

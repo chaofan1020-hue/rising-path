@@ -28,18 +28,22 @@ import {
   EXTRACTION_PROMPT,
   LLM_EXTRACTION_VERSION,
   LLM_META_KEYS,
+  LLM_META_VERSION,
   LLM_SECTION_KEYS,
+  META_EXTRACTION_PROMPT,
   buildStructuredPatch,
   hashJdText,
   normalizeJdText,
   parseExtractionPayload,
   verifyEvidence,
   type LlmMeta,
+  type LlmMode,
   type LlmStructuredPayload,
   type LlmStructuredRequirements,
   type VerifiedExtraction,
 } from '../src/lib/job-llm-extraction';
 import {
+  countStructuredSections,
   isLlmCurrent,
   isPromotableWrite,
   llmPayloadToVerified,
@@ -47,11 +51,16 @@ import {
   summarizeSkips,
   type PlanPromotionsResult,
 } from '../src/lib/job-llm-promotion';
+import { mergeConcurrentEvidence, mergeConcurrentSections } from '../src/lib/job-llm-write-merge';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INPUT_YUAN_PER_MTOK = 0.15;
 const OUTPUT_YUAN_PER_MTOK = 1.5;
-const MAX_OUTPUT_TOKENS = 4000;
+const FULL_MAX_OUTPUT_TOKENS = 4000;
+const META_MAX_OUTPUT_TOKENS = 600;
+/** Truncated answers may escalate up to this budget; never past the full-mode cap. */
+const MAX_OUTPUT_TOKENS_CAP = 4000;
+const MAX_RETRY_AFTER_MS = 60_000;
 
 function loadEnv(): Record<string, string> {
   const file = path.join(repoRoot, '.env.local');
@@ -84,9 +93,13 @@ const model = args.get('model') ?? 'qwen-flash';
 const company = args.get('company') || null;
 const newestFirst = args.get('order') !== 'oldest';
 const maxInputChars = Math.max(2000, numberArg('max-input-chars', 12000));
-const requestTimeoutMs = Math.max(5000, numberArg('timeout', 60000));
+const requestTimeoutMs = Math.max(5000, numberArg('timeout', 180000));
 const retries = Math.max(0, numberArg('retries', 2));
 const scanMax = Math.max(limit, numberArg('scan-max', 5000));
+const mode: LlmMode = args.get('mode') === 'meta' ? 'meta' : 'full';
+const extractionVersion = mode === 'meta' ? LLM_META_VERSION : LLM_EXTRACTION_VERSION;
+const extractionPrompt = mode === 'meta' ? META_EXTRACTION_PROMPT : EXTRACTION_PROMPT;
+const maxOutputTokens = mode === 'meta' ? META_MAX_OUTPUT_TOKENS : FULL_MAX_OUTPUT_TOKENS;
 
 const target = (args.get('target') || env.UPSTREAM_SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/$/, '');
 const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
@@ -104,6 +117,7 @@ const apiBase = (env.ALIBABA_BASE_URL || 'https://dashscope.aliyuncs.com/compati
 
 console.log(`target      ${target} (${host})`);
 console.log(`mode        ${apply ? 'APPLY' : 'dry-run'}${promote ? ' + promote' : ''}`);
+console.log(`extraction  ${mode} prompt ${extractionVersion}, max_tokens ${maxOutputTokens}, timeout ${requestTimeoutMs}ms`);
 console.log(`model       ${model} @ ${apiBase}`);
 console.log(
   `limit       ${limit}, batch ${pageSize}, concurrency ${concurrency}, order ${newestFirst ? 'newest' : 'oldest'}` +
@@ -143,11 +157,12 @@ const fieldStats: Record<string, FieldStat> = Object.fromEntries(
   FIELD_PATHS.map((field) => [field, { accepted: 0, rejected_no_evidence: 0 }]),
 );
 const stats = {
-  scanned: 0, selected: 0, extracted: 0, calls: 0, cache_hits: 0, parse_failures: 0,
-  http_errors: 0, retries: 0, skipped_current: 0, skipped_short: 0, written: 0,
+  mode, scanned: 0, selected: 0, extracted: 0, calls: 0, cache_hits: 0, parse_failures: 0,
+  http_errors: 0, retries: 0, truncated: 0, skipped_current: 0, skipped_short: 0, written: 0,
   write_failed: 0, prompt_tokens: 0, completion_tokens: 0,
   reused_llm: 0, promoted_rows: 0, promoted_fields: 0, skipped_nothing: 0,
   section_fields: 0, skill_fields: 0, workplace_fields: 0, years_fields: 0,
+  rows_per_minute: 0, cost_per_1k: 0,
 };
 const ranAt = new Date().toISOString();
 const preview: PreviewRow[] = [];
@@ -173,6 +188,9 @@ async function callModel(source: string): Promise<
   let jsonFormat = true;
   let attempts = 0;
   let lastError = '';
+  // A meta answer that hits the token ceiling is truncated mid-JSON, so it is
+  // retried once with double the budget instead of being thrown away.
+  let budget = maxOutputTokens;
   while (attempts <= retries) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
@@ -180,11 +198,11 @@ async function callModel(source: string): Promise<
       const body: Record<string, unknown> = {
         model,
         messages: [
-          { role: 'system', content: EXTRACTION_PROMPT },
+          { role: 'system', content: extractionPrompt },
           { role: 'user', content: `<jd>\n${source}\n</jd>` },
         ],
         temperature: 0,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: budget,
       };
       if (jsonFormat) body.response_format = { type: 'json_object' };
       const response = await fetch(`${apiBase}/chat/completions`, {
@@ -207,11 +225,14 @@ async function callModel(source: string): Promise<
       if (response.status === 429 || response.status >= 500) {
         attempts += 1;
         stats.retries += 1;
-        const retryAfter = Number(response.headers.get('retry-after') ?? 0);
-        await sleep(Math.min(30_000, Math.max(
-          retryAfter > 0 ? retryAfter * 1000 : 0,
-          1000 * 2 ** attempts + Math.random() * 400,
-        )));
+        // A server-provided wait wins (capped at 60s); otherwise exponential
+        // backoff. Retry-After may be a number of seconds only — anything else
+        // falls through to the backoff branch.
+        const retryAfter = Number(response.headers.get('retry-after') ?? '');
+        const wait = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(MAX_RETRY_AFTER_MS, retryAfter * 1000)
+          : Math.min(30_000, 1000 * 2 ** attempts + Math.random() * 400);
+        await sleep(wait);
         continue;
       }
       if (!response.ok) {
@@ -220,7 +241,7 @@ async function callModel(source: string): Promise<
         return null;
       }
       const payload = (await response.json()) as {
-        choices?: { message?: { content?: unknown } }[];
+        choices?: { message?: { content?: unknown }; finish_reason?: string }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       const content = payload.choices?.[0]?.message?.content;
@@ -228,6 +249,16 @@ async function callModel(source: string): Promise<
         stats.http_errors += 1;
         lastError = 'empty completion';
         return null;
+      }
+      const truncated = payload.choices?.[0]?.finish_reason === 'length';
+      if (truncated && attempts < retries && budget < MAX_OUTPUT_TOKENS_CAP) {
+        attempts += 1;
+        stats.retries += 1;
+        stats.truncated += 1;
+        budget = Math.min(MAX_OUTPUT_TOKENS_CAP, budget * 2);
+        console.error(`completion truncated at ${payload.usage?.completion_tokens ?? budget} tokens,` +
+          ` retrying with max_tokens ${budget}`);
+        continue;
       }
       return {
         text: content,
@@ -307,7 +338,7 @@ function planFor(row: JobRow, structured: LlmStructuredRequirements, llm: LlmStr
 
 /** True when the stored llm block can be promoted without a new model call. */
 function canReuse(row: JobRow, source: string): boolean {
-  return promote && isLlmCurrent(row.requirements_structured, LLM_EXTRACTION_VERSION, hashJdText(source));
+  return promote && isLlmCurrent(row.requirements_structured, extractionVersion, hashJdText(source));
 }
 
 function recordPromotion(plan: PlanPromotionsResult): void {
@@ -356,8 +387,8 @@ async function processRow(row: JobRow): Promise<void> {
     result = extracted;
   }
 
-  const patch = reuse ? null : buildStructuredPatch(row.requirements_structured, result, {
-    version: LLM_EXTRACTION_VERSION, inputHash: hash, at: ranAt,
+  const patch = reuse ? null : buildStructuredPatch(row.requirements_structured, { ...result, mode }, {
+    version: extractionVersion, inputHash: hash, at: ranAt,
   });
   const base: LlmStructuredRequirements = patch ?? row.requirements_structured ?? {};
   const llm = reuse ? (row.requirements_structured?.llm ?? null) : (patch?.llm ?? null);
@@ -377,9 +408,33 @@ async function processRow(row: JobRow): Promise<void> {
 
   const writes: Record<string, unknown> = {};
   const structuredOut = plan?.structuredPatch ?? patch;
-  if (structuredOut) writes.requirements_structured = structuredOut;
+  if (structuredOut) {
+    // Long runs read rows at selection time and write them minutes later. Rebase
+    // on the current row so a section/evidence another pass just wrote survives.
+    const { data: freshRow } = await client.from('jobs_v3')
+      .select('requirements_structured,field_evidence')
+      .eq('id', row.id)
+      .maybeSingle();
+    const fresh = freshRow as {
+      requirements_structured?: LlmStructuredRequirements | null;
+      field_evidence?: unknown;
+    } | null;
+    const touched = new Set((plan?.promoted ?? []).filter((field) => field.startsWith('sections.')));
+    const mergedSections = mergeConcurrentSections(
+      structuredOut.sections, fresh?.requirements_structured?.sections, touched,
+    );
+    if (mergedSections.changed) {
+      structuredOut.sections = mergedSections.sections;
+      const counts = countStructuredSections(mergedSections.sections);
+      structuredOut.item_count = counts.item_count;
+      structuredOut.section_count = counts.section_count;
+    }
+    if (plan?.evidencePatch) {
+      writes.field_evidence = mergeConcurrentEvidence(plan.evidencePatch, fresh?.field_evidence, ranAt);
+    }
+    writes.requirements_structured = structuredOut;
+  }
   if (plan?.columnPatch) Object.assign(writes, plan.columnPatch);
-  if (plan?.evidencePatch) writes.field_evidence = plan.evidencePatch;
 
   if (Object.keys(writes).length === 0) {
     // Already extracted and already promoted: nothing to write, nothing to undo.
@@ -431,7 +486,7 @@ async function main(): Promise<void> {
         continue;
       }
       const previous = row.requirements_structured?.llm;
-      if (previous?.version === LLM_EXTRACTION_VERSION && previous.input_hash === hashJdText(source)) {
+      if (previous?.version === extractionVersion && previous.input_hash === hashJdText(source)) {
         if (!promote || !row.requirements_structured) {
           stats.skipped_current += 1;
           continue;
@@ -453,16 +508,26 @@ async function main(): Promise<void> {
 
   stats.selected = selected.length;
   console.log(`\nscanned ${stats.scanned}, selected ${selected.length} for extraction\n`);
+  const extractionStartedAt = Date.now();
   for (let index = 0; index < selected.length; index += concurrency) {
     await Promise.all(selected.slice(index, index + concurrency).map((row) => processRow(row)));
   }
+  const extractionSeconds = (Date.now() - extractionStartedAt) / 1000;
 
   const costYuan = (stats.prompt_tokens / 1_000_000) * INPUT_YUAN_PER_MTOK
     + (stats.completion_tokens / 1_000_000) * OUTPUT_YUAN_PER_MTOK;
+  // Throughput counts paid extractions over extraction wall-clock, so the
+  // selection scan and reused rows do not flatter the number.
+  stats.rows_per_minute = extractionSeconds > 0
+    ? Math.round((stats.extracted / (extractionSeconds / 60)) * 10) / 10
+    : 0;
+  stats.cost_per_1k = stats.calls > 0 ? Math.round((costYuan / stats.calls) * 1000 * 10000) / 10000 : 0;
   console.log('\n=== statistics ===');
   console.log(JSON.stringify(stats, null, 2));
   console.log(`tokens      prompt ${stats.prompt_tokens}, completion ${stats.completion_tokens}, ` +
     `total ${stats.prompt_tokens + stats.completion_tokens}`);
+  console.log(`throughput  ${stats.rows_per_minute} rows/min (extracted ${stats.extracted}` +
+    ` in ${extractionSeconds.toFixed(1)}s, mode ${mode})`);
   console.log(`cost        ¥${costYuan.toFixed(4)} for ${stats.calls} unique bodies`);
   console.log(`per 1k JDs  ${stats.calls > 0 ? `¥${((costYuan / stats.calls) * 1000).toFixed(2)}` : 'n/a'}` +
     ` (input ¥${INPUT_YUAN_PER_MTOK}/M, output ¥${OUTPUT_YUAN_PER_MTOK}/M)`);
@@ -476,8 +541,8 @@ async function main(): Promise<void> {
   }
 
   for (const item of preview.slice(0, 5)) {
-    const patch = buildStructuredPatch(null, item.result, {
-      version: LLM_EXTRACTION_VERSION, inputHash: item.hash, at: ranAt,
+    const patch = buildStructuredPatch(null, { ...item.result, mode }, {
+      version: extractionVersion, inputHash: item.hash, at: ranAt,
     });
     console.log(`\n=== llm payload id=${item.id} ${item.company ?? '-'} ===`);
     console.log(JSON.stringify(patch?.llm ?? null, null, 2));
