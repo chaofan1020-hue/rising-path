@@ -62,6 +62,7 @@
 - [admin-console-performance.md](admin-console-performance.md) — 运营后台性能排查记录
 - [ops/job-derived-columns-runbook.md](ops/job-derived-columns-runbook.md) — 派生列生产执行手册
 - [ops/job-filter-0173-runbook.md](ops/job-filter-0173-runbook.md) — `0173` 词表层生产执行手册
+- [ops/job-taxonomy-0181-and-facets-runbook.md](ops/job-taxonomy-0181-and-facets-runbook.md) — D1-1（`0181` 落库）与 P0-2（`refresh_job_facets()` 恢复）生产执行清单
 
 ### 公司岗位接入、采集同步与架构专题
 - [job-company-onboarding-runbook.md](job-company-onboarding-runbook.md) — 新增公司岗位接入运行手册（**必读红线**）
