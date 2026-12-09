@@ -14,6 +14,11 @@ production rows, so a future regex tweak cannot silently bring them back:
   6. attribution      a bullet under an explicit "Preferred qualifications"
                       header stays preferred even if the requirements field also
                       contains it
+  7. gate v1          prose-only company intros never become requirements
+  8. gate v1.1        item layer: company-intro sentences, paragraph labels,
+                      comma-led / "and "-led sentence tails and short non-verbal
+                      fragments are removed, while terse skill bullets
+                      ("Python, SQL, Spark", "Redux + TanStack Query") survive
 
 Run:  python scripts/jobs/test_structured_requirements.py
 """
@@ -171,8 +176,8 @@ check("gate_meta_dropped",
       and "prose-only" in meta["quality"]["reason"],
       str(meta["quality"]))
 check("gate_quality_shape",
-      set(meta["quality"]) == {"gate", "dropped", "reason"}
-      and meta["quality"]["gate"] == "v1", str(meta["quality"]))
+      {"gate", "dropped", "reason"} <= set(meta["quality"])
+      and meta["quality"]["gate"] == "v1.1", str(meta["quality"]))
 
 # 8. A real bullet requirement list is untouched.
 real = parse_job(
@@ -271,6 +276,89 @@ apple = parse_job(
 check("gate_inline_you_should_header",
       len(apple["sections"].get("requirements", [])) >= 3,
       str(apple["sections"]))
+
+# --------------------------------------------------------------------------
+# Gate v1.1 item layer - production leaks found in rows 684314 / 684324 /
+# 684308. Each test keeps a real bullet list around the bad item so the check
+# also proves the item layer does not collapse the section.
+
+# 14. The company intro sentence published as a bullet (684314, Motorway).
+motorway = parse_job(
+    description=(
+        "About Motorway. Motorway is the UK's largest online car-selling platform. "
+        "We connect private sellers directly with over 8,000 dealers nationwide."),
+    requirements=(
+        "- Motorway is the UK's largest online car-selling platform. "
+        "- 3+ years of experience in a sales or customer-facing role "
+        "- Strong communication skills and attention to detail "
+        "- Comfortable working in a fast-paced environment"),
+    company="Motorway",
+)
+motorway_req = motorway["sections"].get("requirements", [])
+check("item_gate_company_intro_dropped",
+      not any("largest online" in it for it in motorway_req), str(motorway_req))
+check("item_gate_company_intro_keeps_real",
+      len(motorway_req) == 3, str(motorway_req))
+check("item_gate_company_intro_reason",
+      any(d.get("rules", {}).get("company_intro") for d in
+          motorway.get("quality", {}).get("item_drops", [])),
+      str(motorway.get("quality")))
+
+# 15. A paragraph label stored as an item (684324, Penumbra).
+label = parse_job(
+    description="",
+    requirements=(
+        "- General Summary "
+        "- 5+ years of sourcing or commodity management experience "
+        "- Strong negotiation and supplier management skills"),
+)
+label_req = label["sections"].get("requirements", [])
+check("item_gate_label_dropped",
+      not any(it.strip().lower().startswith("general summary") for it in label_req),
+      str(label_req))
+check("item_gate_label_keeps_real", len(label_req) == 2, str(label_req))
+
+# 16. A sentence tail starting with a comma (684314).
+tail = parse_job(
+    description="",
+    requirements=(
+        "- 3+ years of experience in B2B sales "
+        "- , take on new challenges, and really make your mark. "
+        "- Solid understanding of CRM and pipeline management"),
+)
+tail_req = tail["sections"].get("requirements", [])
+check("item_gate_comma_tail_dropped",
+      not any(it.lstrip().startswith(",") for it in tail_req), str(tail_req))
+check("item_gate_comma_tail_keeps_real", len(tail_req) == 2, str(tail_req))
+
+# 17. A terse skill bullet must survive the short-fragment rule.
+skills = parse_job(
+    description="",
+    requirements=(
+        "- Python, SQL, Spark "
+        "- 5+ years of experience building ETL pipelines "
+        "- Strong communication skills"),
+)
+skills_req = skills["sections"].get("requirements", [])
+check("item_gate_skill_bullet_kept",
+      any("Python" in it and "SQL" in it for it in skills_req), str(skills_req))
+check("item_gate_skill_no_false_drop",
+      len(skills_req) == 3 and not skills["quality"].get("item_drops"),
+      str(skills_req) + " " + str(skills["quality"]))
+
+# 17b. Tool/label bullets that only look short are noun phrases, not tails.
+tools = parse_job(
+    description="",
+    requirements=(
+        "- Redux + TanStack Query "
+        "- Machine learning "
+        "- 4+ years of experience shipping mobile apps "
+        "- Experience with CI/CD pipelines"),
+)
+tools_req = tools["sections"].get("requirements", [])
+check("item_gate_tool_bullets_kept",
+      any("Redux" in it for it in tools_req) and any("Machine learning" in it for it in tools_req),
+      str(tools_req))
 
 if FAILURES:
     print(f"FAILED ({len(FAILURES)})")

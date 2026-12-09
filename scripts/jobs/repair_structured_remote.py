@@ -59,7 +59,7 @@ from urllib3.util.retry import Retry
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from structured_requirements import parse_job  # noqa: E402
 
-PARSER_VERSION = "v4-rules-2026-12-09"
+PARSER_VERSION = "v5-rules-2026-12-09"
 ITEM_COUNT = "requirements_structured->>item_count"
 SELECT_COLUMNS = (
     "id,company,description,requirements,responsibilities,nice_to_have,"
@@ -165,6 +165,7 @@ def parse_row(row: dict) -> dict:
         row.get("requirements") or "",
         row.get("responsibilities") or "",
         row.get("nice_to_have") or "",
+        row.get("company") or "",
     )
 
 
@@ -179,7 +180,8 @@ def main() -> int:
     parser.add_argument("--min-items", type=int, default=0, help="only write rows with at least N items")
     parser.add_argument(
         "--allow-quality-drop", action="store_true",
-        help="allow an item-count downgrade when payload.quality.dropped names a rejected section",
+        help="allow an item-count downgrade when payload.quality.dropped names a rejected "
+             "section or payload.quality.item_drops names rejected items (gate v1.1)",
     )
     parser.add_argument("--env-file", default=".env.local")
     parser.add_argument("--order", choices=("newest", "oldest"), default="newest",
@@ -256,11 +258,15 @@ def main() -> int:
         payload = parse_row(row)
         new_items = int_value(payload.get("item_count"))
         old_items = int_value(row.get("item_count"))
-        dropped = (payload.get("quality") or {}).get("dropped") or []
-        # A gate rejection is the only sanctioned downgrade: it deletes a section
+        quality = payload.get("quality") or {}
+        dropped = quality.get("dropped") or []
+        # v1.1 also removes individual items from a section that survives the
+        # section gate; those removals are equally sanctioned downgrades.
+        item_drops = quality.get("item_drops") or []
+        # A gate rejection is the only sanctioned downgrade: it deletes material
         # the parser no longer trusts, so a smaller item_count is the goal rather
         # than a regression. Every other downgrade keeps the existing protection.
-        quality_drop = bool(args.allow_quality_drop and dropped)
+        quality_drop = bool(args.allow_quality_drop and (dropped or item_drops))
         if new_items > 0:
             stats["parsed_with_items"] += 1
         if new_items <= 0 and not quality_drop:

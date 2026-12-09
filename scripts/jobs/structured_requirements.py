@@ -212,8 +212,12 @@ def _promote_optional_requirements(sections: dict[str, list[str]]) -> None:
 
 
 def parse_job(description: str, requirements: str = "", responsibilities: str = "",
-              nice_to_have: str = "") -> dict[str, Any]:
-    """Parse one job. Prefers the dedicated fields, falls back to description."""
+              nice_to_have: str = "", company: str = "") -> dict[str, Any]:
+    """Parse one job. Prefers the dedicated fields, falls back to description.
+
+    ``company`` is used only by the gate's company-intro rule, which compares an
+    item against the opening of the description after removing the company name.
+    """
     # key -> (evidence score, section kind, item text)
     scored: dict[str, tuple[int, str, str]] = {}
     # key -> provenance used by the quality gate
@@ -269,7 +273,8 @@ def parse_job(description: str, requirements: str = "", responsibilities: str = 
         if fallback:
             exposed.setdefault("requirements", []).extend(fallback[:10])
 
-    quality = apply_quality_gate(exposed, evidence)
+    quality = apply_quality_gate(exposed, evidence, description=description,
+                                 company=company)
     # Facets keep their pre-gate inputs (including unclassified prose, as before)
     # minus any section the gate rejected; an all-dropped payload reports no
     # facets at all so the UI falls back to the raw description.
