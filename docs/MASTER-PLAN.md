@@ -136,8 +136,15 @@
 | **D1-5** | **公司实体绑定与 Logo/档案补厚（T5 + 公司层）**：建 `jobs_v3.company_id` 外键并回填；关掉 `{slug}.com` 猜域名，改为 `companies.domain` + 官网抓取 + Top 500 人工补录 | 根仓 + DB | `company_id` 非空率 `≥95%`；按岗位加权 **Logo 覆盖 ≥60%（冲刺 Top 1,000 达 80%）**；公司简介覆盖 `≥60%` 岗位且每条带 `profile_source_url`；「通用地球」占位图 = 0 | `company-logo` 独立 commit 回滚；新增列可空零破坏 |
 | **D1-6** | **薪资单一派生与存量回填（T6 + T7）**：修复 4 个解析 bug 与多档区间被压宽，写入时派生 + 读时只读派生列，回填 3.3 万条有文本未解析行 | 根仓 + DB | 新入库行 `salary_parse_status` 100%；多档区间取首档且标 `multi_band=true`；有文本但 `parse_status is null` = 0；抽 200 条误差 `≤2%` | `SALARY_READ_DERIVED=false` + 薪资快照表回灌 |
 | **D1-7** | **Schema 可复现与死字段下线（T8）**：4 个生产孤立列补迁移、`0175` 文件头修正、5 个 0% 死字段标 `deprecated` 并移出 `select=` | 根仓 + DB | `supabase db reset` 后 `jobs_v3` 列数与生产差异 = 0；5 个死字段不在任何 `select=`；`next build` 绿 | 迁移幂等，死字段仅标注释不 drop，零风险 |
+| **D1-8** | **Grounded JD 抽取与提拔（第 1 层第 3 步）**：对唯一正文（sha256 去重）调 `qwen-flash` 输出严格 JSON（summary / 四段 sections / skills / 6 维元数据），逐字段强制原文证据；写 `requirements_structured.llm`，并把已验证值提拔到空白的 `sections` / `facets.skills` / `workplace_type` / `experience_min_years` | 根仓 | 无证据字段一律 `null`；`test:job-llm-extraction` 14/14、`test:job-llm-promotion` 16/16；`ts-check` 绿；canary 写入后 `field_evidence.fields.<列>` 带 `quote/verified`，`description` 与生命周期列零改动 | 删除 `requirements_structured.llm` 键 + 提拔只写空值；`git revert`（无迁移、无表结构变更） |
 
-> **Phase 1 出口门禁**：上述 7 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
+#### 2026-12-09 执行记录（第 1 层）
+
+- **数据轮（正文 + 结构死锁）**：空正文 **27,228 → 24,315**（Greenhouse **12,599 → 9,691**，其余基本是源站已下架的 9,998 个 id）、有正文但 `item_count=0` **2,306 → 350**；新增正文 2,908 条、结构化条目 +73,370。剩余空正文约 1.46 万来自公司官网，须按 `job-company-field-connector-runbook.md` 逐公司开连接器。
+- **D1-6（解析器 + 回填）**：修 R1/R2/R3/R4/R5（显式币种+小数的时薪推断、多档区间只取第一档、截断串/预算串拒收、`per hour` 粘数字），`test-salary-parse` **41 checks**；生产 dry-run 76,600 条文本中可解析 **5,116**、拒收 **775**；已 `--apply` 写入 5,116 条，`salary_min` 非空 **70,719 → 75,825**，有文本无解析值 **5,883 → 775**，多档抽样 6/6 与首段一致。回滚：把 `.tmp/salary-gap-ids-before-backfill.json` 的 5,883 个 id 的 `salary_*` 置回 `null`。**未做**：`salary_parse_status` / `salary_multi_band` 两列（生产 5432/6543 关闭、无 DDL），标记暂留在解析返回值里。
+- **D1-8（Grounded 抽取）**：新建抽取 + 提拔两层，canary 25 条写入（section 补齐 23 处、`facets.skills` 3 处、`workplace_type` 1 处且证据句为原文），成本 ≈ **¥1.64/千条**；全库批量与详情页展示 summary/技能/六维待下一轮。
+
+> **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
 ---
 
@@ -147,6 +154,7 @@
 | --- | --- | --- | --- | --- |
 | **F2-1** | **前端拆弹与 CSS Token 收敛**：将 5,552 行 `app.js` 拆为原生 ES Modules（`js/state.js`、`js/jobs.js`、`js/detail.js`、`js/match.js`、`js/resume.js`、`js/ats.js`、`js/mock.js`、`js/ui.js`），单文件 `≤400 行`；在 `server.mjs` 白名单登记；合并 `style.css` 双重覆盖层，统一亮/暗色 Design Token | `liorvix-web` | 无构建步骤直接刷新加载；`node --check` 全过；9 视图切换无控制台报错；`style.css` 无重复 `.job` 覆盖层 | `git revert <sha>`（每拆 1 个模块即提交 1 次并过 Playwright） |
 | **F2-2** | **岗位列表竞品级重构**：① 首屏请求 30 预缓冲，展示 **20 条/批**（`≤720px` 15 条）；② 同名跨地合并为「N 个地点」；③ **同公司 `cap=2`** + 折叠按钮「还有 N 个来自 X · 展开」；④ 砍掉双轨页码，统一「加载更多（已显示 / 总数 / 已折叠）」；⑤ 桌面常驻高频筛选（用工类型/远程/24h·7d/国家）+ 抽屉全部筛选 + 服务端 `facets` 计数；⑥ 缺失薪资/截止/赞助显式标「未公开/未核实」，覆盖 `<90%` 隐藏薪资排序；⑦ 独立收藏夹拉全量服务端收藏 | `liorvix-web`（如需全量收藏补旧接口则在根仓登记） | 真实数据审计下：首屏 20 条唯一公司 **≥12 家**、单公司 **≤2 条**；连续同公司 **≤2 条**；0 例假排序/误标；Playwright 1440/390 暗亮双主题 E2E 绿 | 模块化后单文件独立回滚 |
+| **F2-2b** | **岗位搜索筛选模块 v2（五个主筛选 + 州省两级）**：地区先国家后州/省（`?state=CC:token` 服务端 region 文本匹配）、岗位类型（13 职能大类 + 简历方向置顶标记）、经验段、工作类型、更新时间（24h/3d/7d/30d）；五个入口独立弹层，选中实时生效，条件 chip 可展开/清除；卡片 logo 去边框、标题/公司/薪资层级重排；登录且简历已确认时按方向自动筛选，未登录时最新岗位会话级确定性打乱 | 双仓（根仓 API + `liorvix-web`） | 根仓 `ts-check` + `test-job-filter-contract` 绿；`/api/jobs?state=CA:alberta` 返回 Alberta 地点且非法值 400；`/api/jobs/filters` 返回 77 条 subdivisions；前端 `jobs-list` 5/5、`smoke` 6/6、`job-filters` 1/1、`preflight` 8/8；1440/390 截图无横向溢出 | 后端 `git revert` + 前端 `git revert`；`state` 参数可空零破坏 |
 | **F2-3** | **岗位详情抽屉重构**：首屏决策事实卡（标题/公司/地点/薪资/Sponsor/截止）+ **常驻粘性 CTA 栏**（去官网 / 收藏 / 去 ATS 优化 / 去模拟面试）；JD 六段（概述/职责/加分/福利/公司/签证）按数据有则展、无则折叠或诚实提示；公司档案块 + 链接 `verify` 状态徽标 + 同公司限流 1 条的相似岗位 | `liorvix-web` | 1440 与 390 下首屏事实与主行动立即可见；长 JD 滚动时 CTA 常驻；缺失公司/字段不报 500、显示诚实文案 | `git revert <sha>` |
 | **F2-4** | **首页（`home.html`）真数据化 + 访客匿名浏览 20 条 + 性能优化**：替换首页静态假岗位板为真实 API 岗位；支持未登录访客在 `/app` 浏览前 20 条真实岗位详情（按 IP 限流防爬）；补 `server.mjs` gzip 压缩或静态资源裁剪 | 双仓 | 未登录访问 `/` 和 `/app` 首屏可见真实岗位且不跳登录墙；第 21 条起引导登录；1440/390 视觉走查无溢出；首屏资源 gzip 后 `≤180KB`、LCP `< 2.5s` | 首页与匿名开关可独立回滚 |
 
@@ -231,3 +239,5 @@
 
 - **2026-12-09（文档与规划大清理）**：删除 54 份过期文档及 2 个旧截图目录；确立 `liorvix-web`（前端）+ 根仓（后端数据）双仓边界；锁定「岗位治理 + 筛选 + AI 选岗 + 前端美化 + ATS」五阶段终极总纲。
 - **2026-12-09（Phase 0 推进）**：完成 P0-1 双仓拆分提交与根仓门禁全绿、P0-3 清除假消息/假设置开关及 `smoke.spec.ts` 6/6 PASS、P0-2 本地 `5439+5200+5300` 联调 `preflight.mjs` 8 PASS / 0 FAIL；确认 `/api/jobs/facets` 仅 `employment_kind` 实时（`535,221`），其余维度仍停在 `517,732` 待生产刷新。
+- **2026-12-09（F2-2b 岗位筛选 v2）**：根仓新增 `?state=<ISO2>:<token>`（region 文本匹配、非法值 400、`total_is_unknown`）与 `/api/jobs/filters.subdivisions`（US 56 / CA 13 / AU 8，共 77）；`liorvix-web` 上线五个主筛选坞（地区两级 / 13 职能 / 经验段 / 工作类型 / 更新时间）、条件 chip 与清空、卡片层级重排（logo 去边框、缺字段明说）；前端 mock 22/22（含新增 `job-filters.spec.ts`）、真实链路 `real.spec.ts` 绿、`preflight` 8/8。
+- **2026-12-09（第 1 层：正文/结构化/薪资/抽取）**：生产正文空值 27,228→24,315、结构死锁 2,306→350；薪资解析器修 4 个 bug + 多档取首档（41 checks）并回填 5,116 条（`salary_min` 70,719→75,825）；Grounded 抽取 + 提拔落地（canary 25 条、¥1.64/千条、证据句强制），D1-8 登记。
