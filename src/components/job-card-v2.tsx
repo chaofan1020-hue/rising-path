@@ -22,6 +22,7 @@ import { ArrowUpRight, Check, Heart, Loader2, Plus } from 'lucide-react';
 
 import { EmployerMark } from '@/components/employer-mark';
 import { formatEmploymentKind } from '@/lib/job-employment-kind';
+import { formatJobLocation } from '@/lib/job-location';
 import {
   formatRelativeTime,
   formatSalaryView,
@@ -70,10 +71,11 @@ export function JobCardV2({
   const employment = formatEmploymentKind(card.employment, t);
   const workModel = card.location.workModel ? t(`jobCard.workModel.${card.location.workModel}`) : null;
   const level = card.level ? t(`jobCard.level.${card.level}`) : null;
+  const formattedLocation = formatJobLocation(card.location.label, locale);
   const locationLabel = card.location.count
     ? t('jobCard.locationsCount', { count: card.location.count })
-    : card.location.label
-      ? `${card.location.label}${card.location.extra > 0 ? ` +${card.location.extra}` : ''}`
+    : formattedLocation
+      ? `${formattedLocation}${card.location.extra > 0 ? ` +${card.location.extra}` : ''}`
       : null;
 
   // Company chips are the richer signal, but most rows do not have them yet, so

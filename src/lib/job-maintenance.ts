@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-fetch';
 import { JOBS_FEED_SOURCE, fetchJobForSyncRetry, isClosedItem } from '@/lib/jobs-feed';
 import { isJobDeadlineExpired, resolveJobDeadline } from '@/lib/job-deadline';
+import { isMissingLocationText } from '@/lib/job-location';
 import { parseExperience } from '@/lib/job-connectors/utils';
 import { allowsLinkClose, isAshbyJobUrl, nextLinkFailureCount, shouldCloseAfterLinkFailure, type JobAvailabilityStatus, type JobLinkHealth, type UpstreamCloseVerdict } from '@/lib/job-link-health';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
@@ -337,7 +338,7 @@ export async function maintainJobLifecycle(options: {
             jobPatch.experience_text = experience.text;
           }
         }
-        if (officialDetails?.location && (!job.region || job.region === '未注明')) {
+        if (officialDetails?.location && isMissingLocationText(job.region)) {
           jobPatch.region = officialDetails.location.slice(0, 100);
           jobPatch.location_source = 'official_link_structured_field';
         }

@@ -5,6 +5,8 @@ import { Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { formatJobLocation } from '@/lib/job-location';
+import { useLanguage } from '@/lib/language-context';
 
 // GET /api/jobs/filters 的返回结构（后端已实现）。页面只拿它渲染筛选器，
 // 不参与列表请求的查询参数：country/continent 参数由页面按选中项追加。
@@ -49,23 +51,32 @@ export function JobGeoFilter({
   onContinentsChange,
   onCountriesChange,
 }: JobGeoFilterProps) {
+  const { t, locale } = useLanguage();
   const [search, setSearch] = useState('');
 
   const normalizedSearch = search.trim().toLowerCase();
   const continentLabels = useMemo(
-    () => new Map(facets.continents.map((continent) => [continent.value, continent.label])),
-    [facets.continents],
+    () =>
+      new Map(
+        facets.continents.map((continent) => [
+          continent.value,
+          formatJobLocation(continent.label, locale) ?? continent.label,
+        ]),
+      ),
+    [facets.continents, locale],
   );
 
   const matchingCountries = useMemo(() => {
     if (!normalizedSearch) return facets.countries;
     return facets.countries.filter((country) => {
-      const label = continentLabels.get(country.continent) ?? country.continent;
+      const continentLabel = continentLabels.get(country.continent) ?? country.continent;
+      const localizedCountry = formatJobLocation(country.code, locale) ?? country.name;
       return country.name.toLowerCase().includes(normalizedSearch)
+        || localizedCountry.toLowerCase().includes(normalizedSearch)
         || country.code.toLowerCase().includes(normalizedSearch)
-        || String(label).toLowerCase().includes(normalizedSearch);
+        || String(continentLabel).toLowerCase().includes(normalizedSearch);
     });
-  }, [continentLabels, facets.countries, normalizedSearch]);
+  }, [continentLabels, facets.countries, locale, normalizedSearch]);
 
   // 分组顺序沿用接口给的 continents 顺序（已是产品期望的展示顺序），
   // 未知大洲的条目兜底排在最后。
@@ -84,10 +95,10 @@ export function JobGeoFilter({
     ];
     return values.map((value) => ({
       value,
-      label: continentLabels.get(value) ?? (value || '其他'),
+      label: continentLabels.get(value) ?? (value || t('jobs.geoOther')),
       countries: buckets.get(value) ?? [],
     }));
-  }, [continentLabels, facets.continents, matchingCountries]);
+  }, [continentLabels, facets.continents, matchingCountries, t]);
 
   const toggleContinent = (value: string) => {
     onContinentsChange(selectedContinents.includes(value)
@@ -116,7 +127,7 @@ export function JobGeoFilter({
             onCountriesChange([]);
           }}
         >
-          全部
+          {t('jobs.any')}
         </Button>
         {facets.continents.map((continent) => {
           const selected = selectedContinents.includes(continent.value);
@@ -129,7 +140,7 @@ export function JobGeoFilter({
               aria-pressed={selected}
               onClick={() => toggleContinent(continent.value)}
             >
-              {continent.label}
+              {formatJobLocation(continent.label, locale) ?? continent.label}
               <span className="ml-1 text-[11px] opacity-70">{continent.jobs.toLocaleString()}</span>
             </Button>
           );
@@ -141,13 +152,13 @@ export function JobGeoFilter({
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="搜索国家或地区"
+          placeholder={t('jobs.geoSearchPlaceholder')}
           className="h-9 border-zinc-200 pl-9 text-sm dark:border-zinc-700"
         />
       </div>
 
       {groups.length === 0 ? (
-        <p className="py-4 text-center text-sm text-zinc-400">没有匹配的国家或地区</p>
+        <p className="py-4 text-center text-sm text-zinc-400">{t('jobs.geoSearchEmpty')}</p>
       ) : (
         <div className="max-h-60 space-y-3 overflow-y-auto pr-1">
           {groups.map((group) => (
@@ -156,6 +167,7 @@ export function JobGeoFilter({
               <div className="grid grid-cols-1 gap-1.5">
                 {group.countries.map((country) => {
                   const checked = selectedCountries.includes(country.code);
+                  const countryLabel = formatJobLocation(country.code, locale, country.name) ?? country.name;
                   return (
                     <label
                       key={country.code}
@@ -166,7 +178,7 @@ export function JobGeoFilter({
                         checked={checked}
                         onCheckedChange={() => toggleCountry(country.code)}
                       />
-                      <span className="min-w-0 flex-1 truncate">{country.name}</span>
+                      <span className="min-w-0 flex-1 truncate">{countryLabel}</span>
                       <span className="shrink-0 text-xs text-zinc-400 dark:text-zinc-500">{country.jobs.toLocaleString()}</span>
                     </label>
                   );
@@ -179,7 +191,7 @@ export function JobGeoFilter({
 
       {facets.unplaced > 0 && (
         <div className="flex items-center justify-between rounded-lg border border-dashed border-zinc-200 px-3 py-2 text-sm text-zinc-400 dark:border-zinc-700 dark:text-zinc-500">
-          <span>未归属地区</span>
+          <span>{t('jobs.geoUnplaced')}</span>
           <span className="text-xs">{facets.unplaced.toLocaleString()}</span>
         </div>
       )}

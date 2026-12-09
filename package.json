@@ -108,6 +108,7 @@
     "backfill:direction": "tsx scripts/backfill-direction.ts",
     "test:job-direction": "tsx scripts/test-job-direction.ts",
     "test:job-filter-contract": "tsx scripts/test-job-filter-contract.ts",
+    "test:job-location": "tsx scripts/test-job-location.ts",
     "backfill:connector-fields": "tsx scripts/backfill-connector-fields.ts",
     "backfill:greenhouse-descriptions": "tsx scripts/backfill-greenhouse-descriptions.ts",
     "backfill:official-details": "tsx scripts/backfill-official-job-details.ts",

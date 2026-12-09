@@ -8,6 +8,7 @@ import {
   type JobLinkHealth,
 } from '@/lib/job-link-health';
 import { isDisplayableJobDescription } from '@/lib/job-content';
+import { isMissingLocationText } from '@/lib/job-location';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
@@ -253,7 +254,7 @@ export async function verifyJobLink(
     if (officialDetails?.experience && job.experience_min_years == null && job.experience_max_years == null && !job.experience_text) {
       detailPatch.experience_text = officialDetails.experience;
     }
-    if (officialDetails?.location && (!job.region || job.region === '未注明')) {
+    if (officialDetails?.location && isMissingLocationText(typeof job.region === 'string' ? job.region : null)) {
       detailPatch.region = officialDetails.location.slice(0, 100);
       detailPatch.location_source = 'official_link_structured_field';
     }

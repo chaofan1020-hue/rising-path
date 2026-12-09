@@ -40,12 +40,13 @@ import { browseSearchMatches, browseStateToFilters, buildBrowseUrl, readBrowseSt
 import { useLanguage } from '@/lib/language-context';
 import { getJobDeadlineRemaining } from '@/lib/job-deadline';
 import { formatLocationDisplay, localizeJobEnum } from '@/lib/job-display';
+import { formatJobLocation, parseJobLocations } from '@/lib/job-location';
 
 interface Job {
   id: number;
   title: string;
   company: string;
-  region: string;
+  region: string | null;
   direction: string;
   audience: string;
   description: string;
@@ -228,10 +229,10 @@ const sponsorshipOptions: JobConfig[] = [
 ];
 
 // 获取地区对应的显示文本
-function getRegionDisplayText(region: string): string {
-  const cleaned = formatLocationDisplay(region);
-  const first = cleaned.split(';')[0]?.trim() || cleaned;
-  return first;
+function getRegionDisplayText(region: string | null | undefined, locale?: string): string {
+  const first = parseJobLocations(region)[0] ?? formatLocationDisplay(region);
+  if (!first) return '';
+  return locale ? (formatJobLocation(first, locale) ?? first) : first;
 }
 
 // Keep each page varied without changing the order of jobs within a company.
@@ -477,12 +478,15 @@ function JobBadges({ job, t }: { job: Job; t: (key: string, params?: Record<stri
     resolveEmploymentKindForDisplay(job.employment_kind, job.job_type),
     t,
   );
+  const regionLabel = getRegionDisplayText(job.region, locale);
   return (
     <div className="flex flex-wrap gap-1.5 md:gap-2">
-      <Badge variant="secondary" className="max-w-full rounded-md text-xs bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 hover:bg-zinc-100" translate="no">
-        <MapPin className="h-3 w-3 mr-1 shrink-0" />
-        <span className="truncate">{getRegionDisplayText(job.region)}</span>
-      </Badge>
+      {regionLabel && (
+        <Badge variant="secondary" className="max-w-full rounded-md text-xs bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 hover:bg-zinc-100" translate="no">
+          <MapPin className="h-3 w-3 mr-1 shrink-0" />
+          <span className="truncate">{regionLabel}</span>
+        </Badge>
+      )}
       <Badge variant="secondary" className="rounded-md text-xs bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 hover:bg-zinc-100" translate="no">
         <Briefcase className="h-3 w-3 mr-1" />
         {localizeJobEnum(job.direction, t)}
@@ -1016,7 +1020,7 @@ function JobsContent() {
   const jobsFetchedAtRef = useRef(0);
   const previousFilterKeyRef = useRef<string | null>(null);
 
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
 
   useEffect(() => {
     setDeadlineNow(Date.now());
@@ -1108,18 +1112,24 @@ function JobsContent() {
     + (selectedPosted ? 1 : 0)
     + selectedCompanies.length;
 
-  const selectedContinentLabels = selectedContinents.map(
-    (value) => geoFacets?.continents.find((continent) => continent.value === value)?.label ?? value,
-  );
-  const selectedCountryNames = selectedCountries.map(
-    (code) => geoFacets?.countries.find((country) => country.code === code)?.name ?? code,
-  );
+  const selectedContinentLabels = selectedContinents.map((value) => {
+    const raw = geoFacets?.continents.find((continent) => continent.value === value)?.label ?? value;
+    return formatJobLocation(raw, locale) ?? raw;
+  });
+  const selectedCountryNames = selectedCountries.map((code) => {
+    const rawName = geoFacets?.countries.find((country) => country.code === code)?.name;
+    return formatJobLocation(code, locale, rawName) ?? rawName ?? code;
+  });
 
   const activeFilterSummaries = [
-    selectedRegions.length > 0 ? { id: 'region', label: `${t('jobs.region')}: ${selectedRegions.join(', ')}` } : null,
+    selectedRegions.length > 0
+      ? { id: 'region', label: `${t('jobs.region')}: ${selectedRegions.map((region) => localizeJobEnum(region, t)).join(', ')}` }
+      : null,
     selectedContinentLabels.length > 0 ? { id: 'continent', label: `${t('jobs.region')}: ${selectedContinentLabels.join(', ')}` } : null,
     selectedCountryNames.length > 0 ? { id: 'country', label: `${t('jobs.region')}: ${selectedCountryNames.join(', ')}` } : null,
-    selectedDirections.length > 0 ? { id: 'direction', label: `${t('jobs.direction')}: ${selectedDirections.join(', ')}` } : null,
+    selectedDirections.length > 0
+      ? { id: 'direction', label: `${t('jobs.direction')}: ${selectedDirections.map((direction) => localizeJobEnum(direction, t)).join(', ')}` }
+      : null,
     selectedCompanies.length > 0 ? { id: 'company', label: `${t('jobs.company')}: ${selectedCompanies.join(', ')}` } : null,
     selectedJobType ? { id: 'job-type', label: `${t('jobs.jobType')}: ${formatEmploymentKind(selectedJobType, t) ?? selectedJobType}` } : null,
     selectedSponsorship ? {
@@ -1521,7 +1531,7 @@ function JobsContent() {
       label: t('jobs.region'),
       items: [
         { key: '', label: t('jobs.anyRegions') },
-        ...(configs.region ?? []).map((item) => ({ key: item.config_value, label: item.config_value })),
+        ...(configs.region ?? []).map((item) => ({ key: item.config_value, label: localizeJobEnum(item.config_value, t) })),
       ],
     },
   ];
@@ -1567,19 +1577,25 @@ function JobsContent() {
       : null,
     ...selectedRegions.map((region) => ({
       id: `region-${region}`,
-      label: region,
+      label: localizeJobEnum(region, t),
       onRemove: () => removeFilter(() => setSelectedRegions((prev) => prev.filter((value) => value !== region))),
     })),
-    ...selectedContinents.map((continent) => ({
-      id: `continent-${continent}`,
-      label: geoFacets?.continents.find((entry) => entry.value === continent)?.label ?? continent,
-      onRemove: () => removeFilter(() => setSelectedContinents((prev) => prev.filter((value) => value !== continent))),
-    })),
-    ...selectedCountries.map((code) => ({
-      id: `country-${code}`,
-      label: geoFacets?.countries.find((entry) => entry.code === code)?.name ?? code,
-      onRemove: () => removeFilter(() => setSelectedCountries((prev) => prev.filter((value) => value !== code))),
-    })),
+    ...selectedContinents.map((continent) => {
+      const raw = geoFacets?.continents.find((entry) => entry.value === continent)?.label ?? continent;
+      return {
+        id: `continent-${continent}`,
+        label: formatJobLocation(raw, locale) ?? raw,
+        onRemove: () => removeFilter(() => setSelectedContinents((prev) => prev.filter((value) => value !== continent))),
+      };
+    }),
+    ...selectedCountries.map((code) => {
+      const rawName = geoFacets?.countries.find((entry) => entry.code === code)?.name;
+      return {
+        id: `country-${code}`,
+        label: formatJobLocation(code, locale, rawName) ?? rawName ?? code,
+        onRemove: () => removeFilter(() => setSelectedCountries((prev) => prev.filter((value) => value !== code))),
+      };
+    }),
     ...selectedDirections.map((direction) => ({
       id: `direction-${direction}`,
       label: localizeJobEnum(direction, t),
