@@ -41,6 +41,7 @@
     "dist",
     ".next-r3f-check",
     "backup.*",
-    "tmp"
+    "tmp",
+    "liorvix-web"
   ]
 }
