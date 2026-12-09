@@ -142,6 +142,136 @@ hard = parse_job(
 check("hard_not_promoted", "preferred" not in hard["sections"], str(hard["sections"]))
 check("hard_kept", len(hard["sections"].get("requirements", [])) == 2, str(hard["sections"]))
 
+# --------------------------------------------------------------------------
+# Quality gate v1 - regression tests for the "company intro published as a
+# requirement" defect (production row 683544, Meta).
+
+# 7. Pure prose, no bullet, no section header -> not a requirements section.
+META_INTRO = (
+    "Meta Platforms, Inc. is accepting resumes for multiple Software Engineer "
+    "(Systems) positions in Bellevue, WA.\n\n"
+    "Meta Platforms, Inc. (Meta), formerly known as Facebook Inc., builds "
+    "technologies that help people connect, find communities, and grow "
+    "businesses. When Facebook launched in 2004, it changed the way people "
+    "connect. Apps and services like Messenger, Instagram, and WhatsApp further "
+    "empowered billions around the world. Now, Meta is moving beyond 2D screens "
+    "toward immersive experiences like augmented and virtual reality to help "
+    "build the next evolution in social technology. To apply, click "
+    "\"Apply to Job\" online on this web page."
+)
+meta = parse_job(description=META_INTRO)
+check("gate_meta_no_requirements", "requirements" not in meta["sections"],
+      str(meta["sections"]))
+check("gate_meta_empty_payload",
+      meta["sections"] == {} and meta["facets"] == {}
+      and meta["item_count"] == 0 and meta["section_count"] == 0,
+      str(meta))
+check("gate_meta_dropped",
+      meta["quality"]["dropped"] == ["requirements"]
+      and "prose-only" in meta["quality"]["reason"],
+      str(meta["quality"]))
+check("gate_quality_shape",
+      set(meta["quality"]) == {"gate", "dropped", "reason"}
+      and meta["quality"]["gate"] == "v1", str(meta["quality"]))
+
+# 8. A real bullet requirement list is untouched.
+real = parse_job(
+    description="",
+    requirements=(
+        "- 5+ years of experience building distributed systems "
+        "- Bachelor's degree in Computer Science or a related field "
+        "- Proficiency with Kubernetes, Terraform and AWS "
+        "- Strong communication skills"),
+)
+check("gate_real_bullets_kept",
+      len(real["sections"].get("requirements", [])) == 4
+      and real["quality"]["dropped"] == [],
+      str(real["sections"]) + " " + str(real["quality"]))
+
+# 9. plus/bonus items stay in `preferred`; the hard item stays in `requirements`.
+bonus = parse_job(
+    description="",
+    requirements=(
+        "- 3+ years of Python experience "
+        "- Experience with AWS is a plus "
+        "- Familiarity with Kubernetes is a bonus"),
+)
+check("gate_preferred_kept", len(bonus["sections"].get("preferred", [])) == 2,
+      str(bonus["sections"]))
+check("gate_preferred_hard_kept",
+      any("Python" in it for it in bonus["sections"].get("requirements", [])),
+      str(bonus["sections"]))
+check("gate_preferred_not_dropped", bonus["quality"]["dropped"] == [],
+      str(bonus["quality"]))
+
+# 10. Enpal-style German company/benefit bullets must not become requirements
+#     (nor preferred): structure exists, but zero requirement cues.
+enpal = parse_job(
+    description="",
+    requirements=(
+        "- Unser Ziel ist eine Solaranlage auf jedem Dach, ein Speicher in "
+        "jedem Haus und ein E-Auto in jeder Garage "
+        "- Enpal macht das möglich mit einer integrierten Gesamtlösung für "
+        "dezentrale Energie - von Solaranlage und Batteriespeicher über "
+        "Wallbox bis zur Wärmepumpe "
+        "- Herzstück ist unsere KI-gestützte Plattform Enpal.One, die tausende "
+        "Systeme intelligent vernetzt"),
+)
+check("gate_enpal_not_requirements",
+      "requirements" not in enpal["sections"] and "preferred" not in enpal["sections"],
+      str(enpal["sections"]))
+check("gate_enpal_dropped_reason",
+      enpal["quality"]["dropped"] == ["requirements"]
+      and "cue ratio" in enpal["quality"]["reason"],
+      str(enpal["quality"]))
+
+# 11. Duty prose under an explicit requirements header -> cue ratio below 1/3.
+duties = parse_job(
+    description="",
+    requirements=(
+        "Requirements - This team is focused on the operational excellence of "
+        "our Salary Sacrifice Scheme for employers - This role is designed for "
+        "a seasoned B2B service delivery professional who wants high autonomy - "
+        "Alongside the day-to-day activities, you will own strategic projects "
+        "- Electric Car Leasing"),
+)
+check("gate_duty_prose_dropped",
+      "requirements" not in duties["sections"]
+      and duties["quality"]["dropped"] == ["requirements"],
+      str(duties["sections"]) + " " + str(duties["quality"]))
+
+# 12. responsibilities keep their prose: duty sentences never carry cue words.
+resp = parse_job(
+    description=("What you'll do: Build the product roadmap. Ship features "
+                 "every week. Talk to customers about their workflows."),
+)
+check("gate_responsibilities_untouched",
+      len(resp["sections"].get("responsibilities", [])) >= 3,
+      str(resp["sections"]))
+
+# 13. Lowercase colon headers are still headers ("Required qualifications,
+#     skills and capabilities:", "You should:").
+jpm = parse_job(
+    description=(
+        "Required qualifications, skills and capabilities:\n"
+        "Experience in a client facing role and/or in an administrative capacity\n"
+        "Strong proficiency in Microsoft Office Suite\n"
+        "Excellent written and verbal communication skills"),
+)
+check("gate_colon_header_requirements",
+      len(jpm["sections"].get("requirements", [])) >= 3,
+      str(jpm["sections"]))
+
+apple = parse_job(
+    description="",
+    requirements=(
+        "You should: Be available to work nights and weekends. "
+        "Have experience in retail or sales. Be proficient in spoken English."),
+)
+check("gate_inline_you_should_header",
+      len(apple["sections"].get("requirements", [])) >= 3,
+      str(apple["sections"]))
+
 if FAILURES:
     print(f"FAILED ({len(FAILURES)})")
     for f in FAILURES:

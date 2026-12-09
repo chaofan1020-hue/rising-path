@@ -26,7 +26,9 @@ Safety
 - only writes derived data (``requirements_structured*``); never touches
   ``description``, ``is_active``, ``is_closed``, ``display_status``
 - never downgrades: a row is only written when the fresh parse has at least as
-  many items as the stored structure
+  many items as the stored structure - unless ``--allow-quality-drop`` is given
+  *and* the payload's ``quality.dropped`` names the section the gate rejected.
+  That is the only downgrade path; every other case keeps the old structure.
 - resumable: keyset pagination by id; already-structured rows drop out
 
 Usage
@@ -35,6 +37,9 @@ Usage
     python3 scripts/jobs/repair_structured_remote.py --limit 5 --apply    # write
     python3 scripts/jobs/repair_structured_remote.py --apply --limit 5000 --workers 8
     python3 scripts/jobs/repair_structured_remote.py --ids 671733,671734 --apply
+    # re-parse rows that already have a structure (e.g. drop fake requirements)
+    python3 scripts/jobs/repair_structured_remote.py --all --allow-quality-drop \
+        --apply --limit 800 --workers 4
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ from urllib3.util.retry import Retry
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from structured_requirements import parse_job  # noqa: E402
 
-PARSER_VERSION = "v3-rules-2026-12-01"
+PARSER_VERSION = "v4-rules-2026-12-09"
 ITEM_COUNT = "requirements_structured->>item_count"
 SELECT_COLUMNS = (
     "id,company,description,requirements,responsibilities,nice_to_have,"
@@ -172,6 +177,10 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="write; default is dry-run")
     parser.add_argument("--all", action="store_true", help="include rows that already have a structure")
     parser.add_argument("--min-items", type=int, default=0, help="only write rows with at least N items")
+    parser.add_argument(
+        "--allow-quality-drop", action="store_true",
+        help="allow an item-count downgrade when payload.quality.dropped names a rejected section",
+    )
     parser.add_argument("--env-file", default=".env.local")
     parser.add_argument("--order", choices=("newest", "oldest"), default="newest",
                         help="newest first matches what users see on page 1")
@@ -201,10 +210,12 @@ def main() -> int:
         "with_text": 0,
         "parsed_with_items": 0,
         "skipped_no_gain": 0,
+        "quality_drops": 0,
         "written": 0,
         "write_conflicts": 0,
         "failed": 0,
         "items_added": 0,
+        "items_removed": 0,
     }
     started = time.time()
     pending: list[tuple[dict, dict]] = []
@@ -222,7 +233,11 @@ def main() -> int:
                 changed = api.write(row["id"], payload, int_value(row["item_count"]))
                 if changed:
                     stats["written"] += 1
-                    stats["items_added"] += int(payload.get("item_count") or 0)
+                    delta = int_value(row.get("item_count")) - int_value(payload.get("item_count"))
+                    if delta > 0:
+                        stats["items_removed"] += delta
+                    elif delta < 0:
+                        stats["items_added"] += -delta
                 else:
                     stats["write_conflicts"] += 1
             except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
@@ -241,15 +256,23 @@ def main() -> int:
         payload = parse_row(row)
         new_items = int_value(payload.get("item_count"))
         old_items = int_value(row.get("item_count"))
-        if new_items <= 0:
+        dropped = (payload.get("quality") or {}).get("dropped") or []
+        # A gate rejection is the only sanctioned downgrade: it deletes a section
+        # the parser no longer trusts, so a smaller item_count is the goal rather
+        # than a regression. Every other downgrade keeps the existing protection.
+        quality_drop = bool(args.allow_quality_drop and dropped)
+        if new_items > 0:
+            stats["parsed_with_items"] += 1
+        if new_items <= 0 and not quality_drop:
             return
-        stats["parsed_with_items"] += 1
-        if new_items < old_items or new_items < args.min_items:
+        if (new_items < old_items or new_items < args.min_items) and not quality_drop:
             stats["skipped_no_gain"] += 1
             return
         if not args.all and old_items > 0:
             stats["skipped_no_gain"] += 1
             return
+        if quality_drop:
+            stats["quality_drops"] += 1
         pending.append((row, payload))
 
     if args.ids:
