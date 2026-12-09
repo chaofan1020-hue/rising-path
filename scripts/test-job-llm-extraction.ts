@@ -1,0 +1,274 @@
+/**
+ * Offline assertions for grounded JD extraction. No network, no database.
+ *
+ *   pnpm run test:job-llm-extraction
+ *
+ * The fixture models the three failure modes that matter on this data: a model
+ * that paraphrases instead of quoting, a model that invents a salary or a visa
+ * stance, and a model that wraps valid JSON in prose.
+ */
+import assert from 'node:assert/strict';
+
+import {
+  buildStructuredPatch,
+  hashJdText,
+  normalizeJdText,
+  parseExtractionPayload,
+  verifyEvidence,
+  type RawExtraction,
+  type VerifiedExtraction,
+} from '../src/lib/job-llm-extraction';
+
+const JD = `<h2>About the role</h2>
+<p>We are hiring a Senior Backend Engineer to build our ingestion platform.</p>
+<ul>
+  <li>Own the ingestion pipeline end to end.</li>
+  <li>Partner with product and data teams.</li>
+</ul>
+<h3>Requirements</h3>
+<ul>
+  <li>5+ years of experience with TypeScript and Node.js.</li>
+  <li>Bachelor's degree in Computer Science or related field.</li>
+</ul>
+<h3>Preferred</h3>
+<ul><li>Experience with Kubernetes.</li></ul>
+<h3>Physical</h3><p>Ability to lift 20 pounds.</p>
+<p>Benefits include a competitive salary of $150,000 to $180,000 per year.</p>
+<p>This role is hybrid, based in Austin, TX. Visa sponsorship is available for this position.</p>
+<p>Start date: Summer 2026.</p>`;
+
+const valid: RawExtraction = {
+  summary: {
+    value: 'Senior backend role building the ingestion platform.',
+    evidence: 'We are hiring a Senior Backend Engineer to build our ingestion platform.',
+  },
+  sections: {
+    responsibilities: [
+      { value: 'Own the ingestion pipeline end to end.', evidence: '<li>Own the ingestion pipeline end to end.</li>' },
+      { value: 'Partner with product and data teams.', evidence: 'Partner with product and data teams.' },
+    ],
+    requirements: [
+      {
+        value: '5+ years of experience with TypeScript and Node.js.',
+        evidence: '5+ years of experience with TypeScript and Node.js.',
+      },
+      {
+        value: "Bachelor's degree in Computer Science or related field.",
+        evidence: "Bachelor's degree in Computer Science or related field.",
+      },
+    ],
+    preferred: [{ value: 'Experience with Kubernetes.', evidence: 'Experience with Kubernetes.' }],
+    physical: [{ value: 'Ability to lift 20 pounds.', evidence: 'Ability to lift 20 pounds.' }],
+  },
+  skills: [
+    { value: 'TypeScript', evidence: 'TypeScript and Node.js' },
+    { value: 'Kubernetes', evidence: 'Experience with Kubernetes' },
+  ],
+  meta: {
+    workplace_mode: { value: 'hybrid', evidence: 'This role is hybrid' },
+    experience_band: { value: 'senior', evidence: 'Senior Backend Engineer' },
+    min_years_exp: { value: 5, evidence: '5+ years of experience' },
+    salary_quote: {
+      value: '$150,000 to $180,000 per year',
+      evidence: 'competitive salary of $150,000 to $180,000 per year',
+    },
+    start_term: { value: 'Summer 2026', evidence: 'Start date: Summer 2026.' },
+    visa_statement: { value: 'sponsor', evidence: 'Visa sponsorship is available' },
+  },
+};
+
+function clone(): RawExtraction {
+  return structuredClone(valid);
+}
+
+let passed = 0;
+const failures: string[] = [];
+
+function test(name: string, run: () => void): void {
+  try {
+    run();
+    passed += 1;
+    console.log(`PASS ${name}`);
+  } catch (error) {
+    failures.push(name);
+    console.error(`FAIL ${name}`);
+    console.error(error instanceof Error ? error.stack : String(error));
+  }
+}
+
+test('normalizeJdText strips tags/entities and collapses whitespace', () => {
+  assert.equal(normalizeJdText('<p>Hello&nbsp;&amp;&nbsp;welcome</p>'), 'Hello & welcome');
+  assert.equal(normalizeJdText('&lt;li&gt;Escaped&lt;/li&gt;  body'), 'Escaped body');
+  assert.equal(normalizeJdText('  <div>\n\nHi\t\tthere</div>  '), 'Hi there');
+  assert.equal(normalizeJdText(''), '');
+});
+
+test('hashJdText ignores markup and whitespace differences', () => {
+  assert.equal(hashJdText('<p>a  b</p>'), hashJdText('a b'));
+  assert.notEqual(hashJdText('a b'), hashJdText('a c'));
+});
+
+test('valid extraction keeps every field whose quote exists', () => {
+  const result = verifyEvidence(valid, JD);
+  assert.equal(result.summary, 'Senior backend role building the ingestion platform.');
+  assert.deepEqual(result.sections.responsibilities, [
+    'Own the ingestion pipeline end to end.',
+    'Partner with product and data teams.',
+  ]);
+  assert.equal(result.sections.requirements?.length, 2);
+  assert.equal(result.sections.preferred?.length, 1);
+  assert.equal(result.sections.physical?.length, 1);
+  assert.deepEqual(result.skills, ['TypeScript', 'Kubernetes']);
+  assert.equal(result.meta.workplace_mode, 'hybrid');
+  assert.equal(result.meta.experience_band, 'senior');
+  assert.equal(result.meta.min_years_exp, 5);
+  assert.equal(result.meta.salary_quote, '$150,000 to $180,000 per year');
+  assert.equal(result.meta.start_term, 'Summer 2026');
+  assert.equal(result.meta.visa_statement, 'sponsor');
+  assert.deepEqual(result.rejected, []);
+});
+
+test('fabricated salary is dropped even when the quote looks plausible', () => {
+  const invented = clone();
+  invented.meta!.salary_quote = { value: '$250,000', evidence: 'We pay $250,000 per year.' };
+  const inventedResult = verifyEvidence(invented, JD);
+  assert.equal(inventedResult.meta.salary_quote, null);
+  assert.ok(inventedResult.rejected.includes('meta.salary_quote'));
+
+  // Real quote, swapped figure: the value itself must also appear in the body.
+  const swapped = clone();
+  swapped.meta!.salary_quote = {
+    value: '$250,000',
+    evidence: 'competitive salary of $150,000 to $180,000 per year',
+  };
+  assert.equal(verifyEvidence(swapped, JD).meta.salary_quote, null);
+});
+
+test('salary phrase without an amount is not a salary quote', () => {
+  const vague = clone();
+  vague.meta!.salary_quote = { value: 'competitive salary', evidence: 'competitive salary' };
+  assert.equal(verifyEvidence(vague, JD).meta.salary_quote, null);
+});
+
+test('evidence differing only by whitespace/HTML tags still passes', () => {
+  const spaced = clone();
+  spaced.sections!.requirements![0].evidence =
+    '5+   years of\nexperience with   <strong>TypeScript</strong> and Node.js.';
+  spaced.meta!.workplace_mode = { value: 'hybrid', evidence: 'This   role is\n<b>hybrid</b>' };
+  const result = verifyEvidence(spaced, JD);
+  assert.equal(result.sections.requirements?.[0], '5+ years of experience with TypeScript and Node.js.');
+  assert.equal(result.meta.workplace_mode, 'hybrid');
+});
+
+test('fabricated visa conclusion is dropped', () => {
+  const invented = clone();
+  invented.meta!.visa_statement = { value: 'no_sponsorship', evidence: 'We cannot sponsor visas.' };
+  const result = verifyEvidence(invented, JD);
+  assert.equal(result.meta.visa_statement, null);
+  assert.ok(result.rejected.includes('meta.visa_statement'));
+});
+
+test('invalid enum and mismatched years are dropped independently', () => {
+  const bad = clone();
+  bad.meta!.workplace_mode = { value: 'remote-ish', evidence: 'This role is hybrid' };
+  bad.meta!.min_years_exp = { value: 7, evidence: '5+ years of experience' };
+  const result = verifyEvidence(bad, JD);
+  assert.equal(result.meta.workplace_mode, null);
+  assert.equal(result.meta.min_years_exp, null);
+  // Unrelated fields are unaffected: verification is per field.
+  assert.equal(result.meta.experience_band, 'senior');
+  assert.ok(result.rejected.includes('meta.workplace_mode'));
+  assert.ok(result.rejected.includes('meta.min_years_exp'));
+});
+
+test('missing evidence (null field) is allowed and not counted as rejected', () => {
+  const sparse = clone();
+  sparse.summary = null;
+  sparse.sections!.preferred = [];
+  sparse.meta!.salary_quote = null;
+  const result = verifyEvidence(sparse, JD);
+  assert.equal(result.summary, null);
+  assert.equal(result.sections.preferred, undefined);
+  assert.equal(result.meta.salary_quote, null);
+  assert.ok(!result.rejected.includes('summary'));
+});
+
+test('parseExtractionPayload handles fenced JSON and surrounding prose', () => {
+  const body = JSON.stringify(valid);
+  const fenced = parseExtractionPayload('```json\n' + body + '\n```');
+  assert.ok(fenced);
+  assert.equal(verifyEvidence(fenced, JD).meta.min_years_exp, 5);
+
+  const prose = parseExtractionPayload(`Here is the result:\n${body}\nHope this helps.`);
+  assert.ok(prose);
+  assert.equal(verifyEvidence(prose, JD).skills.length, 2);
+
+  const bare = parseExtractionPayload(body);
+  assert.ok(bare);
+});
+
+test('parseExtractionPayload rejects non-JSON and non-extraction JSON', () => {
+  assert.equal(parseExtractionPayload('I cannot help with that.'), null);
+  assert.equal(parseExtractionPayload(''), null);
+  assert.equal(parseExtractionPayload('[]'), null);
+  assert.equal(parseExtractionPayload('{}'), null);
+  assert.equal(parseExtractionPayload('null'), null);
+});
+
+test('patch preserves parser output and adds the llm key', () => {
+  const existing = {
+    sections: { responsibilities: ['Existing parser item'] },
+    facets: { skills: ['SQL'], experience_min_years: 3 },
+    item_count: 4,
+    section_count: 1,
+  };
+  const verified: VerifiedExtraction = verifyEvidence(valid, JD);
+  const patch = buildStructuredPatch(existing, verified, {
+    version: 'jd-llm-v1',
+    inputHash: 'hash-a',
+    at: '2026-12-09T00:00:00.000Z',
+  });
+  assert.ok(patch);
+  assert.deepEqual(patch.sections, existing.sections);
+  assert.deepEqual(patch.facets, existing.facets);
+  assert.equal(patch.item_count, 4);
+  assert.equal(patch.section_count, 1);
+  assert.equal(patch.llm?.version, 'jd-llm-v1');
+  assert.equal(patch.llm?.input_hash, 'hash-a');
+  assert.equal(patch.llm?.at, '2026-12-09T00:00:00.000Z');
+  assert.equal(patch.llm?.summary, verified.summary);
+  assert.equal(patch.llm?.meta.visa_statement, 'sponsor');
+  assert.ok(patch.llm?.evidence.summary);
+});
+
+test('same version and hash returns null (idempotent), changes rebuild', () => {
+  const verified: VerifiedExtraction = verifyEvidence(valid, JD);
+  const first = buildStructuredPatch(null, verified, { version: 'jd-llm-v1', inputHash: 'hash-a' });
+  assert.ok(first);
+  assert.equal(buildStructuredPatch(first, verified, { version: 'jd-llm-v1', inputHash: 'hash-a' }), null);
+
+  const newBody = buildStructuredPatch(first, verified, { version: 'jd-llm-v1', inputHash: 'hash-b' });
+  assert.ok(newBody);
+  assert.equal(newBody.llm?.input_hash, 'hash-b');
+
+  // A prompt-version bump re-extracts even when the body is unchanged.
+  const newVersion = buildStructuredPatch(first, verified, { version: 'jd-llm-v2', inputHash: 'hash-a' });
+  assert.ok(newVersion);
+  assert.equal(newVersion.llm?.version, 'jd-llm-v2');
+});
+
+test('patch builder does not mutate the existing payload', () => {
+  const existing = {
+    sections: { responsibilities: ['keep me'] },
+    facets: { skills: ['SQL'] },
+    llm: null,
+  };
+  const verified: VerifiedExtraction = verifyEvidence(valid, JD);
+  buildStructuredPatch(existing, verified, { version: 'jd-llm-v1', inputHash: 'hash-a' });
+  assert.deepEqual(existing.sections, { responsibilities: ['keep me'] });
+  assert.deepEqual(existing.facets, { skills: ['SQL'] });
+  assert.equal(existing.llm, null);
+});
+
+console.log(`\n${passed} PASS, ${failures.length} FAIL`);
+if (failures.length > 0) process.exitCode = 1;

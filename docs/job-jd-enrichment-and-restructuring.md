@@ -256,3 +256,143 @@ curl -s "https://<站点>/api/jobs/<id>" | jq '.job.requirements_structured.sect
 5. **生产 SSH 不可用**：`43.172.117.125:22` 与 `47.83.172.45:22` 均返回 `Connection closed`（疑似安全组/IP 白名单），所以 §2.3 的 crontab 与宿主机侧 operation 未执行。数据面走 HTTPS（`supabase.liorvix.com`）不受影响。
 6. **`docs/job-requirements-structuring.md` §3b 的「100%」已过期**：修前真实覆盖是 85.0%，本轮修到 **95.28%**；那份文档 §6「已知限制」第 6 条（18% `is_list_only` 无正文）应读作「修前 14.4% 无正文，其中 81% 可从 Greenhouse 官方补回，修后降到 4.7%」。
 7. **cron 的盲点已在根上定位**：它只认「结构为 NULL」，所以「解析过一次、留下 `item_count: 0`」的行永远不重选。彻底修法是让解析触发条件跟着正文变化走（`updated_at` / 内容哈希），而不是只认 NULL；在改上游/宿主脚本之前，§2.3 的两条 cron 是等价替代。
+
+---
+
+## 3.5 Grounded 抽取（第 1 层第 3 步）
+
+> 2026-12-09 追加。第 1 层的前两步是「补正文」（§2.1）和「段落解析」（§2.2），解决的是「有没有正文、能不能切条」；这一步解决「散文切不准、没有摘要、六维元数据缺失」。三层共用同一条纪律：只补缺失、可 dry-run、可重入、不碰生命周期。
+
+### 3.5.1 目标
+
+对每条**唯一正文**只调用一次便宜模型（默认 `qwen-flash`），产出严格 JSON：一句摘要、职责/要求/加分/体能四段、技能列表、6 维元数据；每个非 null 值都必须附一段 JD 原文作为证据。证据定位失败的值一律丢弃为 `null` 并计入 `rejected_no_evidence`，**不写进数据库**。
+
+产出只写 `jobs_v3.requirements_structured.llm` 这一个键（JSONB 内新增键，无 DDL），既有 `sections` / `facets` / `item_count` / `section_count` 原样保留。回滚只需删掉这个键，页面自动回退到段落解析或正文渲染。
+
+### 3.5.2 字段表与证据规则
+
+| 字段 | 类型 | 证据判定 | 说明 |
+|---|---|---|---|
+| `summary` | `string \| null` | evidence 必须命中正文 | 一句概括，不做事实扩写 |
+| `sections.responsibilities` | `string[]` | 逐条 evidence 命中 | 职责 |
+| `sections.requirements` | `string[]` | 逐条 evidence 命中 | 硬性要求 |
+| `sections.preferred` | `string[]` | 逐条 evidence 命中 | 加分项 |
+| `sections.physical` | `string[]` | 逐条 evidence 命中 | 体能/现场条件 |
+| `skills` | `string[]` | 逐条 evidence 命中 | 技术栈/工具，≤30 个 |
+| `meta.workplace_mode` | `onsite \| hybrid \| remote \| null` | 枚举合法且 evidence 命中 | 不按岗位标题推断 |
+| `meta.experience_band` | `new_grad \| intern \| mid \| senior \| null` | 枚举合法且 evidence 命中 | 不把 "senior" 换算成年限 |
+| `meta.min_years_exp` | `number \| null` | evidence 命中，且数字本身出现在证据句里 | 0–50；模型不能拿真证据配假数字 |
+| `meta.salary_quote` | `string \| null` | evidence 命中，值本身在正文出现，且含数字 | "competitive salary" 一类无金额表述 → null |
+| `meta.start_term` | `string \| null` | evidence 命中 | 只抄原文（如 "Summer 2026"） |
+| `meta.visa_statement` | `sponsor \| no_sponsorship \| clearance \| unknown \| null` | 枚举合法且 evidence 命中 | JD 没明确表态 → null，不推断 |
+
+校验实现（`src/lib/job-llm-extraction.ts`）：
+
+- `normalizeJdText` 去标签、解实体、折叠空白；证据比对在规范化文本上做，因此「证据只差空白或 HTML 标签」仍通过，但**换词、翻译、拼接**一定失败。
+- `parseExtractionPayload` 容忍 ```` ```json ```` 围栏和前后废话，非 JSON / 非抽取对象返回 `null`。
+- `verifyEvidence` 逐字段独立校验：不匹配只把该字段置 `null` 并记录路径（如 `meta.salary_quote`、`sections.preferred[2]`），其他字段不受影响。
+- 长度与条数上限（摘要 600 字符、条目 400 字符、每段 25 条、技能 30 个）在本地再裁一遍，避免模型超量输出撑大 JSONB。
+
+### 3.5.3 幂等、去重与成本
+
+- `input_hash = sha256(normalizeJdText(description))`，超过 `--max-input-chars`（默认 12,000）时对截断后的正文取哈希。
+- 写入形状：
+
+```json
+{
+  "requirements_structured": {
+    "…既有 sections / facets / item_count / section_count 原样保留…": "…",
+    "llm": {
+      "version": "jd-llm-v1",
+      "at": "2026-12-09T00:00:00.000Z",
+      "input_hash": "…",
+      "summary": "…",
+      "sections": { "responsibilities": ["…"], "requirements": ["…"], "preferred": [], "physical": [] },
+      "skills": ["…"],
+      "meta": { "workplace_mode": "hybrid", "experience_band": "senior", "min_years_exp": 5,
+                "salary_quote": "…", "start_term": "…", "visa_statement": "sponsor" },
+      "evidence": { "summary": "…", "sections.responsibilities[0]": "…", "meta.salary_quote": "…" }
+    }
+  }
+}
+```
+
+- `buildStructuredPatch` 在 `llm.version` 与 `input_hash` 都相同时返回 `null`，CLI 计为 `skipped_current`；提示词版本升级（改 `LLM_EXTRACTION_VERSION`）会重跑同样正文。
+- 同一轮内按 `input_hash` 去重：相同正文只调用一次模型，后续命中 `cache_hits`（并发中的同 hash 由 in-flight promise 合并，不会重复计费）。
+- 成本常量：输入 **¥0.15 / 百万 token**，输出 **¥1.5 / 百万 token**。
+
+```text
+cost      = prompt_tokens / 1e6 × 0.15 + completion_tokens / 1e6 × 1.5   （元）
+per 1k JD = cost / calls × 1000
+```
+
+### 3.5.4 命令
+
+```bash
+# 生产只读预演（默认 dry-run，读 UPSTREAM_SUPABASE_URL，不写库）
+.\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=15 --order=newest
+
+# 预览 200 条，2 并发；输出含统计、每字段证据命中、前 5 条完整 llm JSON、30 条摘要表
+.\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=200 --concurrency=2 --order=newest
+
+# 预演通过后写入（只写 requirements_structured.llm）
+.\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=200 --apply --order=newest
+
+# 单公司 / 从旧到新
+.\node_modules\.bin\tsx.cmd scripts/jd-grounded-extraction.ts --limit=50 --company="Anthropic" --order=oldest
+```
+
+| 参数 | 默认 | 作用 |
+|---|---|---|
+| `--limit` | `25` | 本轮最多抽取多少条 |
+| `--apply` | 关闭 | 不传即 dry-run；写入只带 `requirements_structured` 一列 |
+| `--concurrency` | `2` | 并发请求数（1–8） |
+| `--model` | `qwen-flash` | 兼容模式模型名 |
+| `--company` | 空 | 按公司精确过滤 |
+| `--order` | `newest` | `newest` / `oldest`，keyset 分页 |
+| `--max-input-chars` | `12000` | 正文截断上限（也是哈希口径） |
+| `--batch` | `200` | 每页扫描行数（`--batch=300`） |
+| `--scan-max` | `5000` | 扫描上限，避免全表空转 |
+| `--target` | `UPSTREAM_SUPABASE_URL` | 显式覆盖目标库；loopback 拒绝 `--apply` |
+
+脚本严禁写 `description` / `is_active` / `is_closed` / `display_status` / `last_seen_at`；更新语句只包含 `{ requirements_structured: patch }`。
+
+### 3.5.5 验收与回滚
+
+验收（2026-12-09）：
+
+```bash
+pnpm run test:job-llm-extraction   # 14 PASS / 0 FAIL（不联网）
+pnpm run ts-check                  # 0 error
+eslint src/lib/job-llm-extraction.ts scripts/jd-grounded-extraction.ts scripts/test-job-llm-extraction.ts
+# 生产只读核对（跑前/跑后各一次，期望均为 0）：
+#   GET {UPSTREAM_SUPABASE_URL}/rest/v1/jobs_v3?select=id&limit=1
+#       &requirements_structured->llm=not.is.null
+#   headers: Prefer: count=exact, Range: 0-0
+# 全表 count 会触发生产 statement_timeout，实际按最新 10 万 id 窗口计数（本轮 0 / 0）。
+```
+
+2026-12-09 15:13–15:19 生产只读预演（最新 15 条，`qwen-flash`，2 并发，日志 `.tmp/jd-extraction-dryrun.log`）：
+
+| 项 | 数值 |
+|---|---|
+| 扫描 / 选中 / 抽取成功 | 200 行 / 15 条 / **15 条** |
+| 模型调用 / 缓存命中 / 解析失败 / HTTP 错误 | 15 / 0 / 0 / 0 |
+| tokens（输入 + 输出） | 16,447 + 14,732 = 31,179 |
+| 成本 | **¥0.0246**，按本轮外推 **≈ ¥1.64 / 千条** |
+| 证据拒绝（逐字段丢弃） | 22 条：summary 1、requirements 1、preferred 7、skills 7、experience_band 5、start_term 1 |
+| `requirements_structured->llm` 键数（跑前 / 跑后） | **0 / 0** |
+
+成本外推的波动来自正文长度与字段数量，不是单价；批量前建议先用 200 条预演读数，而不是直接按 15 条线性外推。
+
+回滚：
+
+```sql
+-- 只删新增键，不动段落解析结果；先 dry-run 计数
+update jobs_v3
+set requirements_structured = requirements_structured - 'llm'
+where requirements_structured ? 'llm';
+```
+
+或删除两个脚本 + `package.json` 两条命令（`test:job-llm-extraction`、`backfill:jd-extraction`），无迁移、无表结构变更。
+
