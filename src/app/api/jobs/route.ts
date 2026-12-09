@@ -13,6 +13,12 @@ import { buildJobCardModel } from '@/lib/job-card';
 import { buildJobCardV2 } from '@/lib/job-card-v2';
 import { requireJobAccess } from '@/lib/job-access';
 import { POSTED_INTERVAL_MS, parseJobFilters } from '@/lib/job-filter-params';
+import {
+  LEGACY_DIRECTION_BY_CODE,
+  canonicalDirectionFilterEnabled,
+  normalizeDirectionCode,
+  type DirectionCode,
+} from '@/lib/job-direction';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { buildJobsListCacheKey, getJobsListCached } from '@/lib/jobs-list-cache';
@@ -133,6 +139,7 @@ const directionMapping: Record<string, string> = {
   'Consulting': 'Consulting',
   'Hardware': 'Hardware',
   'Security': 'Security',
+  'unknown': 'unknown',
 };
 function getRegionCategory(region: string): string {
   return regionMapping[region] || region;
@@ -149,6 +156,29 @@ function expandMappedValues(values: string[], mapping: Record<string, string>): 
     if (values.includes(category)) expanded.add(specific);
   }
   return [...expanded];
+}
+
+function expandDirectionValues(values: string[]): string[] {
+  const normalized = new Set<string>();
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    normalized.add(trimmed);
+    const code = normalizeDirectionCode(trimmed);
+    if (code) normalized.add(LEGACY_DIRECTION_BY_CODE[code]);
+  }
+  return expandMappedValues([...normalized], directionMapping);
+}
+
+function resolveDirectionCodes(values: string[]): DirectionCode[] {
+  const codes = new Set<DirectionCode>();
+  for (const raw of values) {
+    for (const part of raw.split(',')) {
+      const code = normalizeDirectionCode(part);
+      if (code) codes.add(code);
+    }
+  }
+  return [...codes];
 }
 
 function escapePostgrestSearchTerm(value: string): string {
@@ -338,6 +368,7 @@ function detectMissingStructure(error: { code?: string; message?: string }): 'vi
     return 'view';
   }
   if (code === '42703' || code === 'PGRST204') {
+    if (/direction_code/i.test(message)) return 'view';
     if (/region_market|region_group/i.test(message)) return 'region';
     if (/matches_target_region/i.test(message)) return 'target';
     if (/country_code|continent/i.test(message)) return 'country';
@@ -433,8 +464,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // it restores the old raw-column predicate for a fast revert.
     const canonical = parseJobFilters(searchParams);
     const canonicalKinds = canonical.kinds;
+    const requestedDirectionCodes = resolveDirectionCodes(searchParams.getAll('direction_code'));
+    const directionCodesForFilter = requestedDirectionCodes.length > 0
+      ? requestedDirectionCodes
+      : canonicalDirectionFilterEnabled()
+        ? resolveDirectionCodes(directions)
+        : [];
     const canonicalKindEnabled = (process.env.JOBS_CANONICAL_KIND ?? 'true').toLowerCase() !== 'false';
     const wantsCanonical = canonicalKinds.length > 0
+      || directionCodesForFilter.length > 0
       || canonical.functions.length > 0
       || canonical.modes.length > 0
       || canonical.bands.length > 0
@@ -594,7 +632,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (continents.length > 0) query = query.in('continent', continents);
       }
 
-      if (directions.length > 0) query = query.in('direction', expandMappedValues(directions, directionMapping));
+      if (useCanonical && directionCodesForFilter.length > 0) {
+        query = query.in('direction_code', directionCodesForFilter);
+      } else if (directions.length > 0) {
+        query = query.in('direction', expandDirectionValues(directions));
+      } else if (directionCodesForFilter.length > 0) {
+        query = query.in('direction', expandDirectionValues(directionCodesForFilter));
+      }
 
       const queryOffset = offset;
       return query.range(queryOffset, rangeEnd);

@@ -1613,7 +1613,13 @@ function JobsContent() {
                         )}
                       </FilterSection>
                       <FilterSection label={t('jobs.direction')} icon={Briefcase}>
-                        <CheckboxOptions options={configs.direction || []} selected={draftDirections} onChange={setDraftDirections} t={t} />
+                        {process.env.NEXT_PUBLIC_JOBS_DIRECTION_FILTER === 'on' ? (
+                          <CheckboxOptions options={configs.direction || []} selected={draftDirections} onChange={setDraftDirections} t={t} />
+                        ) : (
+                          <p className="rounded-lg border border-dashed border-zinc-200 px-3 py-2 text-xs text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                            {t('jobs.directionCalibrating')}
+                          </p>
+                        )}
                       </FilterSection>
                       <FilterSection label={t('jobs.company')} icon={Building2}>
                         <BrandOptions

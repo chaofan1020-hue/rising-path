@@ -19,6 +19,7 @@ import {
 import { enrichGreenhouseOffices } from '@/lib/greenhouse-location-enrichment';
 import { enrichAshbyLocations } from '@/lib/ashby-location-enrichment';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { classifyDirection, deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -503,19 +504,12 @@ async function closeJobsByField(
   return { closedIds, failures };
 }
 
-function inferDirection(item: JobsFeedItem): string {
-  const value = `${text(item.job_function)} ${text(item.department)} ${text(item.title)}`.toLowerCase();
-  if (/quant|trading|trader/.test(value)) return 'Quant';
-  if (/investment banking|ibd|sales.?and.?trading|capital markets/.test(value)) return 'IBD/S&T';
-  if (/risk|compliance|fraud|regulatory/.test(value)) return 'Risk';
-  if (/machine learning|artificial intelligence|\bml\b|\bai\b|research scientist/.test(value)) return 'ML/AI';
-  if (/data|analytics|statistic/.test(value)) return 'Data';
-  if (/software|developer|engineering|engineer|technology|\bswe\b|devops|infrastructure/.test(value)) return 'SDE';
-  if (/product|program manager/.test(value)) return 'PM';
-  if (/consult/.test(value)) return 'Consulting';
-  if (/marketing|communications|brand/.test(value)) return 'MKT';
-  if (/legal|attorney|counsel/.test(value)) return 'Legal';
-  return 'Finance';
+function inferDirection(item: JobsFeedItem): ReturnType<typeof classifyDirection> {
+  return classifyDirection({
+    title: text(item.title),
+    department: text(item.department),
+    job_function: text(item.job_function),
+  });
 }
 
 function inferJobType(item: JobsFeedItem): string {
@@ -692,12 +686,22 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     },
   };
 
+  const resolvedDirection = inferDirection(item);
+  const directionFields = deriveDirectionFieldsEnabled()
+    ? {
+      direction_code: resolvedDirection.directionCode,
+      direction_origin: resolvedDirection.directionOrigin,
+      direction_confidence: resolvedDirection.directionConfidence,
+    }
+    : {};
+
   return {
     ...v2Fields,
+    ...directionFields,
     title: title.substring(0, 255),
     company: company.substring(0, 255),
     region: location.substring(0, 100),
-    direction: inferDirection(item),
+    direction: resolvedDirection.direction,
     audience: '留学生',
     job_type: inferJobType(item).substring(0, 50),
     employment_category: employmentCategory.substring(0, 20),

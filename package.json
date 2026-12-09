@@ -105,6 +105,8 @@
     "sync:job-connector": "tsx scripts/sync-job-connector.ts",
     "backfill:connector-experience": "tsx scripts/backfill-connector-experience.ts",
     "backfill:employment-kind": "tsx scripts/backfill-employment-kind.ts",
+    "backfill:direction": "tsx scripts/backfill-direction.ts",
+    "test:job-direction": "tsx scripts/test-job-direction.ts",
     "backfill:connector-fields": "tsx scripts/backfill-connector-fields.ts",
     "backfill:greenhouse-descriptions": "tsx scripts/backfill-greenhouse-descriptions.ts",
     "backfill:official-details": "tsx scripts/backfill-official-job-details.ts",

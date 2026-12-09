@@ -4,6 +4,7 @@ import type { JobAvailabilityStatus, JobLinkHealth } from '@/lib/job-link-health
 import { isDisplayableJobDescription } from '@/lib/job-content';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
+import { deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -26,6 +27,9 @@ export interface JobSyncRecord {
   company: string;
   region: string;
   direction: string;
+  direction_code?: string | null;
+  direction_origin?: 'official' | 'rule' | 'unknown' | null;
+  direction_confidence?: number | null;
   audience: string;
   job_type: string | null;
   description: string | null;
@@ -541,6 +545,11 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
   // the function on update as well, so the value never goes stale.
   if (deriveFieldsEnabled()) {
     Object.assign(payload as Record<string, unknown>, deriveJobFields(job));
+  }
+  if (!deriveDirectionFieldsEnabled()) {
+    delete (payload as Record<string, unknown>).direction_code;
+    delete (payload as Record<string, unknown>).direction_origin;
+    delete (payload as Record<string, unknown>).direction_confidence;
   }
   return payload;
 }

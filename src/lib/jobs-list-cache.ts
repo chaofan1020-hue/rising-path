@@ -56,7 +56,7 @@ const KEY_VERSION = 'v1';
  * `parseJobFilters`): splitting, trimming and sorting them is semantics
  * preserving, because the route turns them into `in (...)` predicates.
  */
-const COMMA_LIST_KEYS = new Set(['country', 'continent', 'kind', 'function', 'mode', 'band']);
+const COMMA_LIST_KEYS = new Set(['country', 'continent', 'kind', 'function', 'mode', 'band', 'direction_code']);
 
 /**
  * Parameters that may repeat (`?region=美国&region=英国`) and whose order is not
