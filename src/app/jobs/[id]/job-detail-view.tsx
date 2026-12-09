@@ -53,6 +53,7 @@ import { pickEligibleResumeId } from '@/lib/resume-availability';
 import { readActiveResumeId, writeActiveResumeId } from '@/lib/active-resume';
 import type { SalaryBenchmark } from '@/lib/salary-benchmark';
 import { getJobDeadlineRemaining } from '@/lib/job-deadline';
+import { formatEmploymentKind } from '@/lib/job-employment-kind';
 import {
   buildJobCardV2,
   formatRelativeTime,
@@ -97,6 +98,9 @@ interface Job {
   deadline_time_zone?: string | null;
   application_deadline?: string | null;
   job_type?: string;
+  employment_type?: string | null;
+  employment_category?: string | null;
+  employment_kind?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
   experience_text?: string | null;
@@ -490,8 +494,10 @@ function JobDetailContent({
     company: job.company,
     region: job.region,
     sponsorship: job.sponsorship,
-    employment_type: job.job_type,
-    employment_category: job.audience,
+    employment_kind: job.employment_kind ?? null,
+    job_type: job.job_type ?? null,
+    employment_type: job.employment_type ?? null,
+    employment_category: job.employment_category ?? null,
     experience_min_years: job.experience_min_years,
     experience_max_years: job.experience_max_years,
     salary_range: job.salary_range,
@@ -506,7 +512,7 @@ function JobDetailContent({
   const salaryLabel = formatSalaryView(cardV2.salary, locale) ?? (job.salary_range?.trim() || null);
   const workModelLabel = cardV2.location.workModel ? t(`jobCard.workModel.${cardV2.location.workModel}`) : null;
   const levelLabel = cardV2.level ? t(`jobCard.level.${cardV2.level}`) : null;
-  const employmentLabel = cardV2.employment ? t(`jobCard.employment.${cardV2.employment}`) : null;
+  const employmentLabel = formatEmploymentKind(cardV2.employment, t);
   const locationLabel = cardV2.location.count
     ? t('jobCard.locationsCount', { count: cardV2.location.count })
     : cardV2.location.label;

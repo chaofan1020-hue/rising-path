@@ -68,6 +68,41 @@ function isMissingStructure(error: { code?: string; message?: string }): boolean
   );
 }
 
+/**
+ * Live `employment_kind` counts (T1).
+ *
+ * `job_facet_counts` is refreshed by a sync hook that stopped updating on
+ * 2026-12-04; the kind counts are the one dimension the P0 acceptance compares
+ * with the listing total, so they cannot be served from that stale table. The
+ * migration provides `get_job_employment_kind_counts()` (one GROUP BY, ~300 ms).
+ * Before the migration reaches an environment, fall back to six exact head
+ * counts against the view — slower but still correct. The endpoint caches for
+ * five minutes, so this runs at most once per cache window.
+ */
+async function loadLiveEmploymentKindCounts(
+  client: ReturnType<typeof getSupabaseClient>,
+): Promise<FacetDimension[] | null> {
+  const rpc = await client.rpc('get_job_employment_kind_counts');
+  if (!rpc.error && Array.isArray(rpc.data) && rpc.data.length > 0) {
+    const rows = (rpc.data as Array<{ code: string; jobs: number | string }>).map((row) => ({
+      dimension: 'employment_kind',
+      value: row.code,
+      jobs: Number(row.jobs) || 0,
+    }));
+    return sortValues('employment_kind', rows);
+  }
+
+  const results = await Promise.all(KIND_VALUES.map(async (value) => {
+    const { count, error } = await client
+      .from('jobs_search_v1')
+      .select('id', { count: 'exact', head: true })
+      .eq('employment_kind', value);
+    return error ? null : { dimension: 'employment_kind', value, jobs: typeof count === 'number' ? count : 0 };
+  }));
+  if (results.some((row) => row === null)) return null;
+  return sortValues('employment_kind', results as FacetRow[]);
+}
+
 export async function GET(request: NextRequest) {
   const denied = await requireJobAccess(request);
   if (denied) return denied;
@@ -102,6 +137,13 @@ export async function GET(request: NextRequest) {
   const dimensions: Record<string, FacetDimension[]> = {};
   for (const [dimension, dimensionRows] of Object.entries(grouped)) {
     dimensions[dimension] = sortValues(dimension, dimensionRows);
+  }
+
+  // T1: replace the stale precomputed kind bucket with live counts (or keep it
+  // when every live path is unavailable — showing no badge beats a wrong one).
+  const liveKindCounts = await loadLiveEmploymentKindCounts(client);
+  if (liveKindCounts) {
+    dimensions.employment_kind = liveKindCounts;
   }
 
   // Every dimension partitions the same catalogue, so any complete dimension

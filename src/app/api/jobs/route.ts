@@ -293,30 +293,6 @@ async function fetchSummaryHeavyFields(
   return out;
 }
 
-function isEntryLevelJobCompatible(job: Record<string, unknown>): boolean {
-  const min = typeof job.experience_min_years === 'number'
-    ? job.experience_min_years
-    : Number(job.experience_min_years);
-  const max = typeof job.experience_max_years === 'number'
-    ? job.experience_max_years
-    : Number(job.experience_max_years);
-  if (Number.isFinite(min) && min > 1) return false;
-  if (Number.isFinite(max) && max > 1 && Number.isFinite(min) && min > 1) return false;
-
-  // Keep a defensive text check for legacy rows whose numeric experience was
-  // never parsed. It only matches explicit years-of-experience requirements,
-  // not incidental mentions such as "three years of product history".
-  const text = [job.experience_text, job.title, job.description, job.requirements]
-    .map((value) => typeof value === 'string' ? value : '')
-    .join(' ')
-    .replace(/\s+/g, ' ');
-  // Titles are often the only structured signal on legacy rows. A clearly
-  // senior/management title is incompatible with an internship or campus
-  // result even when its experience field was never parsed.
-  if (/\b(?:senior|sr\.?|lead|principal|staff|manager|director|vice\s+president|vp|head\s+of|chief)\b/i.test(String(job.title || ''))) return false;
-  return !/(?:at\s+least|minimum(?:\s+of)?|requires?|must\s+have|\bof)\s*(?:\d+(?:\.\d+)?\s*\+?|\d+(?:\.\d+)?\s*(?:-|to|–|—)\s*\d+(?:\.\d+)?)\s*(?:years?|yrs?|年)\s*(?:of\s+)?(?:professional\s+)?experience\b/i.test(text);
-}
-
 type ListingQueryOptions = {
   /** Use jobs_search_v1 (canonical vocabulary); set false after a downgrade. */
   canonical: boolean;
@@ -388,7 +364,6 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const regions = searchParams.getAll('region');
     const directions = searchParams.getAll('direction');
     const audience = searchParams.get('audience');
-    const jobType = searchParams.get('job_type');
     // `sponsorship` is the storage column name and stays the canonical query
     // key; `sponsor` is the documented short alias. They must not diverge.
     const sponsorshipRaw = (searchParams.get('sponsorship') || searchParams.get('sponsor') || '').trim();
@@ -451,14 +426,14 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const explicitOffset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : null;
     const offset = explicitOffset ?? (pageNumber !== null ? (pageNumber - 1) * pageLimit : 0);
 
-    // S2: canonical filter vocabulary (0173/0174). The browse UI writes
-    // `kind`/`mode`/`band`/`salary`/`posted`; the legacy `job_type` is folded
-    // into the same predicate so both spellings hit one index instead of two
-    // different code paths drifting apart.
+    // S2: canonical filter vocabulary (0173/0174 + 0181). The browse UI writes
+    // `kind`; the legacy `job_type` is folded into the same normalizer and never
+    // compared with `job_type` directly, so `?kind=实习` and `?job_type=实习`
+    // return the same rows. `JOBS_CANONICAL_KIND=false` is the rollback switch:
+    // it restores the old raw-column predicate for a fast revert.
     const canonical = parseJobFilters(searchParams);
-    const canonicalKinds = canonical.kinds.length > 0
-      ? canonical.kinds
-      : (jobType && ['实习', '校招', '社招', '兼职', '合同'].includes(jobType) ? [jobType] : []);
+    const canonicalKinds = canonical.kinds;
+    const canonicalKindEnabled = (process.env.JOBS_CANONICAL_KIND ?? 'true').toLowerCase() !== 'false';
     const wantsCanonical = canonicalKinds.length > 0
       || canonical.functions.length > 0
       || canonical.modes.length > 0
@@ -468,13 +443,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
     const company = searchParams.get('company')?.trim() || '';
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
-    const entryLevelFilter = jobType === '实习' || jobType === '校招';
-    const rangeEnd = entryLevelFilter ? offset + (pageLimit * 3) : offset + pageLimit;
+    const rangeEnd = offset + pageLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
-    // Entry-level rows are re-filtered in JS from the raw text, so that path
-    // still needs the full projection; every other summary request only needs
-    // the card columns plus the heavy columns fetched by id afterwards.
-    const summaryLightProjection = summaryOnly && !entryLevelFilter;
+    // Summary requests only need the card columns plus the heavy columns fetched
+    // by id afterwards.
+    const summaryLightProjection = summaryOnly;
 
     // A planner estimate was 19 % off on the unfiltered catalogue (268,813 shown
     // while the facet panel next to it said 330,449), so the two disagreed.
@@ -485,7 +458,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // indexable, planned otherwise.
     const textFiltered = Boolean(search) || Boolean(company) || exactCompanies.length > 0;
     const regionTextScan = regions.length > 0 && !regionListingFilter;
-    const exactCountSafe = !textFiltered && !regionTextScan && !entryLevelFilter;
+    const exactCountSafe = !textFiltered && !regionTextScan;
 
     // Keep the public listing usable while a deployment is applying the target
     // region / listing view migration. The indexed path is fast; the fallback
@@ -555,7 +528,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (status !== 'all') query = query.in('display_status', ['listed', 'enriched']);
 
       if (audience && audience !== '全部') query = query.eq('audience', audience);
-      if (jobType && jobType !== '全部') query = query.eq('job_type', jobType);
+      if (!canonicalKindEnabled) {
+        // Rollback path only: the old raw-column predicate, exactly as it was
+        // before T1. `job_type` is not read in the canonical path.
+        const legacyKind = searchParams.get('job_type');
+        if (legacyKind && legacyKind !== '全部') query = query.eq('job_type', legacyKind);
+      }
       if (sponsorship && sponsorship !== '全部') query = query.eq('sponsorship', sponsorship);
 
       // Canonical vocabulary: equality on derived columns, which are covered by
@@ -571,6 +549,10 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           const since = new Date(Date.now() - POSTED_INTERVAL_MS[canonical.posted]).toISOString();
           query = query.gte('posted_at', since);
         }
+      } else if (canonicalKindEnabled && canonicalKinds.length > 0) {
+        // Degraded read path (0174 view unavailable during a rolling deploy):
+        // never let a kind filter silently degrade into "all jobs".
+        query = query.in('job_type', canonicalKinds);
       }
       if (exactCompanies.length > 0) query = query.in('company', exactCompanies);
       if (company) query = query.ilike('company', `%${escapePostgrestSearchTerm(company)}%`);
@@ -614,7 +596,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
       if (directions.length > 0) query = query.in('direction', expandMappedValues(directions, directionMapping));
 
-      const queryOffset = entryLevelFilter ? 0 : offset;
+      const queryOffset = offset;
       return query.range(queryOffset, rangeEnd);
     };
 
@@ -692,7 +674,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       console.error('Jobs listing query failed', {
         code: error.code,
         message: error.message,
-        filters: { regions, directions, functions: canonical.functions, jobType, sponsorship, status, countries, continents, hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
+        filters: { regions, directions, functions: canonical.functions, jobType: searchParams.get('job_type'), sponsorship, status, countries, continents, hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
         canonical: options.canonical,
         indexes: {
           listingView: options.listingView,
@@ -733,20 +715,14 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
       )
       : null;
-    const filteredCandidates = entryLevelFilter
-      ? jobRows.filter(isEntryLevelJobCompatible)
-      : jobRows;
-    const hasMore = entryLevelFilter
-      ? filteredCandidates.length > offset + pageLimit || jobRows.length > rangeEnd
-      : jobRows.length > pageLimit;
-    const filteredJobs = entryLevelFilter
-      ? filteredCandidates.slice(offset, offset + pageLimit)
-      : filteredCandidates.slice(0, pageLimit);
+    const filteredCandidates = jobRows;
+    const hasMore = jobRows.length > pageLimit;
+    const filteredJobs = jobRows.slice(0, pageLimit);
 
     // A short page proves the exact total without a COUNT(*) over the whole
     // index. Otherwise an indexable query already carries the exact count from
     // PostgREST; only the scan-prone queries keep the planner estimate.
-    const shortPageTotal = !entryLevelFilter && jobRows.length <= pageLimit
+    const shortPageTotal = jobRows.length <= pageLimit
       ? offset + jobRows.length
       : null;
     const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
@@ -853,6 +829,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         title: string | null;
         company: string | null;
         sponsorship: string | null;
+        job_type: string | null;
         employment_type: string | null;
         employment_category: string | null;
         experience_min_years: number | null;
@@ -903,6 +880,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         company: cardSource.company,
         region: visibleLocation ? sanitizedJob.region : null,
         sponsorship: cardSource.sponsorship,
+        employment_kind: (sanitizedJob as { employment_kind?: string | null }).employment_kind ?? null,
+        job_type: cardSource.job_type,
         employment_type: cardSource.employment_type,
         employment_category: cardSource.employment_category,
         experience_min_years: cardSource.experience_min_years,
@@ -935,6 +914,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         // does not need two copies of the same card.
         ...(summaryOnly ? {} : { card }),
         card_v2: cardV2,
+        // T1: the canonical employment kind on the row itself, resolved by the
+        // same resolver as the card chip so a client never re-derives it from
+        // `job_type`. `unknown` is kept here because it is a real `?kind=`
+        // filter value; the card chip hides it since it has nothing to say.
+        employment_kind: cardV2.employment ?? 'unknown',
         salary_range: visibleSalary ? sanitizedJob.salary_range : null,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? sanitizedJob.region : '未注明',

@@ -25,7 +25,8 @@ import { apiFetch } from '@/lib/api-client';
 import { Header1 } from '@/components/header1';
 import { JobGeoFilter, type JobFilterFacets } from '@/components/job-geo-filter';
 import { ActiveFilterChips, BrowseRail, FilterSelect, JobsSearchInput, ResultsCount } from '@/components/jobs-v2/jobs-browse';
-import { FUNCTION_VALUES } from '@/lib/job-filter-params';
+import { FUNCTION_VALUES, KIND_VALUES } from '@/lib/job-filter-params';
+import { formatEmploymentKind, resolveEmploymentKindForDisplay } from '@/lib/job-employment-kind';
 import { facetCountMap, useJobFacets } from '@/hooks/use-job-facets';
 import { browseSearchMatches, browseStateToFilters, buildBrowseUrl, readBrowseState } from '@/lib/job-filter-url';
 import { useLanguage } from '@/lib/language-context';
@@ -49,6 +50,8 @@ interface Job {
   employment_category?: string | null;
   employment_type?: string | null;
   job_type?: string | null;
+  /** Canonical employment kind resolved server-side (T1); same value as `card_v2.employment`. */
+  employment_kind?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
   experience_text?: string | null;
@@ -198,11 +201,17 @@ const mainRegions = [
 
 const TARGET_REGION_LABELS = new Set(mainRegions.map((region) => region.config_value));
 
-const jobTypeOptions: JobConfig[] = [
-  { id: -101, config_type: 'job_type', config_value: '实习', sort_order: 1, is_active: true },
-  { id: -102, config_type: 'job_type', config_value: '校招', sort_order: 2, is_active: true },
-  { id: -103, config_type: 'job_type', config_value: '社招', sort_order: 3, is_active: true },
-];
+// Single source: the six canonical employment codes (T1). The old local
+// three-value list hid 兼职/合同/unknown even though the API already filtered on
+// them; deriving from KIND_VALUES keeps the filter, the facet counts and the
+// card label on the same vocabulary.
+const jobTypeOptions: JobConfig[] = KIND_VALUES.map((value, index) => ({
+  id: -101 - index,
+  config_type: 'job_type',
+  config_value: value,
+  sort_order: index + 1,
+  is_active: true,
+}));
 
 const sponsorshipOptions: JobConfig[] = [
   { id: -111, config_type: 'sponsorship', config_value: 'yes', sort_order: 1, is_active: true },
@@ -453,6 +462,13 @@ function BrandOptions({
 function JobBadges({ job, t }: { job: Job; t: (key: string, params?: Record<string, string | number>) => string }) {
   const { locale } = useLanguage();
   const postedAt = formatPostedDate(job.posted_at, locale);
+  // T1: the employment chip reads the canonical kind the API resolved, not the
+  // legacy `employment_category` column, so the list card, the side panel and
+  // the detail page cannot disagree. `unknown` stays hidden (nothing to say).
+  const employmentLabel = formatEmploymentKind(
+    resolveEmploymentKindForDisplay(job.employment_kind, job.job_type),
+    t,
+  );
   return (
     <div className="flex flex-wrap gap-1.5 md:gap-2">
       <Badge variant="secondary" className="max-w-full rounded-md text-xs bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 hover:bg-zinc-100" translate="no">
@@ -467,9 +483,9 @@ function JobBadges({ job, t }: { job: Job; t: (key: string, params?: Record<stri
         <Users className="h-3 w-3 mr-1" />
         {localizeJobEnum(job.audience, t)}
       </Badge>
-      {job.employment_category && job.employment_category !== '未知' && (
+      {employmentLabel && (
         <Badge variant="outline" className="rounded-md text-xs border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300">
-          {localizeJobEnum(job.employment_category, t)}
+          {employmentLabel}
         </Badge>
       )}
       {formatExperienceLabel(job, t) && (
@@ -711,7 +727,7 @@ function JobListRow({
           <JobListMeta
             experience={formatExperienceLabel(job, t)}
             direction={localizeJobEnum(job.direction, t)}
-            jobType={localizeJobEnum(job.job_type, t)}
+            jobType={formatEmploymentKind(resolveEmploymentKindForDisplay(job.employment_kind, job.job_type), t) ?? ''}
             postedLabel={postedLabel}
           />
         </div>
@@ -1038,7 +1054,7 @@ function JobsContent() {
     selectedCountryNames.length > 0 ? { id: 'country', label: `${t('jobs.region')}: ${selectedCountryNames.join(', ')}` } : null,
     selectedDirections.length > 0 ? { id: 'direction', label: `${t('jobs.direction')}: ${selectedDirections.join(', ')}` } : null,
     selectedCompanies.length > 0 ? { id: 'company', label: `${t('jobs.company')}: ${selectedCompanies.join(', ')}` } : null,
-    selectedJobType ? { id: 'job-type', label: `${t('jobs.jobType')}: ${selectedJobType}` } : null,
+    selectedJobType ? { id: 'job-type', label: `${t('jobs.jobType')}: ${formatEmploymentKind(selectedJobType, t) ?? selectedJobType}` } : null,
     selectedSponsorship ? {
       id: 'sponsorship',
       label: `${t('jobs.sponsorship')}: ${selectedSponsorship === 'yes' ? t('jobs.sponsorshipYes') : selectedSponsorship === 'no' ? t('jobs.sponsorshipNo') : t('jobs.sponsorshipUnknown')}`,
@@ -1066,7 +1082,7 @@ function JobsContent() {
       if (selectedCompanies.length > 0) {
         selectedCompanies.forEach(company => params.append('company_exact', company));
       }
-      if (selectedJobType) params.append('job_type', selectedJobType);
+      if (selectedJobType) params.append('kind', selectedJobType);
       if (selectedSponsorship) params.append('sponsorship', selectedSponsorship);
       if (debouncedSearchTerm.trim()) params.set('search', debouncedSearchTerm.trim());
       params.set('diverse', '1');
@@ -1420,7 +1436,7 @@ function JobsContent() {
   const activeFilterChips = [
     searchTerm.trim() ? { id: 'q', label: `“${searchTerm.trim()}”`, onRemove: () => removeFilter(() => setSearchTerm('')) } : null,
     selectedFunction ? { id: 'function', label: t(`jobs.function.${selectedFunction}`), onRemove: () => removeFilter(() => setSelectedFunction('')) } : null,
-    selectedJobType ? { id: 'jobType', label: localizeJobEnum(selectedJobType, t), onRemove: () => removeFilter(() => setSelectedJobType('')) } : null,
+    selectedJobType ? { id: 'jobType', label: formatEmploymentKind(selectedJobType, t) ?? selectedJobType, onRemove: () => removeFilter(() => setSelectedJobType('')) } : null,
     selectedSponsorship
       ? {
         id: 'sponsorship',
@@ -1535,7 +1551,7 @@ function JobsContent() {
                 value={selectedJobType}
                 options={jobTypeOptions.map((item) => ({
                   value: item.config_value,
-                  label: localizeJobEnum(item.config_value, t),
+                  label: formatEmploymentKind(item.config_value, t) ?? item.config_value,
                   count: kindCounts?.[item.config_value] ?? null,
                 }))}
                 onChange={(value) => {
@@ -1612,7 +1628,7 @@ function JobsContent() {
                         />
                       </FilterSection>
                       <FilterSection label={t('jobs.jobType')} icon={Briefcase}>
-                        <RadioOptions value={draftJobType} options={jobTypeOptions} allLabel={t('jobs.any')} onChange={setDraftJobType} formatValue={(value) => localizeJobEnum(value, t)} />
+                        <RadioOptions value={draftJobType} options={jobTypeOptions} allLabel={t('jobs.any')} onChange={setDraftJobType} formatValue={(value) => formatEmploymentKind(value, t) ?? value} />
                       </FilterSection>
                       <FilterSection label={t('jobs.sponsorship')} icon={Users}>
                         <RadioOptions value={draftSponsorship} options={sponsorshipOptions} allLabel={t('jobs.any')} onChange={setDraftSponsorship} formatValue={(value) => value === 'yes' ? t('jobs.sponsorshipYes') : value === 'no' ? t('jobs.sponsorshipNo') : t('jobs.sponsorshipUnknown')} />

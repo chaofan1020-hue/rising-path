@@ -15,7 +15,13 @@
  * and a stale `?mode=Remote` should degrade to "no mode filter", not 400.
  */
 
-export const KIND_VALUES = ['实习', '校招', '社招', '兼职', '合同'] as const;
+import {
+  EMPLOYMENT_KIND_CODES,
+  normalizeEmploymentKind,
+  type EmploymentKindCode,
+} from './job-employment-kind';
+
+export const KIND_VALUES = EMPLOYMENT_KIND_CODES;
 export const MODE_VALUES = ['remote', 'hybrid', 'onsite'] as const;
 export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+'] as const;
 export const SPONSOR_VALUES = ['yes', 'no'] as const;
@@ -127,6 +133,29 @@ function clampInt(value: string | undefined, fallback: number, min: number, max:
   return Math.min(Math.max(parsed, min), max);
 }
 
+/**
+ * `kind` is the canonical parameter; `job_type` is the legacy alias kept for one
+ * release so old share links keep working. Both go through the taxonomy
+ * normalizer, so `?kind=intern`, `?kind=实习` and `?job_type=Internship` are the
+ * same filter. Unknown spellings are dropped (never rejected).
+ */
+function pickEmploymentKinds(input: QueryInput): EmploymentKind[] {
+  const seen = new Set<string>();
+  const out: EmploymentKind[] = [];
+  // `kind` wins when both are present; the legacy alias is only a fallback for
+  // links written before T1, never a second AND-ed source.
+  const canonical = readAll(input, 'kind');
+  const rawKinds = canonical.length > 0 ? canonical : readAll(input, 'job_type');
+  for (const raw of rawKinds) {
+    const code: EmploymentKindCode | null = normalizeEmploymentKind(raw);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+    if (out.length >= MAX_MULTI) break;
+  }
+  return out;
+}
+
 export function parseJobFilters(input: QueryInput): JobFilters {
   const q = (readOne(input, 'q') ?? readOne(input, 'search') ?? '').trim().slice(0, 120);
   const countries = pick(
@@ -143,7 +172,7 @@ export function parseJobFilters(input: QueryInput): JobFilters {
   return {
     q,
     functions: pick(readAll(input, 'function'), FUNCTION_VALUES),
-    kinds: pick(readAll(input, 'kind'), KIND_VALUES),
+    kinds: pickEmploymentKinds(input),
     modes: pick(readAll(input, 'mode'), MODE_VALUES),
     bands: pick(readAll(input, 'band'), BAND_VALUES),
     countries,

@@ -21,6 +21,7 @@ import Link from 'next/link';
 import { ArrowUpRight, Check, Heart, Loader2, Plus } from 'lucide-react';
 
 import { EmployerMark } from '@/components/employer-mark';
+import { formatEmploymentKind } from '@/lib/job-employment-kind';
 import {
   formatRelativeTime,
   formatSalaryView,
@@ -66,7 +67,7 @@ export function JobCardV2({
   const { t, locale } = useLanguage();
   const salary = formatSalaryView(card.salary, locale);
   const posted = formatRelativeTime(card.postedAt, locale);
-  const employment = card.employment ? t(`jobCard.employment.${card.employment}`) : null;
+  const employment = formatEmploymentKind(card.employment, t);
   const workModel = card.location.workModel ? t(`jobCard.workModel.${card.location.workModel}`) : null;
   const level = card.level ? t(`jobCard.level.${card.level}`) : null;
   const locationLabel = card.location.count

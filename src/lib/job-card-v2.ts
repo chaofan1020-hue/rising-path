@@ -21,12 +21,14 @@
  */
 
 import {
-  normaliseEmploymentType,
   parseSalaryRange,
   titleCaseSkill,
   type CardJobInput,
-  type EmploymentKind,
 } from './job-card';
+import {
+  resolveEmploymentKindForDisplay,
+  type EmploymentKindCode,
+} from './job-employment-kind';
 
 /* ------------------------------------------------------------------- types */
 
@@ -85,7 +87,7 @@ export interface JobCardV2Model {
     workModel: WorkModel | null;
   };
   level: SeniorityLevel | null;
-  employment: EmploymentKind | null;
+  employment: EmploymentKindCode | null;
   /** null means "not listed" — render it, do not hide it. */
   salary: SalaryView | null;
   postedAt: string | null;
@@ -117,6 +119,13 @@ export interface CompanySponsorshipHistory {
 
 export interface JobCardV2Input extends CardJobInput {
   workplace_type?: string | null;
+  /** Canonical value once 0181 has backfilled the column. */
+  employment_kind?: string | null;
+  /**
+   * Legacy spelling. Kept in the contract because most rows still only carry
+   * `job_type`; the resolver folds it into the same code the filter uses.
+   */
+  job_type?: string | null;
   /** Pre-resolved logo candidates; the fallback path when no company_meta is joined. */
   logo_url?: string | null;
   logo_fallback_url?: string | null;
@@ -564,8 +573,15 @@ export function buildJobCardV2(job: JobCardV2Input): JobCardV2Model {
   // Feeds collapse multi-site postings to "3 Locations"; keep the count, but let
   // the UI localise it instead of printing the raw English label.
   const bulkLocations = /^(\d+)\s*locations?$/i.exec((job.region ?? '').trim());
-  const employment = normaliseEmploymentType(job.employment_type)
-    ?? normaliseEmploymentType(job.employment_category);
+  // One resolver for the list card and the detail page: the DB canonical column
+  // first (after 0181), then the legacy `job_type`, then the raw employment
+  // fields. `unknown` is hidden here because the chip has nothing to say.
+  const employment = resolveEmploymentKindForDisplay(
+    job.employment_kind,
+    job.job_type,
+    job.employment_type,
+    job.employment_category,
+  );
   const salary = readSalaryView(job.salary_range);
   const id = job.id === null || job.id === undefined ? '' : String(job.id);
 

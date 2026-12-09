@@ -151,7 +151,9 @@ assert.equal(model.company.industry.length, 3);
 assert.equal(model.company.oneLiner?.startsWith('Chainguard is'), true);
 assert.deepEqual(model.location, { label: 'Seattle, WA', extra: 1, count: null, workModel: 'remote' });
 assert.equal(model.level, 'senior');
-assert.equal(model.employment, 'full_time');
+// T1: "Full-time" is the canonical 社招 code, not the old four-value
+// full_time/part_time enum. The card and the detail page share this resolver.
+assert.equal(model.employment, '社招');
 assert.equal(formatSalaryView(model.salary, 'zh-CN'), '$157K–184K/年');
 assert.deepEqual(model.sponsorship, { kind: 'explicit', basis: 'jd' });
 assert.equal(model.skills.length, 6);

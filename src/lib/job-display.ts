@@ -20,10 +20,14 @@ const CN_ENUM_KEYS: Record<string, string> = {
   '实习': 'jobs.enum.internship',
   '校招': 'jobs.enum.newGrad',
   '社招': 'jobs.enum.experienced',
+  '兼职': 'jobs.enum.partTime',
+  '合同': 'jobs.enum.contract',
   '留学生': 'jobs.enum.intlStudents',
   '未注明': 'jobs.enum.notSpecified',
   // 采集源把缺字段的岗位写成“未知”，英文界面下必须显示成 Unknown/Not specified
   '未知': 'jobs.enum.notSpecified',
+  // Canonical taxonomy uses the English word for the unclassified bucket.
+  'unknown': 'jobs.enum.notSpecified',
   // 地区筛选项同样以中文存储（/api/configs 返回的就是这些值），英文界面下不能直接展示
   '北美': 'jobs.region.northAmerica',
   '美国': 'jobs.region.us',

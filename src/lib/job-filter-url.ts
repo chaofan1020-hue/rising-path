@@ -20,12 +20,15 @@ import {
   serializeJobFilters,
 } from './job-filter-params';
 
-/** Every key this module owns. `search` is the legacy alias of `q`. */
+/** Every key this module owns. `search` is the legacy alias of `q`, and
+ * `job_type` is the legacy alias of `kind` (kept readable for one release, then
+ * rewritten to `kind` so old share links stop carrying two spellings). */
 export const MANAGED_PARAMS = [
   'q',
   'search',
   'function',
   'kind',
+  'job_type',
   'mode',
   'band',
   'country',
