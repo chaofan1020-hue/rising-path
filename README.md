@@ -2,9 +2,9 @@
 
 这是一个基于 [Next.js 16](https://nextjs.org) + [shadcn/ui](https://ui.shadcn.com) 的全栈求职平台。
 
-> 新前端（工作台）已拆为独立仓库 `D:\UserFiles\Desktop\liorvix-web`（5300），
-> 本仓库只保留旧站页面与后端 API；边界、部署与回滚见
-> [`docs/NEW-FRONTEND-REPO.md`](./docs/NEW-FRONTEND-REPO.md)。
+> 新前端（工作台）已拆为独立 git 仓库 `./liorvix-web`（`D:\UserFiles\Desktop\rising path项目\liorvix-web`，端口 5300），
+> 本仓库只保留旧站页面、采集同步器与后端 API；双仓边界、终极排期与部署方案见
+> [`docs/MASTER-PLAN.md`](./docs/MASTER-PLAN.md) 与 [`docs/workspace-app-deploy.md`](./docs/workspace-app-deploy.md)。
 
 ## 快速开始
 
