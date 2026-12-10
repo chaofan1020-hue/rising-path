@@ -9,6 +9,7 @@
 
 import { pickAboutLinks } from '../company-profile';
 import { extractCompanyProfile, type ExtractedProfile } from '../company-profile';
+import { isAtsHost } from '../company-domain';
 import type { SiteProfile } from './types';
 import { canonicalSizeBand, hostOfUrl, normalizeCompanyName, textOrNull } from './normalize';
 
@@ -141,6 +142,9 @@ export async function loadSiteProfile(
 ): Promise<SiteProfile | null> {
   const host = hostOfUrl(domain ? `https://${domain}` : null);
   if (!host) return null;
+  // 企业招聘站 SaaS（avature / greenhouse / workday…）不是公司官网：
+  // 抓到的"简介"是招聘页文案，写进 website 还会把 avature.net 当官网。
+  if (isAtsHost(host)) return null;
 
   const home = await fetchHtml(`https://${host}/`, fetchImpl);
   if (!home) return null;

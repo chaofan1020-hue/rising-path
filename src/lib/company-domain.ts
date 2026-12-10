@@ -29,6 +29,12 @@ export const ATS_HOSTS = [
   'bamboohr.com',
   'paylocity.com',
   'ultipro.com',
+  // 12-10 实测：McKinsey 的 domain 被写成 mckinsey.avature.net，再由它推出
+  // https://avature.net/ 当官网——Avature 是企业招聘站的 SaaS 域名，不是公司官网。
+  'avature.net',
+  'jobs2web.com',
+  'brassring.com',
+  'kenexa.com',
   'jobright.ai',
   'linkedin.com',
   'indeed.com',

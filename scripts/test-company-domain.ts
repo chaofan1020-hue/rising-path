@@ -3,10 +3,19 @@ import assert from 'node:assert/strict';
 import {
   atsSlug,
   companyNameVariants,
+  isAtsHost,
   isParkedTitle,
   nameSlugs,
   registrableDomain,
 } from '../src/lib/company-domain';
+
+// 企业招聘站 SaaS 域名不是公司官网（12-10：McKinsey 的 domain 曾写成
+// mckinsey.avature.net，进而推出 https://avature.net/ 当官网）
+assert.equal(isAtsHost('mckinsey.avature.net'), true);
+assert.equal(isAtsHost('avature.net'), true);
+assert.equal(isAtsHost('careers.jobs2web.com'), true);
+assert.equal(isAtsHost('acme.com'), false);
+assert.equal(isAtsHost('mckinsey.com'), false);
 
 // 公司名 → 候选 slug
 assert.deepEqual(nameSlugs('Northrop Grumman'), ['northropgrumman', 'northrop']);

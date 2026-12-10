@@ -230,3 +230,13 @@ check('merge: ATS domain never becomes a website', () => {
   assert.equal(result.fields.website, null);
 });
 
+check('merge: enterprise ATS host (avature) never becomes a website', () => {
+  // 12-10 生产实测：McKinsey 的 domain 是 mckinsey.avature.net，曾推出 https://avature.net/
+  const result = mergeCompanyProfile({
+    company: baseCompany({ name: 'McKinsey & Company', domain: 'mckinsey.avature.net' }),
+    now: FIXED_NOW,
+  });
+  assert.equal(result.patch.website, undefined);
+  assert.equal(result.fields.website, null);
+});
+
