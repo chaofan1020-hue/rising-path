@@ -106,4 +106,37 @@ assert.deepEqual(
   { min: null, max: null, text: null },
 );
 
+// 8. SmartRecruiters multiline salary without commas & bare single-number guard
+const abbvieJd = `
+Full-time
+Salary Min: 124500
+Therapy Area: Neuroscience
+Salary Max: 236500
+Workday Global Grade: 19
+Compensation: USD
+124500
+- USD
+236500
+- yearly
+Company Description
+`;
+const abbvieSal = extractSalaryFromDescription(abbvieJd);
+assert.ok(abbvieSal);
+assert.equal(abbvieSal.parsed.min, 124500);
+assert.equal(abbvieSal.parsed.max, 236500);
+assert.equal(abbvieSal.parsed.currency, 'USD');
+assert.equal(abbvieSal.parsed.period, 'year');
+
+assert.equal(extractSalaryFromDescription('Compensation: USD 124'), null);
+const explicitHourly = extractSalaryFromDescription('Compensation: $20/hour');
+assert.ok(explicitHourly);
+assert.equal(explicitHourly.parsed.min, 20);
+assert.equal(explicitHourly.parsed.period, 'hour');
+
+const inferredHourlyRange = extractSalaryFromDescription('Pay range: $21.50 - $32.20');
+assert.ok(inferredHourlyRange);
+assert.equal(inferredHourlyRange.parsed.min, 21.5);
+assert.equal(inferredHourlyRange.parsed.max, 32.2);
+assert.equal(inferredHourlyRange.parsed.period, 'hour');
+
 console.log('job-text-extractor: all assertions passed');

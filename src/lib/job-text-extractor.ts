@@ -17,9 +17,9 @@ export interface ExtractedJobFields {
 const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+base(?:\s+salary)?|pay\s+range|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay)\b/gi;
 
 const CURRENCY_TOKEN = '(?:US\\$|CA\\$|AU\\$|HK\\$|S\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|GBP|EUR|HKD|SGD|CNY|RMB)\\b)';
-const AMOUNT_TOKEN = '\\d{2,3}(?:,\\d{3})*(?:\\.\\d{1,2})?(?:\\s*[kK])?|\\d{4,7}(?:\\.\\d{1,2})?';
+const AMOUNT_TOKEN = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{4,7}(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{1,2})?\\s*[kK]|\\d{2,3}(?:\\.\\d{1,2})?)(?!\\d)';
 const RANGE_SEP = '\\s*(?:-|–|—|~|to)\\s*';
-const PERIOD_SUFFIX = '(?:\\s*(?:per\\s*(?:year|yr|annum|month|mo|week|wk|day|hour|hr)|\\/\\s*(?:yr|year|mo|month|wk|week|day|hr|hour)|hourly|annually|per\\s+annum|a\\s+year|an\\s+hour))?';
+const PERIOD_SUFFIX = '(?:(?:\\s*(?:per\\s*(?:year|yr|annum|month|mo|week|wk|day|hour|hr)|\\/\\s*(?:yr|year|mo|month|wk|week|day|hr|hour)|a\\s+year|an\\s+hour))|(?:(?:\\s*[-–—]\\s*|\\s+)(?:hourly|annually|yearly|monthly|weekly|daily)))?';
 
 const LABELED_SALARY_RE = new RegExp(
   `(${CURRENCY_TOKEN}\\s*(?:${AMOUNT_TOKEN})(?:${RANGE_SEP}(?:${CURRENCY_TOKEN})?\\s*(?:${AMOUNT_TOKEN}))?${PERIOD_SUFFIX})`,
@@ -41,6 +41,8 @@ function validateSalaryCandidate(rawCandidate: string, surroundingContext: strin
   const { parsed } = parseSalaryRangeDetailed(cleaned, { inferHourly: true });
   if (!parsed || !parsed.currency) return null;
   if (parsed.min == null && parsed.max == null) return null;
+  // Reject bare single small numbers inferred as hourly (e.g., "USD 124") without a range or explicit /hr unit.
+  if (parsed.periodInferred === true && parsed.min === parsed.max) return null;
   const low = parsed.annualMin ?? parsed.annualMax ?? 0;
   if (low < 15_000) return null;
   return { rawText: cleaned, parsed };
@@ -59,8 +61,8 @@ export function extractSalaryFromDescription(text: string): ExtractedSalary | nu
   while ((labelMatch = SALARY_LABEL_RE.exec(source)) !== null) {
     const start = labelMatch.index;
     const windowText = source.slice(start + labelMatch[0].length, start + labelMatch[0].length + 160);
-    // Do not cross more than 2 line breaks from the salary label.
-    const bounded = windowText.split(/\r?\n/).slice(0, 3).join(' ');
+    // Allow up to 5 short lines for multi-line ATS compensation blocks (e.g. SmartRecruiters).
+    const bounded = windowText.split(/\r?\n/).slice(0, 5).join(' ');
     const amountMatch = LABELED_SALARY_RE.exec(bounded);
     if (!amountMatch) continue;
     const context = source.slice(Math.max(0, start - 60), start + labelMatch[0].length + (amountMatch.index || 0) + amountMatch[0].length + 40);
