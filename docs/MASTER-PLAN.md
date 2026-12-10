@@ -148,11 +148,11 @@
 
 | 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
 | --- | --- | --- | --- | --- | --- |
-| **Batch 1** | **J1-1** | 收口 F2-2b 双仓未提交改动并登记 `J1–J3` 治理清单 | 双仓 | 🔄 进行中 | 双仓 F2-2b 独立提交；测试与语法全绿 |
-| **Batch 1** | **J1-2** | 脏 JD 前置清洗器 + 泛词技能过滤 + 多工作模式冲突守卫 | 根仓 | ⏳ 待开工 | `test-job-jd-cleaner` 与 `tsc` 通过，屏蔽 `SkillId` / 孤立 `)` / 假技能 |
-| **Batch 1** | **J1-3** | Grounded 抽取与提拔升级 `jd-llm-v2`（提炼短句 + 覆盖脏段落 + 精准采样 `--ids`） | 根仓 | ⏳ 待开工 | `test-job-llm-extraction` 与 `test-job-llm-promotion` 全绿 |
-| **Batch 1** | **J1-4** | 真实坏样本 `jd-llm-v2` dry-run 效果对比（仅预览、不写库） | 根仓 | ⏳ 待开工 | 输出坏样本（Dell / Scale AI / Deloitte / Alice & Bob 等）前后对比与成本 |
-| **Batch 1** | **J1-5** | `liorvix-web` 详情页去重渲染 + 岗位速览 + 技能芯片 + 中文段落标题 | `liorvix-web` | ⏳ 待开工 | `node --check` 与 `smoke.spec.ts` 通过；有结构化数据时原文折叠至底部 |
+| **Batch 1** | **J1-1** | 收口 F2-2b 双仓未提交改动并登记 `J1–J3` 治理清单 | 双仓 | ✅ 已完成 | 根仓 `a081282` + 前端 `f4c8e80` 提交；`test-job-filter-contract`/`test-job-card-v2` 与前端 mock 7/7 绿 |
+| **Batch 1** | **J1-2** | 脏 JD 前置清洗器 + 泛词技能过滤 + 多工作模式冲突守卫 | 根仓 | ✅ 已完成 | 提交 `b6344e6`；`test-job-jd-cleaner` 全过、`test-job-llm-extraction` 19/19 绿 |
+| **Batch 1** | **J1-3** | Grounded 抽取与提拔升级 `jd-llm-v2`（提炼短句 + 覆盖脏段落 + 精准采样 `--ids`） | 根仓 | ✅ 已完成 | 提交 `8147a13`；`test-job-llm-extraction` 20/20、`test-job-llm-promotion` 17/17、`eslint` 全绿 |
+| **Batch 1** | **J1-4** | 真实坏样本 `jd-llm-v2` dry-run 效果对比（仅预览、不写库） | 根仓 | ✅ 已完成 | 6 条真实坏样本（Dell `#684491` / Scale AI `#407359` / Alice & Bob `#649645` / Deloitte `#222446` / ConnectWise `#683888` / GiveDirectly `#683887`）dry-run 全过，0 解析失败，¥1.82/千条 |
+| **Batch 1** | **J1-5** | `liorvix-web` 详情页去重渲染 + 岗位速览 + 技能芯片 + 中文段落标题 | `liorvix-web` | ✅ 已完成 | `node --check js/detail.js` 与 `smoke` + `job-filters` 7/7 绿；有结构化段时自动折叠官网原文到底部 `<details>` |
 | **Batch 2** | **J2-1** | `needs_detail` 空正文岗位首页推荐流降权门禁 | 根仓 | ⏳ 待开工 | 首页前排无空正文占位岗 |
 | **Batch 2** | **J2-2** | 补正文 / 清洗 / 薪资解析 / `jd-llm-v2` / `facets` 刷新收拢至单一主调度链路 | 根仓 | ⏳ 待开工 | 新入库岗位自动经历完整清洗与结构化 |
 | **Batch 3** | **J3-1** | 按公司完整批次连续 2 轮未见自动下架 | 根仓 | ⏳ 待开工 | 仅完整抓取成功批次触发差集下架 |
