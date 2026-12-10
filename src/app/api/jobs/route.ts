@@ -560,8 +560,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const limit = searchParams.get('limit');
     const offsetParam = searchParams.get('offset');
     const pageParam = searchParams.get('page');
-    const requestedLimit = Number.parseInt(limit || '100', 10);
-    const pageLimit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 100;
+    const requestedLimit = Number.parseInt(limit || '40', 10);
+    const pageLimit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 40;
 
     // `page` is 1-based (page=1 is the first page, which is what the new
     // workspace sends alongside `offset`). `offset` still wins when present so
