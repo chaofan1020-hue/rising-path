@@ -42,33 +42,109 @@ _FIELD = re.compile(
     r"\b(?:degree|bachelor'?s?|master'?s?|ph\.?d|major)\s+in\s+([A-Za-z][A-Za-z ,/&()\-]{2,60})",
     re.I)
 
-_SKILLS: dict[str, tuple[str, ...]] = {
-    "python": ("python",), "java": ("java",), "javascript": ("javascript", "js"),
-    "typescript": ("typescript",), "go": ("golang", "go "), "rust": ("rust",),
-    "c++": ("c++", "cpp"), "c#": ("c#", ".net", "dotnet"), "ruby": ("ruby",),
-    "php": ("php",), "swift": ("swift",), "kotlin": ("kotlin",), "scala": ("scala",),
-    "sql": ("sql",), "nosql": ("nosql", "mongodb", "cassandra", "dynamodb"),
-    "postgresql": ("postgres", "postgresql"), "mysql": ("mysql",),
-    "redis": ("redis",), "kafka": ("kafka",), "spark": ("spark",),
-    "airflow": ("airflow",), "dbt": ("dbt",), "snowflake": ("snowflake",),
-    "aws": ("aws", "amazon web services"), "gcp": ("gcp", "google cloud"),
-    "azure": ("azure",), "docker": ("docker",), "kubernetes": ("kubernetes", "k8s"),
-    "terraform": ("terraform",), "jenkins": ("jenkins",), "git": ("git ", "github"),
-    "react": ("react",), "angular": ("angular",), "vue": ("vue.js", "vuejs"),
-    "node": ("node.js", "nodejs"), "django": ("django",), "flask": ("flask",),
-    "spring": ("spring boot", "spring framework"),
-    "machine_learning": ("machine learning", "ml models", "deep learning"),
-    "pytorch": ("pytorch",), "tensorflow": ("tensorflow",),
-    "excel": ("excel",), "tableau": ("tableau",), "power_bi": ("power bi",),
-    "looker": ("looker",), "salesforce": ("salesforce",), "sap": ("sap ",),
-    "jira": ("jira",), "confluence": ("confluence",),
-    "figma": ("figma",), "sketch": ("sketch",),
-    "seo": ("seo",), "google_analytics": ("google analytics",),
-    "salesforce_crm": ("crm",), "quickbooks": ("quickbooks",),
-    "autocad": ("autocad",), "solidworks": ("solidworks",),
-    "clinical": ("patient care", "clinical"), "cpr": ("cpr",),
-    "forklift": ("forklift",), "cdl": ("cdl",),
-}
+# ------------------------------------------------------------------ skills
+# Canonical labels with word-boundary matching. The old substring test
+# ("excellence" contains "excel", "scalable" contains "scala") produced roughly
+# 400k false positives in production, so every token now needs a boundary on
+# both sides and names that are also ordinary English words match narrowly.
+_SKILL_PATTERNS: list[tuple[str, re.Pattern[str]]] = []
+
+
+def _skill_pattern(label: str, raw: str, flags: int = re.IGNORECASE) -> None:
+    _SKILL_PATTERNS.append((label, re.compile(raw, flags)))
+
+
+def _skill_word(label: str, token: str = "") -> None:
+    raw = re.escape(token or label)
+    _skill_pattern(label, rf"(?<![A-Za-z0-9_+#.]){raw}(?![A-Za-z0-9_+#.])")
+
+
+for _skill_label in (
+    "Python", "TypeScript", "JavaScript", "Java", "C++", "C#", "SQL",
+    "PostgreSQL", "MySQL", "MongoDB", "Redis", "Elasticsearch", "Snowflake",
+    "BigQuery", "Redshift", "Databricks", "Airflow", "dbt", "Looker", "Tableau",
+    "Power BI", "VBA", "SAS", "MATLAB", "Stata", "SPSS", "React", "Angular",
+    "GraphQL", "REST API", "gRPC", "HTML", "CSS", "Tailwind CSS", "AWS", "GCP",
+    "Google Cloud", "Azure", "Kubernetes", "Docker", "Terraform", "Ansible",
+    "Jenkins", "GitHub Actions", "CI/CD", "Linux", "PyTorch", "TensorFlow",
+    "Scikit-learn", "Hugging Face", "LangChain", "LLM", "Machine Learning",
+    "Deep Learning", "NLP", "Computer Vision", "Figma", "Adobe XD", "Photoshop",
+    "Illustrator", "SolidWorks", "AutoCAD", "CATIA", "Creo", "ANSYS", "GD&T",
+    "PLC", "Verilog", "SystemVerilog", "VHDL", "FPGA", "PCB", "Altium",
+    "Salesforce", "HubSpot", "SAP", "NetSuite", "ServiceNow", "Jira",
+    "Confluence", "Zendesk", "GAAP", "IFRS", "FP&A", "Financial Modeling",
+    "DCF", "M&A", "Bloomberg", "Capital IQ", "QuickBooks", "Hyperion", "Anaplan",
+    "SEO", "SEM", "Google Analytics", "SQL Server", "Oracle", "Ruby",
+    "Ruby on Rails", "PHP", "Laravel", "Kotlin", "Scala", ".NET", "Spring Boot",
+    "Django", "FastAPI", "Flask", "Hadoop", "Flink", "ClickHouse", "DuckDB",
+    "Prometheus", "Grafana", "Datadog", "Splunk", "Git", "Pandas", "NumPy",
+):
+    _skill_word(_skill_label)
+
+# Token differs from its display label.
+_skill_word("Apache Spark", "Spark")
+_skill_word("Apache Kafka", "Kafka")
+_skill_word("Next.js")
+_skill_word("Vue.js")
+_skill_word("Node.js")
+
+# Ambiguous English words / ATS metadata: these used to match "excel in this
+# role", "Workday Global Grade: 19", "sketch out ideas" and "the notion that".
+_skill_pattern("Excel", r"(?<![A-Za-z0-9_+#.])[Ee]xcel(?![A-Za-z0-9_+#.])(?!\s+(?:at|in|as)\b)")
+_skill_pattern(
+    "Workday",
+    r"\bWorkday\b(?!\s+(?:Global Grade|Job Requisition|Job ID|Req ID|Grade|Job Family|"
+    r"Job Profile|Job Code|Job Posting|Job Title))",
+    0,
+)
+_skill_pattern("Sketch", r"\bSketch\b", 0)
+_skill_pattern("Notion", r"\bNotion\b", 0)
+
+# Healthcare / logistics / trade tokens from the previous vocabulary.
+_skill_pattern("CPR", r"\bCPR\b", 0)
+_skill_pattern("BLS", r"\bBLS\b", 0)
+_skill_pattern("ACLS", r"\bACLS\b", 0)
+_skill_pattern("CDL", r"\bCDL\b", 0)
+_skill_pattern("Clinical", r"\bclinical\b")
+_skill_pattern("Forklift", r"\bforklift\b")
+_skill_pattern("NoSQL", r"\bNoSQL\b")
+
+# Short language names need surrounding context, exactly like the TS rules.
+_skill_pattern(
+    "Go",
+    r"\bGolang\b|(?<![A-Za-z0-9_])Go(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Python|Java|Rust|C\+\+|"
+    r"TypeScript|Kubernetes)|\s+(?:services|backend|microservices|language))",
+    0,
+)
+_skill_pattern(
+    "Rust",
+    r"\bRust\b(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Go|C\+\+|Python|TypeScript|Java)|"
+    r"\s+(?:programming|developer|engineer|services))",
+    0,
+)
+_skill_pattern(
+    "Swift",
+    r"\bSwift\b(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Objective-C|Kotlin|iOS|SwiftUI)|"
+    r"\s+(?:iOS|UI|developer))",
+    0,
+)
+
+
+def _extract_skills(blob: str, limit: int = 10) -> list[str]:
+    """Return at most ``limit`` distinct skills in order of first appearance."""
+    hits: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for label, pattern in _SKILL_PATTERNS:
+        match = pattern.search(blob)
+        if not match:
+            continue
+        key = label.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append((match.start(), label))
+    hits.sort(key=lambda item: item[0])
+    return [label for _, label in hits[:limit]]
 
 _CERT = re.compile(
     r"\b(?:certified|certification|certificate|licensed|license|accredited)\b", re.I)
@@ -119,9 +195,7 @@ def _facets(items: list[str]) -> dict[str, Any]:
         if 2 < len(field) < 60:
             out["education_field"] = field
 
-    low = blob.lower()
-    skills = sorted({name for name, needles in _SKILLS.items()
-                     if any(nd in low for nd in needles)})
+    skills = _extract_skills(blob)
     if skills:
         out["skills"] = skills
 

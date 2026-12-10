@@ -116,7 +116,7 @@ check("shape_keys", {"sections", "facets", "item_count", "section_count"} <= set
 check("shape_item_count_consistent",
       shape["item_count"] == sum(len(v) for v in shape["sections"].values()),
       f"{shape['item_count']} vs {shape['sections']}")
-check("facet_python", "python" in shape["facets"].get("skills", []),
+check("facet_python", "python" in [value.lower() for value in shape["facets"].get("skills", [])],
       str(shape["facets"]))
 check("facet_degree", shape["facets"].get("education_level") == "bachelor",
       str(shape["facets"]))
@@ -359,6 +359,49 @@ tools_req = tools["sections"].get("requirements", [])
 check("item_gate_tool_bullets_kept",
       any("Redux" in it for it in tools_req) and any("Machine learning" in it for it in tools_req),
       str(tools_req))
+
+# 18. Skills: word boundaries, canonical labels and ambiguous brand names.
+# The old substring matcher stored excel/rust/scala for "excellence", "trust"
+# and "scalable" (~400k production rows); these cases pin the replacement.
+def _skills_of(text):
+    return parse_job(description=text)["facets"].get("skills", [])
+
+
+check("skills_excel_verb_guard",
+      "Excel" not in _skills_of(
+          "Requirements\n- You will excel at building models\n"
+          "- Strong SQL and Python skills\n- Own the planning cycle"),
+      str(_skills_of("Requirements\n- You will excel at building models\n"
+                     "- Strong SQL and Python skills\n- Own the planning cycle")))
+check("skills_workday_metadata_guard",
+      "Workday" not in _skills_of(
+          "Requirements\n- Workday Global Grade: 19\n- Strong Excel and SQL skills"),
+      "workday metadata leaked")
+check("skills_workday_prose_guard",
+      "Workday" not in _skills_of(
+          "Requirements\n- The workday starts early and ends late\n- Strong SQL skills"),
+      "workday prose leaked")
+check("skills_scala_not_substring",
+      "Scala" not in _skills_of(
+          "Requirements\n- Build scalable services at scale\n- Strong Python and SQL skills"),
+      "scala matched scalable")
+check("skills_rust_not_substring",
+      "Rust" not in _skills_of(
+          "Requirements\n- We trust our engineers to own their work\n- Strong Python skills"),
+      "rust matched trust")
+spark_skills = _skills_of(
+    "Requirements\n- Experience with Python, SQL, Spark and Airflow\n- Build the data pipeline")
+check("skills_spark_canonical", "Apache Spark" in spark_skills and "Python" in spark_skills,
+      str(spark_skills))
+check("skills_healthcare_tokens",
+      "CPR" in _skills_of(
+          "Requirements\n- Current CPR certification required\n- Support the nursing team"),
+      "cpr missing")
+check("skills_limit_ten",
+      len(_skills_of(
+          "Requirements\n- Experience with Python, Java, JavaScript, TypeScript, Go, Rust, "
+          "C++, C#, SQL and AWS\n- Docker, Kubernetes and Terraform for deployment")) == 10,
+      "skill limit not applied")
 
 if FAILURES:
     print(f"FAILED ({len(FAILURES)})")
