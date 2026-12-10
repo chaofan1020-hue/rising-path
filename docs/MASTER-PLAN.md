@@ -153,8 +153,8 @@
 | **Batch 1** | **J1-3** | Grounded 抽取与提拔升级 `jd-llm-v2`（提炼短句 + 覆盖脏段落 + 精准采样 `--ids`） | 根仓 | ✅ 已完成 | 提交 `8147a13`；`test-job-llm-extraction` 20/20、`test-job-llm-promotion` 17/17、`eslint` 全绿 |
 | **Batch 1** | **J1-4** | 真实坏样本 `jd-llm-v2` dry-run 效果对比（仅预览、不写库） | 根仓 | ✅ 已完成 | 6 条真实坏样本（Dell `#684491` / Scale AI `#407359` / Alice & Bob `#649645` / Deloitte `#222446` / ConnectWise `#683888` / GiveDirectly `#683887`）dry-run 全过，0 解析失败，¥1.82/千条 |
 | **Batch 1** | **J1-5** | `liorvix-web` 详情页去重渲染 + 岗位速览 + 技能芯片 + 中文段落标题 | `liorvix-web` | ✅ 已完成 | `node --check js/detail.js` 与 `smoke` + `job-filters` 7/7 绿；有结构化段时自动折叠官网原文到底部 `<details>` |
-| **Batch 2** | **J2-1** | `needs_detail` 空正文岗位首页推荐流降权门禁 | 根仓 | ⏳ 待开工 | 首页前排无空正文占位岗 |
-| **Batch 2** | **J2-2** | 补正文 / 清洗 / 薪资解析 / `jd-llm-v2` / `facets` 刷新收拢至单一主调度链路 | 根仓 | ⏳ 待开工 | 新入库岗位自动经历完整清洗与结构化 |
+| **Batch 2** | **J2-1** | `needs_detail` 空正文岗位首页推荐流降权门禁 | 根仓 | ✅ 已完成 | 提交 `9a9ccc9`；[job-listing-gate.ts](src/lib/job-listing-gate.ts) 接入 `/api/jobs`（首页缓冲+页内 Tier 2>1>0 稳态降权，未加全表 scan），`test-job-listing-gate`、`test-job-filter-contract`、`test-job-card-v2` 与 `eslint` 全绿 |
+| **Batch 2** | **J2-2** | 补正文 / 清洗 / 薪资解析 / `jd-llm-v2` / `facets` 刷新收拢至单一主调度链路 | 根仓 | ✅ 已完成 | 提交 `2eb8d93`；`deriveFieldsEnabled` 默认开启（`job-derived-fields` 38/38），有界 `job-llm-worker` 接入 `runCycle` 并输出 `[Job Pipeline] cycle summary`，`test-job-llm-worker`、`test-job-llm-extraction`（20/20）、`test-job-llm-promotion`（17/17）与 `eslint` 全绿 |
 | **Batch 3** | **J3-1** | 按公司完整批次连续 2 轮未见自动下架 | 根仓 | ⏳ 待开工 | 仅完整抓取成功批次触发差集下架 |
 | **Batch 3** | **J3-2** | 前端 `/verify` 疑似 404/410 入复核队列二次确认真下架 | 双仓 | ⏳ 待开工 | 清理存量死链且零误杀 |
 
