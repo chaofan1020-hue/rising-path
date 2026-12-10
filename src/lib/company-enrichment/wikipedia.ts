@@ -3,7 +3,7 @@
  *
  * 用 REST summary 而不是 action=query：
  *   - 一次请求拿到 extract + 规范 URL，省调用；
- *   - 只读 extract（一句话定义），不把整页正文塞进 companies.description。
+ *   - 保留 2–3 句（900 字上限）百科导语，支撑详情页的公司展示卡。
  */
 
 import type { FetchResult, WikipediaProfile } from './types';
@@ -22,7 +22,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 /**
  * summary JSON → 画像。disambiguation 页直接拒绝（"Apple may refer to…"）。
- * extract 里带口音标注/换行的一律折叠成单行短句，超长截到一句话。
+ * extract 里带口音标注/换行的一律折叠成单行，超长按句边界截到 900 字。
  */
 export function mapSummary(raw: unknown): WikipediaProfile | null {
   const root = asRecord(raw);
@@ -38,12 +38,12 @@ export function mapSummary(raw: unknown): WikipediaProfile | null {
 
   let extract = textOrNull(typeof root.extract === 'string' ? root.extract : null);
   if (extract) {
-    // 去掉行内多余空白，只保留第一句到 300 字
+    // 去掉行内多余空白，保留 2–3 句（最多 900 字）并在句末自然断开
     extract = extract.replace(/\s+/g, ' ').trim();
-    if (extract.length > 300) {
-      const slice = extract.slice(0, 300);
+    if (extract.length > 900) {
+      const slice = extract.slice(0, 900);
       const cut = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
-      extract = cut >= 80 ? slice.slice(0, cut + 1) : `${slice.trimEnd()}…`;
+      extract = cut >= 120 ? slice.slice(0, cut + 1) : `${slice.trimEnd()}…`;
     }
   }
   if (!extract || extract.length < 20) return null;

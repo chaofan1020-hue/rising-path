@@ -253,10 +253,31 @@ check('wikipedia: missing canonical URL is rejected', () => {
   assert.equal(mapSummary(wikipediaFixture.noContentUrls), null);
 });
 
-check('wikipedia: long extract is bounded', () => {
+check('wikipedia: long extract is bounded to 900 chars', () => {
   const mapped = mapSummary(wikipediaFixture.longExtract);
   assert.ok(mapped);
-  assert.ok((mapped.extract?.length ?? 0) <= 301);
+  assert.ok((mapped.extract?.length ?? 0) <= 901);
+
+  const twoSentences = `${'A'.repeat(240)} company operates globally. ${'B'.repeat(240)} builds enterprise software.`;
+  const multi = mapSummary({
+    type: 'standard',
+    title: 'MultiSentence',
+    extract: twoSentences,
+    content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/MultiSentence' } },
+  });
+  assert.ok(multi?.extract);
+  assert.equal(multi.extract, twoSentences);
+
+  const overLimit = `${twoSentences} ${'C'.repeat(500)}.`;
+  const capped = mapSummary({
+    type: 'standard',
+    title: 'OverLimit',
+    extract: overLimit,
+    content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/OverLimit' } },
+  });
+  assert.ok(capped?.extract);
+  assert.ok(capped.extract.length <= 901);
+  assert.equal(capped.extract, twoSentences);
 });
 
 /* ------------------------------------------- 名字变体补召回（12-10 生产缺口） */

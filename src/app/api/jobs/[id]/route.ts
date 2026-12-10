@@ -16,6 +16,10 @@ import {
   buildJobDetailPayload,
 } from '@/lib/job-detail-payload';
 import {
+  buildCompanyShowcaseProfile,
+  extractJdAboutFallback,
+} from '@/lib/company-showcase';
+import {
   detailLinkCheckMaxAgeHours,
   isJobDetailVerifyOnGetEnabled,
   readJobLinkCheckSummary,
@@ -74,7 +78,7 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
 // 详情页的公司档案会整体变成 null。所以失败时用 0183 之前的列重试一次，
 // 新字段缺省为 null，其余档案（描述/行业/规模/总部）照常返回。
 const COMPANY_PROFILE_COLUMNS = 'name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url';
-const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},listed_status,ticker,exchange,employees,website`;
+const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},listed_status,ticker,exchange,employees,website,profile_fields,enrichment_source,enriched_at,wikidata_qid,sec_cik`;
 
 async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
   const client = getSupabaseClient();
@@ -103,6 +107,29 @@ async function getCompanyProfile(company: string): Promise<Record<string, unknow
     return profile;
   } catch {
     // 查询本身失败（网络/客户端异常）同样降级为空档案。
+    return null;
+  }
+}
+
+async function getCompanyActiveJobsCount(company: string): Promise<number | null> {
+  const key = company.trim().toLowerCase();
+  if (!key) return null;
+  try {
+    const query = getSupabaseClient()
+      .from('company_job_volume')
+      .select('active_jobs')
+      .eq('name_key', key)
+      .maybeSingle()
+      .then((result) => {
+        if (result.error || !result.data) return null;
+        const n = Number((result.data as { active_jobs?: unknown }).active_jobs);
+        return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+      }, () => null);
+    const timeout = new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), 1500);
+    });
+    return await Promise.race([query, timeout]);
+  } catch {
     return null;
   }
 }
@@ -161,7 +188,7 @@ export async function GET(
     }
 
     const jobRow = data as unknown as Record<string, unknown>;
-    const companyInfo = jobRow.company_info as { logo_url?: string | null } | null | undefined;
+    const companyInfo = jobRow.company_info as Record<string, unknown> | null | undefined;
     let linkCheck: JobLinkCheckSummary | null = null;
 
     // Feed data can become stale between list render and a user's click. The
@@ -195,13 +222,13 @@ export async function GET(
 
     const job = buildJobDetailPayload(jobRow);
     const company = typeof job.company === 'string' ? job.company : '';
-    const configuredLogo = companyInfo?.logo_url || null;
+    const configuredLogo = typeof companyInfo?.logo_url === 'string' ? companyInfo.logo_url : null;
 
-    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 参考薪资并行。
-    // 以前是串行的 company_logos → companies → salary_benchmarks，TTFB 被拖到 2.8s。
-    const [storedLogo, companyProfile, salaryBenchmark] = await Promise.all([
+    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资并行。
+    const [storedLogo, companyRow, activeJobs, salaryBenchmark] = await Promise.all([
       configuredLogo || !company ? Promise.resolve(null) : getStoredCompanyLogo(company),
       company ? getCompanyProfile(company) : Promise.resolve(null),
+      company ? getCompanyActiveJobsCount(company) : Promise.resolve(null),
       job.salary_range
         ? Promise.resolve(null)
         : loadSalaryBenchmark(client, {
@@ -210,6 +237,13 @@ export async function GET(
           experience_min_years: job.experience_min_years,
         }),
     ]);
+
+    const companyProfile = buildCompanyShowcaseProfile({
+      companyRow,
+      companyInfo,
+      activeJobs,
+      jdAbout: extractJdAboutFallback(job.requirements_structured),
+    });
 
     const { logo_url, logo_fallback_url } = company
       ? resolveDisplayLogoUrls(company, textOrNull(job.job_url), configuredLogo || storedLogo)
