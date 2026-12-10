@@ -94,6 +94,11 @@ interface JobRow {
   source_key: string | null;
   description: string | null;
   field_evidence: Record<string, unknown> | null;
+  salary_range: string | null;
+  experience_min_years: number | null;
+  experience_max_years: number | null;
+  experience_text: string | null;
+  workplace_type: string | null;
 }
 
 interface SampleSummary {
@@ -203,6 +208,7 @@ async function handlePollutedRow(row: JobRow, reason: string): Promise<void> {
           existingEvidence: row.field_evidence,
           evidenceUrl: greenhouseJobUrl(ghTarget),
           verifiedAt: new Date().toISOString(),
+          existingRow: row,
         });
         const { error } = await client
           .from('jobs_v3')
@@ -278,7 +284,7 @@ async function main() {
     const remaining = limit - stats.scanned;
     let query = client
       .from('jobs_v3')
-      .select('id,title,company,job_url,external_job_id,source_key,description,field_evidence')
+      .select('id,title,company,job_url,external_job_id,source_key,description,field_evidence,salary_range,experience_min_years,experience_max_years,experience_text,workplace_type')
       .eq('is_active', true)
       .eq('is_closed', false)
       .not('description', 'is', null)

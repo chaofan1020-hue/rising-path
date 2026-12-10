@@ -157,4 +157,25 @@ for (const lifecycle of ['is_active', 'is_closed', 'display_status', 'last_seen_
   assert.equal(lifecycle in patch, false, `${lifecycle} must not be written`);
 }
 
+// When existingRow is passed, missing salary/experience/workplace are filled additively
+const additivePatch = descriptionPatch({
+  text: 'Base Salary Range: $120,000 - $150,000 per year. Requires 3+ years of experience with Python. This is a hybrid work role.',
+  existingEvidence: existing,
+  evidenceUrl: 'https://job-boards.greenhouse.io/x/jobs/9',
+  verifiedAt: '2026-12-10T01:02:03.000Z',
+  existingRow: {
+    salary_range: null,
+    experience_min_years: null,
+    experience_max_years: null,
+    experience_text: null,
+    workplace_type: 'Remote', // already set -> must NOT be overwritten
+  },
+});
+assert.equal(additivePatch.salary_range, '$120,000 - $150,000 per year');
+assert.equal(additivePatch.salary_source, 'official_description');
+assert.equal(additivePatch.salary_min, 120000);
+assert.equal(additivePatch.salary_max, 150000);
+assert.equal(additivePatch.experience_min_years, 3);
+assert.equal('workplace_type' in additivePatch, false, 'existing workplace_type must not be overwritten');
+
 console.log('job-description-enrichment: all assertions passed');

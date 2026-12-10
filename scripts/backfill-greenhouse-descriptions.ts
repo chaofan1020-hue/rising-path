@@ -112,6 +112,11 @@ interface Row {
   source_key: string | null;
   description: string | null;
   field_evidence: Record<string, unknown> | null;
+  salary_range: string | null;
+  experience_min_years: number | null;
+  experience_max_years: number | null;
+  experience_text: string | null;
+  workplace_type: string | null;
 }
 
 const stats = {
@@ -210,6 +215,7 @@ async function writeDescription(row: Row, body: string, evidenceUrl: string): Pr
     existingEvidence: row.field_evidence,
     evidenceUrl,
     verifiedAt: new Date().toISOString(),
+    existingRow: row,
   });
   const { error, count } = await client
     .from('jobs_v3')
@@ -264,7 +270,7 @@ async function main() {
     const remaining = limit - stats.candidates;
     let query = client
       .from('jobs_v3')
-      .select('id,company,job_url,external_job_id,source_key,description,field_evidence')
+      .select('id,company,job_url,external_job_id,source_key,description,field_evidence,salary_range,experience_min_years,experience_max_years,experience_text,workplace_type')
       .eq('is_active', true)
       .eq('is_closed', false)
       .or('description.is.null,description.eq.')

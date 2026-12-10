@@ -211,7 +211,9 @@ function standaloneMatchHasExperienceContext(body: string, index: number): boole
 
 function experienceMatchAllowed(body: string, index: number | undefined, requireStandaloneContext = false): boolean {
   if (index == null) return false;
-  if (isCompanyHistoryExperienceContext(experienceSentence(body, index))) return false;
+  const window = experienceSentence(body, index);
+  if (/\b\d+(?:\.\d+)?\s+years?\s+(?:old|of\s+age)\b/i.test(window)) return false;
+  if (isCompanyHistoryExperienceContext(window)) return false;
   return requireStandaloneContext ? standaloneMatchHasExperienceContext(body, index) : true;
 }
 
