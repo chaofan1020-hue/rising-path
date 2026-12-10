@@ -61,15 +61,18 @@ export function jobReadinessTier(row: {
 /**
  * Stable tier partition: Tier 2 before Tier 1 before Tier 0, preserving exact
  * relative order within each tier.
+ *
+ * `T` is deliberately unconstrained: constraining it to the probe shape makes
+ * TypeScript infer the constraint (not the caller's row type) for callers whose
+ * rows carry an index signature, which poisoned downstream property access in
+ * `/api/jobs`. The cast below is the only place that needs the probe fields.
  */
-export function demoteIncompleteJobs<
-  T extends { description?: unknown; requirements_structured?: unknown },
->(rows: readonly T[]): T[] {
+export function demoteIncompleteJobs<T>(rows: readonly T[]): T[] {
   const tier2: T[] = [];
   const tier1: T[] = [];
   const tier0: T[] = [];
   for (const row of rows) {
-    const tier = jobReadinessTier(row);
+    const tier = jobReadinessTier(row as unknown as { description?: unknown; requirements_structured?: unknown });
     if (tier === 2) tier2.push(row);
     else if (tier === 1) tier1.push(row);
     else tier0.push(row);
