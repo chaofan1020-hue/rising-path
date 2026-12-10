@@ -34,11 +34,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const defaultUsername = email.split('@')[0]?.slice(0, 40) || 'user';
     const supabase = getSupabaseAnonClient();
     const { error } = await supabase.auth.signInWithOtp({
       email,
       options: {
-        shouldCreateUser: false,
+        shouldCreateUser: true,
+        data: {
+          username: defaultUsername,
+        },
       },
     });
     if (error) {
