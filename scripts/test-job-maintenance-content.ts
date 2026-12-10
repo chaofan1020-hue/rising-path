@@ -18,6 +18,32 @@ const content = usableOfficialContent(page);
 assert.ok(content);
 assert.equal(usableOfficialContent('Career search'), null);
 assert.equal(usableOfficialContent('Job title | Company {&#34;themeOptions&#34;: {&#34;customTheme&#34;: {&#34;varTheme&#34;: {}}}} ' + 'x'.repeat(200)), null);
+assert.equal(
+  usableOfficialContent([
+    'Accounting Manager | DigitalOcean',
+    '- Blog',
+    '- Docs',
+    '- Careers',
+    '- Get Support',
+    '- Contact Sales',
+    '- Products',
+    'Build, deploy, and scale cloud compute resources with Managed Databases and Kubernetes '.repeat(3),
+  ].join('\n')),
+  null,
+);
+assert.equal(
+  usableOfficialContent('Careers at Amperity | Skip to content | Menu | - Platform | ' + 'x'.repeat(200)),
+  null,
+);
+assert.equal(
+  extractOfficialJobDetails({
+    title: 'Accounting Manager | DigitalOcean',
+    content: '<html><body><nav><ul><li>Blog</li><li>Docs</li><li>Careers</li><li>Get Support</li><li>Contact Sales</li></ul></nav><p>' + 'Cloud infrastructure products '.repeat(12) + '</p></body></html>',
+    url: 'https://www.digitalocean.com/careers/position/apply/?gh_jid=8470977',
+    httpStatus: 200,
+  }),
+  null,
+);
 const requirements = extractOfficialJobRequirements(content!);
 assert.ok(requirements?.includes('3+ years'));
 assert.ok(requirements?.includes('TypeScript'));

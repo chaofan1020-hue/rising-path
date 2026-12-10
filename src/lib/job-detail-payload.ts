@@ -1,4 +1,5 @@
 import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { resolveEmploymentKind } from '@/lib/job-employment-kind';
@@ -142,7 +143,9 @@ export function buildJobDetailPayload(
 ): Record<string, unknown> {
   const sanitized = sanitizeJobContent(row) as Record<string, unknown>;
 
-  if (!isDisplayableJobDescription(sanitized.description)) sanitized.description = null;
+  if (!isDisplayableJobDescription(sanitized.description) || detectPollutedDescription(sanitized.description).polluted) {
+    sanitized.description = null;
+  }
 
   const evidence = sanitized.field_evidence;
   const deadlineSourceType = isRecord(evidence) && typeof evidence.source_type === 'string'

@@ -1,4 +1,5 @@
 import { jobHtmlToPlainText, isDisplayableJobDescription } from '@/lib/job-content';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
 
 /**
  * Official-ATS description enrichment.
@@ -46,6 +47,7 @@ function text(value: unknown): string {
 export function parseGreenhouseTarget(input: {
   job_url?: string | null;
   external_job_id?: string | null;
+  source_key?: string | null;
 }): GreenhouseTarget | null {
   const external = text(input.external_job_id);
   const fromExternal = /^greenhouse:([a-z0-9][a-z0-9_-]{0,80}):(\d{3,})$/.exec(external);
@@ -60,6 +62,16 @@ export function parseGreenhouseTarget(input: {
   } catch {
     return null;
   }
+
+  const sourceKey = text(input.source_key);
+  const boardFromSourceKey = /^greenhouse:([a-z0-9][a-z0-9_-]{0,80})$/i.exec(sourceKey);
+  if (boardFromSourceKey) {
+    const ghJid = text(parsed.searchParams.get('gh_jid'));
+    if (/^\d{3,}$/.test(ghJid)) {
+      return { token: boardFromSourceKey[1], jobId: ghJid };
+    }
+  }
+
   if (!/(^|\.)greenhouse\.io$/i.test(parsed.hostname)) return null;
 
   // https://{boards,job-boards}.greenhouse.io/{token}/jobs/{id}
@@ -109,6 +121,7 @@ export function extractGreenhouseDescription(payload: unknown): GreenhouseDescri
   const body = jobHtmlToPlainText(raw).slice(0, MAX_DESCRIPTION_LENGTH);
   if (body.length < MIN_DESCRIPTION_LENGTH) return null;
   if (!isDisplayableJobDescription(body)) return null;
+  if (detectPollutedDescription(body).polluted) return null;
   // Corrupted sources (mostly non-Latin encodings upstream) come through as
   // runs of question marks; the structurer already quarantines those.
   if (shareOfQuestions(body) > 0.25) return null;
@@ -120,6 +133,11 @@ export function extractGreenhouseDescription(payload: unknown): GreenhouseDescri
 /** True when the stored row has no body yet (null, empty or whitespace). */
 export function needsDescription(value: unknown): boolean {
   return text(value) === '';
+}
+
+/** True when the stored row is empty or holds scraped shell/nav pollution. */
+export function needsDescriptionRefresh(value: unknown): boolean {
+  return needsDescription(value) || detectPollutedDescription(value).polluted;
 }
 
 export interface DescriptionEvidence {

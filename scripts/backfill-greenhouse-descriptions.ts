@@ -109,6 +109,7 @@ interface Row {
   company: string | null;
   job_url: string | null;
   external_job_id: string | null;
+  source_key: string | null;
   description: string | null;
   field_evidence: Record<string, unknown> | null;
 }
@@ -263,11 +264,11 @@ async function main() {
     const remaining = limit - stats.candidates;
     let query = client
       .from('jobs_v3')
-      .select('id,company,job_url,external_job_id,description,field_evidence')
+      .select('id,company,job_url,external_job_id,source_key,description,field_evidence')
       .eq('is_active', true)
       .eq('is_closed', false)
       .or('description.is.null,description.eq.')
-      .like('job_url', '%greenhouse.io%')
+      .ilike('external_job_id', 'greenhouse:%')
       .order('id', { ascending: !newestFirst })
       .limit(Math.min(pageSize, remaining));
     query = newestFirst ? query.lt('id', cursor) : query.gt('id', cursor);

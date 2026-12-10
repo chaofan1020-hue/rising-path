@@ -26,6 +26,7 @@ import {
   planPromotions,
 } from './job-llm-promotion';
 import { mergeConcurrentEvidence, mergeConcurrentSections } from './job-llm-write-merge';
+import { detectPollutedDescription } from './job-description-quality';
 
 const DEFAULT_BATCH_SIZE = 8;
 const MAX_BATCH_SIZE = 25;
@@ -184,6 +185,7 @@ export async function runJobLlmEnrichmentCycle(options: {
   const selected: Array<{ row: CandidateRow; source: string; hash: string }> = [];
   for (const row of rows) {
     if (selected.length >= batchSize) break;
+    if (detectPollutedDescription(row.description).polluted) continue;
     const normalized = normalizeJdText(row.description ?? '');
     if (normalized.length < MIN_BODY_CHARS) continue;
     const source = normalized.length > MAX_INPUT_CHARS ? normalized.slice(0, MAX_INPUT_CHARS) : normalized;

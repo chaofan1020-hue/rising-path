@@ -134,6 +134,24 @@ async function main() {
       workplace_type: null,
       experience_min_years: null,
     },
+    {
+      id: 102,
+      is_active: true,
+      is_closed: false,
+      description: [
+        'Accounting Manager | DigitalOcean',
+        '- Blog',
+        '- Docs',
+        '- Careers',
+        '- Get Support',
+        '- Products',
+        'Build, deploy, and scale cloud compute resources.',
+      ].join('\n'),
+      requirements_structured: null,
+      field_evidence: null,
+      workplace_type: null,
+      experience_min_years: null,
+    },
   ];
 
   let fetchCalls = 0;

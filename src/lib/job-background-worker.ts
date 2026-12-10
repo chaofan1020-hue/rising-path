@@ -8,6 +8,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recoverStaleJobSyncRuns } from '@/lib/job-sync-dashboard';
 import { runJobTtlCycle } from '@/lib/job-ttl-worker';
 import { runJobLlmEnrichmentCycle } from '@/lib/job-llm-worker';
+import { runGreenhouseDescriptionEnrichmentCycle } from '@/lib/job-greenhouse-enrichment-worker';
 
 const DEFAULT_SYNC_INTERVAL_MINUTES = 10;
 const DEFAULT_OFFICIAL_DETAILS_INTERVAL_MINUTES = 2;
@@ -42,6 +43,8 @@ async function runCycle(): Promise<void> {
   let feedClosed = 0;
   let facetsRefreshedMs = 0;
   let failuresRetried = 0;
+  let ghDescEnriched = 0;
+  let ghDescFailed = 0;
   let llmV2Written = 0;
   let llmV2Failed = 0;
   let lifecycleClosed = 0;
@@ -120,6 +123,17 @@ async function runCycle(): Promise<void> {
   }
 
   try {
+    const ghResult = await runGreenhouseDescriptionEnrichmentCycle();
+    ghDescEnriched = ghResult.enriched;
+    ghDescFailed = ghResult.failed;
+    if (ghResult.enabled && (ghResult.scanned > 0 || ghResult.failed > 0)) {
+      console.info('[Job Worker] greenhouse description enrichment completed', ghResult);
+    }
+  } catch (error) {
+    console.error('[Job Worker] greenhouse description enrichment failed:', error instanceof Error ? error.message : error);
+  }
+
+  try {
     const llmResult = await runJobLlmEnrichmentCycle();
     llmV2Written = llmResult.written;
     llmV2Failed = llmResult.failed;
@@ -150,6 +164,8 @@ async function runCycle(): Promise<void> {
       feed_closed: feedClosed,
       facets_refreshed_ms: facetsRefreshedMs,
       failures_retried: failuresRetried,
+      gh_desc_enriched: ghDescEnriched,
+      gh_desc_failed: ghDescFailed,
       llm_v2_written: llmV2Written,
       llm_v2_failed: llmV2Failed,
       lifecycle_closed: lifecycleClosed,

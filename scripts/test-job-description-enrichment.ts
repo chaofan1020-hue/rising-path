@@ -17,6 +17,7 @@ import {
   greenhouseJobUrl,
   mergeDescriptionEvidence,
   needsDescription,
+  needsDescriptionRefresh,
   parseGreenhouseTarget,
 } from '../src/lib/job-description-enrichment';
 
@@ -48,6 +49,19 @@ assert.equal(parseGreenhouseTarget({ job_url: null, external_job_id: null }), nu
 assert.equal(parseGreenhouseTarget({ job_url: 'not a url' }), null);
 // A Greenhouse-looking path on a lookalike host is not an official source.
 assert.equal(parseGreenhouseTarget({ job_url: 'https://evil-greenhouse.io/x/jobs/1' }), null);
+assert.deepEqual(
+  parseGreenhouseTarget({
+    job_url: 'https://job-boards.eu.greenhouse.io/isaraerospacese/jobs/4421912101',
+  }),
+  { token: 'isaraerospacese', jobId: '4421912101' },
+);
+assert.deepEqual(
+  parseGreenhouseTarget({
+    job_url: 'https://www.digitalocean.com/careers/position/apply/?gh_jid=8470977',
+    source_key: 'greenhouse:digitalocean98',
+  }),
+  { token: 'digitalocean98', jobId: '8470977' },
+);
 
 assert.equal(
   greenhouseApiUrl({ token: 'dunnhumby', jobId: '8209609003' }),
@@ -96,6 +110,9 @@ assert.equal(needsDescription(null), true);
 assert.equal(needsDescription(''), true);
 assert.equal(needsDescription('   \n '), true);
 assert.equal(needsDescription('Real body'), false);
+assert.equal(needsDescriptionRefresh(null), true);
+assert.equal(needsDescriptionRefresh('Accounting Manager | DigitalOcean\n- Blog\n- Docs\n- Careers\n' + 'x'.repeat(200)), true);
+assert.equal(needsDescriptionRefresh('We are seeking a Mechanical Design Engineer to design electro-mechanical assemblies.'), false);
 
 // ----------------------------------------------------------------- evidence
 const existing = {
