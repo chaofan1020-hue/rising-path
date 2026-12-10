@@ -162,6 +162,15 @@
 - **测试与实链**：`test:company-enrichment` **111 → 127 checks**、`test-company-domain` 增补 ATS 域名判定；`ts-check` 绿；前端 `/app` 搜 IBM 复核：Logo 256×256 已上屏、卡片显示「上市 / 行业 / 规模 / 一句话简介」、详情页简介 + 行业 + 人数 + 总部 + 交易所 + 官网，1440 与 390 均无横向溢出。
 - **未做 / 待办**：`jobs_search_v1` 视图未加 `company_id`（重建视图要全量刷新，留到检索改造一起做）；Top 1,000 仍有 **210 家**只有 ATS 看板、没有可验证官网（人力/猎头/派遣公司与垃圾公司行，42,747 条岗位），另有 **45 家**官网 403/挑战页只有 16–32px 图标，这些按「宁可留空不猜」保留首字母块；清空的 46 条广告文案待 Wikimedia 可达时用 `--retry --sources=wikidata,wikipedia` 重新补（本轮收尾时本机代理不可用）。
 
+#### 2026-12-10 执行记录（D1-5 第三轮：批量召回 + 交叉核验）
+
+- **背景**：第二轮收尾时本机代理（127.0.0.1:7897）中断，域名分片 06–09 与简介重抓全部 `fetch-failed`。代理恢复后重跑，并换掉「逐家试域名 + 逐家抓官网」的低效打法。
+- **域名（`0186`）**：`domain_source` 新增 `clearbit` 档。`scripts/company-domain-backfill.ts` 增加 `--clearbit / --clearbit-only`：用 Clearbit 公开 suggest 接口按公司名取候选域名，再叠**两道**核验——① 候选域名标签必须等于公司名（全名连写 / 缩写 / 前两词连写），② 这家官网首页（或 `/careers`）的招聘链接必须指向我们库里同一个 board（`lever.co/<slug>`、`greenhouse.io/<slug>`、`ashbyhq.com/<slug>`…）。2,915 家无域名公司跑批：标题校验通过 968 家 → 过第二道 **346 家**入库，`domain` **2,126 → 2,472**。抽检有效：`Wayve → wayve.es`、`iFood → ifood.tv`、`Vast → vast.gg`、`Sierra → sierra.com`、`Radiant Industries → radiantindustries.in` 五个同名误配全部被第二道拦下；候选结果落盘缓存（每 200 条持久化），接口返回错误体时按空候选处理。
+- **简介（批量召回）**：新增 `scripts/company-wikidata-bulk.ts`（一次 SPARQL 查 100 个公司名，取英文 `schema:description` / `P856` / 行业 / 员工数，P31 组织门控）与 `scripts/company-wikipedia-bulk.ts`（search 找条目 → REST summary 取首段，带并发、通用词与消歧义拦截）。Wikidata 三批 3,785 个名字命中并入库 **671 条**；Wikipedia 三轮 2,614 个名字入库 **294 条**。质量门槛与产品侧 `isUsableCompanyDescription` 对齐，另剔「X 公司成立于某年」「只有地点没有业务」两类低信息量描述；跑完抽查发现 **8 条通用词条目被误当公司**（`Scribe` 抄写员、`Kodiak` 棕熊、`Mariner` NASA 计划、`Schrdinger` 方程、`Sentry` 漫威角色、`SMX` 马尼拉会展中心、`Turing` 图灵机、`Jushi` 古代部族），已清空并入 `scripts/company-wikipedia-bulk.ts` 的拦截规则。全库有简介 **950 → 2,064** 行；Top 1,000 有简介 **719 → 784** 家；按岗位加权 **69.11% → 77.85%**，0 条简介缺 `profile_source_url`。
+- **Logo**：`company-logos.ts` 跑完 908 家新域名队列（ok 758 / missing 110 / error 40），再对 missing+error 走一轮 `--retry`；`logo ok` **1,436 → 2,203**，按岗位加权 **73.82% → 75.97%**。
+- **抓官网兜底**：`enrichCompany` 原来只认 `company.domain`，只填了 `website`、`domain` 为空的（Deloitte / Bertelsmann / Gopuff 这批）整批跳过官网抓取；改为 `domain ?? websiteDomain(website)`，新增 `websiteDomain` 与 5 条测试，`test:company-enrichment` **127 → 132 checks**。
+- **未做 / 待办**：465 条「标题校验过、但官网没挂 board 链接」的 Clearbit 候选（Nubank、JD Sports、Bluelight Consulting 这类真命中也在里面）留在 `.tmp/clearbit-unlinked.tsv` 待人工或换证据复核，不自动入库；剩余 3,200 余家无简介的公司多为 ATS-only 派遣/猎头行（无官网、无维基条目），按「宁可留空不猜」保留首字母块与空简介。
+
 #### 岗位流水线收敛与可读性治理清单（J1–J3）
 
 | 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
