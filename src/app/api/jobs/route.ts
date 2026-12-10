@@ -300,6 +300,47 @@ type SummaryHeavyFields = {
   field_evidence: unknown;
 };
 
+const SUMMARY_SKILL_CHIPS_TIMEOUT_MS = 2_500;
+
+/**
+ * Lightweight skill-chip read for `summary=1&lite=1` search/filter paths.
+ * Fetches only `id` + `facets.skills` instead of 100 full JD HTML/JSONB blobs,
+ * bounded by a 2.5s timeout so search/filter clicks stay responsive.
+ */
+async function fetchSummarySkillChips(
+  client: ReturnType<typeof getSupabaseClient>,
+  ids: number[],
+): Promise<Map<number, SummaryHeavyFields> | null> {
+  if (ids.length === 0) return null;
+  const table = jobReadTable();
+  const queryPromise = client
+    .from(table)
+    .select('id,skills:requirements_structured->facets->skills')
+    .in('id', ids)
+    .then(
+      (res) => res,
+      (error: unknown) => ({
+        data: null,
+        error: { message: error instanceof Error ? error.message : String(error) },
+      }),
+    );
+  const timeoutPromise = new Promise<{ data: null; error: { message: string } }>((resolve) => {
+    setTimeout(() => resolve({ data: null, error: { message: 'skill_chips_timeout' } }), SUMMARY_SKILL_CHIPS_TIMEOUT_MS);
+  });
+  const res = await Promise.race([queryPromise, timeoutPromise]);
+  if (res.error || !Array.isArray(res.data)) return null;
+
+  const out = new Map<number, SummaryHeavyFields>();
+  for (const row of res.data as Array<{ id: number; skills?: unknown }>) {
+    out.set(Number(row.id), {
+      description: null,
+      requirements_structured: Array.isArray(row.skills) ? { facets: { skills: row.skills } } : null,
+      field_evidence: null,
+    });
+  }
+  return out;
+}
+
 /**
  * Fetch the three heavy card inputs for one page of summary rows.
  *
@@ -513,6 +554,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // `search`, so `?q=` was silently ignored and returned the whole catalogue.
     const search = (searchParams.get('q') || searchParams.get('search') || '').trim();
     const summaryOnly = searchParams.get('summary') === '1';
+    const liteSummary = summaryOnly && searchParams.get('lite') === '1';
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
     const diverseFeed = searchParams.get('diverse') === '1';
     const limit = searchParams.get('limit');
@@ -573,7 +615,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
     const company = searchParams.get('company')?.trim() || '';
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
-    const applyReadyFirst = shouldApplyReadyFirstGate({
+    const applyReadyFirst = !liteSummary && shouldApplyReadyFirstGate({
       status,
       search,
       company,
@@ -882,10 +924,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // Kick off the heavy summary fields now so they overlap the logo and
     // employer-metadata reads below; they are attached just before rendering.
     const summaryHeavyPromise = summaryLightProjection
-      ? fetchSummaryHeavyFields(
-        client,
-        jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
-      )
+      ? (liteSummary
+        ? fetchSummarySkillChips(
+          client,
+          jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+        )
+        : fetchSummaryHeavyFields(
+          client,
+          jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+        ))
       : null;
     let heavyFieldsCache: Map<number, SummaryHeavyFields> | null = null;
     if (applyReadyFirst && summaryHeavyPromise) {
@@ -1131,7 +1178,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
         region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null,
         direction_category: getDirectionCategory(job.direction),
-        needs_detail: jobReadinessTier(cardSource) === 0,
+        ...(!liteSummary ? { needs_detail: jobReadinessTier(cardSource) === 0 } : {}),
         ...logos,
       };
     });

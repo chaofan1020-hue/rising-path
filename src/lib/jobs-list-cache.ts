@@ -77,6 +77,7 @@ const SCALAR_KEYS = [
   'status',
   'region_scope',
   'summary',
+  'lite',
   'company',
   'diverse',
   'limit',
