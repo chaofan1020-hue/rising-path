@@ -21,7 +21,7 @@ import type {
 import { createRateLimiter } from './http';
 import { mergeCompanyProfile } from './merge';
 import { loadSecProfile, SEC_USER_AGENT } from './sec-edgar';
-import { loadWikidataProfile, WIKIDATA_USER_AGENT } from './wikidata';
+import { loadWikidataProfile, loadWikidataVariantProfile, WIKIDATA_USER_AGENT } from './wikidata';
 import { loadWikipediaProfile, WIKIPEDIA_USER_AGENT } from './wikipedia';
 import { loadSiteProfile } from './site';
 import { companyNameKey, textOrNull } from './normalize';
@@ -97,9 +97,27 @@ export async function enrichCompany(company: CompanyRecord, options: EnrichOptio
       limiter: WIKIDATA_LIMITER,
       retries: 4,
       backoffMs: 1500,
-    });
-    attempts.push(attempt('wikidata', result));
+    }, { websiteHint: company.website || company.domain });
     wikidata = result.data;
+    if (!wikidata && !result.error) {
+      // 基名没命中时补一次变体召回："Snowflake" → "Snowflake Inc."、
+      // "State Street" → "State Street Corporation"、"Veeva" → "Veeva Systems"。
+      // 变体必须标签严格相等，宁缺勿错。
+      const variant = await loadWikidataVariantProfile(company.name, {
+        fetchImpl,
+        userAgent: WIKIDATA_USER_AGENT,
+        limiter: WIKIDATA_LIMITER,
+        retries: 4,
+        backoffMs: 1500,
+      }, { websiteHint: company.website || company.domain });
+      if (variant.error) attempts.push({ source: 'wikidata', status: 'error', error: variant.error });
+      else if (variant.data) {
+        wikidata = variant.data;
+        attempts.push({ source: 'wikidata', status: 'hit', error: 'name variant' });
+      } else attempts.push(attempt('wikidata', result));
+    } else {
+      attempts.push(attempt('wikidata', result));
+    }
   } else {
     attempts.push({ source: 'wikidata', status: 'skipped', error: null });
   }
@@ -201,6 +219,10 @@ export {
   claimQuantity,
   claimStrings,
   commonsFileUrl,
+  buildNameVariants,
+  pickVariantCandidates,
+  pickOrganizationByWebsite,
+  NAME_VARIANT_SUFFIXES,
   ORG_CLASS_QIDS,
   NEVER_CLASS_QIDS,
 } from './wikidata';

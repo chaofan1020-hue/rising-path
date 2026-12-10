@@ -5,6 +5,7 @@ import wikidataFixture from '../../fixtures/company-enrichment/wikidata.json';
 import wikipediaFixture from '../../fixtures/company-enrichment/wikipedia.json';
 
 import {
+  buildNameVariants,
   claimItemIds,
   claimQuantity,
   claimStrings,
@@ -16,6 +17,8 @@ import {
   matchSearchCandidates,
   matchSearchHit,
   pickOrganizationCandidate,
+  pickOrganizationByWebsite,
+  pickVariantCandidates,
   type WikidataEntity,
   type WikidataSearchHit,
 } from '../../src/lib/company-enrichment';
@@ -254,4 +257,93 @@ check('wikipedia: long extract is bounded', () => {
   const mapped = mapSummary(wikipediaFixture.longExtract);
   assert.ok(mapped);
   assert.ok((mapped.extract?.length ?? 0) <= 301);
+});
+
+/* ------------------------------------------- 名字变体补召回（12-10 生产缺口） */
+
+check('wikidata variant: builds legal-suffix variants for a short name', () => {
+  const variants = buildNameVariants('Snowflake');
+  assert.deepEqual(variants.slice(0, 4), [
+    'Snowflake Inc',
+    'Snowflake Inc.',
+    'Snowflake Corporation',
+    'Snowflake Systems',
+  ]);
+});
+
+check('wikidata variant: parenthetical alias is stripped before suffixing', () => {
+  assert.ok(buildNameVariants('RTX (Raytheon)').includes('RTX Inc'));
+});
+
+check('wikidata variant: variant count is capped', () => {
+  assert.equal(buildNameVariants('State Street', 2).length, 2);
+});
+
+check('wikidata variant: empty / too-short names produce nothing', () => {
+  assert.deepEqual(buildNameVariants('  '), []);
+});
+
+check('wikidata variant: label must equal the variant exactly', () => {
+  // 12-10 实测：搜索 "Snowflake Inc" 会同时返回雪花的其他义项
+  const hits = hitsOf([
+    { id: 'Q1012644', label: 'Snowflake' },        // 镇子
+    { id: 'Q550147', label: 'snowflake' },         // 冰晶
+    { id: 'Q7608797', label: 'Snowflake Inc.' },   // 公司
+  ]);
+  const picked = pickVariantCandidates(hits, 'Snowflake Inc');
+  assert.deepEqual(picked.map((hit) => hit.id), ['Q7608797']);
+});
+
+check('wikidata variant: "State Street Corporation" is not matched by the street', () => {
+  const hits = hitsOf([
+    { id: 'Q13461917', label: 'State Street' },
+    { id: 'Q2037125', label: 'State Street Corporation' },
+  ]);
+  assert.deepEqual(pickVariantCandidates(hits, 'State Street Corporation').map((hit) => hit.id), ['Q2037125']);
+});
+
+/* ------------------------------------- 官网域名消歧（P856 ↔ companies.domain） */
+
+function orgEntity(id: string, p856: string | null, p31 = 'Q4830453'): WikidataEntity {
+  return {
+    id,
+    claims: {
+      P31: [{ mainsnak: { snaktype: 'value', datavalue: { value: { id: p31 } } } }],
+      ...(p856 ? { P856: [{ mainsnak: { snaktype: 'value', datavalue: { value: p856 } } }] } : {}),
+    },
+  };
+}
+
+check('wikidata website: unique P856 host match picks the entity', () => {
+  // 12-10 实测：Abbott 的实体标签是 "Abbott Laboratories"，只能靠 abbott.com 认出来
+  const entities = {
+    Q1: orgEntity('Q1', 'https://www.abbott.com/'),
+    Q2: orgEntity('Q2', 'https://example.org/'),
+  };
+  const picked = pickOrganizationByWebsite(['Q1', 'Q2'], entities, 'abbott.com');
+  assert.equal(picked?.id, 'Q1');
+});
+
+check('wikidata website: hint with scheme and www is normalized', () => {
+  const entities = { Q1: orgEntity('Q1', 'https://astrazeneca.com/') };
+  assert.equal(pickOrganizationByWebsite(['Q1'], entities, 'https://www.astrazeneca.com/about')?.id, 'Q1');
+});
+
+check('wikidata website: two P856 matches are ambiguous', () => {
+  const entities = {
+    Q1: orgEntity('Q1', 'https://stryker.com/'),
+    Q2: orgEntity('Q2', 'https://stryker.com/'),
+  };
+  assert.equal(pickOrganizationByWebsite(['Q1', 'Q2'], entities, 'stryker.com'), null);
+});
+
+check('wikidata website: no P856 match returns null', () => {
+  const entities = { Q1: orgEntity('Q1', 'https://acme.com/') };
+  assert.equal(pickOrganizationByWebsite(['Q1'], entities, 'rivian.com'), null);
+});
+
+check('wikidata website: non-organization with a matching site is rejected', () => {
+  // P31 = Q5（human）虽然也有 P856（个人主页），不能当公司
+  const entities = { Q1: orgEntity('Q1', 'https://rivian.com/', 'Q5') };
+  assert.equal(pickOrganizationByWebsite(['Q1'], entities, 'rivian.com'), null);
 });
