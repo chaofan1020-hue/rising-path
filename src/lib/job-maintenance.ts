@@ -259,7 +259,7 @@ export async function maintainJobLifecycle(options: {
     .select('job_id,link_check_failures,availability_status,link_health,jobs:jobs_v3!inner(id)')
     .eq('source_system', JOBS_FEED_SOURCE)
     .eq('jobs.is_active', true)
-    .eq('last_link_http_status', 404)
+    .in('last_link_http_status', [404, 410])
     .or(`last_link_checked_at.is.null,last_link_checked_at.lt.${retryThreshold}`)
     .order('last_link_checked_at', { ascending: true, nullsFirst: true })
     .limit(retryBatch);
@@ -482,6 +482,17 @@ export async function maintainJobLifecycle(options: {
         if (allowedToClose) result.links_closed += 1;
       }
     }));
+  }
+
+  if (result.expired > 0 || result.links_closed > 0) {
+    try {
+      const { error: facetError } = await client.rpc('refresh_job_facets');
+      if (facetError) {
+        console.warn('[Job Maintenance] refresh_job_facets warning:', facetError.message);
+      }
+    } catch (error) {
+      console.warn('[Job Maintenance] refresh_job_facets failed:', error instanceof Error ? error.message : error);
+    }
   }
 
   return result;

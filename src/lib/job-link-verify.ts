@@ -71,6 +71,8 @@ export interface VerifyJobLinkOptions {
   refreshWhenContentInvalid?: boolean;
   force?: boolean;
   dryRun?: boolean;
+  /** Only queue suspected 404/410 signals in job_sync_records; never close jobs on browse. */
+  queueOnly?: boolean;
   /** 测试注入用；默认就是真实的受限外网抓取。 */
   fetcher?: (url: string) => Promise<ExternalPageContent>;
 }
@@ -78,6 +80,7 @@ export interface VerifyJobLinkOptions {
 export interface VerifyJobLinkResult {
   jobId: number;
   dryRun: boolean;
+  queueOnly: boolean;
   cached: boolean;
   checkedAt: string | null;
   httpStatus: number | null;
@@ -174,6 +177,7 @@ export async function verifyJobLink(
 ): Promise<VerifyJobLinkResult> {
   const jobId = Number(job.id);
   const dryRun = options.dryRun === true;
+  const queueOnly = !dryRun && options.queueOnly === true;
   const maxAgeHours = detailLinkCheckMaxAgeHours();
   const minIntervalMs = options.minIntervalMs ?? maxAgeHours * 3_600_000;
   const fetcher = options.fetcher ?? fetchSafeExternalPage;
@@ -181,6 +185,7 @@ export async function verifyJobLink(
   const base: VerifyJobLinkResult = {
     jobId,
     dryRun,
+    queueOnly,
     cached: false,
     checkedAt: null,
     httpStatus: null,
@@ -265,7 +270,7 @@ export async function verifyJobLink(
     const refreshedFields = Object.keys(detailPatch);
 
     let writeError: string | null = null;
-    if (!dryRun) {
+    if (!dryRun && !queueOnly) {
       if (refreshedFields.length > 0) {
         detailPatch.updated_at = checkedAt;
         const { error } = await client
@@ -302,7 +307,7 @@ export async function verifyJobLink(
       stale: false,
       refreshedFields,
       detailPatch,
-      persisted: !dryRun && writeError === null,
+      persisted: !dryRun && !queueOnly && writeError === null,
       writeError,
     };
   } catch (linkError) {
@@ -320,7 +325,28 @@ export async function verifyJobLink(
 
     let writeError: string | null = null;
     let jobClosed = false;
-    if (!dryRun) {
+    let queuedSignal = false;
+    if (queueOnly) {
+      if (upstreamStatus === 404 || upstreamStatus === 410 || isClosed) {
+        const queuedStatus = upstreamStatus || 410;
+        const { error: syncError } = await client
+          .from('job_sync_records')
+          .update({
+            last_link_checked_at: checkedAt,
+            last_link_status: queuedStatus,
+            last_link_http_status: queuedStatus,
+            link_check_failures: Math.max(failures, 1),
+            last_link_error: errorMessage.slice(0, 2_000),
+            availability_status: 'unknown',
+            link_health: 'unknown',
+            availability_checked_at: checkedAt,
+            updated_at: checkedAt,
+          })
+          .eq('job_id', jobId);
+        if (syncError) writeError = `复核队列写入失败: ${syncError.message}`;
+        else queuedSignal = true;
+      }
+    } else if (!dryRun) {
       const { error: syncError } = await client
         .from('job_sync_records')
         .update({
@@ -354,14 +380,14 @@ export async function verifyJobLink(
       ...base,
       checkedAt,
       httpStatus: upstreamStatus ?? null,
-      availability,
-      health,
+      availability: queueOnly && queuedSignal ? 'unknown' : availability,
+      health: queueOnly && queuedSignal ? 'unknown' : health,
       failures,
       stale: true,
       closed: isClosed,
       jobClosed,
       wouldClose: isClosed && !jobClosed,
-      persisted: !dryRun && writeError === null,
+      persisted: (queueOnly ? queuedSignal : !dryRun) && writeError === null,
       writeError,
       error: errorMessage,
     };

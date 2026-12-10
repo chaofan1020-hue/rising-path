@@ -11,6 +11,7 @@ import { verifyJobLink, type JobLinkVerifyTarget, type VerifyJobLinkResult } fro
  *
  * POST /api/jobs/[id]/verify
  *   ?dryRun=1   只抓官网、给出结论，不写 jobs / job_sync_records
+ *   ?queue=1    用户浏览轻量复核：疑似 404/410 只写 job_sync_records 入后台复核队列，不直接下架
  *   ?force=1    跳过 30s 防抖，立刻重查
  *   无参数      距上次检查 ≥30s 才真的打外网，否则复用已有结论（cached=true）
  *
@@ -44,6 +45,7 @@ function publicVerify(result: VerifyJobLinkResult) {
   return {
     jobId: result.jobId,
     dryRun: result.dryRun,
+    queueOnly: result.queueOnly,
     cached: result.cached,
     verify: {
       httpStatus: result.httpStatus,
@@ -86,6 +88,7 @@ export async function POST(
   // 空 body 是合法调用：默认「按需检查」。
   const body = await request.json().catch(() => ({})) as Record<string, unknown>;
   const dryRun = readBooleanFlag(body.dryRun) || readBooleanFlag(request.nextUrl.searchParams.get('dryRun'));
+  const queueOnly = !dryRun && (readBooleanFlag(body.queue) || readBooleanFlag(request.nextUrl.searchParams.get('queue')));
   const force = readBooleanFlag(body.force) || readBooleanFlag(request.nextUrl.searchParams.get('force'));
 
   try {
@@ -107,6 +110,7 @@ export async function POST(
     const row = data as unknown as JobLinkVerifyTarget;
     const result = await verifyJobLink(client, row, {
       dryRun,
+      queueOnly,
       force,
       // 同一个岗位 30s 内重复调用复用已有结论，避免被刷新页面刷成对官网的压测。
       minIntervalMs: 30_000,
@@ -125,8 +129,8 @@ export async function POST(
       );
     }
 
-    // 判定已关闭但岗位还没下架：不能对外说「已下架」，也不能假装检查成功。
-    if (result.closed && !result.jobClosed && !result.dryRun) {
+    // 判定已关闭但岗位还没下架：不能对外说「已下架」，也不能假装检查成功（dryRun/queueOnly 除外）。
+    if (result.closed && !result.jobClosed && !result.dryRun && !result.queueOnly) {
       return NextResponse.json(
         {
           ...payload,
