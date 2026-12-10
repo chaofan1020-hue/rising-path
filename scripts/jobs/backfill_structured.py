@@ -32,7 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from structured_requirements import parse_job  # noqa: E402
 
-PSQL = ["sudo", "-n", "docker", "exec", "-i", "liorvix-supabase-db",
+PSQL = ["sudo", "-n", "docker", "exec", "-e", "PGOPTIONS=-c statement_timeout=300000",
+        "-i", "liorvix-supabase-db",
         "psql", "-U", "postgres", "-d", "postgres", "-X", "-v", "ON_ERROR_STOP=1"]
 
 SELECTION = ("from jobs_v3 where requirements_structured is not null "
@@ -91,12 +92,14 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="only look at N rows total")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--mode", choices=("empty", "missing-preferred"), default="empty")
+    ap.add_argument("--skip-count", action="store_true", help="skip full-table count(*) before paging")
     args = ap.parse_args()
 
     selection = SELECTION if args.mode == "empty" else SELECTION_MISSING_PREFERRED
     guard = UPDATE_GUARD[args.mode]
-    total = psql("select count(*) " + selection).strip()
-    print(f"candidates [{args.mode}] (description present): {total}")
+    if not args.skip_count:
+        total = psql("select count(*) " + selection).strip()
+        print(f"candidates [{args.mode}] (description present): {total}")
 
     done = 0
     changed = 0
