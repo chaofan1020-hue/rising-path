@@ -46,6 +46,10 @@ const LIMIT = Number(args.get('limit') ?? 300);
 const CONCURRENCY = Number(args.get('concurrency') ?? 16);
 const MIN_JOBS = Number(args.get('min-jobs') ?? 0);
 const VERBOSE = args.get('verbose') === 'true';
+/** 用 Clearbit 的公开 suggest 接口先取一次候选域名（只当候选，仍要过标题校验）。 */
+const USE_CLEARBIT = args.has('clearbit');
+/** 只跑 Clearbit 候选，不做 8 组 name_probe（无候选直接记 unresolved，快一个数量级）。 */
+const CLEARBIT_ONLY = args.has('clearbit-only');
 const TIMEOUT_MS = 7_000;
 const MAX_BYTES = 160_000;
 
@@ -55,7 +59,7 @@ if (!INPUT && !args.get('verify-jina')) {
 }
 
 type Row = { name: string; jobs: number; urls: string[] };
-type Source = 'apply_url' | 'ats_path' | 'name_probe';
+type Source = 'apply_url' | 'ats_path' | 'name_probe' | 'clearbit' | 'wikidata';
 type Group = { source: Source; hosts: string[]; direct: boolean };
 
 type Probe = {
@@ -138,8 +142,122 @@ function buildGroups(row: Row): Group[] {
     .slice(0, 8);
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return Promise.race([
+/* ------------------------------------------------- Clearbit autocomplete 预取
+ * Clearbit 的公开 suggest 接口按公司名返回它收录的官网域名（免费、无需 key）。
+ * 它只是"候选来源"，和其他来源一样必须过后面的标题校验，所以不存在"直接采信"。
+ * 好处是：一次查询就能给出 deeplink 到正确域名，省掉三轮 name_probe 的盲试。 */
+type SuggestEntry = { name: string; domain: string };
+
+const CLEARBIT_CACHE = '.tmp/clearbit-suggest-cache.json';
+let clearbitCache: Record<string, SuggestEntry[]> | null = null;
+let clearbitSinceSave = 0;
+
+function loadClearbitCache(): Record<string, SuggestEntry[]> {
+  if (clearbitCache) return clearbitCache;
+  try {
+    clearbitCache = JSON.parse(fs.readFileSync(CLEARBIT_CACHE, 'utf8')) as Record<string, SuggestEntry[]>;
+  } catch {
+    clearbitCache = {};
+  }
+  return clearbitCache;
+}
+
+function saveClearbitCache(): void {
+  if (!clearbitCache) return;
+  try {
+    fs.mkdirSync('.tmp', { recursive: true });
+    fs.writeFileSync(CLEARBIT_CACHE, JSON.stringify(clearbitCache), 'utf8');
+  } catch {
+    /* 缓存写不了不影响主流程 */
+  }
+}
+
+async function clearbitSuggest(name: string): Promise<SuggestEntry[]> {
+  const cache = loadClearbitCache();
+  const key = normalizeCompanyName(name);
+  const hit = cache[key];
+  if (hit) return hit;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const url = `https://autocomplete.clearbit.com/v1/companies/suggest?query=${encodeURIComponent(name)}`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'user-agent': 'LiorvixBot/1.0 (+https://liorvix.com; company domain verification)' },
+    });
+    if (!res.ok) {
+      cache[key] = [];
+      return [];
+    }
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) {
+      // 接口偶尔会回错误体（对象），不能当成候选列表
+      cache[key] = [];
+      return [];
+    }
+    const entries = raw
+      .filter((item): item is { name?: unknown; domain?: unknown } => typeof item === 'object' && item !== null)
+      .filter((item) => typeof item.domain === 'string' && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(item.domain as string))
+      .map((item) => ({ name: String(item.name ?? name), domain: String(item.domain).toLowerCase() }));
+    cache[key] = entries;
+    // 每 200 条落一次盘：跑批被打断时不用从头再问一遍
+    clearbitSinceSave += 1;
+    if (clearbitSinceSave >= 200) {
+      clearbitSinceSave = 0;
+      saveClearbitCache();
+    }
+    return entries;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Clearbit 候选 → 探测组。
+ *
+ * 12-10 的教训：Clearbit 按名字返回，同名不同公司很常见（Divergent 金融科技
+ * vs Divergent 电影），光靠标题校验会放进来。所以候选域名标签必须先和公司名
+ * 对上——全名连写、缩写、前两词连写，三类之一——对不上直接丢，宁缺毋滥。 */
+function labelOf(host: string): string {
+  return registrableDomain(host).split('.')[0] ?? '';
+}
+
+function allowedLabels(variants: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const variant of variants) {
+    const words = normalizeCompanyName(variant).split(' ').filter((word) => word.length >= 2);
+    if (words.length === 0) continue;
+    out.add(words.join(''));
+    if (words.length >= 2) out.add(words.slice(0, 2).join(''));
+    if (words.length >= 2) out.add(words.filter((word) => !/^(the|and|of|for)$/.test(word)).map((w) => w[0]).join(''));
+  }
+  return out;
+}
+
+async function clearbitGroups(row: Row, variants: string[]): Promise<Group[]> {
+  const suggestions = await clearbitSuggest(row.name);
+  if (!Array.isArray(suggestions) || suggestions.length === 0) return [];
+  const allowed = allowedLabels(variants);
+  const wanted = new Set([
+    normalizeCompanyName(row.name),
+    ...variants.map((variant) => normalizeCompanyName(variant)),
+  ]);
+  // 名字完全对上的排前面，其次才看域名标签
+  const ranked = [...suggestions].sort((a, b) => {
+    const ra = wanted.has(normalizeCompanyName(a.name)) ? 0 : 1;
+    const rb = wanted.has(normalizeCompanyName(b.name)) ? 0 : 1;
+    return ra - rb;
+  });
+  const picked = ranked
+    .filter((item) => !isAtsHost(item.domain) && !JOB_BOARD.test(item.domain) && !SOCIAL_OR_PARKED.test(item.domain))
+    .filter((item) => allowed.has(labelOf(item.domain)))
+    .slice(0, 2);
+  if (picked.length === 0) return [];
+  return [{ source: 'clearbit', hosts: picked.map((item) => registrableDomain(item.domain)), direct: true }];
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {  return Promise.race([
     promise,
     new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
   ]);
@@ -338,7 +456,9 @@ function isExactSlug(host: string, variants: string[]): boolean {
 
 async function probeCompany(row: Row): Promise<Row & { probe: Probe }> {
   const variants = companyNameVariants(row.name);
-  const groups = buildGroups(row);
+  const clearbit = USE_CLEARBIT || CLEARBIT_ONLY ? await clearbitGroups(row, variants) : [];
+  const groups = CLEARBIT_ONLY ? clearbit : [...clearbit, ...buildGroups(row)];
+  if (groups.length === 0) return { ...row, probe: { status: 'unresolved', reason: 'no candidate' } };
   let blocked: Probe | null = null;
 
   for (const group of groups) {
@@ -461,6 +581,12 @@ async function main() {
     console.log(`  进度 ${Math.min(i + CONCURRENCY, rows.length)}/${rows.length}`);
   }
 
+  try {
+    saveClearbitCache();
+  } catch {
+    /* 忽略 */
+  }
+
   const header = ['name', 'jobs', 'domain', 'source', 'status', 'evidence'].join('\t');
   const lines = results.map((item) => [
     item.name,
@@ -489,6 +615,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
+  console.error(error instanceof Error ? (error.stack ?? error.message) : String(error));
   process.exit(1);
 });

@@ -25,6 +25,7 @@ import { loadWikidataProfile, loadWikidataVariantProfile, WIKIDATA_USER_AGENT } 
 import { loadWikipediaProfile, WIKIPEDIA_USER_AGENT } from './wikipedia';
 import { loadSiteProfile } from './site';
 import { companyNameKey, textOrNull } from './normalize';
+import { hostOf, registrableDomain } from '../company-domain';
 
 /** 全局限速器（进程内共享）：SEC 8 req/s，Wikidata / Wikipedia 2 req/s。 */
 const SEC_LIMITER = createRateLimiter(8);
@@ -68,6 +69,14 @@ function attempt(source: SourceFlag, result: FetchResult<unknown>): SourceAttemp
 /** 合并前判断"描述是否已经有来源"，避免无谓地抓官网。 */
 function hasDescriptionSource(company: CompanyRecord): boolean {
   return Boolean(textOrNull(company.description));
+}
+
+/** website → 可注册域；website 为空或不是 http(s) 链接时返回 null。 */
+export function websiteDomain(website: string | null | undefined): string | null {
+  const host = hostOf(website ?? null);
+  if (!host) return null;
+  const domain = registrableDomain(host);
+  return domain && domain.includes('.') ? domain : null;
 }
 
 export async function enrichCompany(company: CompanyRecord, options: EnrichOptions): Promise<EnrichOutcome> {
@@ -145,9 +154,12 @@ export async function enrichCompany(company: CompanyRecord, options: EnrichOptio
   const descriptionKnown = hasDescriptionSource(company)
     || Boolean(wikidata?.description)
     || Boolean(wikipedia?.extract);
+  // 老数据里有些公司只填了 website、domain 还空着；website 本身就是官方证据，
+  // 直接从它的 host 取可注册域，避免因为缺少 domain 整批跳过官网抓取。
+  const siteDomain = company.domain ?? websiteDomain(company.website);
   let site: SiteProfile | null = null;
-  if (options.sources.site && company.domain && !descriptionKnown) {
-    site = await loadSiteProfile(company.name, company.domain, fetchImpl);
+  if (options.sources.site && siteDomain && !descriptionKnown) {
+    site = await loadSiteProfile(company.name, siteDomain, fetchImpl);
     if (site) {
       const hasAny = Boolean(site.description || site.hq || site.sizeBand || site.industries.length);
       attempts.push({ source: 'site', status: hasAny ? 'hit' : 'miss', error: null });
@@ -159,7 +171,7 @@ export async function enrichCompany(company: CompanyRecord, options: EnrichOptio
     attempts.push({
       source: 'site',
       status: 'skipped',
-      error: !options.sources.site ? null : !company.domain ? 'no domain' : 'description already known',
+      error: !options.sources.site ? null : !siteDomain ? 'no domain' : 'description already known',
     });
   }
 

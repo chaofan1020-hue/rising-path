@@ -16,6 +16,7 @@ import './company-enrichment-tests/wikidata-wikipedia.spec';
 import './company-enrichment-tests/merge.spec';
 import './company-enrichment-tests/merge-status.spec';
 import './company-enrichment-tests/site.spec';
+import './company-enrichment-tests/site-fallback.spec';
 
 import { checks } from './company-enrichment-tests/harness';
 
