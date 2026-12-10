@@ -28,6 +28,12 @@ import { MAX_STATE_FILTERS, inspectStateFilters } from '@/lib/job-state-filter';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { buildJobsListCacheKey, getJobsListCached } from '@/lib/jobs-list-cache';
+import {
+  READY_FIRST_FIRST_PAGE_CUSHION,
+  demoteIncompleteJobs,
+  jobReadinessTier,
+  shouldApplyReadyFirstGate,
+} from '@/lib/job-listing-gate';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -567,7 +573,17 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
     const company = searchParams.get('company')?.trim() || '';
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
-    const rangeEnd = offset + pageLimit;
+    const applyReadyFirst = shouldApplyReadyFirstGate({
+      status,
+      search,
+      company,
+      exactCompaniesCount: exactCompanies.length,
+      sort,
+      offset,
+    });
+    const firstPageCushion = applyReadyFirst && offset === 0 ? READY_FIRST_FIRST_PAGE_CUSHION : 0;
+    const fetchLimit = Math.min(pageLimit + firstPageCushion, 115);
+    const rangeEnd = offset + fetchLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
     // Summary requests only need the card columns plus the heavy columns fetched
     // by id afterwards.
@@ -871,14 +887,26 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
       )
       : null;
-    const filteredCandidates = jobRows;
+    let heavyFieldsCache: Map<number, SummaryHeavyFields> | null = null;
+    if (applyReadyFirst && summaryHeavyPromise) {
+      heavyFieldsCache = await summaryHeavyPromise;
+      if (heavyFieldsCache) {
+        for (const job of jobRows) {
+          const extra = heavyFieldsCache.get(Number(job.id));
+          if (extra) Object.assign(job, extra);
+        }
+      }
+    }
+    const orderedRows = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
+      ? demoteIncompleteJobs(jobRows)
+      : jobRows;
     const hasMore = jobRows.length > pageLimit;
-    const filteredJobs = jobRows.slice(0, pageLimit);
+    const filteredJobs = orderedRows.slice(0, pageLimit);
 
     // A short page proves the exact total without a COUNT(*) over the whole
     // index. Otherwise an indexable query already carries the exact count from
     // PostgREST; only the scan-prone queries keep the planner estimate.
-    const shortPageTotal = jobRows.length <= pageLimit
+    const shortPageTotal = jobRows.length <= fetchLimit
       ? offset + jobRows.length
       : null;
     const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
@@ -963,7 +991,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       }
     }
 
-    if (summaryHeavyPromise) {
+    if (!applyReadyFirst && summaryHeavyPromise) {
       const heavyFields = await summaryHeavyPromise;
       if (heavyFields) {
         for (const job of filteredJobs) {
@@ -1103,6 +1131,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
         region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null,
         direction_category: getDirectionCategory(job.direction),
+        needs_detail: jobReadinessTier(cardSource) === 0,
         ...logos,
       };
     });
