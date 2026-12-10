@@ -6,9 +6,8 @@
  * this hook every new row would be `job_function = null` again and the rail's
  * counts would quietly drift away from the catalogue.
  *
- * Gated by `JOBS_DERIVE_FIELDS` because the columns only exist after 0175/0176 and
- * a write of an unknown column fails the whole row. Default off = the payload is
- * byte-identical to before this file existed.
+ * Rollback: set `JOBS_DERIVE_FIELDS=false` to disable derived writes and return
+ * the payload to pre-0175 behavior without a code revert.
  *
  * Currency inference (Q3 in the salary dry-run) needs `country_code`, which the
  * feed record does not carry at this point, so it stays a backfill-only decision
@@ -22,7 +21,7 @@ export const DERIVE_FIELDS_FLAG = 'JOBS_DERIVE_FIELDS';
 
 export function deriveFieldsEnabled(env: Record<string, string | undefined> = process.env): boolean {
   const raw = (env[DERIVE_FIELDS_FLAG] ?? '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes';
+  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
 }
 
 export interface DerivableJob {

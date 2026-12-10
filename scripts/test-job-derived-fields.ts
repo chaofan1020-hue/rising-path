@@ -23,11 +23,14 @@ function eq(name: string, actual: unknown, expected: unknown): void {
   check(name, Object.is(actual, expected), `expected ${String(expected)}, got ${String(actual)}`);
 }
 
-// The switch must default to off: writing derived columns before 0175 exists fails
-// the entire row, which would look like a collector outage.
-eq('flag off by default', deriveFieldsEnabled({}), false);
+// Migrations 0175/0176 are live in production, so derivation defaults to ON;
+// explicit false values act as the fast rollback switch.
+eq('flag on by default', deriveFieldsEnabled({}), true);
 eq('flag off for 0', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: '0' }), false);
-eq('flag off for garbage', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'maybe' }), false);
+eq('flag off for false', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'false' }), false);
+eq('flag off for off', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'off' }), false);
+eq('flag off for no', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'NO' }), false);
+eq('flag on for garbage fallback', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'maybe' }), true);
 eq('flag on for 1', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: '1' }), true);
 eq('flag on for true', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'true' }), true);
 eq('flag on for on', deriveFieldsEnabled({ JOBS_DERIVE_FIELDS: 'ON' }), true);

@@ -7,6 +7,7 @@ import { runHistoricalFieldReviewCycle } from '@/lib/job-historical-field-review
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recoverStaleJobSyncRuns } from '@/lib/job-sync-dashboard';
 import { runJobTtlCycle } from '@/lib/job-ttl-worker';
+import { runJobLlmEnrichmentCycle } from '@/lib/job-llm-worker';
 
 const DEFAULT_SYNC_INTERVAL_MINUTES = 10;
 const DEFAULT_OFFICIAL_DETAILS_INTERVAL_MINUTES = 2;
@@ -37,6 +38,14 @@ async function runCycle(): Promise<void> {
   if (running) return;
   running = true;
 
+  let feedUpserted = 0;
+  let feedClosed = 0;
+  let facetsRefreshedMs = 0;
+  let failuresRetried = 0;
+  let llmV2Written = 0;
+  let llmV2Failed = 0;
+  let lifecycleClosed = 0;
+
   try {
     await recoverStaleJobSyncRuns(getSupabaseClient());
   } catch (error) {
@@ -55,6 +64,9 @@ async function runCycle(): Promise<void> {
           mode: 'incremental',
           maxPages: getIncrementalSyncPolicy().maxPages,
         });
+        feedUpserted += incremental.upserted;
+        feedClosed += incremental.closed;
+        if (incremental.facets_refreshed_ms) facetsRefreshedMs = incremental.facets_refreshed_ms;
         console.info('[Job Worker] incremental sync completed', {
           pages: incremental.pages,
           completed: incremental.completed,
@@ -101,9 +113,21 @@ async function runCycle(): Promise<void> {
     // Failure retries have their own database lease and row claims. A broken
     // retry source must not hold the primary feed cursor or official queues.
     const failures = await runJobSyncFailureCycle();
+    failuresRetried = failures.retried;
     console.info('[Job Worker] failure queue cycle completed', failures);
   } catch (error) {
     console.error('[Job Worker] failure queue cycle failed:', error instanceof Error ? error.message : error);
+  }
+
+  try {
+    const llmResult = await runJobLlmEnrichmentCycle();
+    llmV2Written = llmResult.written;
+    llmV2Failed = llmResult.failed;
+    if (llmResult.enabled) {
+      console.info('[Job Worker] jd-llm-v2 cycle completed', llmResult);
+    }
+  } catch (error) {
+    console.error('[Job Worker] jd-llm-v2 cycle failed:', error instanceof Error ? error.message : error);
   }
 
   try {
@@ -116,10 +140,20 @@ async function runCycle(): Promise<void> {
 
   try {
     const result = await maintainJobLifecycle();
-      console.info('[Job Worker] lifecycle maintenance completed', result);
+    lifecycleClosed = result.expired + result.links_closed;
+    console.info('[Job Worker] lifecycle maintenance completed', result);
   } catch (error) {
     console.error('[Job Worker] lifecycle maintenance failed:', error instanceof Error ? error.message : error);
   } finally {
+    console.info('[Job Pipeline] cycle summary', {
+      feed_upserted: feedUpserted,
+      feed_closed: feedClosed,
+      facets_refreshed_ms: facetsRefreshedMs,
+      failures_retried: failuresRetried,
+      llm_v2_written: llmV2Written,
+      llm_v2_failed: llmV2Failed,
+      lifecycle_closed: lifecycleClosed,
+    });
     running = false;
   }
 }
