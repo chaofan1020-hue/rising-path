@@ -274,7 +274,7 @@ function evaluate(row: JobRow, now: string): Candidate | null {
 
   const patch: Record<string, unknown> = { requirements_structured: structuredOut };
 
-  const evidence = row.field_evidence && typeof row.field_evidence === 'object' && !Array.isArray(row.field_evidence)
+  const evidence: Record<string, unknown> = row.field_evidence && typeof row.field_evidence === 'object' && !Array.isArray(row.field_evidence)
     ? { ...row.field_evidence }
     : { version: 1 };
   const fields = evidence.fields && typeof evidence.fields === 'object' && !Array.isArray(evidence.fields)
