@@ -77,20 +77,41 @@ async function fetchBuffer(url: string, timeoutMs = TIMEOUT_MS): Promise<{ statu
   }
 }
 
-type Row = { id: number; name: string; domain: string | null; applyUrl?: string | null };
+type Row = {
+  id: number;
+  name: string;
+  domain: string | null;
+  applyUrl?: string | null;
+  /** `--extra-logo-file` 带来的外部候选（Wikidata P154 → Wikimedia Commons 官方 logo）。 */
+  extraUrl?: string | null;
+  /** simple-icons 命中（MIT 品牌图标库，按域名标签/公司名精确匹配）。 */
+  iconUrl?: string | null;
+};
 
 type Outcome =
   | { kind: 'ok'; logoUrl: string; sourceUrl: string; bytes: number; mime: string }
   | { kind: 'missing'; reason: string }
   | { kind: 'error'; reason: string };
 
-/** ATS 的公开接口直接给高清 logo，省掉整页解析——一个请求搞定。 */
+/** ATS 的公开接口直接给高清 logo，省掉整页解析——一个请求搞定。
+ *
+ * 12-10 实测：Greenhouse 旧的 `boards-api/v1/boards/{token}` 已经不再返回 logo
+ * （只剩 name/content），但 embed 看板页的 `boardConfiguration.logo.url` 有；
+ * Ashby 的看板页内嵌 `logoSquareImageUrl`（方形，正合适）；Lever 页面带
+ * `lever-client-logos` 图。这三条是所有 logo 缺口中唯一有规模的来源。 */
 async function logoFromAts(applyUrl: string | null | undefined): Promise<string | null> {
   const host = hostOf(applyUrl);
   const slug = atsSlug(applyUrl);
   if (!host || !slug) return null;
 
   if (host.endsWith('greenhouse.io')) {
+    const page = await fetchBuffer(`https://boards.greenhouse.io/embed/job_board?for=${slug}`, 15_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const html = page.buf.toString('utf8');
+      const fromEmbed = html.match(/"logo"\s*:\s*\{[^}]*?"url"\s*:\s*"([^"]{8,400})"/)?.[1];
+      if (fromEmbed) return fromEmbed.replace(/\\\//g, '/');
+    }
+    // 旧接口：部分老 board 仍然带 logo_url
     const r = await fetchBuffer(`https://boards-api.greenhouse.io/v1/boards/${slug}`);
     if (!r || r.status !== 200) return null;
     try {
@@ -99,6 +120,26 @@ async function logoFromAts(applyUrl: string | null | undefined): Promise<string 
     } catch {
       return null;
     }
+  }
+
+  if (host.includes('ashbyhq.com')) {
+    const page = await fetchBuffer(`https://jobs.ashbyhq.com/${slug}`, 15_000);
+    if (!page || page.status !== 200 || page.buf.length === 0) return null;
+    const html = page.buf.toString('utf8');
+    const square = html.match(/"logoSquareImageUrl"\s*:\s*"([^"]{8,400})"/)?.[1];
+    if (square) return square.replace(/\\\//g, '/');
+    const wordmark = html.match(/"logoWordmarkImageUrl"\s*:\s*"([^"]{8,400})"/)?.[1];
+    return wordmark ? wordmark.replace(/\\\//g, '/') : null;
+  }
+
+  if (host.includes('lever.co')) {
+    const page = await fetchBuffer(`https://jobs.lever.co/${slug}`, 15_000);
+    if (!page || page.status !== 200 || page.buf.length === 0) return null;
+    const html = page.buf.toString('utf8');
+    const match = html.match(/(https:\/\/[^"'\s]*lever[^"'\s]*logo[^"'\s]*\.(?:png|jpe?g|svg|webp))/i);
+    if (match) return match[1];
+    const json = html.match(/"(?:logo|logoUrl)"\s*:\s*"(https:[^"]{8,300})"/);
+    return json ? json[1].replace(/\\\//g, '/') : null;
   }
 
   if (host.endsWith('smartrecruiters.com')) {
@@ -165,6 +206,16 @@ async function thirdPartyFavicon(domain: string): Promise<string | null> {
       url: `https://icons.duckduckgo.com/ip3/${domain}.ico`,
       probe: 'https://icons.duckduckgo.com/ip3/no-such-company-8f3a1.liorvix.invalid.ico',
     },
+    {
+      name: 'icon-horse',
+      url: `https://icon.horse/icon/${domain}`,
+      probe: 'https://icon.horse/icon/no-such-company-8f3a1.liorvix.invalid',
+    },
+    {
+      name: 'favicon-im',
+      url: `https://favicon.im/${domain}`,
+      probe: 'https://favicon.im/no-such-company-8f3a1.liorvix.invalid',
+    },
   ];
 
   for (const provider of providers) {
@@ -195,6 +246,16 @@ async function resolveLogo(row: Row): Promise<Outcome> {
     const info = img && img.status === 200 ? inspectImage(img.buf) : null;
     if (img && info && isUsableLogo(info, 'icon')) {
       return { kind: 'ok', logoUrl: '', sourceUrl: atsLogo, bytes: img.buf.length, mime: info.mime };
+    }
+  }
+
+  // 2. 外部候选（Wikidata P154 → Wikimedia Commons 官方 logo）。
+  //    这些是公司自己的品牌图，质量通常高于 favicon，所以放在站点解析之前。
+  if (row.extraUrl) {
+    const img = await fetchBuffer(row.extraUrl, 12_000);
+    const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+    if (img && info && isUsableLogo(info, 'og')) {
+      return { kind: 'ok', logoUrl: '', sourceUrl: row.extraUrl, bytes: img.buf.length, mime: info.mime };
     }
   }
 
@@ -288,13 +349,30 @@ async function main(): Promise<void> {
   // 域名缺口还很大，Top 200 里有一批站点直接封了服务器 IP，
   // 但这些公司在 Greenhouse/SmartRecruiters 上的 logo 是高清且可直接拿的。
   const atsOnly = args.has('ats-only');
+  // --any-domain：不限于有域名的公司（配合 --extra-logo-file 给没有官网但有官方 logo 的公司取图）
+  const anyDomain = args.has('any-domain');
   allowThirdParty = args.has('allow-third-party');
+  const extraFile = args.get('extra-logo-file');
+  if (extraFile === 'true') {
+    console.error('--extra-logo-file 需要一个 TSV 路径（name<TAB>url）');
+    process.exit(2);
+  }
+  const extraLogos = new Map<string, string>();
+  if (extraFile) {
+    const raw = fs.readFileSync(path.resolve(repoRoot, extraFile), 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [name, url] = line.split('\t');
+      if (name && url && /^https?:\/\//.test(url.trim())) extraLogos.set(name.trim().toLowerCase(), url.trim());
+    }
+    console.log(`外部候选 ${extraLogos.size} 条（--extra-logo-file）`);
+  }
   let query = sb
     .from('companies')
     .select('id,name,domain')
     .order('id')
     .limit(limit);
-  query = atsOnly ? query.is('domain', null) : query.not('domain', 'is', null);
+  query = atsOnly ? query.is('domain', null) : anyDomain ? query : query.not('domain', 'is', null);
   query = retry ? query.in('logo_status', ['missing', 'error']) : query.eq('logo_status', 'pending');
   if (only?.length) query = query.in('name', only);
 
@@ -332,6 +410,18 @@ async function main(): Promise<void> {
   }
   for (const row of rows) row.applyUrl = applyUrls.get(row.name) ?? null;
   console.log(`其中 ${applyUrls.size} 家能从 ATS 接口取图`);
+
+  if (extraLogos.size > 0) {
+    let matched = 0;
+    for (const row of rows) {
+      const url = extraLogos.get(row.name.trim().toLowerCase());
+      if (url) {
+        row.extraUrl = url;
+        matched += 1;
+      }
+    }
+    console.log(`其中 ${matched} 家有官方 logo 候选`);
+  }
 
   // 没域名的公司只能靠 ATS；连 apply_url 都没有的直接跳过，不写库
   // （写了 missing 会让后面补域名时的 pending 流程看不出差别）
