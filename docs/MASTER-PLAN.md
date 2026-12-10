@@ -155,8 +155,8 @@
 | **Batch 1** | **J1-5** | `liorvix-web` 详情页去重渲染 + 岗位速览 + 技能芯片 + 中文段落标题 | `liorvix-web` | ✅ 已完成 | `node --check js/detail.js` 与 `smoke` + `job-filters` 7/7 绿；有结构化段时自动折叠官网原文到底部 `<details>` |
 | **Batch 2** | **J2-1** | `needs_detail` 空正文岗位首页推荐流降权门禁 | 根仓 | ✅ 已完成 | 提交 `9a9ccc9`；[job-listing-gate.ts](src/lib/job-listing-gate.ts) 接入 `/api/jobs`（首页缓冲+页内 Tier 2>1>0 稳态降权，未加全表 scan），`test-job-listing-gate`、`test-job-filter-contract`、`test-job-card-v2` 与 `eslint` 全绿 |
 | **Batch 2** | **J2-2** | 补正文 / 清洗 / 薪资解析 / `jd-llm-v2` / `facets` 刷新收拢至单一主调度链路 | 根仓 | ✅ 已完成 | 提交 `2eb8d93`；`deriveFieldsEnabled` 默认开启（`job-derived-fields` 38/38），有界 `job-llm-worker` 接入 `runCycle` 并输出 `[Job Pipeline] cycle summary`，`test-job-llm-worker`、`test-job-llm-extraction`（20/20）、`test-job-llm-promotion`（17/17）与 `eslint` 全绿 |
-| **Batch 3** | **J3-1** | 按公司完整批次连续 2 轮未见自动下架 | 根仓 | ⏳ 待开工 | 仅完整抓取成功批次触发差集下架 |
-| **Batch 3** | **J3-2** | 前端 `/verify` 疑似 404/410 入复核队列二次确认真下架 | 双仓 | ⏳ 待开工 | 清理存量死链且零误杀 |
+| **Batch 3** | **J3-1** | 按公司完整批次连续 2 轮未见自动下架 | 根仓 | ✅ 已完成 | 提交 `4062d07`；[job-batch-delist.ts](src/lib/job-batch-delist.ts) 实现完整批次判定 + `≥50%` 骤降熔断 + `≥1h` 双轮间隔保护 + 下架后刷新 `refresh_job_facets`，`test-job-batch-delist` 与 `eslint` 全绿 |
+| **Batch 3** | **J3-2** | 前端 `/verify` 疑似 404/410 入复核队列二次确认真下架 | 双仓 | ✅ 已完成 | 根仓 `4df9808` + 前端 `96d27da`；`/verify?queue=1` 只写 `job_sync_records` 复核信号不因浏览关岗，[job-maintenance.ts](src/lib/job-maintenance.ts) 优先队列覆盖 `[404, 410]` 并刷新 facets；`test-job-link-verify-queue`、`test-job-close-guard` 与前端 7/7 绿 |
 
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
@@ -255,3 +255,4 @@
 - **2026-12-09（Phase 0 推进）**：完成 P0-1 双仓拆分提交与根仓门禁全绿、P0-3 清除假消息/假设置开关及 `smoke.spec.ts` 6/6 PASS、P0-2 本地 `5439+5200+5300` 联调 `preflight.mjs` 8 PASS / 0 FAIL；确认 `/api/jobs/facets` 仅 `employment_kind` 实时（`535,221`），其余维度仍停在 `517,732` 待生产刷新。
 - **2026-12-09（F2-2b 岗位筛选 v2）**：根仓新增 `?state=<ISO2>:<token>`（region 文本匹配、非法值 400、`total_is_unknown`）与 `/api/jobs/filters.subdivisions`（US 56 / CA 13 / AU 8，共 77）；`liorvix-web` 上线五个主筛选坞（地区两级 / 13 职能 / 经验段 / 工作类型 / 更新时间）、条件 chip 与清空、卡片层级重排（logo 去边框、缺字段明说）；前端 mock 22/22（含新增 `job-filters.spec.ts`）、真实链路 `real.spec.ts` 绿、`preflight` 8/8。
 - **2026-12-09（第 1 层：正文/结构化/薪资/抽取）**：生产正文空值 27,228→24,315、结构死锁 2,306→350；薪资解析器修 4 个 bug + 多档取首档（41 checks）并回填 5,116 条（`salary_min` 70,719→75,825）；Grounded 抽取 + 提拔落地（canary 25 条、¥1.64/千条、证据句强制），D1-8 登记。
+- **2026-12-10（J1–J3 岗位流水线收敛与可读性治理全部收口）**：落地脏 JD 前置清洗 + `jd-llm-v2` 提炼短句 + 详情页去重折叠原文（Batch 1）；上线 `needs_detail` 首页降权门禁、默认开启入库派生、并将有界 `jd-llm-v2` 自动抽取接入主调度周期（Batch 2）；补齐完整批次 2 轮未见熔断下架与前端 `/verify?queue=1` 复核队列闭环（Batch 3）。
