@@ -95,6 +95,25 @@ const PARKED_DOMAIN = /(?:domain|website) (?:name )?(?:is )?for sale|buy (?:this
 const JOB_BOARD_COPY = /search (?:open )?positions|view (?:open )?(?:positions|jobs)|browse (?:available )?(?:jobs|openings)|job openings|now hiring|we(?:'|’| a)re hiring|apply now|open positions at|discover careers|career opportunities|grow your career|build your career|explore careers|^(?:join|start) (?:the|our|with)\b/i;
 
 /**
+ * 站内导航/营销 CTA：官网首页与 about 页的 hero 文案常是祈使句
+ *   - "Find Jobs US External Careers"（Deloitte 的 careers 站）
+ *   - "Learn how we can accelerate your mission."（MetroStar）
+ *   - "Discover Fidelity Investments" / "Watch Freeform original TV shows"
+ * 这些是"这个页面让你做什么"，不是"这家公司是什么"。
+ */
+const CTA_START = /^(?:discover|watch|learn|find|join|get|explore|send|book|download|see|start|sign|apply|read|shop|buy|try|request|contact|schedule)\b/i;
+/** 竖线连起来的多半是「品牌 | 口号」式标题。 */
+const HEADING_SEPARATOR = /\|/;
+/**
+ * 短标题：45 字以内又没有动词短语的，基本都是栏目名或口号
+ *   - "GRVTY | Answer the Challenge" / "Software for Hardware"
+ *   - "World leader in head technologies"
+ *   - "Advanced IT Consulting Solutions"
+ * 有谓语的短句（"Cursor is the best AI coding agent."）保留。
+ */
+const VERB_PHRASE = /\b(?:is|are|was|were|has|have|helps?|provides?|offers?|builds?|makes?|designs?|develops?|creates?|operates?|delivers?|enables?|serves?|manufactures?|produces?|supplies?|specializes?|powers?|runs?|leads?|connects?|protects?|manages?|focused|unlocks?|unlocking)\b/i;
+
+/**
  * 总部字段只接受"地名"级文本。官网正文常抽到 "30 Pasir Panjang Rd, #16-31/32,
  * Singapore 117440" 这种完整地址，写进 hq_country 会把国家列变成邮寄地址。
  */
@@ -113,6 +132,9 @@ export function isUsableSiteDescription(value: string | null | undefined, compan
   if (AT_A_GLANCE.test(text)) return false;
   if (PARKED_DOMAIN.test(text)) return false;
   if (JOB_BOARD_COPY.test(text)) return false;
+  if (HEADING_SEPARATOR.test(text)) return false;
+  if (CTA_START.test(text)) return false;
+  if (text.length < 45 && !VERB_PHRASE.test(text)) return false;
   if (normalizeCompanyName(text) === normalizeCompanyName(companyName)) return false;
   return true;
 }

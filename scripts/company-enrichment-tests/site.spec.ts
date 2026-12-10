@@ -126,6 +126,28 @@ check('site: a normal sentence mentioning careers is still accepted', () => {
   );
 });
 
+check('site: "brand | slogan" heading is rejected', () => {
+  // 12-10 生产实测（GRVTY 官网 hero）
+  assert.equal(isUsableSiteDescription('GRVTY | Answer the Challenge', 'GRVTY'), false);
+});
+
+check('site: imperative CTA copy is rejected', () => {
+  // 12-10 生产实测（Deloitte 的 careers 站 / MetroStar 首页）
+  assert.equal(isUsableSiteDescription('Find Jobs US External Careers', 'Deloitte'), false);
+  assert.equal(isUsableSiteDescription('Learn how we can accelerate your mission.', 'MetroStar'), false);
+  assert.equal(isUsableSiteDescription('Discover Fidelity Investments', 'Fidelity Investments'), false);
+});
+
+check('site: short heading without a predicate is rejected', () => {
+  // 12-10 生产实测："World leader in head technologies" / "Advanced IT Consulting Solutions"
+  assert.equal(isUsableSiteDescription('World leader in head technologies', 'Headway'), false);
+  assert.equal(isUsableSiteDescription('Advanced IT Consulting Solutions', 'Arsiem'), false);
+});
+
+check('site: short sentence with a predicate is kept', () => {
+  assert.equal(isUsableSiteDescription('Cursor is the best AI coding agent.', 'Cursor'), true);
+});
+
 check('site: "discover careers" copy is rejected', () => {
   // 12-10 生产实测（Deutsche Bank 的 careers 页）
   assert.equal(
