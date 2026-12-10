@@ -177,8 +177,15 @@ export async function loadJobDetailSeed(id: string): Promise<JobDetailSeed | nul
   ]);
 
   const logoSource = configuredLogo || storedLogo;
+  // 只用抓取管线验证过的域名做 favicon 兜底（不再用公司名拼 .com 猜域名）
+  const verifiedDomain = typeof profile?.domain === 'string' ? profile.domain : null;
   const { logo_url, logo_fallback_url } = company
-    ? resolveDisplayLogoUrls(company, typeof row.job_url === 'string' ? row.job_url : null, logoSource)
+    ? resolveDisplayLogoUrls(
+      company,
+      typeof row.job_url === 'string' ? row.job_url : null,
+      logoSource,
+      verifiedDomain,
+    )
     : { logo_url: null, logo_fallback_url: null };
 
   // 门禁 + 瘦身与详情接口同一实现：这里不一致，SSR 和接口回来的内容就会打架。

@@ -396,7 +396,7 @@ async function fetchSummaryHeavyFields(
   return out;
 }
 
-const COMPANY_MASTER_BASE_COLUMNS = 'name,description,industry,size_band,hq_country,profile_status';
+const COMPANY_MASTER_BASE_COLUMNS = 'name,description,industry,size_band,hq_country,profile_status,domain';
 // 0183 adds the employer profile columns. Code can reach an environment before
 // the migration, so the projection has two shapes.
 const COMPANY_MASTER_PROFILE_COLUMNS = `${COMPANY_MASTER_BASE_COLUMNS},listed_status,ticker,exchange,employees,website`;
@@ -414,6 +414,8 @@ type CompanyMasterRow = {
   exchange?: string | null;
   employees?: number | null;
   website?: string | null;
+  /** 抓取管线验证过的可注册域；只有它会参与 favicon 兜底。 */
+  domain?: string | null;
 };
 
 /**
@@ -988,6 +990,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       exchange: string | null;
       employees: number | null;
       website: string | null;
+      domain: string | null;
     };
     const companyMeta = new Map<string, CompanyMetaRow>();
     if (companies.length > 0) {
@@ -1010,6 +1013,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           exchange: row.exchange ?? null,
           employees: typeof row.employees === 'number' ? row.employees : null,
           website: row.website ?? null,
+          domain: row.domain ?? null,
         });
       }
       for (const row of (curated.data || []) as Array<{
@@ -1034,6 +1038,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           exchange: current?.exchange ?? null,
           employees: current?.employees ?? null,
           website: current?.website ?? null,
+          domain: current?.domain ?? null,
         });
       }
     }
@@ -1113,12 +1118,14 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       const jobForResponse = summaryOnly
         ? withoutSummaryNoise(jobWithoutRawStructure)
         : jobWithoutRawStructure;
+      const meta = companyMeta.get(String(job.company ?? ''));
       const logos = resolveDisplayLogoUrls(
         job.company,
         typeof job.job_url === 'string' ? job.job_url : null,
         localLogosCache[job.company] || null,
+        // 只让"抓取管线验证过的域名"参与 favicon 兜底：不再用公司名拼 .com
+        meta?.domain ?? null,
       );
-      const meta = companyMeta.get(String(job.company ?? ''));
       const cardV2 = buildJobCardV2({
         id: cardSource.id,
         title: cardSource.title,

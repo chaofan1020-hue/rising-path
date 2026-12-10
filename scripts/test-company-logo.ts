@@ -29,7 +29,18 @@ assert.equal(skippedIconify.logo_url, 'https://favicon.im/amazon.com?larger=true
 assert.equal(skippedIconify.logo_fallback_url, 'https://www.google.com/s2/favicons?domain=amazon.com&sz=128');
 
 const evercore = resolveDisplayLogoUrls('Evercore', 'https://evercore.tal.net/vx/mobile-0/appcentre-ext/brand-4/candidate/job/3298/details?ref=rss');
+// 人工维护表里的域名仍然可用（这条走 COMPANY_DOMAINS，不是猜出来的）
 assert.equal(evercore.logo_url, 'https://favicon.im/evercore.com?larger=true');
+
+// 12-10 生产事故回归：不再用公司名拼 `{slug}.com`，没有验证域名就没有 favicon 兜底
+const guessed = resolveDisplayLogoUrls('Smart Working Solutions');
+assert.equal(guessed.logo_url, null);
+assert.equal(guessed.logo_fallback_url, null);
+
+// 有 companies.domain 这类验证过的域名时，favicon 兜底才启用
+const verified = resolveDisplayLogoUrls('Smart Working Solutions', null, null, 'smartworkingsolutions.com');
+assert.equal(verified.logo_url, 'https://favicon.im/smartworkingsolutions.com?larger=true');
+assert.equal(verified.logo_fallback_url, 'https://www.google.com/s2/favicons?domain=smartworkingsolutions.com&sz=128');
 
 async function testCompanyOptionsRefresh() {
   process.env.SUPABASE_URL = 'https://supabase.test';

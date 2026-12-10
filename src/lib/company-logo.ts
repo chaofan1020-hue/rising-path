@@ -85,16 +85,6 @@ const JOB_BOARD_HOSTS = new Set([
 
 const SECOND_LEVEL_COUNTRY_TLDS = new Set(['co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'com.sg', 'co.nz']);
 
-function slugifyCompanyName(company: string): string {
-  return company
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/\b(incorporated|corporation|company|limited|holdings|group)\b/g, '')
-    .replace(/\b(inc|corp|co|ltd|llc)\.?\b/g, '')
-    .replace(/[^a-z0-9]+/g, '')
-    .trim();
-}
-
 function normalizeCompany(company: string): string {
   return company.trim().toLowerCase();
 }
@@ -120,36 +110,42 @@ function domainFromJobUrl(jobUrl?: string | null): string | null {
   }
 }
 
-export function getCompanyDomain(company: string, jobUrl?: string | null): string | null {
+export function getCompanyDomain(
+  company: string,
+  jobUrl?: string | null,
+  verifiedDomain?: string | null,
+): string | null {
   const mappedDomain = companyMapDomain(company);
   if (mappedDomain) return mappedDomain;
+
+  // 只接受"有证据的域名"：人工维护表 / companies.domain（抓取管线验证过）/ 岗位链接自身的官网 host。
+  // 12-10 的生产事故：这里原来会用公司名拼 `{slug}.com` 去取 favicon，
+  // Smart Working Solutions 被拼成 smartworkingsolutions.com，取回的是别人家的 "HD" 图标。
+  const verified = (verifiedDomain ?? '').trim().toLowerCase().replace(/^www\./, '');
+  if (verified && verified.includes('.')) return verified;
 
   const jobDomain = domainFromJobUrl(jobUrl);
   if (jobDomain) return jobDomain;
 
-  // This is deliberately only a best-effort candidate. The UI already turns a
-  // missing/invalid remote icon into an initial, so an unknown company cannot
-  // produce a broken-image state.
-  const inferredSlug = slugifyCompanyName(company);
-  return inferredSlug ? `${inferredSlug}.com` : null;
+  return null;
 }
 
-export function getCompanyLogoUrl(company: string, jobUrl?: string | null): string | null {
-  const domain = getCompanyDomain(company, jobUrl);
+export function getCompanyLogoUrl(company: string, jobUrl?: string | null, verifiedDomain?: string | null): string | null {
+  const domain = getCompanyDomain(company, jobUrl, verifiedDomain);
   if (!domain) return null;
   const slug = domain.split('.')[0].replace(/[^a-z0-9]/g, '');
   return slug ? `https://api.iconify.design/simple-icons:${slug}.svg` : null;
 }
 
-export function getCompanyFaviconUrl(company: string, jobUrl?: string | null): string | null {
-  const domain = getCompanyDomain(company, jobUrl);
+export function getCompanyFaviconUrl(company: string, jobUrl?: string | null, verifiedDomain?: string | null): string | null {
+  const domain = getCompanyDomain(company, jobUrl, verifiedDomain);
   return domain
     ? `https://favicon.im/${encodeURIComponent(domain)}?larger=true`
     : null;
 }
 
-export function getCompanyBackupFaviconUrl(company: string, jobUrl?: string | null): string | null {
-  const domain = getCompanyDomain(company, jobUrl);
+export function getCompanyBackupFaviconUrl(company: string, jobUrl?: string | null, verifiedDomain?: string | null): string | null {
+  const domain = getCompanyDomain(company, jobUrl, verifiedDomain);
   return domain
     ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`
     : null;
@@ -169,10 +165,11 @@ export function resolveDisplayLogoUrls(
   company: string,
   jobUrl?: string | null,
   storedLogo?: string | null,
+  verifiedDomain?: string | null,
 ): { logo_url: string | null; logo_fallback_url: string | null } {
   const stored = storedLogo?.trim() || null;
-  const siteFavicon = getCompanyFaviconUrl(company, jobUrl);
-  const backupFavicon = getCompanyBackupFaviconUrl(company, jobUrl);
+  const siteFavicon = getCompanyFaviconUrl(company, jobUrl, verifiedDomain);
+  const backupFavicon = getCompanyBackupFaviconUrl(company, jobUrl, verifiedDomain);
   if (stored && !isMonochromeLogoUrl(stored)) {
     return {
       logo_url: stored,

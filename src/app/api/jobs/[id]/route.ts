@@ -246,7 +246,12 @@ export async function GET(
     });
 
     const { logo_url, logo_fallback_url } = company
-      ? resolveDisplayLogoUrls(company, textOrNull(job.job_url), configuredLogo || storedLogo)
+      ? resolveDisplayLogoUrls(
+        company,
+        textOrNull(job.job_url),
+        configuredLogo || storedLogo,
+        textOrNull(typeof companyRow?.domain === 'string' ? companyRow.domain : null),
+      )
       : { logo_url: null, logo_fallback_url: null };
 
     return NextResponse.json({
