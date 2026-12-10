@@ -90,7 +90,7 @@ function makeMockClient(rows: MockRow[]) {
     return builder;
   };
 
-  return { client: { from } as unknown as Parameters<typeof runJobLlmEnrichmentCycle>[0]['client'], updates };
+  return { client: { from } as unknown as NonNullable<Parameters<typeof runJobLlmEnrichmentCycle>[0]>['client'], updates };
 }
 
 async function main() {
@@ -227,3 +227,4 @@ main().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+

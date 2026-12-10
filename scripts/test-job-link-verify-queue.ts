@@ -100,6 +100,7 @@ async function main() {
     force: true,
     fetcher: async () => ({
       httpStatus: 200,
+      url: sampleJob.job_url!,
       finalUrl: sampleJob.job_url!,
       title: 'Engineer - Acme',
       content: '<p>Open position at Acme with plenty of details to inspect.</p>',
@@ -116,3 +117,4 @@ main().catch((e) => {
   console.error(e);
   process.exit(1);
 });
+
