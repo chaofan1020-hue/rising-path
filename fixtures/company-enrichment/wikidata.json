@@ -1,0 +1,184 @@
+{
+  "search": {
+    "ibm": {
+      "search": [
+        {
+          "id": "Q37156",
+          "title": "Q37156",
+          "pageid": 39518,
+          "concepturi": "http://www.wikidata.org/entity/Q37156",
+          "url": "//www.wikidata.org/wiki/Q37156",
+          "label": "IBM",
+          "description": "American multinational technology company",
+          "match": { "type": "label", "language": "en", "text": "IBM" },
+          "aliases": ["International Business Machines", "Big Blue"]
+        },
+        {
+          "id": "Q2325382",
+          "title": "Q2325382",
+          "label": "IBM Building",
+          "description": "building in Manhattan",
+          "match": { "type": "label", "language": "en", "text": "IBM Building" }
+        }
+      ]
+    },
+    "ambiguous": {
+      "search": [
+        { "id": "Q111", "label": "Acme", "description": "fictional company in cartoons" },
+        { "id": "Q222", "label": "Acme", "description": "town in Washington" }
+      ]
+    },
+    "noExact": {
+      "search": [
+        { "id": "Q333", "label": "Acme Labs", "description": "research laboratory" }
+      ]
+    }
+  },
+  "entities": {
+    "Q37156": {
+      "id": "Q37156",
+      "labels": { "en": { "language": "en", "value": "IBM" } },
+      "descriptions": {
+        "en": { "language": "en", "value": "American multinational technology company" }
+      },
+      "sitelinks": {
+        "enwiki": { "site": "enwiki", "title": "IBM", "badges": [] }
+      },
+      "claims": {
+        "P31": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 4830453, "id": "Q4830453" }, "type": "wikibase-entityid" }
+            }
+          }
+        ],
+        "P452": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 183197, "id": "Q183197" }, "type": "wikibase-entityid" }
+            }
+          }
+        ],
+        "P1128": [
+          {
+            "rank": "preferred",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "quantity",
+              "datavalue": { "value": { "amount": "+282200", "unit": "http://www.wikidata.org/entity/Q5" }, "type": "quantity" }
+            }
+          }
+        ],
+        "P17": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 30, "id": "Q30" }, "type": "wikibase-entityid" }
+            }
+          }
+        ],
+        "P856": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "url",
+              "datavalue": { "value": "https://www.ibm.com/", "type": "string" }
+            }
+          }
+        ],
+        "P154": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "commonsMedia",
+              "datavalue": { "value": "IBM logo.svg", "type": "string" }
+            }
+          }
+        ],
+        "P414": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 1363377, "id": "Q1363377" }, "type": "wikibase-entityid" }
+            }
+          }
+        ],
+        "P249": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "string",
+              "datavalue": { "value": "IBM", "type": "string" }
+            }
+          }
+        ]
+      }
+    },
+    "Q98765": {
+      "id": "Q98765",
+      "labels": { "en": { "language": "en", "value": "Grace Hopper" } },
+      "descriptions": { "en": { "language": "en", "value": "American computer scientist" } },
+      "claims": {
+        "P31": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 5, "id": "Q5" }, "type": "wikibase-entityid" }
+            }
+          }
+        ],
+        "P856": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "url",
+              "datavalue": { "value": "https://example.org/grace", "type": "string" }
+            }
+          }
+        ]
+      }
+    },
+    "Q44444": {
+      "id": "Q44444",
+      "labels": { "en": { "language": "en", "value": "Example University" } },
+      "claims": {
+        "P31": [
+          {
+            "rank": "normal",
+            "mainsnak": {
+              "snaktype": "value",
+              "datatype": "wikibase-item",
+              "datavalue": { "value": { "entity-type": "item", "numeric-id": 3918, "id": "Q3918" }, "type": "wikibase-entityid" }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "labels": {
+    "entities": {
+      "Q183197": { "id": "Q183197", "labels": { "en": { "language": "en", "value": "information technology" } } },
+      "Q1363377": { "id": "Q1363377", "labels": { "en": { "language": "en", "value": "New York Stock Exchange" } } },
+      "Q30": { "id": "Q30", "labels": { "en": { "language": "en", "value": "United States" } } },
+      "Q4830453": { "id": "Q4830453", "labels": { "en": { "language": "en", "value": "business" } } },
+      "Q5": { "id": "Q5", "labels": { "en": { "language": "en", "value": "human" } } },
+      "Q3918": { "id": "Q3918", "labels": { "en": { "language": "en", "value": "university" } } }
+    }
+  }
+}

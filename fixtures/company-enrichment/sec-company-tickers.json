@@ -1,0 +1,13 @@
+{
+  "0": { "cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc." },
+  "1": { "cik_str": 1018724, "ticker": "AMZN", "title": "Amazon Com Inc" },
+  "2": { "cik_str": 19617, "ticker": "JPM", "title": "JPMorgan Chase & Co" },
+  "3": { "cik_str": 789019, "ticker": "MSFT", "title": "Microsoft Corp" },
+  "4": { "cik_str": 12927, "ticker": "BA", "title": "Boeing Co  /DE/" },
+  "5": { "cik_str": 100517, "ticker": "UAL", "title": "United Airlines Holdings, Inc." },
+  "6": { "cik_str": 1067701, "ticker": "URI", "title": "United Rentals Inc" },
+  "7": { "cik_str": 731766, "ticker": "UNH", "title": "UnitedHealth Group Inc" },
+  "8": { "cik_str": 1111111, "ticker": "FOOA", "title": "Foo Holdings Inc" },
+  "9": { "cik_str": 2222222, "ticker": "FOOB", "title": "Foo Corp" },
+  "10": { "cik_str": 37156, "ticker": "", "title": "IBM (International Business Machines)" }
+}

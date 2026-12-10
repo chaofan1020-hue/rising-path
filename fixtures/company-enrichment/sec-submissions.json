@@ -1,0 +1,57 @@
+{
+  "submissions": {
+    "cik": "1018724",
+    "entityName": "AMAZON COM INC",
+    "sic": "5961",
+    "sicDescription": "Retail-Catalog & Mail-Order Houses",
+    "stateOfIncorporation": "DE",
+    "tickers": ["AMZN"],
+    "exchanges": ["Nasdaq"],
+    "addresses": {
+      "business": {
+        "street1": "410 TERRY AVENUE NORTH",
+        "street2": "",
+        "city": "SEATTLE",
+        "stateOrCountry": "WA",
+        "zipCode": "98109"
+      },
+      "mailing": {
+        "street1": "410 TERRY AVENUE NORTH",
+        "city": "SEATTLE",
+        "stateOrCountry": "WA",
+        "zipCode": "98109"
+      }
+    },
+    "formerNames": [
+      { "name": "Amazon.com, Inc.", "from": "1997-05-15", "to": "2022-12-31" }
+    ]
+  },
+  "submissionsMinimal": {
+    "cik": "320193",
+    "entityName": "Apple Inc.",
+    "sicDescription": "Electronic Computers",
+    "stateOfIncorporation": "CA",
+    "tickers": [],
+    "exchanges": [],
+    "addresses": {}
+  },
+  "employees": {
+    "cik": 1018724,
+    "taxonomy": "dei",
+    "tag": "EntityNumberOfEmployees",
+    "label": "Entity Number of Employees",
+    "description": "Number of employees",
+    "units": {
+      "people": [
+        { "end": "2022-12-31", "val": 1541000, "fy": 2022, "fp": "FY", "form": "10-K", "filed": "2023-02-03" },
+        { "end": "2023-12-31", "val": 1525000, "fy": 2023, "fp": "FY", "form": "10-K", "filed": "2024-02-02" }
+      ]
+    }
+  },
+  "employeesEmpty": {
+    "cik": 320193,
+    "taxonomy": "dei",
+    "tag": "EntityNumberOfEmployees",
+    "units": { "people": [] }
+  }
+}

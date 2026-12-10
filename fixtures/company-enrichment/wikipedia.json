@@ -1,0 +1,29 @@
+{
+  "ibm": {
+    "type": "standard",
+    "title": "IBM",
+    "displaytitle": "IBM",
+    "extract": "International Business Machines Corporation (IBM) is an American multinational technology company headquartered in Armonk, New York, with operations in over 170 countries.",
+    "content_urls": {
+      "desktop": { "page": "https://en.wikipedia.org/wiki/IBM", "revisions": "https://en.wikipedia.org/wiki/IBM?action=history" },
+      "mobile": { "page": "https://en.m.wikipedia.org/wiki/IBM" }
+    }
+  },
+  "disambiguation": {
+    "type": "disambiguation",
+    "title": "IBM (disambiguation)",
+    "extract": "IBM is an American multinational technology company. IBM may also refer to:",
+    "content_urls": { "desktop": { "page": "https://en.wikipedia.org/wiki/IBM_(disambiguation)" } }
+  },
+  "noContentUrls": {
+    "type": "standard",
+    "title": "Some Company",
+    "extract": "Some Company is a company that exists only in this fixture, and has no canonical URL attached."
+  },
+  "longExtract": {
+    "type": "standard",
+    "title": "Acme Corporation",
+    "extract": "Acme Corporation is a fictitious company used as a placeholder in many examples. It appears in films, television series, books and cartoons, and it is often used by engineers when they need a name that obviously does not refer to a real business.",
+    "content_urls": { "desktop": { "page": "https://en.wikipedia.org/wiki/Acme_Corporation" } }
+  }
+}
