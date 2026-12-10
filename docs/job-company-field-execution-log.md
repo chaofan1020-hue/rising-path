@@ -31,7 +31,17 @@
 - 公网 `/api/jobs/{id}`：#694485 Zocdoc `["Excel","Looker"]`；#694315 DigitalOcean `["GAAP"]`；#694753 AbbVie `["Excel","Clinical"]`（原 Workday 来自 "Workday Global Grade" 元数据，已去掉）；#687893 兽医岗 `["CPR","Clinical"]`。
 - `/api/health` 200，负载回落到 1.2，磁盘余量仍为 20G。
 
-仍存在：上游 store 侧 parser 仍是子串匹配，新入库岗位继续带旧噪声（全量结束 30 分钟后新岗位已有 52 条差异）；161 条带 LLM 结构的岗位未覆盖，因为 LLM 已给出更准的技能。下一步二选一：把 `structured_requirements.py` 的 `_SKILLS` 改成边界匹配，或给本脚本加定时增量。本次两个提交（`cdce743` 词表精度、`07d46cf` 刷新工具）尚未进生产分支，随下次发布带上。
+仍存在：161 条带 LLM 结构的岗位未覆盖，因为 LLM 已给出更准的技能。本次提交 `cdce743`（TS 词表精度）、`07d46cf`（刷新工具）、`480e90d`（Python 解析器边界匹配）；前两个已进生产分支 `bf5c992`，`480e90d` 与生产分支上的旧版解析器冲突，暂留 feat 分支，随下次整理带上。
+
+### 2026-12-10 15:20：store 侧解析器词表改为边界匹配（止血）
+
+位置：生产应用服务器 `ubuntu` crontab 的两个解析任务（`*/10` 用 `/tmp/struct-p2/backfill_local.py`，`*/15` 用 `/opt/liorvix/scripts/jobs/backfill_structured.py` → `/tmp/sr`）。三个部署副本（`/tmp/sr`、`/tmp/struct-p2`、`/opt/liorvix/scripts/jobs`）和仓库文件同步改为「规范标签 + 双侧边界 + 首次出现排序 + 最多 10 个」；歧义词按新规则收窄（Excel 拒绝 at/in/as 动词式，Workday 只认首字母大写并排除 Global Grade / Job Requisition 等 ATS 元数据，Sketch / Notion 只认大写，Go / Rust / Swift 保留上下文规则）。`backfill_local.py` 的 `VERSION` 从 `v3-rules-2026-12-01` 升到 `v6-rules-2026-12-10`。
+
+验证（UTC 07:20–07:31）：15:20 写入 38 条、15:30 写入 97 条，全部 `v6-rules-2026-12-10`；104 条 v6 行里 Rust / Scala / Workday 误提各 0（`\m` 边界反查），Excel 10 条都有真正的独立 Excel 词、没有一条只由 "excel in this role" 触发；含 "scalable" / "excellence" 的新行不再出现 Scala / Excel。
+
+回滚：三个文件各有 `.bak-skills-boundary-20261210-151726`；/tmp 副本另存 `/opt/liorvix-ops/struct-sr-20261210`、`/opt/liorvix-ops/struct-p2-20261210`。
+
+遗留：crontab 仍直接引用 /tmp 里的副本；`*/15` 那条把日志重定向到 `/var/log`（ubuntu 用户无写权限）所以一直没跑起来，仓库 `backfill_structured.py` 也写死 `/tmp/sr`。下一轮建议把两条迁到持久目录、日志改到可写路径。
 
 ## 2026-09-20：Wave A 工厂第十五家 DoorDash
 
