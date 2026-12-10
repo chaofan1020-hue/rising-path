@@ -24,6 +24,7 @@ import {
   normalizeDirectionCode,
   type DirectionCode,
 } from '@/lib/job-direction';
+import { MAX_STATE_FILTERS, inspectStateFilters } from '@/lib/job-state-filter';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { buildJobsListCacheKey, getJobsListCached } from '@/lib/jobs-list-cache';
@@ -348,6 +349,68 @@ async function fetchSummaryHeavyFields(
   return out;
 }
 
+const COMPANY_MASTER_BASE_COLUMNS = 'name,description,industry,size_band,hq_country,profile_status';
+// 0183 adds the employer profile columns. Code can reach an environment before
+// the migration, so the projection has two shapes.
+const COMPANY_MASTER_PROFILE_COLUMNS = `${COMPANY_MASTER_BASE_COLUMNS},listed_status,ticker,exchange,employees,website`;
+
+type CompanyMasterRow = {
+  name: string;
+  description: string | null;
+  industry: string | null;
+  size_band: string | null;
+  hq_country: string | null;
+  profile_status: string | null;
+  // Absent on the pre-0183 projection; read as null/unknown downstream.
+  listed_status?: string | null;
+  ticker?: string | null;
+  exchange?: string | null;
+  employees?: number | null;
+  website?: string | null;
+};
+
+/**
+ * Employer master rows for one page of cards, with a pre-0183 fallback.
+ *
+ * The five profile columns (listed_status/ticker/exchange/employees/website)
+ * only exist after migration 0183. PostgREST rejects the *whole* select when one
+ * column is unknown (42703 / PGRST204), so a deploy that lands before the
+ * migration would drop every company line — one-liner, industry, size — from
+ * every card. Retry once with the pre-0183 projection: the cards keep their
+ * employer context and only the new profile fields read as unknown/null until
+ * the migration lands.
+ */
+async function fetchCompanyMasters(
+  client: ReturnType<typeof getSupabaseClient>,
+  names: string[],
+): Promise<CompanyMasterRow[]> {
+  if (names.length === 0) return [];
+  const enriched = await client
+    .from('companies')
+    .select(COMPANY_MASTER_PROFILE_COLUMNS)
+    .in('name', names);
+  if (!enriched.error) return (enriched.data ?? []) as unknown as CompanyMasterRow[];
+
+  console.warn('Company profile columns unavailable; retrying with the pre-0183 projection', {
+    code: enriched.error.code,
+    message: enriched.error.message,
+  });
+  const legacy = await client
+    .from('companies')
+    .select(COMPANY_MASTER_BASE_COLUMNS)
+    .in('name', names);
+  if (legacy.error) {
+    // Same outcome as before this change: a missing employer row only leaves
+    // the company line bare, it never breaks the listing.
+    console.warn('Company master lookup failed; cards keep their job fields only', {
+      code: legacy.error.code,
+      message: legacy.error.message,
+    });
+    return [];
+  }
+  return (legacy.data ?? []) as unknown as CompanyMasterRow[];
+}
+
 type ListingQueryOptions = {
   /** Use jobs_search_v1 (canonical vocabulary); set false after a downgrade. */
   canonical: boolean;
@@ -419,6 +482,23 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const regionScope = searchParams.get('region_scope') || 'all';
     const countries = canonical.countries;
     const continents = canonical.continents;
+    // `state=CA:alberta` — subdivision picks are a text match on `region`, so a
+    // malformed value must fail loudly here instead of degrading into "no
+    // filter" and returning the whole catalogue.
+    const stateInspection = inspectStateFilters(searchParams);
+    if (stateInspection.invalid.length > 0) {
+      return badRequest(
+        `state 参数无效：格式为 <ISO2>:<token>（如 CA:alberta）；token 只允许小写字母、空格、点、撇号、连字符（2–60 字符），最多 ${MAX_STATE_FILTERS} 个`,
+        'INVALID_STATE',
+        {
+          param: 'state',
+          invalid_values: stateInspection.invalid,
+          allowed_values: ['<ISO2>:<lower-case place token>'],
+          max_values: MAX_STATE_FILTERS,
+        },
+      );
+    }
+    const stateFilters = stateInspection.states;
     // An explicit country/continent pick is a complete geography statement: it
     // replaces (not combines with) the default target-region narrowing.
     const explicitGeo = countries.length > 0 || continents.length > 0;
@@ -501,7 +581,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // planned-count comment warned about. So: exact when everything is
     // indexable, planned otherwise.
     const textFiltered = Boolean(search) || Boolean(company) || exactCompanies.length > 0;
-    const regionTextScan = regions.length > 0 && !regionListingFilter;
+    // Subdivision picks are ILIKE predicates over `region` in every case, so the
+    // count for them stays a planner estimate.
+    const regionTextScan = stateFilters.length > 0 || (regions.length > 0 && !regionListingFilter);
     const exactCountSafe = !textFiltered && !regionTextScan;
 
     // Keep the public listing usable while a deployment is applying the target
@@ -645,6 +727,23 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (continents.length > 0) query = query.in('continent', continents);
       }
 
+      // Subdivision picks (state/province). The catalog stores free-form
+      // location text, so each pick becomes `region ILIKE %token%`; multiple
+      // picks are one OR group. An explicit `country` pick stays the
+      // authoritative geography (its own AND predicate above); without one, the
+      // picks' countries narrow the scan so a token can never match a same-named
+      // place in another country.
+      if (stateFilters.length > 0) {
+        const stateClauses = stateFilters.map(
+          (state) => `region.ilike.%${escapePostgrestSearchTerm(state.token)}%`,
+        );
+        query = query.or(stateClauses.join(','));
+        if (options.countryIndex && countries.length === 0) {
+          const stateCountries = [...new Set(stateFilters.map((state) => state.country))].sort();
+          query = query.in('country_code', stateCountries);
+        }
+      }
+
       if (useCanonical && directionCodesForFilter.length > 0) {
         query = query.in('direction_code', directionCodesForFilter);
       } else if (directions.length > 0) {
@@ -731,7 +830,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       console.error('Jobs listing query failed', {
         code: error.code,
         message: error.message,
-        filters: { regions, directions, functions: canonical.functions, jobType: searchParams.get('job_type'), sponsorship, status, countries, continents, hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
+        filters: { regions, directions, functions: canonical.functions, jobType: searchParams.get('job_type'), sponsorship, status, countries, continents, states: stateFilters.map((state) => `${state.country}:${state.token}`), hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
         canonical: options.canonical,
         indexes: {
           listingView: options.listingView,
@@ -807,33 +906,35 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       industry: string | null;
       headquarters: string | null;
       employee_range: string | null;
+      // 0183 profile fields: only ever sourced from `companies`, never from the
+      // hand-curated overrides (see the merge below).
+      listed_status: string | null;
+      ticker: string | null;
+      exchange: string | null;
+      employees: number | null;
+      website: string | null;
     };
     const companyMeta = new Map<string, CompanyMetaRow>();
     if (companies.length > 0) {
       const [masters, curated] = await Promise.all([
-        client
-          .from('companies')
-          .select('name, description, industry, size_band, hq_country, profile_status')
-          .in('name', companies),
+        fetchCompanyMasters(client, companies),
         client
           .from('company_config')
           .select('company_name, short_desc, industry, headquarters')
           .in('company_name', companies),
       ]);
-      for (const row of (masters.data || []) as Array<{
-        name: string;
-        description: string | null;
-        industry: string | null;
-        size_band: string | null;
-        hq_country: string | null;
-        profile_status: string | null;
-      }>) {
+      for (const row of masters) {
         if (!row.name) continue;
         companyMeta.set(row.name, {
           short_desc: row.description?.trim() || null,
           industry: row.industry?.trim() || null,
           headquarters: row.hq_country?.trim() || null,
           employee_range: row.size_band?.trim() || null,
+          listed_status: row.listed_status ?? null,
+          ticker: row.ticker ?? null,
+          exchange: row.exchange ?? null,
+          employees: typeof row.employees === 'number' ? row.employees : null,
+          website: row.website ?? null,
         });
       }
       for (const row of (curated.data || []) as Array<{
@@ -845,11 +946,19 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (!row.company_name) continue;
         const current = companyMeta.get(row.company_name);
         // Curated values win where they exist; extracted values fill the blanks.
+        // The 0183 profile fields stay sourced from `companies` only: a curated
+        // override table has no ticker/exchange/head count to offer, and keeping
+        // the master value avoids an override wiping a real listing status.
         companyMeta.set(row.company_name, {
           short_desc: row.short_desc?.trim() || current?.short_desc || null,
           industry: row.industry?.trim() || current?.industry || null,
           headquarters: row.headquarters?.trim() || current?.headquarters || null,
           employee_range: current?.employee_range ?? null,
+          listed_status: current?.listed_status ?? null,
+          ticker: current?.ticker ?? null,
+          exchange: current?.exchange ?? null,
+          employees: current?.employees ?? null,
+          website: current?.website ?? null,
         });
       }
     }
@@ -964,6 +1073,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           industry: meta?.industry ?? null,
           headquarters: meta?.headquarters ?? null,
           employee_range: meta?.employee_range ?? null,
+          // 0183 employer profile. Missing/未迁移 rows keep the documented
+          // defaults (unknown / null) so an old caller never sees a hole.
+          listed_status: meta?.listed_status ?? null,
+          ticker: meta?.ticker ?? null,
+          exchange: meta?.exchange ?? null,
+          employees: meta?.employees ?? null,
+          website: meta?.website ?? null,
           logo_url: logos.logo_url,
           logo_fallback_url: logos.logo_fallback_url,
         },
@@ -1005,7 +1121,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           // estimate for a market filter is unreliable (it falls back to the
           // default 0.5% selectivity). Tell the client to show only the page
           // number instead of a misleading count.
-          total_is_unknown: exactTotal === null && regionListingFilter !== null,
+          // A subdivision pick is an ILIKE over `region`, which has no usable
+          // statistics either (measured: estimate 1 while the page returned 2).
+          total_is_unknown: exactTotal === null && (regionListingFilter !== null || stateFilters.length > 0),
           has_more: hasMore,
         },
       },

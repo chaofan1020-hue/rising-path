@@ -17,6 +17,9 @@ import { cleanJobLocation } from '@/lib/job-location';
  * 公司档案与 logo 合并成一次 companies 查询——串行查询会把 TTFB 拖到 2.8s。
  */
 const COMPANY_COLUMNS = 'name,domain,logo_url,logo_status,description,industry,size_band,hq_country,profile_status,profile_source_url';
+// 0183 adds the employer profile columns. Code can reach an environment before
+// the migration, so the projection has two shapes (see loadCompanyRow).
+const COMPANY_COLUMNS_0183 = `${COMPANY_COLUMNS},listed_status,ticker,exchange,employees,website`;
 const SEED_CACHE_TTL_MS = 60_000;
 const seedCache = new Map<string, { expiresAt: number; value: JobDetailSeed }>();
 
@@ -47,6 +50,44 @@ interface CompanySeedRow {
   hq_country?: string | null;
   profile_status?: string | null;
   profile_source_url?: string | null;
+  // 0183 profile fields; absent on the pre-0183 projection.
+  listed_status?: string | null;
+  ticker?: string | null;
+  exchange?: string | null;
+  employees?: number | null;
+  website?: string | null;
+}
+
+/**
+ * 公司主数据行：先按 0183 之后的列读（上市状态/代码/交易所/员工数/官网）。
+ *
+ * PostgREST 遇到不存在的列会让整条 select 报错，所以迁移未落地时必须降级到
+ * 0183 之前的列重试一次：否则详情首屏连公司 logo、一句话简介、行业规模都会
+ * 一起消失，只因为多了几个还没上线的字段。降级后新字段为 undefined，
+ * 由渲染方按 null/unknown 处理。
+ */
+async function loadCompanyRow(
+  client: ReturnType<typeof getSupabaseClient>,
+  company: string,
+): Promise<CompanySeedRow | null> {
+  const read = (columns: string) => client
+    .from('companies')
+    .select(columns)
+    .eq('name', company)
+    .maybeSingle();
+  try {
+    const enriched = await read(COMPANY_COLUMNS_0183);
+    if (!enriched.error) return (enriched.data ?? null) as unknown as CompanySeedRow | null;
+    console.warn('[job-detail-seed] company profile columns unavailable; retrying with the pre-0183 projection', {
+      code: enriched.error.code,
+      message: enriched.error.message,
+    });
+    const legacy = await read(COMPANY_COLUMNS);
+    if (legacy.error) return null;
+    return (legacy.data ?? null) as unknown as CompanySeedRow | null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -99,10 +140,7 @@ async function loadCompanySeed(
       (result) => result.data as { logo_url?: string | null } | null,
       () => null,
     ),
-    client.from('companies').select(COMPANY_COLUMNS).eq('name', company).maybeSingle().then(
-      (result) => result.data as CompanySeedRow | null,
-      () => null,
-    ),
+    loadCompanyRow(client, company),
   ]);
 
   const companyLogo = companies && companies.logo_status === 'ok' && companies.logo_url ? companies.logo_url : null;

@@ -51,7 +51,10 @@ const SIMILAR_COLUMNS = [
   'display_status',
 ].join(',');
 
-const COMPANY_META_COLUMNS = 'name,description,industry,hq_country,size_band,logo_url,logo_status';
+const COMPANY_META_BASE_COLUMNS = 'name,description,industry,hq_country,size_band,logo_url,logo_status';
+// 0183 employer profile columns. Code can reach an environment before the
+// migration, so the projection has two shapes (see fetchCompanyMetaRows).
+const COMPANY_META_COLUMNS = `${COMPANY_META_BASE_COLUMNS},listed_status,ticker,exchange,employees,website`;
 
 interface SimilarJobRow {
   id: number;
@@ -98,6 +101,40 @@ interface CompanyMetaRow {
   size_band: string | null;
   logo_url: string | null;
   logo_status: string | null;
+  // 0183 profile fields; absent on the pre-0183 projection.
+  listed_status?: string | null;
+  ticker?: string | null;
+  exchange?: string | null;
+  employees?: number | null;
+  website?: string | null;
+}
+
+/**
+ * 批量取公司主数据（含 0183 画像列），迁移未落地时降级重试。
+ *
+ * 「相似岗位」是详情页的附属区块：公司字段读不到也不能影响岗位本身返回。
+ * PostgREST 对不存在的列会让整条 select 失败，所以这里先按新列读，失败再用
+ * 0183 之前的列读一次；两次都失败就返回空表（卡片照常出，只是没有公司行）。
+ */
+async function fetchCompanyMetaRows(
+  client: ReturnType<typeof getSupabaseClient>,
+  names: string[],
+): Promise<CompanyMetaRow[]> {
+  if (names.length === 0) return [];
+  const read = (columns: string) => client.from('companies').select(columns).in('name', names);
+  try {
+    const enriched = await read(COMPANY_META_COLUMNS);
+    if (!enriched.error) return (enriched.data ?? []) as unknown as CompanyMetaRow[];
+    console.warn('[similar] company profile columns unavailable; retrying with the pre-0183 projection', {
+      code: enriched.error.code,
+      message: enriched.error.message,
+    });
+    const legacy = await read(COMPANY_META_BASE_COLUMNS);
+    if (legacy.error) return [];
+    return (legacy.data ?? []) as unknown as CompanyMetaRow[];
+  } catch {
+    return [];
+  }
 }
 
 function isDisplayableStatus(value: string | null | undefined): boolean {
@@ -138,6 +175,13 @@ function buildCard(row: SimilarJobRow, meta: CompanyMetaRow | undefined, storedL
       industry: meta?.industry ?? null,
       headquarters: meta?.hq_country ?? null,
       employee_range: meta?.size_band ?? null,
+      // 0183 profile fields: unknown/null when the migration has not landed or
+      // the company row is missing — never a fabricated listing status.
+      listed_status: meta?.listed_status ?? null,
+      ticker: meta?.ticker ?? null,
+      exchange: meta?.exchange ?? null,
+      employees: meta?.employees ?? null,
+      website: meta?.website ?? null,
       logo_url: logos.logo_url,
       logo_fallback_url: logos.logo_fallback_url,
     },
@@ -275,10 +319,7 @@ export async function GET(
           (result) => (result.data ?? []) as Array<{ company_name: string; logo_url: string | null }>,
           () => [] as Array<{ company_name: string; logo_url: string | null }>,
         ),
-        client.from('companies').select(COMPANY_META_COLUMNS).in('name', companyNames).then(
-          (result) => (result.data ?? []) as unknown as CompanyMetaRow[],
-          () => [] as CompanyMetaRow[],
-        ),
+        fetchCompanyMetaRows(client, companyNames),
         client.from('company_config').select('company_name,short_desc,industry,headquarters').in('company_name', companyNames).then(
           (result) => (result.data ?? []) as Array<{ company_name: string; short_desc: string | null; industry: string | null; headquarters: string | null }>,
           () => [] as Array<{ company_name: string; short_desc: string | null; industry: string | null; headquarters: string | null }>,
@@ -298,6 +339,13 @@ export async function GET(
           size_band: current?.size_band ?? null,
           logo_url: current?.logo_url ?? null,
           logo_status: current?.logo_status ?? null,
+          // The 0183 profile fields only exist on `companies`; a curated override
+          // must never erase a real listing status / ticker / head count.
+          listed_status: current?.listed_status ?? null,
+          ticker: current?.ticker ?? null,
+          exchange: current?.exchange ?? null,
+          employees: current?.employees ?? null,
+          website: current?.website ?? null,
         });
       }
     }

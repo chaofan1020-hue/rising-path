@@ -43,6 +43,13 @@ export type SponsorBasis = 'jd' | 'company_history' | null;
 
 export type SalaryInterval = 'year' | 'month' | 'hour';
 
+/**
+ * Listing status as the employer master stores it (0183). `unknown` is a real
+ * state, not a missing value: most companies simply are not listed anywhere and
+ * a private company must not be rendered as "not listed".
+ */
+export type ListedStatus = 'public' | 'private' | 'unknown';
+
 export interface SalaryView {
   min: number;
   max: number | null;
@@ -62,6 +69,16 @@ export interface CompanyMeta {
   headquarters: string | null;
   employeeRange: string | null;
   fundingStage: string | null;
+  /** 0183 employer profile: public/private/unknown, never guessed. */
+  listedStatus: ListedStatus;
+  /** Stock code as filed (e.g. "GOOGL"); null when not listed or not known. */
+  ticker: string | null;
+  /** Exchange the ticker trades on (e.g. "NASDAQ"). */
+  exchange: string | null;
+  /** Employer homepage, exactly as stored (no scheme invented). */
+  website: string | null;
+  /** Head count as an integer; null when the source has only a size band. */
+  employees: number | null;
 }
 
 export interface SkillSignal {
@@ -110,6 +127,19 @@ export interface CompanyMetaInput {
   headquarters?: string | null;
   employee_range?: string | null;
   funding_stage?: string | null;
+  // 0183 company profile columns, snake_case as PostgREST returns them. Every
+  // caller that predates the migration can omit them; the reader fills the
+  // documented defaults instead of failing.
+  listed_status?: string | null;
+  ticker?: string | null;
+  exchange?: string | null;
+  website?: string | null;
+  /**
+   * JSON number only. A numeric string is *not* coerced: the API contract says
+   * integer-or-null, and silently turning "about 500" into 500 would fabricate
+   * a head count the employer never stated.
+   */
+  employees?: number | string | null;
 }
 
 export interface CompanySponsorshipHistory {
@@ -513,6 +543,36 @@ export function readIndustry(raw: string | string[] | null | undefined, limit = 
   return out;
 }
 
+/**
+ * Exactly three states. Values arrive from the master table, an old row, or a
+ * hand-curated list, so anything unrecognised (including casing variants such
+ * as "PUBLIC") collapses to `unknown` rather than leaking a fifth value into
+ * the UI's switch.
+ */
+export function readListedStatus(raw: string | null | undefined): ListedStatus {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === 'public' || value === 'private') return value;
+  return 'unknown';
+}
+
+/** Trimmed text, or null for blank/whitespace-only/non-string values. */
+function readOptionalText(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  return value === '' ? null : value;
+}
+
+/**
+ * Head count is only ever a positive integer. `0` means "not captured" in the
+ * extraction pipeline, negatives are parse artifacts, and strings are not
+ * coerced (see `CompanyMetaInput.employees`).
+ */
+export function readEmployees(raw: number | string | null | undefined): number | null {
+  if (typeof raw !== 'number') return null;
+  if (!Number.isInteger(raw) || raw <= 0) return null;
+  return raw;
+}
+
 export function readCompanyMeta(
   company: string | null | undefined,
   meta: CompanyMetaInput | null | undefined,
@@ -531,6 +591,11 @@ export function readCompanyMeta(
     headquarters: (meta?.headquarters || '').trim() || null,
     employeeRange: (meta?.employee_range || '').trim() || null,
     fundingStage: (meta?.funding_stage || '').trim() || null,
+    listedStatus: readListedStatus(meta?.listed_status),
+    ticker: readOptionalText(meta?.ticker),
+    exchange: readOptionalText(meta?.exchange),
+    website: readOptionalText(meta?.website),
+    employees: readEmployees(meta?.employees),
   };
 }
 

@@ -261,6 +261,16 @@ export function buildJobsListCacheKey(params: URLSearchParams): string {
     if (values.length > 0) pairs.push([key, values]);
   }
 
+  // Subdivision picks (`?state=CA:alberta`): the route drops blank values and
+  // the "全部" sentinel before filtering, and the OR group is order-insensitive,
+  // so the key sorts and de-duplicates them the same way.
+  const states = [...new Set(
+    params.getAll('state')
+      .map((value) => value.trim())
+      .filter((value) => value && value !== '全部'),
+  )].sort();
+  if (states.length > 0) pairs.push(['state', states]);
+
   for (const key of SCALAR_KEYS) {
     const value = (params.get(key) ?? '').trim();
     if (value) pairs.push([key, [value]]);

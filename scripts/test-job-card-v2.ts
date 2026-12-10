@@ -4,8 +4,11 @@ import {
   buildJobCardV2,
   formatRelativeTime,
   formatSalaryView,
+  readCompanyMeta,
   readEducation,
+  readEmployees,
   readIndustry,
+  readListedStatus,
   readLocations,
   readOverview,
   readSectionCounts,
@@ -141,6 +144,11 @@ const model = buildJobCardV2({
     industry: 'Cloud Computing, Cyber Security, Software',
     headquarters: 'Kirkland, Washington, USA',
     employee_range: '201-500',
+    listed_status: 'public',
+    ticker: ' CGNR ',
+    exchange: ' NASDAQ ',
+    website: ' https://www.chainguard.dev ',
+    employees: 500,
   },
 });
 
@@ -158,6 +166,66 @@ assert.equal(formatSalaryView(model.salary, 'zh-CN'), '$157K–184K/年');
 assert.deepEqual(model.sponsorship, { kind: 'explicit', basis: 'jd' });
 assert.equal(model.skills.length, 6);
 
+/* ------------------------------------------- 0183 company profile fields */
+
+// Passthrough: the listing/detail contract carries the employer profile, and
+// string values are trimmed exactly once here (the API never re-formats them).
+assert.equal(model.company.listedStatus, 'public');
+assert.equal(model.company.ticker, 'CGNR');
+assert.equal(model.company.exchange, 'NASDAQ');
+assert.equal(model.company.website, 'https://www.chainguard.dev');
+assert.equal(model.company.employees, 500);
+// The existing fields keep their meaning alongside the new ones.
+assert.equal(model.company.oneLiner?.startsWith('Chainguard is'), true);
+assert.equal(model.company.employeeRange, '201-500');
+
+// Listing status has exactly three states; anything else is `unknown`.
+assert.equal(readListedStatus('public'), 'public');
+assert.equal(readListedStatus('PRIVATE'), 'private');
+assert.equal(readListedStatus('  public  '), 'public');
+assert.equal(readListedStatus('listed'), 'unknown');
+assert.equal(readListedStatus(null), 'unknown');
+
+// Head count: positive integers only. 0 / negatives / floats / strings are not
+// coerced — the card must never print a number the employer did not state.
+assert.equal(readEmployees(500), 500);
+assert.equal(readEmployees(-5), null);
+assert.equal(readEmployees(0), null);
+assert.equal(readEmployees(12.5), null);
+assert.equal(readEmployees('500'), null);
+assert.equal(readEmployees(null), null);
+
+const profileMeta = readCompanyMeta('Acme', {
+  short_desc: 'Acme builds rockets.',
+  listed_status: 'public',
+  ticker: '   ',
+  exchange: '',
+  website: '   ',
+  employees: -3,
+});
+assert.equal(profileMeta.oneLiner, 'Acme builds rockets.');
+assert.equal(profileMeta.listedStatus, 'public');
+// Blank strings are states ("not listed"), not values.
+assert.equal(profileMeta.ticker, null);
+assert.equal(profileMeta.exchange, null);
+assert.equal(profileMeta.website, null);
+assert.equal(profileMeta.employees, null);
+assert.equal(profileMeta.listedStatus === 'public', true);
+
+// Backwards compatibility: callers that predate 0183 get unknown/null.
+const legacyMeta = readCompanyMeta('Acme', { short_desc: 'Acme builds rockets.' });
+assert.equal(legacyMeta.listedStatus, 'unknown');
+assert.equal(legacyMeta.ticker, null);
+assert.equal(legacyMeta.exchange, null);
+assert.equal(legacyMeta.website, null);
+assert.equal(legacyMeta.employees, null);
+assert.equal(legacyMeta.oneLiner, 'Acme builds rockets.');
+
+const privateMeta = readCompanyMeta('Acme', { listed_status: 'private', employees: 42 });
+assert.equal(privateMeta.listedStatus, 'private');
+assert.equal(privateMeta.ticker, null);
+assert.equal(privateMeta.employees, 42);
+
 // Sparse row: nothing but a title must still produce a renderable model.
 const sparse = buildJobCardV2({ id: 7, title: 'Analyst', company: 'Acme' });
 assert.equal(sparse.salary, null);
@@ -165,6 +233,11 @@ assert.equal(sparse.location.label, null);
 assert.equal(sparse.location.workModel, null);
 assert.equal(sparse.level, null);
 assert.equal(sparse.company.oneLiner, null);
+assert.equal(sparse.company.listedStatus, 'unknown');
+assert.equal(sparse.company.ticker, null);
+assert.equal(sparse.company.exchange, null);
+assert.equal(sparse.company.website, null);
+assert.equal(sparse.company.employees, null);
 assert.equal(sparse.sponsorship.kind, 'unknown');
 assert.deepEqual(sparse.skills, []);
 assert.equal(sparse.detailHref, '/jobs/7');

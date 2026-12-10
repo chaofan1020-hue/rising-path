@@ -68,17 +68,41 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
 
 // 公司档案（阶段 D）：companies 表里由官网抽取的行业/规模/总部/一句话描述。
 // 与上面 logo 查询同一条 name 精确匹配——companies.name 就是岗位 company 的原值。
+//
+// 0183 之后这里还带上市状态/代码/交易所/员工数/官网。代码可能先于迁移上线，
+// 而 PostgREST 遇到不存在的列会整条 select 报错（42703/PGRST204）；不降级的话
+// 详情页的公司档案会整体变成 null。所以失败时用 0183 之前的列重试一次，
+// 新字段缺省为 null，其余档案（描述/行业/规模/总部）照常返回。
+const COMPANY_PROFILE_COLUMNS = 'name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url';
+const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},listed_status,ticker,exchange,employees,website`;
+
 async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
+  const client = getSupabaseClient();
+  const load = (columns: string) => client
+    .from('companies')
+    .select(columns)
+    .eq('name', company)
+    .maybeSingle()
+    .then((result) => ({
+      row: (result.data ?? null) as unknown as Record<string, unknown> | null,
+      error: result.error as { code?: string; message?: string } | null,
+    }));
+
   try {
-    const { data } = await getSupabaseClient()
-      .from('companies')
-      .select('name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url')
-      .eq('name', company)
-      .maybeSingle();
-    if (!data || data.profile_status === 'missing') return null;
-    return data;
-  } catch {
+    let attempt = await load(COMPANY_PROFILE_COLUMNS_0183);
+    if (attempt.error) {
+      console.warn('Company profile columns unavailable; retrying with the pre-0183 projection', {
+        code: attempt.error.code,
+        message: attempt.error.message,
+      });
+      attempt = await load(COMPANY_PROFILE_COLUMNS);
+    }
+    const profile = attempt.row;
     // 迁移未落地时详情页照常，不因档案缺失报错
+    if (attempt.error || !profile || profile.profile_status === 'missing') return null;
+    return profile;
+  } catch {
+    // 查询本身失败（网络/客户端异常）同样降级为空档案。
     return null;
   }
 }

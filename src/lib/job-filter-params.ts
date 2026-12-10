@@ -28,7 +28,7 @@ export const KIND_VALUES = EMPLOYMENT_KIND_CODES;
 export const MODE_VALUES = ['remote', 'hybrid', 'onsite', 'unknown'] as const;
 export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+', 'unknown'] as const;
 export const SPONSOR_VALUES = ['yes', 'no', 'unknown'] as const;
-export const POSTED_VALUES = ['24h', '7d', '30d'] as const;
+export const POSTED_VALUES = ['24h', '3d', '7d', '30d'] as const;
 export const SORT_VALUES = ['relevance', 'posted', 'salary'] as const;
 export const CONTINENT_VALUES = ['north_america', 'europe', 'asia', 'oceania', 'south_america', 'africa'] as const;
 
@@ -333,6 +333,7 @@ export type FilterDescriptor =
 
 export const POSTED_INTERVAL_MS: Record<PostedWindow, number> = {
   '24h': 24 * 60 * 60 * 1000,
+  '3d': 3 * 24 * 60 * 60 * 1000,
   '7d': 7 * 24 * 60 * 60 * 1000,
   '30d': 30 * 24 * 60 * 60 * 1000,
 };

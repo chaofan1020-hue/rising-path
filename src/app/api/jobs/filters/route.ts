@@ -27,9 +27,20 @@ type CountryFacet = {
   jobs: number;
 };
 
+/**
+ * One state / province option of the search filter. `token` is what
+ * `GET /api/jobs?state=<country>:<token>` matches against `region`.
+ */
+type SubdivisionFacet = {
+  country: string;
+  token: string;
+  name: string;
+};
+
 type FilterFacets = {
   continents: ContinentFacet[];
   countries: CountryFacet[];
+  subdivisions: SubdivisionFacet[];
   unplaced: number;
   total: number;
   generated_at: string;
@@ -164,9 +175,62 @@ async function readPrecomputedCountryFacets(
   return rows.length > 0 ? { rows, unplaced } : null;
 }
 
+/** Upper bound on the subdivision options returned to the picker. */
+const MAX_SUBDIVISIONS = 500;
+
+/**
+ * State / province shortlist for the search filter.
+ *
+ * Derived from the country taxonomy's `state` rows: only `priority = 4` is
+ * usable here, because those are the full-name tokens ("alberta,ca"). The
+ * priority-5 rows are bare 2-letter codes ("in,us" is Indiana, `in` is also
+ * India's ISO code), which would be ambiguous as a subdivision label.
+ *
+ * A failure is not fatal: the facet payload keeps working without a
+ * subdivision rail, so this returns an empty list instead of throwing.
+ */
+async function readSubdivisions(
+  client: ReturnType<typeof getSupabaseClient>,
+): Promise<SubdivisionFacet[]> {
+  try {
+    const { data, error } = await client
+      .from('job_country_taxonomy')
+      .select('token,country_code')
+      .eq('kind', 'state')
+      .eq('priority', 4)
+      .order('country_code', { ascending: true })
+      .order('token', { ascending: true })
+      .limit(MAX_SUBDIVISIONS);
+    if (error) {
+      console.warn('Job filter facets: subdivision taxonomy unavailable', error.message);
+      return [];
+    }
+
+    const out: SubdivisionFacet[] = [];
+    const seen = new Set<string>();
+    for (const row of (data ?? []) as Array<{ token: string | null; country_code: string | null }>) {
+      const country = String(row.country_code || '').toUpperCase();
+      if (!/^[A-Z]{2}$/.test(country)) continue;
+      // "alberta,ca" -> "alberta"; the suffix is the ISO code already carried
+      // by `country`.
+      const token = String(row.token || '').split(',')[0].trim().toLowerCase();
+      if (!/^[a-z][a-z .'-]{1,59}$/.test(token)) continue;
+      const key = `${country}:${token}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ country, token, name: toDisplayName(token) });
+    }
+    out.sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name));
+    return out;
+  } catch (error) {
+    console.warn('Job filter facets: subdivision taxonomy read failed', error);
+    return [];
+  }
+}
+
 function unavailableFacets() {
   return NextResponse.json(
-    { continents: [], countries: [], unplaced: 0, total: 0, generated_at: new Date().toISOString(), unavailable: true },
+    { continents: [], countries: [], subdivisions: [], unplaced: 0, total: 0, generated_at: new Date().toISOString(), unavailable: true },
     { headers: { 'Cache-Control': 'private, no-store, max-age=0' } },
   );
 }
@@ -183,6 +247,10 @@ export async function GET(request: NextRequest) {
     }
 
     const client = getSupabaseClient();
+    // Starts with the country aggregate instead of after it: the subdivision
+    // rail is one small indexed read and should not add a second round trip to
+    // a cold facet request.
+    const subdivisionsPromise = readSubdivisions(client);
     let rows: CountRow[];
     let unplaced: number;
     try {
@@ -251,6 +319,7 @@ export async function GET(request: NextRequest) {
     const facets: FilterFacets = {
       continents,
       countries,
+      subdivisions: await subdivisionsPromise,
       unplaced,
       total: placed + unplaced,
       generated_at: new Date().toISOString(),
