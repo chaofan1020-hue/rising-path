@@ -144,6 +144,15 @@
 - **D1-6（解析器 + 回填）**：修 R1/R2/R3/R4/R5（显式币种+小数的时薪推断、多档区间只取第一档、截断串/预算串拒收、`per hour` 粘数字），`test-salary-parse` **41 checks**；生产 dry-run 76,600 条文本中可解析 **5,116**、拒收 **775**；已 `--apply` 写入 5,116 条，`salary_min` 非空 **70,719 → 75,825**，有文本无解析值 **5,883 → 775**，多档抽样 6/6 与首段一致。回滚：把 `.tmp/salary-gap-ids-before-backfill.json` 的 5,883 个 id 的 `salary_*` 置回 `null`。**未做**：`salary_parse_status` / `salary_multi_band` 两列（生产 5432/6543 关闭、无 DDL），标记暂留在解析返回值里。
 - **D1-8（Grounded 抽取）**：新建抽取 + 提拔两层，canary 25 条写入（section 补齐 23 处、`facets.skills` 3 处、`workplace_type` 1 处且证据句为原文），成本 ≈ **¥1.64/千条**；全库批量与详情页展示 summary/技能/六维待下一轮。
 
+#### 2026-12-10 执行记录（D1-5 公司基础画像 · 官方源补全）
+
+- **迁移 `0183_company_basic_profile.sql` 已在生产应用**（只增列，零破坏）：`listed_status/ticker/exchange/employees/wikidata_qid/sec_cik/website/profile_fields/enrichment_source/enriched_at` + `company_job_volume` 视图（按在招岗位量排序，Top 1,000 = **80.51%** 在招岗位 / 440,016 条）。
+- **采集层**：`src/lib/company-enrichment/` 九模块（SEC EDGAR / Wikidata / Wikipedia / 官网 + 合并层），`scripts/company-profile-enrich.ts` 按岗位量取 Top N、逐字段只补空、写 `profile_fields` 证据（source_kind + 可点开 URL + 抓取时间），`test:company-enrichment` **111 checks**。
+- **生产结果（Top 1,000，先 dry-run 后 `--apply`）**：有简介 **597 → 733**、有行业 **235 → 479**、有规模 **43 → 117**、有总部 **146 → 345**、上市状态 public **0 → 228**、ticker **201**、官网 **808**、有证据行 **831**；按岗位加权：简介 **59.7% → 66.56%**、行业 **53.36%**、规模 **25.52%**、Logo **70.91%**、上市 **37.75%**。全库：简介 826→963、行业 333→580、员工数 75。
+- **质量修正**：清空 139 条「SEC 申报地址当总部」的错误 `hq_country`（外国发行人申报地址在纽约，已改为注册地 + 地址双美国才写 United States）；清空 18 条招聘页/停放域名文案并由 Wikipedia 回填；Wikidata 同名候选改为「标签严格相等优先 + P31 组织门控 + 唯一才采用」（Goldman Sachs 的子公司别名曾使母公司被判歧义）；`US company`/`UK company` 这类泛化描述一律拒收。
+- **未做**：`jobs_v3.company_id` 外键与 ≥95% 回填（改走独立卡，需 68 万行回填与迁移）；Logo 覆盖率本轮未动（维持 724/1,000，按岗位加权 70.91%）。
+- **回滚**：迁移可按文件头 SQL 直接 drop 列/视图；数据回滚只动「本轮新增且非空」的字段：`update companies set description=null,… where enriched_at >= '2026-12-10' and profile_fields ? 'description'`（先备份 `companies` 相关列）。
+
 #### 岗位流水线收敛与可读性治理清单（J1–J3）
 
 | 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
@@ -256,3 +265,4 @@
 - **2026-12-09（F2-2b 岗位筛选 v2）**：根仓新增 `?state=<ISO2>:<token>`（region 文本匹配、非法值 400、`total_is_unknown`）与 `/api/jobs/filters.subdivisions`（US 56 / CA 13 / AU 8，共 77）；`liorvix-web` 上线五个主筛选坞（地区两级 / 13 职能 / 经验段 / 工作类型 / 更新时间）、条件 chip 与清空、卡片层级重排（logo 去边框、缺字段明说）；前端 mock 22/22（含新增 `job-filters.spec.ts`）、真实链路 `real.spec.ts` 绿、`preflight` 8/8。
 - **2026-12-09（第 1 层：正文/结构化/薪资/抽取）**：生产正文空值 27,228→24,315、结构死锁 2,306→350；薪资解析器修 4 个 bug + 多档取首档（41 checks）并回填 5,116 条（`salary_min` 70,719→75,825）；Grounded 抽取 + 提拔落地（canary 25 条、¥1.64/千条、证据句强制），D1-8 登记。
 - **2026-12-10（J1–J3 岗位流水线收敛与可读性治理全部收口）**：落地脏 JD 前置清洗 + `jd-llm-v2` 提炼短句 + 详情页去重折叠原文（Batch 1）；上线 `needs_detail` 首页降权门禁、默认开启入库派生、并将有界 `jd-llm-v2` 自动抽取接入主调度周期（Batch 2）；补齐完整批次 2 轮未见熔断下架与前端 `/verify?queue=1` 复核队列闭环（Batch 3）。
+- **2026-12-10（D1-5 公司基础画像）**：生产应用 `0183`（只增列 + 岗位量视图）；SEC/Wikidata/Wikipedia/官网四源补全 Top 1,000 公司（覆盖 80.51% 岗位），有简介 597→733、行业 235→479、规模 43→117、总部 146→345、上市 0→228，按岗位加权简介覆盖 66.56%、Logo 70.91%；纠正 139 条错误总部与 18 条招聘页文案；API 卡片/详情字段已上线，前端展示改造进行中。
