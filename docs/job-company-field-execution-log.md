@@ -2,6 +2,37 @@
 
 本记录对应 [`all-company-job-field-completion-plan.md`](all-company-job-field-completion-plan.md)。它记录真实运行结果，不以测试环境或历史快照代替生产验收。
 
+## 2026-12-10：存量技能字段全量重抽（v3/v5 规则噪声清理）
+
+执行位置：生产应用服务器 `/opt/liorvix`，目标自建 Supabase `https://supabase.liorvix.com`；工具 `scripts/backfill-skills-refresh.ts`（零 AI；生产先 dry-run，再 200 条 canary，再全量）。只改 `requirements_structured.facets.skills` 与 `field_evidence.fields.skills`，`sections` / `llm` / `item_count` 原样保留；不改 `description`、`is_active`、`is_closed`、`updated_at`，也不改 `requirements_structured_at` / `requirements_parser_version`。
+
+根因：`scripts/jobs/structured_requirements.py` 的 `_SKILLS` 用 `needle in text` 子串匹配。`v3-rules-2026-12-01`（519,442 条）与 `v5-rules-2026-12-09`（4,904 条）因此把 "excellence" 记成 excel、"scalable" 记成 scala、"trust" 记成 rust、"go for" 记成 go。重抽前生产在招岗位里 excel 193,993 条、rust 124,756 条、scala 103,870 条。
+
+全量结果（UTC 2026-12-10 06:06–06:24）：
+
+| 指标 | 结果 |
+| --- | ---: |
+| 扫描：在招、未关、有正文 | 524,392 |
+| 重写 | 402,390 |
+| 旧值全是误提、技能被清空 | 137,590 |
+| 原本为空、本次补上 | 14,357 |
+| 写入失败 / 并发冲突 | 0 / 0 |
+| 跳过：带 LLM 结构 / 正文污染 | 161 / 16,483 |
+| 耗时 / 速率 | 1,042s / 503 行每秒 |
+
+误伤兜底：旧规则里的 healthcare / 物流词（CPR、BLS、ACLS、Clinical、Forklift、CDL、NoSQL）不在新词表里，若旧值有且正文仍出现该词，保留并规范大小写；本轮共保留 58,247 个 token。
+
+精度修正（UTC 06:38–06:40）：全量后抽样发现新提取器也会把 "you'd excel in this role" 记成 Excel、"Workday Global Grade" 记成 Workday。词表改为 Excel 拒绝 at/in/as 动词式，Workday / Sketch / Notion 只认首字母大写（Workday 再排除 Global Grade / Job Requisition 等 ATS 元数据），单测补了正反例。对 54,519 条含这四个词的岗位定向重跑：13,404 条修正、5,100 条清空、0 失败。
+
+验收：
+
+- 幂等：同一批 54,519 条 dry-run 复跑 `changed=0`。
+- 生产库：402,694 条带 `facets.skills_source='jd-rules-2026-12-10'`；有技能的在招岗位 269,072 条。
+- 公网 `/api/jobs/{id}`：#694485 Zocdoc `["Excel","Looker"]`；#694315 DigitalOcean `["GAAP"]`；#694753 AbbVie `["Excel","Clinical"]`（原 Workday 来自 "Workday Global Grade" 元数据，已去掉）；#687893 兽医岗 `["CPR","Clinical"]`。
+- `/api/health` 200，负载回落到 1.2，磁盘余量仍为 20G。
+
+仍存在：上游 store 侧 parser 仍是子串匹配，新入库岗位继续带旧噪声（全量结束 30 分钟后新岗位已有 52 条差异）；161 条带 LLM 结构的岗位未覆盖，因为 LLM 已给出更准的技能。下一步二选一：把 `structured_requirements.py` 的 `_SKILLS` 改成边界匹配，或给本脚本加定时增量。本次两个提交（`cdce743` 词表精度、`07d46cf` 刷新工具）尚未进生产分支，随下次发布带上。
+
 ## 2026-09-20：Wave A 工厂第十五家 DoorDash
 
 执行位置：上游采集器 `/opt/global-jobs`。公司 ID `42571797-24cc-4915-b99d-9a127059cd43`，完整源 `68defe69-084f-4572-8388-b3afc3e0563b`。只给现有 `GreenhouseConnector` 增加 `board_tokens` 多看板去重，Airbnb / Lyft 的 `board_token` 路径保留。未改 IBM / Amazon / Workday / Salesforce / Oracle 连接器。未把 Wolt / Deliveroo 并进 DoorDash。美国站只作为 Feed 消费者，主 Feed 游标未重置。
