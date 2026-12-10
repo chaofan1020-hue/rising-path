@@ -24,10 +24,12 @@ import argparse
 import csv
 import io
 import json
+import os
 import subprocess
 import sys
 
-sys.path.insert(0, "/tmp/sr")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from structured_requirements import parse_job  # noqa: E402
 
 PSQL = ["sudo", "-n", "docker", "exec", "-i", "liorvix-supabase-db",
