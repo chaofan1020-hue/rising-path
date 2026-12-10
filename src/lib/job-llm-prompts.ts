@@ -16,7 +16,8 @@
  */
 export const LLM_EXTRACTION_VERSION = 'jd-llm-v1';
 export const LLM_META_VERSION = 'jd-meta-v1';
-export type LlmMode = 'full' | 'meta';
+export const LLM_EXTRACTION_V2_VERSION = 'jd-llm-v2';
+export type LlmMode = 'full' | 'meta' | 'v2';
 const HARD_RULES = `【硬规则】
 1. 每个字段都必须给出 evidence：从 JD 原文中逐字复制的连续片段。禁止改写、翻译、拼接或用省略号。
 2. 找不到原文依据的字段，整个字段输出 null（不要写 {"value":null,"evidence":null}）。
@@ -79,3 +80,33 @@ ${META_SCHEMA}
 }
 
 没有内容的字段输出 null，skills 没有内容输出空数组。`;
+
+/**
+ * V2 readable + strict hard-skills prompt: summarizes each bullet concisely
+ * (<=20 words, max 7 per section) while enforcing verbatim evidence quotes,
+ * drops ATS noise / boilerplate, rejects vague filler skills, and requires
+ * multi-option workplace modes to stay null.
+ */
+export const EXTRACTION_V2_PROMPT = `你是岗位描述（JD）的严谨结构化提炼器。只基于 JD 事实提炼，严禁编造或推测。
+
+${HARD_RULES}
+8. 【高可读短句提炼】responsibilities / requirements / preferred / physical 每段只保留最核心的 4–7 条（最多 7 条），每条 value 提炼为清晰可读的完整短句（建议 ≤20 个英文词或 ≤35 个汉字），避免把 50 词以上冗长整段原封不动搬进条目；仍必须保证每条附带的 evidence 是 JD 原文逐字连续子串。
+9. 【段落纯净度】严禁将公司宣传简介、EEO/残障免责声明、URL 链接或 ATS 内部元数据（如 SkillId/SectionId）放入任何 section；学历和最低工作年限放入 requirements，仅在 JD 明确标注 "preferred / nice to have / bonus" 时才放入 preferred。
+10. 【严格硬技能】skills 最多 8 个，只抽取具体的技术栈、工具、平台、编程语言或专业硬技能（如 Python、SQL、AWS、React、Kubernetes、Financial Modeling）。严禁抽取空泛词或软技能（如 processes、tooling、startup、tech company、communication、programming languages、production issues、engineering standards）。
+11. 【工作模式冲突保护】如果 JD 同时列出多种可选办公模式（如 "Onsite/Hybrid/Remote depending on location" 或 "Hybrid or Remote"），meta.workplace_mode 必须输出 null，禁止硬选其中一个。
+12. 只输出一个 JSON 对象，不要 Markdown 围栏，不要解释文字。
+
+【输出 JSON schema】
+{
+  "summary": {"value": "string", "evidence": "string"},
+  "sections": {
+    "responsibilities": [{"value": "string", "evidence": "string"}],
+    "requirements": [{"value": "string", "evidence": "string"}],
+    "preferred": [{"value": "string", "evidence": "string"}],
+    "physical": [{"value": "string", "evidence": "string"}]
+  },
+  "skills": [{"value": "string", "evidence": "string"}],
+${META_SCHEMA}
+}
+
+没有任何内容的 section 输出空数组或 null。`;

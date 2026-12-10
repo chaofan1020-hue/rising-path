@@ -12,11 +12,22 @@
  */
 import { createHash } from 'node:crypto';
 
-import { cleanDirtyJdText } from './job-jd-cleaner';
+import {
+  cleanDirtyJdText,
+  hasConflictingWorkplaceModes,
+  isGenericNoiseSkill,
+} from './job-jd-cleaner';
 import type { StructuredRequirements } from './job-requirements-structure';
 import type { LlmMode } from './job-llm-prompts';
 
-export { EXTRACTION_PROMPT, LLM_EXTRACTION_VERSION, LLM_META_VERSION, META_EXTRACTION_PROMPT } from './job-llm-prompts';
+export {
+  EXTRACTION_PROMPT,
+  EXTRACTION_V2_PROMPT,
+  LLM_EXTRACTION_V2_VERSION,
+  LLM_EXTRACTION_VERSION,
+  LLM_META_VERSION,
+  META_EXTRACTION_PROMPT,
+} from './job-llm-prompts';
 export type { LlmMode };
 /** Sections the model may emit. `benefits` stays with the paragraph parser. */
 export const LLM_SECTION_KEYS = ['responsibilities', 'requirements', 'preferred', 'physical'] as const;
@@ -275,6 +286,11 @@ export function verifyEvidence(raw: RawExtraction, sourceText: string): Verified
     const path = `skills[${index}]`;
     const value = accept(path, field, MAX_SKILL_CHARS);
     if (!value) return;
+    if (isGenericNoiseSkill(value)) {
+      delete evidence[path];
+      rejected.push(path);
+      return;
+    }
     if (skills.includes(value) || skills.length >= MAX_SKILLS) {
       delete evidence[path];
       return;
@@ -311,6 +327,11 @@ export function verifyEvidence(raw: RawExtraction, sourceText: string): Verified
   };
 
   meta.workplace_mode = enumField('meta.workplace_mode', metaField('workplace_mode'), WORKPLACE_MODES);
+  if (meta.workplace_mode && hasConflictingWorkplaceModes(evidence['meta.workplace_mode'] ?? '')) {
+    meta.workplace_mode = null;
+    delete evidence['meta.workplace_mode'];
+    rejected.push('meta.workplace_mode');
+  }
   meta.experience_band = enumField('meta.experience_band', metaField('experience_band'), EXPERIENCE_BANDS);
   meta.visa_statement = enumField('meta.visa_statement', metaField('visa_statement'), VISA_STATEMENTS);
   // A salary quote must contain a figure and appear verbatim, so "competitive"

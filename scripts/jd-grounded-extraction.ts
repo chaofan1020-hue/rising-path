@@ -26,6 +26,8 @@ import { createClient } from '@supabase/supabase-js';
 
 import {
   EXTRACTION_PROMPT,
+  EXTRACTION_V2_PROMPT,
+  LLM_EXTRACTION_V2_VERSION,
   LLM_EXTRACTION_VERSION,
   LLM_META_KEYS,
   LLM_META_VERSION,
@@ -96,9 +98,22 @@ const maxInputChars = Math.max(2000, numberArg('max-input-chars', 12000));
 const requestTimeoutMs = Math.max(5000, numberArg('timeout', 180000));
 const retries = Math.max(0, numberArg('retries', 2));
 const scanMax = Math.max(limit, numberArg('scan-max', 5000));
-const mode: LlmMode = args.get('mode') === 'meta' ? 'meta' : 'full';
-const extractionVersion = mode === 'meta' ? LLM_META_VERSION : LLM_EXTRACTION_VERSION;
-const extractionPrompt = mode === 'meta' ? META_EXTRACTION_PROMPT : EXTRACTION_PROMPT;
+const idsArg = (args.get('ids') ?? '').trim();
+const explicitIds = idsArg
+  ? idsArg.split(',').map((item) => Number(item.trim())).filter((n) => Number.isInteger(n) && n > 0)
+  : [];
+const rawMode = args.get('mode') ?? (args.get('version') === 'v2' ? 'v2' : 'full');
+const mode: LlmMode = rawMode === 'meta' ? 'meta' : rawMode === 'v2' ? 'v2' : 'full';
+const extractionVersion = mode === 'meta'
+  ? LLM_META_VERSION
+  : mode === 'v2'
+    ? LLM_EXTRACTION_V2_VERSION
+    : LLM_EXTRACTION_VERSION;
+const extractionPrompt = mode === 'meta'
+  ? META_EXTRACTION_PROMPT
+  : mode === 'v2'
+    ? EXTRACTION_V2_PROMPT
+    : EXTRACTION_PROMPT;
 const maxOutputTokens = mode === 'meta' ? META_MAX_OUTPUT_TOKENS : FULL_MAX_OUTPUT_TOKENS;
 
 const target = (args.get('target') || env.UPSTREAM_SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/$/, '');
@@ -333,6 +348,7 @@ function planFor(row: JobRow, structured: LlmStructuredRequirements, llm: LlmStr
     llm,
     columns: { workplace_type: row.workplace_type, experience_min_years: row.experience_min_years },
     fieldEvidence: row.field_evidence,
+    replaceSections: mode === 'v2' || llm.version === LLM_EXTRACTION_V2_VERSION,
   });
 }
 
@@ -460,50 +476,70 @@ async function processRow(row: JobRow): Promise<void> {
 
 async function main(): Promise<void> {
   const selected: JobRow[] = [];
-  let cursor = newestFirst ? 2_147_483_647 : 0;
-  while (selected.length < limit && stats.scanned < scanMax) {
-    let query = client.from('jobs_v3')
+  if (explicitIds.length > 0) {
+    const { data, error } = await client.from('jobs_v3')
       .select('id,company,title,job_url,description,requirements_structured,field_evidence,workplace_type,experience_min_years')
-      .eq('is_active', true)
-      .eq('is_closed', false)
+      .in('id', explicitIds)
       .not('description', 'is', null)
-      .neq('description', '')
-      .order('id', { ascending: !newestFirst })
-      .limit(pageSize);
-    query = newestFirst ? query.lt('id', cursor) : query.gt('id', cursor);
-    if (company) query = query.eq('company', company);
-    const { data, error } = await query;
-    if (error) throw new Error(`select failed: ${error.message}`);
-    const rows = (data ?? []) as JobRow[];
-    if (rows.length === 0) break;
-    stats.scanned += rows.length;
-    cursor = rows[rows.length - 1].id;
-    for (const row of rows) {
-      if (selected.length >= limit) break;
-      const source = sourceFor(row);
-      if (!source) {
+      .neq('description', '');
+    if (error) throw new Error(`select by ids failed: ${error.message}`);
+    const byId = new Map(((data ?? []) as JobRow[]).map((row) => [row.id, row]));
+    for (const id of explicitIds) {
+      const row = byId.get(id);
+      if (!row) continue;
+      stats.scanned += 1;
+      if (!sourceFor(row)) {
         stats.skipped_short += 1;
-        continue;
-      }
-      const previous = row.requirements_structured?.llm;
-      if (previous?.version === extractionVersion && previous.input_hash === hashJdText(source)) {
-        if (!promote || !row.requirements_structured) {
-          stats.skipped_current += 1;
-          continue;
-        }
-        // Already extracted: promotion can still have work to do, and reusing
-        // the stored block keeps this pass free.
-        const pendingPlan = planFor(row, row.requirements_structured, previous);
-        if (pendingPlan.structuredPatch || pendingPlan.columnPatch) {
-          selected.push(row);
-        } else {
-          stats.skipped_current += 1;
-        }
         continue;
       }
       selected.push(row);
     }
-    if (rows.length < pageSize) break;
+  } else {
+    let cursor = newestFirst ? 2_147_483_647 : 0;
+    while (selected.length < limit && stats.scanned < scanMax) {
+      let query = client.from('jobs_v3')
+        .select('id,company,title,job_url,description,requirements_structured,field_evidence,workplace_type,experience_min_years')
+        .eq('is_active', true)
+        .eq('is_closed', false)
+        .not('description', 'is', null)
+        .neq('description', '')
+        .order('id', { ascending: !newestFirst })
+        .limit(pageSize);
+      query = newestFirst ? query.lt('id', cursor) : query.gt('id', cursor);
+      if (company) query = query.eq('company', company);
+      const { data, error } = await query;
+      if (error) throw new Error(`select failed: ${error.message}`);
+      const rows = (data ?? []) as JobRow[];
+      if (rows.length === 0) break;
+      stats.scanned += rows.length;
+      cursor = rows[rows.length - 1].id;
+      for (const row of rows) {
+        if (selected.length >= limit) break;
+        const source = sourceFor(row);
+        if (!source) {
+          stats.skipped_short += 1;
+          continue;
+        }
+        const previous = row.requirements_structured?.llm;
+        if (previous?.version === extractionVersion && previous.input_hash === hashJdText(source)) {
+          if (!promote || !row.requirements_structured) {
+            stats.skipped_current += 1;
+            continue;
+          }
+          // Already extracted: promotion can still have work to do, and reusing
+          // the stored block keeps this pass free.
+          const pendingPlan = planFor(row, row.requirements_structured, previous);
+          if (pendingPlan.structuredPatch || pendingPlan.columnPatch) {
+            selected.push(row);
+          } else {
+            stats.skipped_current += 1;
+          }
+          continue;
+        }
+        selected.push(row);
+      }
+      if (rows.length < pageSize) break;
+    }
   }
 
   stats.selected = selected.length;

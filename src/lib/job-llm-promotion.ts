@@ -39,6 +39,8 @@ export interface PlanPromotionsInput {
   fieldEvidence?: unknown;
   /** `verified_at` override; defaults to the extraction timestamp for determinism. */
   now?: string;
+  /** Replace noisy parser sections & skills with verified LLM output (default true for jd-llm-v2). */
+  replaceSections?: boolean;
 }
 
 export interface PromotionSkip {
@@ -93,6 +95,11 @@ function text(value: unknown): string {
 
 function isNonEmptyArray(value: unknown): boolean {
   return Array.isArray(value) && value.some((item) => text(item).length > 0);
+}
+
+function sameStringList(a: unknown, b: string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  return a.every((item, index) => text(item) === b[index]);
 }
 
 function uniqueItems(values: unknown, limit: number, maxChars = Number.POSITIVE_INFINITY): string[] {
@@ -190,6 +197,8 @@ export function planPromotions(input: PlanPromotionsInput): PlanPromotionsResult
   }
 
   const verifiedAt = input.now ?? (text(llm.at) || new Date().toISOString());
+  const replaceExisting = input.replaceSections ?? llm.version === 'jd-llm-v2';
+  const sectionLimit = replaceExisting ? 8 : MAX_PROMOTED_SECTION_ITEMS;
 
   /* ------------------------------------------------------------ sections */
   const existingSections: RequirementSections = structured.sections
@@ -199,12 +208,21 @@ export function planPromotions(input: PlanPromotionsInput): PlanPromotionsResult
   let sectionsChanged = false;
   for (const key of LLM_SECTION_KEYS as readonly LlmSectionKey[]) {
     const field = `sections.${key}`;
+    const items = uniqueItems(llm.sections?.[key], sectionLimit);
     if (isNonEmptyArray(existingSections[key])) {
-      skipped.push({ field, reason: 'existing_items' });
-      continue;
-    }
-    const items = uniqueItems(llm.sections?.[key], MAX_PROMOTED_SECTION_ITEMS);
-    if (items.length === 0) {
+      if (!replaceExisting) {
+        skipped.push({ field, reason: 'existing_items' });
+        continue;
+      }
+      if (items.length === 0) {
+        skipped.push({ field, reason: 'no_llm_items' });
+        continue;
+      }
+      if (sameStringList(existingSections[key], items)) {
+        skipped.push({ field, reason: 'existing_items' });
+        continue;
+      }
+    } else if (items.length === 0) {
       skipped.push({ field, reason: 'no_llm_items' });
       continue;
     }
@@ -218,17 +236,15 @@ export function planPromotions(input: PlanPromotionsInput): PlanPromotionsResult
     ? { ...structured.facets }
     : {};
   let facetsChanged = false;
-  if (isNonEmptyArray(existingFacets.skills)) {
-    skipped.push({ field: 'facets.skills', reason: 'existing_items' });
+  const skills = uniqueItems(llm.skills, MAX_PROMOTED_SKILLS, MAX_PROMOTED_SKILL_CHARS);
+  if (isNonEmptyArray(existingFacets.skills) && (!replaceExisting || skills.length === 0 || sameStringList(existingFacets.skills, skills))) {
+    skipped.push({ field: 'facets.skills', reason: skills.length === 0 ? 'no_llm_items' : 'existing_items' });
+  } else if (skills.length === 0) {
+    skipped.push({ field: 'facets.skills', reason: 'no_llm_items' });
   } else {
-    const skills = uniqueItems(llm.skills, MAX_PROMOTED_SKILLS, MAX_PROMOTED_SKILL_CHARS);
-    if (skills.length === 0) {
-      skipped.push({ field: 'facets.skills', reason: 'no_llm_items' });
-    } else {
-      existingFacets.skills = skills;
-      facetsChanged = true;
-      promoted.push('facets.skills');
-    }
+    existingFacets.skills = skills;
+    facetsChanged = true;
+    promoted.push('facets.skills');
   }
 
   /* ----------------------------------------------------- workplace_type */

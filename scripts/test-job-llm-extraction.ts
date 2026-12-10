@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 
 import {
+  LLM_EXTRACTION_V2_VERSION,
   LLM_EXTRACTION_VERSION,
   LLM_META_VERSION,
   buildStructuredPatch,
@@ -364,6 +365,33 @@ test('a concurrent section fill survives a stale rebase', () => {
   assert.deepEqual(merged.sections.preferred, ['filled by another pass']);
   assert.equal(merged.changed, true);
   assert.equal(mergeConcurrentSections({ requirements: ['x'] }, { requirements: ['y'] }, new Set()).changed, false);
+});
+
+test('v2 drops generic noise skills and rejects conflicting workplace quotes', () => {
+  const ambiguousJd = `${JD}\n<p>Work arrangement: Onsite/Hybrid/Remote depending on location.</p>`;
+  const noisy = clone();
+  noisy.skills = [
+    { value: 'processes', evidence: 'Own the ingestion pipeline end to end.' },
+    { value: 'startup', evidence: 'Partner with product and data teams.' },
+    { value: 'TypeScript', evidence: 'TypeScript and Node.js' },
+  ];
+  noisy.meta!.workplace_mode = {
+    value: 'onsite',
+    evidence: 'Onsite/Hybrid/Remote depending on location.',
+  };
+  const verified = verifyEvidence(noisy, ambiguousJd);
+  assert.deepEqual(verified.skills, ['TypeScript']);
+  assert.ok(verified.rejected.includes('skills[0]'));
+  assert.ok(verified.rejected.includes('skills[1]'));
+  assert.equal(verified.meta.workplace_mode, null);
+  assert.ok(verified.rejected.includes('meta.workplace_mode'));
+
+  const v2Patch = buildStructuredPatch(null, { ...verified, mode: 'v2' }, {
+    version: LLM_EXTRACTION_V2_VERSION,
+    inputHash: 'hash-v2',
+  });
+  assert.equal(v2Patch?.llm?.version, 'jd-llm-v2');
+  assert.equal(v2Patch?.llm?.mode, 'v2');
 });
 
 console.log(`\n${passed} PASS, ${failures.length} FAIL`);

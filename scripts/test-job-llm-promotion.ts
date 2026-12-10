@@ -395,5 +395,49 @@ test('write guard and skip histogram stay additive-only', () => {
   assert.ok(Object.values(counts).every((count) => count > 0));
 });
 
+test('jd-llm-v2 replaces noisy parser sections and skills while leaving description intact', () => {
+  const dirtyStructured: LlmPromotionStructured = {
+    sections: {
+      requirements: ['Skill: Account Management; SkillId: 300009040055285', 'to 24/7 Mission-Critical).'],
+      responsibilities: ['Old marketing blurb paragraph'],
+    },
+    facets: {
+      skills: ['processes', 'tooling'],
+    },
+    item_count: 3,
+    section_count: 2,
+  };
+  const v2Payload = llm({
+    version: 'jd-llm-v2',
+    mode: 'v2',
+    sections: {
+      responsibilities: ['Lead enterprise cloud delivery engagements'],
+      requirements: ['5+ years managing enterprise software delivery'],
+    },
+    skills: ['Python', 'SQL', 'AWS'],
+  });
+
+  const plan = planPromotions({
+    structured: dirtyStructured,
+    llm: v2Payload,
+    columns: EMPTY_COLUMNS,
+  });
+  assert.deepEqual(plan.structuredPatch?.sections?.responsibilities, ['Lead enterprise cloud delivery engagements']);
+  assert.deepEqual(plan.structuredPatch?.sections?.requirements, ['5+ years managing enterprise software delivery']);
+  assert.deepEqual(plan.structuredPatch?.facets?.skills, ['Python', 'SQL', 'AWS']);
+  assert.ok(plan.promoted.includes('sections.requirements'));
+  assert.ok(plan.promoted.includes('facets.skills'));
+  assert.equal(isPromotableWrite({ requirements_structured: plan.structuredPatch }), true);
+
+  // Re-running with already-promoted v2 sections must be an idempotent no-op for sections/skills.
+  const second = planPromotions({
+    structured: plan.structuredPatch,
+    llm: v2Payload,
+    columns: { workplace_type: 'Hybrid', experience_min_years: 5 },
+  });
+  assert.deepEqual(second.promoted, []);
+  assert.equal(second.structuredPatch, undefined);
+});
+
 console.log(`\n${passed} PASS, ${failures.length} FAIL`);
 if (failures.length > 0) process.exitCode = 1;
