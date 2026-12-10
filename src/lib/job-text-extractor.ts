@@ -134,18 +134,17 @@ const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['SQL'], ['PostgreSQL'], ['MySQL'], ['MongoDB'], ['Redis'], ['Elasticsearch'],
   ['Snowflake'], ['BigQuery'], ['Redshift'], ['Databricks'], ['Spark', 'Apache Spark'],
   ['Kafka', 'Apache Kafka'], ['Airflow'], ['dbt'], ['Looker'], ['Tableau'], ['Power BI'],
-  ['Excel'], ['VBA'], ['SAS'], ['MATLAB'], ['Stata'], ['SPSS'],
-  ['React'], ['Next\\.js', 'Next.js'], ['Vue\\.js', 'Vue.js'], ['Angular'], ['Node\\.js', 'Node.js'],
+  ['VBA'], ['SAS'], ['MATLAB'], ['Stata'], ['SPSS'],  ['React'], ['Next\\.js', 'Next.js'], ['Vue\\.js', 'Vue.js'], ['Angular'], ['Node\\.js', 'Node.js'],
   ['GraphQL'], ['REST API'], ['gRPC'], ['HTML'], ['CSS'], ['Tailwind CSS'],
   ['AWS'], ['GCP'], ['Google Cloud'], ['Azure'], ['Kubernetes'], ['Docker'],
   ['Terraform'], ['Ansible'], ['Jenkins'], ['GitHub Actions'], ['CI/CD'], ['Linux'],
   ['PyTorch'], ['TensorFlow'], ['Scikit-learn'], ['Hugging Face'], ['LangChain'], ['LLM'],
   ['Machine Learning'], ['Deep Learning'], ['NLP'], ['Computer Vision'],
-  ['Figma'], ['Sketch'], ['Adobe XD'], ['Photoshop'], ['Illustrator'],
+  ['Figma'], ['Adobe XD'], ['Photoshop'], ['Illustrator'],
   ['SolidWorks'], ['AutoCAD'], ['CATIA'], ['Creo'], ['ANSYS'], ['GD&T'], ['PLC'],
   ['Verilog'], ['SystemVerilog'], ['VHDL'], ['FPGA'], ['PCB'], ['Altium'],
-  ['Salesforce'], ['HubSpot'], ['SAP'], ['NetSuite'], ['Workday'], ['ServiceNow'],
-  ['Jira'], ['Confluence'], ['Notion'], ['Zendesk'],
+  ['Salesforce'], ['HubSpot'], ['SAP'], ['NetSuite'], ['ServiceNow'],
+  ['Jira'], ['Confluence'], ['Zendesk'],
   ['GAAP'], ['IFRS'], ['FP&A'], ['Financial Modeling'], ['DCF'], ['M&A'],
   ['Bloomberg'], ['Capital IQ'], ['QuickBooks'], ['Hyperion'], ['Anaplan'],
   ['SEO'], ['SEM'], ['Google Analytics'], ['SQL Server'], ['Oracle'],
@@ -164,6 +163,16 @@ const SKILL_SPECS: SkillSpec[] = [
   { label: 'Go', pattern: /\bGolang\b|(?<![A-Za-z0-9_])Go(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Python|Java|Rust|C\+\+|TypeScript|Kubernetes)|\s+(?:services|backend|microservices|language))\b/ },
   { label: 'Rust', pattern: /\bRust\b(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Go|C\+\+|Python|TypeScript|Java)|\s+(?:programming|developer|engineer|services))/ },
   { label: 'Swift', pattern: /\bSwift\b(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Objective-C|Kotlin|iOS|SwiftUI)|\s+(?:iOS|UI|developer))/ },
+  // Brand names that are also ordinary English words. Match the capitalised
+  // product form (or reject the verb usage) so "excel in this role",
+  // "throughout the workday" and "sketch an idea" are not stored as skills.
+  { label: 'Excel', pattern: /(?<![A-Za-z0-9_+#.])[Ee]xcel(?![A-Za-z0-9_+#.])(?!\s+(?:at|in|as)\b)/ },
+  {
+    label: 'Workday',
+    pattern: /\bWorkday\b(?!\s+(?:Global Grade|Job Requisition|Job ID|Req ID|Grade|Job Family|Job Profile|Job Code|Job Posting|Job Title))/,
+  },
+  { label: 'Sketch', pattern: /\bSketch\b/ },
+  { label: 'Notion', pattern: /\bNotion\b/ },
 ];
 
 /**

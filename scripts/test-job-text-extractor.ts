@@ -139,4 +139,14 @@ assert.equal(inferredHourlyRange.parsed.min, 21.5);
 assert.equal(inferredHourlyRange.parsed.max, 32.2);
 assert.equal(inferredHourlyRange.parsed.period, 'hour');
 
+// 9. Common-word brand names: verb/prose usages must not become skills
+assert.deepEqual(extractSkillsFromDescription("We'd love to meet you if you think you'd excel in this role."), []);
+assert.deepEqual(extractSkillsFromDescription('Through the workday you will support the team and sketch out ideas.'), []);
+assert.deepEqual(extractSkillsFromDescription('The notion that process beats talent is wrong.'), []);
+assert.ok(extractSkillsFromDescription('Advanced Excel, PowerPoint and Tableau skills.').includes('Excel'));
+assert.ok(extractSkillsFromDescription('Experience with Workday HCM and payroll.').includes('Workday'));
+assert.ok(extractSkillsFromDescription('Figma, Sketch and Adobe XD for design.').includes('Sketch'));
+assert.ok(extractSkillsFromDescription('Team wiki lives in Notion.').includes('Notion'));
+assert.ok(!extractSkillsFromDescription('Workday Global Grade: 19').includes('Workday'));
+
 console.log('job-text-extractor: all assertions passed');
