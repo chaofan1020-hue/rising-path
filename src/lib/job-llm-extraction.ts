@@ -12,6 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 
+import { cleanDirtyJdText } from './job-jd-cleaner';
 import type { StructuredRequirements } from './job-requirements-structure';
 import type { LlmMode } from './job-llm-prompts';
 
@@ -111,7 +112,7 @@ export function normalizeJdText(html: string): string {
     .replace(/&([a-z][a-z0-9]*);/gi, (m, name: string) => ENTITIES[name.toLowerCase()] ?? m)
     .replace(/<[^>]{0,500}>/g, ' ')
     .replace(/[\u200b-\u200d\ufeff]/gi, '');
-  return text.replace(/\s+/g, ' ').trim();
+  return cleanDirtyJdText(text).replace(/\s+/g, ' ').trim();
 }
 
 /** SHA-256 of the normalised body; the CLI's dedupe/cache key. */
