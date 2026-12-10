@@ -1,5 +1,8 @@
 import { jobHtmlToPlainText } from '@/lib/job-content';
+import { detectPollutedDescription, isJobContentShell } from '@/lib/job-description-quality';
 import type { ExternalPageContent } from '@/lib/safe-external-fetch';
+
+export { isJobContentShell };
 
 export interface OfficialJobDetails {
   description: string | null;
@@ -13,24 +16,6 @@ export interface OfficialJobDetails {
   employmentType: string | null;
   workplaceType: string | null;
   source: 'official_structured_data' | 'official_page_text';
-}
-
-export function isJobContentShell(value: unknown): boolean {
-  if (typeof value !== 'string') return true;
-  const normalized = value.trim();
-  if (!normalized) return true;
-  // McKinsey/Avature redirects public job links to an application portal. The
-  // resulting HTML is HTTP 200 and contains a long login/upload flow, but no
-  // public job description or structured fields. Treat this as a shell so it
-  // can never be written back as official job content.
-  if (/choose how you'd like to proceed|i am a new applicant|login username|upload cv from google drive/i.test(normalized)) return true;
-  if (!normalized.startsWith('{') || !normalized.endsWith('}')) return false;
-  try {
-    const parsed = JSON.parse(normalized) as Record<string, unknown>;
-    return Boolean(parsed && typeof parsed === 'object' && (
-      parsed.widget === 'redirect' || parsed.externalSpa === true || parsed.source_evidence || parsed.structured_field_sources
-    ));
-  } catch { return false; }
 }
 
 function text(value: unknown): string {
@@ -525,15 +510,29 @@ export function extractOfficialJobDetails(page: ExternalPageContent): OfficialJo
   const metaDescription = typeof page.metadata?.description === 'string' ? page.metadata.description : null;
   const googleDetails = googleDetailsFromVisibleText(page, visible);
   const goldmanDetails = goldmanDetailsFromText(page, null, visible);
+  const metaClean = Boolean(metaDescription && metaDescription.length >= 160 && !detectPollutedDescription(metaDescription).polluted);
+  const visibleClean = !detectPollutedDescription(visible).polluted;
+  const description = metaClean
+    ? metaDescription
+    : visibleClean
+      ? visible
+      : null;
+  const requirements = googleDetails.requirements || null;
+  const experience = goldmanDetails.experience || null;
+  const location = googleDetails.location || goldmanDetails.location || null;
+  const salaryRange = goldmanDetails.salaryRange || null;
+  if (!description && !requirements && !experience && !location && !salaryRange) {
+    return null;
+  }
   return {
-    description: metaDescription && metaDescription.length >= 160 ? metaDescription : visible,
+    description,
     responsibilities: null,
-    requirements: googleDetails.requirements || null,
-    experience: goldmanDetails.experience || null,
-    location: googleDetails.location || goldmanDetails.location || null,
+    requirements,
+    experience,
+    location,
     validThrough: null,
     postedAt: null,
-    salaryRange: goldmanDetails.salaryRange || null,
+    salaryRange,
     employmentType: null,
     workplaceType: null,
     source: 'official_page_text',

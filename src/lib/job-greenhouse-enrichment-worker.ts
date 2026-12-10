@@ -1,0 +1,319 @@
+import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { isDisplayableJobDescription, jobHtmlToPlainText } from '@/lib/job-content';
+import {
+  MAX_DESCRIPTION_LENGTH,
+  MIN_DESCRIPTION_LENGTH,
+  descriptionPatch,
+  extractGreenhouseDescription,
+  greenhouseApiUrl,
+  greenhouseJobUrl,
+  parseGreenhouseTarget,
+} from '@/lib/job-description-enrichment';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
+import { jobWriteTable } from '@/lib/job-write-source';
+import { buildWorkdayCxsDetailUrls } from '@/lib/safe-external-fetch';
+
+const DEFAULT_BATCH_SIZE = 60;
+const MAX_BATCH_SIZE = 200;
+const DEFAULT_WORKDAY_BATCH_SIZE = 20;
+const MAX_WORKDAY_BATCH_SIZE = 60;
+const DEFAULT_CONCURRENCY = 6;
+const MAX_CONCURRENCY = 12;
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+export interface GreenhouseEnrichmentWorkerResult {
+  enabled: boolean;
+  skipped_reason?: string;
+  scanned: number;
+  enriched: number;
+  not_found: number;
+  skipped: number;
+  failed: number;
+  workday_scanned: number;
+  workday_enriched: number;
+  duration_ms: number;
+}
+
+interface GreenhouseCandidateRow {
+  id: number;
+  job_url: string | null;
+  external_job_id: string | null;
+  source_key: string | null;
+  description: string | null;
+  field_evidence: unknown;
+}
+
+type SupabaseClientLike = Pick<ReturnType<typeof getSupabaseClient>, 'from'>;
+
+export function greenhouseEnrichmentWorkerEnabled(
+  env: Record<string, string | undefined> = process.env,
+): { enabled: boolean; reason?: string } {
+  const flag = (env.JOBS_GH_ENRICH_ENABLED ?? '').trim().toLowerCase();
+  if (flag === '0' || flag === 'false' || flag === 'off' || flag === 'no') {
+    return { enabled: false, reason: 'disabled_by_env' };
+  }
+  return { enabled: true };
+}
+
+function boundedInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(Math.floor(num), max));
+}
+
+function emptyResult(startedAt: number, extra: Partial<GreenhouseEnrichmentWorkerResult> = {}): GreenhouseEnrichmentWorkerResult {
+  return {
+    enabled: true,
+    scanned: 0,
+    enriched: 0,
+    not_found: 0,
+    skipped: 0,
+    failed: 0,
+    workday_scanned: 0,
+    workday_enriched: 0,
+    duration_ms: Date.now() - startedAt,
+    ...extra,
+  };
+}
+
+function extractWorkdayDescription(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const info = (payload as Record<string, unknown>).jobPostingInfo;
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
+  const rawHtml = (info as Record<string, unknown>).jobDescription;
+  if (typeof rawHtml !== 'string' || !rawHtml.trim()) return null;
+  const text = jobHtmlToPlainText(rawHtml).slice(0, MAX_DESCRIPTION_LENGTH);
+  if (text.length < MIN_DESCRIPTION_LENGTH) return null;
+  if (!isDisplayableJobDescription(text) || detectPollutedDescription(text).polluted) return null;
+  return text;
+}
+
+async function enrichWorkdayEmptyDescriptions(options: {
+  client: SupabaseClientLike;
+  table: string;
+  fetchImpl: typeof fetch;
+  batchSize: number;
+  concurrency: number;
+  timeoutMs: number;
+  nowFn: () => string;
+}): Promise<{ scanned: number; enriched: number }> {
+  const { client, table, fetchImpl, batchSize, concurrency, timeoutMs, nowFn } = options;
+  const { data, error } = await client
+    .from(table)
+    .select('id,job_url,external_job_id,source_key,description,field_evidence')
+    .eq('is_active', true)
+    .eq('is_closed', false)
+    .is('description', null)
+    .ilike('job_url', '%myworkdayjobs.com%')
+    .order('id', { ascending: false })
+    .limit(batchSize);
+
+  if (error) {
+    throw new Error(`workday enrichment select failed: ${error.message}`);
+  }
+
+  const rows = (data ?? []) as GreenhouseCandidateRow[];
+  if (rows.length === 0) return { scanned: 0, enriched: 0 };
+
+  let enriched = 0;
+  const processWorkdayRow = async (row: GreenhouseCandidateRow) => {
+    const jobUrl = typeof row.job_url === 'string' ? row.job_url.trim() : '';
+    const cxsUrls = jobUrl ? buildWorkdayCxsDetailUrls(jobUrl) : [];
+    if (cxsUrls.length === 0) return;
+
+    for (const cxsUrl of cxsUrls) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetchImpl(cxsUrl, {
+          headers: {
+            accept: 'application/json',
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+          signal: controller.signal,
+        });
+        if (response.status === 429 || response.status === 403) continue;
+        if (!response.ok) return;
+
+        const payload = await response.json().catch(() => null);
+        const text = extractWorkdayDescription(payload);
+        if (!text) return;
+
+        const patch = descriptionPatch({
+          text,
+          existingEvidence: row.field_evidence,
+          evidenceUrl: jobUrl,
+          verifiedAt: nowFn(),
+        });
+        const { error: writeError } = await client
+          .from(table)
+          .update(patch)
+          .eq('id', row.id)
+          .eq('is_active', true)
+          .is('description', null);
+
+        if (!writeError) enriched += 1;
+        return;
+      } catch {
+        // Ignore transient network errors on one host and try fallback or skip.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  const wdConcurrency = Math.min(concurrency, 4);
+  for (let i = 0; i < rows.length; i += wdConcurrency) {
+    await Promise.all(rows.slice(i, i + wdConcurrency).map((row) => processWorkdayRow(row)));
+  }
+
+  return { scanned: rows.length, enriched };
+}
+
+export async function runGreenhouseDescriptionEnrichmentCycle(options: {
+  client?: SupabaseClientLike;
+  fetchImpl?: typeof fetch;
+  batchSize?: number;
+  workdayBatchSize?: number;
+  concurrency?: number;
+  timeoutMs?: number;
+  now?: () => string;
+  env?: Record<string, string | undefined>;
+} = {}): Promise<GreenhouseEnrichmentWorkerResult> {
+  const startedAt = Date.now();
+  const env = options.env ?? process.env;
+  const gate = greenhouseEnrichmentWorkerEnabled(env);
+  if (!gate.enabled) {
+    return emptyResult(startedAt, { enabled: false, skipped_reason: gate.reason });
+  }
+
+  const client = options.client ?? getSupabaseClient();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const nowFn = options.now ?? (() => new Date().toISOString());
+  const batchSize = boundedInt(options.batchSize ?? env.JOBS_GH_ENRICH_BATCH, DEFAULT_BATCH_SIZE, 1, MAX_BATCH_SIZE);
+  const workdayBatchSize = boundedInt(
+    options.workdayBatchSize ?? env.JOBS_WD_ENRICH_BATCH,
+    DEFAULT_WORKDAY_BATCH_SIZE,
+    0,
+    MAX_WORKDAY_BATCH_SIZE,
+  );
+  const concurrency = boundedInt(options.concurrency ?? env.JOBS_GH_ENRICH_CONCURRENCY, DEFAULT_CONCURRENCY, 1, MAX_CONCURRENCY);
+  const timeoutMs = boundedInt(options.timeoutMs ?? env.JOBS_GH_ENRICH_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 2_000, 30_000);
+  const table = jobWriteTable();
+
+  const { data, error } = await client
+    .from(table)
+    .select('id,job_url,external_job_id,source_key,description,field_evidence')
+    .eq('is_active', true)
+    .eq('is_closed', false)
+    .is('description', null)
+    .ilike('external_job_id', 'greenhouse:%')
+    .order('id', { ascending: false })
+    .limit(batchSize);
+
+  if (error) {
+    throw new Error(`greenhouse enrichment select failed: ${error.message}`);
+  }
+
+  const rows = (data ?? []) as GreenhouseCandidateRow[];
+  const stats: GreenhouseEnrichmentWorkerResult = {
+    enabled: true,
+    scanned: rows.length,
+    enriched: 0,
+    not_found: 0,
+    skipped: 0,
+    failed: 0,
+    workday_scanned: 0,
+    workday_enriched: 0,
+    duration_ms: 0,
+  };
+
+  const processRow = async (row: GreenhouseCandidateRow) => {
+    const target = parseGreenhouseTarget({
+      job_url: row.job_url,
+      external_job_id: row.external_job_id,
+      source_key: row.source_key,
+    });
+    if (!target) {
+      stats.skipped += 1;
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(greenhouseApiUrl(target), {
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'Liorvix-JobEnrich/1.0 (+https://liorvix.com)',
+        },
+        signal: controller.signal,
+      });
+
+      if (response.status === 404 || response.status === 410) {
+        stats.not_found += 1;
+        return;
+      }
+      if (!response.ok) {
+        stats.failed += 1;
+        return;
+      }
+
+      const payload = await response.json().catch(() => null);
+      const parsed = extractGreenhouseDescription(payload);
+      if (!parsed) {
+        stats.skipped += 1;
+        return;
+      }
+
+      const patch = descriptionPatch({
+        text: parsed.text,
+        existingEvidence: row.field_evidence,
+        evidenceUrl: greenhouseJobUrl(target),
+        verifiedAt: nowFn(),
+      });
+
+      const { error: writeError } = await client
+        .from(table)
+        .update(patch)
+        .eq('id', row.id)
+        .eq('is_active', true)
+        .is('description', null);
+
+      if (writeError) {
+        stats.failed += 1;
+        return;
+      }
+      stats.enriched += 1;
+    } catch {
+      stats.failed += 1;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  for (let i = 0; i < rows.length; i += concurrency) {
+    await Promise.all(rows.slice(i, i + concurrency).map((row) => processRow(row)));
+  }
+
+  if (workdayBatchSize > 0) {
+    try {
+      const wd = await enrichWorkdayEmptyDescriptions({
+        client,
+        table,
+        fetchImpl,
+        batchSize: workdayBatchSize,
+        concurrency,
+        timeoutMs,
+        nowFn,
+      });
+      stats.workday_scanned = wd.scanned;
+      stats.workday_enriched = wd.enriched;
+    } catch {
+      // Keep Workday enrichment best-effort so Greenhouse metrics remain intact.
+    }
+  }
+
+  stats.duration_ms = Date.now() - startedAt;
+  return stats;
+}

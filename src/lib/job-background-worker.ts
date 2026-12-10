@@ -7,6 +7,7 @@ import { runHistoricalFieldReviewCycle } from '@/lib/job-historical-field-review
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recoverStaleJobSyncRuns } from '@/lib/job-sync-dashboard';
 import { runJobTtlCycle } from '@/lib/job-ttl-worker';
+import { runGreenhouseDescriptionEnrichmentCycle } from '@/lib/job-greenhouse-enrichment-worker';
 
 const DEFAULT_SYNC_INTERVAL_MINUTES = 10;
 const DEFAULT_OFFICIAL_DETAILS_INTERVAL_MINUTES = 2;
@@ -104,6 +105,15 @@ async function runCycle(): Promise<void> {
     console.info('[Job Worker] failure queue cycle completed', failures);
   } catch (error) {
     console.error('[Job Worker] failure queue cycle failed:', error instanceof Error ? error.message : error);
+  }
+
+  try {
+    const ghResult = await runGreenhouseDescriptionEnrichmentCycle();
+    if (ghResult.enabled && (ghResult.scanned > 0 || ghResult.workday_scanned > 0 || ghResult.failed > 0)) {
+      console.info('[Job Worker] description enrichment completed', ghResult);
+    }
+  } catch (error) {
+    console.error('[Job Worker] description enrichment failed:', error instanceof Error ? error.message : error);
   }
 
   try {

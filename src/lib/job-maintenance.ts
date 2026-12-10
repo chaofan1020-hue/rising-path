@@ -6,6 +6,8 @@ import { parseExperience } from '@/lib/job-connectors/utils';
 import { allowsLinkClose, isAshbyJobUrl, nextLinkFailureCount, shouldCloseAfterLinkFailure, type JobAvailabilityStatus, type JobLinkHealth, type UpstreamCloseVerdict } from '@/lib/job-link-health';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
+import { parseGreenhouseTarget } from '@/lib/job-description-enrichment';
 import { hasMatchingPhenomDetailPayload } from '@/lib/job-connectors/fetch';
 import { isRegisteredPhenomJobUrl } from '@/lib/job-connectors/company-profiles';
 import { jobWriteTable } from '@/lib/job-write-source';
@@ -16,6 +18,7 @@ interface LinkCandidate {
   job_url: string;
   source_url: string | null;
   external_job_id: string | null;
+  source_key: string | null;
   valid_through: string | null;
   source_system: string | null;
   field_evidence: Record<string, unknown> | null;
@@ -82,6 +85,7 @@ function shouldPersistRedirect(fromUrl: string, toUrl: string): boolean {
 }
 
 export function usableOfficialContent(value: string): string | null {
+  if (detectPollutedDescription(value).polluted) return null;
   const content = value.replace(/\s+/g, ' ').trim();
   if (content.length < 160) return null;
   // Some TAL/ATS pages include the application's serialized theme/search
@@ -263,7 +267,7 @@ export async function maintainJobLifecycle(options: {
     ? { data: [], error: null }
     : await client
       .from(jobWriteTable())
-      .select('id,company,job_url,source_url,external_job_id,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
+      .select('id,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
       .in('id', jobIds)
       .eq('is_active', true)
       .not('job_url', 'is', null);
@@ -274,6 +278,7 @@ export async function maintainJobLifecycle(options: {
     job_url: job.job_url,
     source_url: job.source_url,
     external_job_id: job.external_job_id,
+    source_key: job.source_key ?? null,
     valid_through: job.valid_through,
     link_check_failures: stateByJobId.get(job.id)?.link_check_failures || 0,
     description: job.description,
@@ -301,9 +306,44 @@ export async function maintainJobLifecycle(options: {
           throw new ExternalFetchError('目标页面需要浏览器验证，暂不判定岗位状态', 422);
         }
         const jobPatch: Record<string, unknown> = {};
-        const officialContent = officialDetails?.description || usableOfficialContent(page.content);
-        if (officialContent && (!job.description || job.description.trim().length < 160 || isJobContentShell(job.description))) {
+        const isGreenhouseJob = Boolean(parseGreenhouseTarget({
+          job_url: job.job_url,
+          external_job_id: job.external_job_id,
+          source_key: job.source_key,
+        }));
+        const candidateContent = isGreenhouseJob
+          ? null
+          : (officialDetails?.description || usableOfficialContent(page.content));
+        const officialContent = candidateContent && !detectPollutedDescription(candidateContent).polluted
+          ? candidateContent
+          : null;
+        const existingNeedsBody = !job.description
+          || job.description.trim().length < 160
+          || isJobContentShell(job.description)
+          || detectPollutedDescription(job.description).polluted;
+        if (officialContent && existingNeedsBody) {
           jobPatch.description = officialContent;
+          jobPatch.requirements_structured = null;
+          jobPatch.requirements_structured_at = null;
+          jobPatch.requirements_parser_version = null;
+          const baseEvidence = (jobPatch.field_evidence as Record<string, unknown> | undefined) || job.field_evidence || {};
+          const existingFields = baseEvidence.fields && typeof baseEvidence.fields === 'object' && !Array.isArray(baseEvidence.fields)
+            ? baseEvidence.fields as Record<string, unknown>
+            : {};
+          jobPatch.field_evidence = {
+            ...baseEvidence,
+            version: typeof baseEvidence.version === 'number' ? baseEvidence.version : 1,
+            fields: {
+              ...existingFields,
+              description: {
+                status: 'verified',
+                source: officialDetails?.source || 'official_page_text',
+                evidence_url: page.url,
+                evidence_kind: 'official_detail_page',
+                verified_at: new Date().toISOString(),
+              },
+            },
+          };
         }
         if (officialDetails?.responsibilities && !job.requirements) {
           jobPatch.responsibilities = officialDetails.responsibilities;
@@ -340,12 +380,13 @@ export async function maintainJobLifecycle(options: {
           });
         if (resolvedDeadline) {
             const expired = isJobDeadlineExpired(resolvedDeadline.value);
+            const currentEvidence = (jobPatch.field_evidence as Record<string, unknown> | undefined) || job.field_evidence;
             jobPatch.valid_through = resolvedDeadline.value;
             jobPatch.deadline_source = `official_link_${resolvedDeadline.source}`;
             jobPatch.field_evidence = {
-              ...(job.field_evidence || {}),
+              ...(currentEvidence || {}),
               fields: {
-                ...((job.field_evidence?.fields as Record<string, unknown> | undefined) || {}),
+                ...((currentEvidence?.fields as Record<string, unknown> | undefined) || {}),
                 deadline: {
                   status: 'verified',
                   source: `official_link_${resolvedDeadline.source}`,
@@ -370,9 +411,10 @@ export async function maintainJobLifecycle(options: {
           // A successful official page recheck without an explicit deadline
           // invalidates stale collector dates. Keep the job active; deadline
           // data is informational and must not control lifecycle state.
+          const currentEvidence = (jobPatch.field_evidence as Record<string, unknown> | undefined) || job.field_evidence;
           jobPatch.valid_through = null;
           jobPatch.deadline_source = null;
-          jobPatch.field_evidence = pendingDeadlineEvidence(job.field_evidence);
+          jobPatch.field_evidence = pendingDeadlineEvidence(currentEvidence);
         }
         if (Object.keys(jobPatch).length > 0) {
           jobPatch.updated_at = new Date().toISOString();

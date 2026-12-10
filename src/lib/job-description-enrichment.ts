@@ -1,0 +1,209 @@
+import { jobHtmlToPlainText, isDisplayableJobDescription } from '@/lib/job-content';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
+
+/**
+ * Official-ATS description enrichment.
+ *
+ * Why this exists: the collector feed stores list rows (title / company / URL)
+ * and only some of them carry the posting body. Measured on 2026-12-08 against
+ * production: 75,375 active jobs had `description` empty, and 60,902 of those
+ * (81%) were Greenhouse postings. Greenhouse exposes the same body the
+ * employer's careers page renders (`/v1/boards/{token}/jobs/{id}` →
+ * `content`), so those rows can be completed from the official source instead
+ * of being left as shells.
+ *
+ * Everything here is pure: URL parsing, payload decoding, quality gating and
+ * evidence merging. The network and the database live in
+ * `scripts/backfill-greenhouse-descriptions.ts`.
+ */
+
+export interface GreenhouseTarget {
+  token: string;
+  jobId: string;
+}
+
+/** Parsed, displayable body taken from an official Greenhouse payload. */
+export interface GreenhouseDescription {
+  text: string;
+  title: string | null;
+}
+
+export const MIN_DESCRIPTION_LENGTH = 200;
+/** Mirrors the feed's own cap so the two writers cannot disagree. */
+export const MAX_DESCRIPTION_LENGTH = 50_000;
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Greenhouse identifiers, in the order we trust them.
+ *
+ * `external_job_id` is written by the collector as
+ * `greenhouse:<board-token>:<job-id>`; the URL is the fallback for rows that
+ * predate that convention. The embed URL form only carries the job id in
+ * `token` and the board in `for`.
+ */
+export function parseGreenhouseTarget(input: {
+  job_url?: string | null;
+  external_job_id?: string | null;
+  source_key?: string | null;
+}): GreenhouseTarget | null {
+  const external = text(input.external_job_id);
+  const fromExternal = /^greenhouse:([a-z0-9][a-z0-9_-]{0,80}):(\d{3,})$/.exec(external);
+  if (fromExternal) return { token: fromExternal[1], jobId: fromExternal[2] };
+
+  const url = text(input.job_url);
+  if (!url) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+
+  const sourceKey = text(input.source_key);
+  const boardFromSourceKey = /^greenhouse:([a-z0-9][a-z0-9_-]{0,80})$/i.exec(sourceKey);
+  if (boardFromSourceKey) {
+    const ghJid = text(parsed.searchParams.get('gh_jid'));
+    if (/^\d{3,}$/.test(ghJid)) {
+      return { token: boardFromSourceKey[1], jobId: ghJid };
+    }
+  }
+
+  if (!/(^|\.)greenhouse\.io$/i.test(parsed.hostname)) return null;
+
+  // https://{boards,job-boards}.greenhouse.io/{token}/jobs/{id}
+  const path = /\/([a-z0-9][a-z0-9_-]*)\/jobs\/(\d{3,})\/?$/i.exec(parsed.pathname);
+  if (path) return { token: path[1], jobId: path[2] };
+
+  // https://boards.greenhouse.io/embed/job_app?for={token}&token={id}
+  if (/\/embed\/job_app\/?$/i.test(parsed.pathname)) {
+    const board = text(parsed.searchParams.get('for'));
+    const jobId = text(parsed.searchParams.get('token'));
+    if (board && /^\d{3,}$/.test(jobId)) return { token: board, jobId };
+  }
+
+  return null;
+}
+
+export function greenhouseApiUrl(target: GreenhouseTarget): string {
+  return `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(target.token)}/jobs/${target.jobId}`;
+}
+
+export function greenhouseJobUrl(target: GreenhouseTarget): string {
+  return `https://job-boards.greenhouse.io/${target.token}/jobs/${target.jobId}`;
+}
+
+function shareOfQuestions(value: string): number {
+  if (!value) return 0;
+  const marks = value.split('?').length - 1;
+  return marks / value.length;
+}
+
+/**
+ * Decide whether a payload body is worth writing.
+ *
+ * The gates are deliberately conservative: a wrong description is worse than an
+ * empty one (the detail page already renders an honest "官网未提供正文" state),
+ * and every enriched row is re-parsed into structured sections downstream, so
+ * junk here would become junk there too.
+ */
+export function extractGreenhouseDescription(payload: unknown): GreenhouseDescription | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const raw = text(record.content);
+  if (!raw) return null;
+
+  // Greenhouse returns the body as escaped HTML (`&lt;p&gt;…`); the shared
+  // helper decodes entities and rebuilds paragraph / bullet boundaries.
+  const body = jobHtmlToPlainText(raw).slice(0, MAX_DESCRIPTION_LENGTH);
+  if (body.length < MIN_DESCRIPTION_LENGTH) return null;
+  if (!isDisplayableJobDescription(body)) return null;
+  if (detectPollutedDescription(body).polluted) return null;
+  // Corrupted sources (mostly non-Latin encodings upstream) come through as
+  // runs of question marks; the structurer already quarantines those.
+  if (shareOfQuestions(body) > 0.25) return null;
+
+  const title = text(record.title);
+  return { text: body, title: title || null };
+}
+
+/** True when the stored row has no body yet (null, empty or whitespace). */
+export function needsDescription(value: unknown): boolean {
+  return text(value) === '';
+}
+
+/** True when the stored row is empty or holds scraped shell/nav pollution. */
+export function needsDescriptionRefresh(value: unknown): boolean {
+  return needsDescription(value) || detectPollutedDescription(value).polluted;
+}
+
+export interface DescriptionEvidence {
+  status: 'verified';
+  source: 'official_payload';
+  evidence_url: string;
+  evidence_kind: 'official_payload';
+  verified_at: string;
+}
+
+/**
+ * Merge `description` provenance into an existing `field_evidence` object
+ * without dropping the other fields' evidence. The official-detail backfill
+ * writes the same shape (`jobs.field_evidence.fields.<name>`), so both writers
+ * stay readable by `readFieldEvidence` / the admin coverage screen.
+ */
+export function mergeDescriptionEvidence(
+  existing: unknown,
+  evidenceUrl: string,
+  verifiedAt: string,
+): Record<string, unknown> {
+  const base = existing && typeof existing === 'object' && !Array.isArray(existing)
+    ? { ...(existing as Record<string, unknown>) }
+    : {};
+  const fields = base.fields && typeof base.fields === 'object' && !Array.isArray(base.fields)
+    ? { ...(base.fields as Record<string, unknown>) }
+    : {};
+  const entry: DescriptionEvidence = {
+    status: 'verified',
+    source: 'official_payload',
+    evidence_url: evidenceUrl,
+    evidence_kind: 'official_payload',
+    verified_at: verifiedAt,
+  };
+  fields.description = entry;
+  return {
+    ...base,
+    version: typeof base.version === 'number' ? base.version : 1,
+    source_type: 'official_ats',
+    source_url: evidenceUrl,
+    fields,
+  };
+}
+
+/**
+ * The patch a completed description implies.
+ *
+ * `requirements_structured` is nulled on purpose. The store-side parser selects
+ * only rows whose structure is NULL, and it writes `item_count: 0` when the text
+ * it saw was empty. A row that keeps that empty object is never re-selected —
+ * which is exactly how 3,321 rows ended up permanently unstructured on
+ * 2026-12-08. Nulling puts the row back in the parser's selection; the
+ * `repair_structured_remote.py` pass does the same job in one bounded run.
+ */
+export function descriptionPatch(input: {
+  text: string;
+  existingEvidence: unknown;
+  evidenceUrl: string;
+  verifiedAt: string;
+}): Record<string, unknown> {
+  return {
+    description: input.text,
+    field_evidence: mergeDescriptionEvidence(input.existingEvidence, input.evidenceUrl, input.verifiedAt),
+    requirements_structured: null,
+    requirements_structured_at: null,
+    requirements_parser_version: null,
+    updated_at: input.verifiedAt,
+  };
+}

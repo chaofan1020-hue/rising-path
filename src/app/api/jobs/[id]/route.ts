@@ -18,6 +18,8 @@ import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
 import { jobDeleteTables, jobWriteTable } from '@/lib/job-write-source';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
+import { parseGreenhouseTarget } from '@/lib/job-description-enrichment';
 
 // 本地 logo 缓存
 let localLogosCache: Record<string, string> = {};
@@ -145,7 +147,9 @@ export async function GET(
       // Invalid/legacy descriptions need a detail fetch even when the link
       // health timestamp is fresh; otherwise the detail page stays blank until
       // the next maintenance cycle.
-      const contentNeedsRefresh = !isDisplayableJobDescription(data.description) || isJobContentShell(data.description);
+      const contentNeedsRefresh = !isDisplayableJobDescription(data.description)
+        || isJobContentShell(data.description)
+        || detectPollutedDescription(data.description).polluted;
       const stale = contentNeedsRefresh || !Number.isFinite(lastCheckedAt) || Date.now() - lastCheckedAt >= maxAgeHours * 3_600_000;
       if (stale) {
         const checkedAt = new Date().toISOString();
@@ -161,8 +165,20 @@ export async function GET(
             throw new ExternalFetchError('目标页面需要浏览器验证，暂不判定岗位状态', 422);
           }
           const detailPatch: Record<string, unknown> = {};
-          if (officialDetails?.description && officialDetails.description.length >= 160 && contentNeedsRefresh) {
+          const isGreenhouseJob = Boolean(parseGreenhouseTarget({
+            job_url: data.job_url,
+            external_job_id: data.external_job_id,
+            source_key: data.source_key,
+          }));
+          if (!isGreenhouseJob
+            && officialDetails?.description
+            && officialDetails.description.length >= 160
+            && !detectPollutedDescription(officialDetails.description).polluted
+            && contentNeedsRefresh) {
             detailPatch.description = officialDetails.description;
+            detailPatch.requirements_structured = null;
+            detailPatch.requirements_structured_at = null;
+            detailPatch.requirements_parser_version = null;
           }
           if (officialDetails?.requirements && !data.requirements) detailPatch.requirements = officialDetails.requirements;
           if (officialDetails?.responsibilities && !data.responsibilities) detailPatch.responsibilities = officialDetails.responsibilities;
@@ -256,7 +272,9 @@ export async function GET(
       logo_url,
       logo_fallback_url,
     }) as Record<string, unknown>;
-    if (!isDisplayableJobDescription(sanitized.description)) sanitized.description = null;
+    if (!isDisplayableJobDescription(sanitized.description) || detectPollutedDescription(sanitized.description).polluted) {
+      sanitized.description = null;
+    }
     // Apply the same field gate as the list endpoint at the detail boundary;
     // a direct URL must never reveal quarantined legacy values.
     const deadlineSourceType: string | null = sanitized.field_evidence && typeof sanitized.field_evidence === 'object' && !Array.isArray(sanitized.field_evidence)

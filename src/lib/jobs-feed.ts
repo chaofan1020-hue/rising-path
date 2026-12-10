@@ -19,6 +19,7 @@ import {
 import { enrichGreenhouseOffices } from '@/lib/greenhouse-location-enrichment';
 import { enrichAshbyLocations } from '@/lib/ashby-location-enrichment';
 import { jobWriteTable } from '@/lib/job-write-source';
+import { normalizeCompanyName } from '@/lib/job-company-name';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -545,7 +546,7 @@ export function shouldSkipClosedLegacyItem(item: JobsFeedItem): boolean {
 
 export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const title = text(item.title);
-  const company = text(item.company_name);
+  const company = normalizeCompanyName(text(item.company_name));
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
   if (atsOnlyFeed() && !text(item.source_key)) return null;
