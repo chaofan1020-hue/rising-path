@@ -41,7 +41,14 @@ interface GreenhouseCandidateRow {
   source_key: string | null;
   description: string | null;
   field_evidence: unknown;
+  salary_range?: string | null;
+  experience_min_years?: number | null;
+  experience_max_years?: number | null;
+  experience_text?: string | null;
+  workplace_type?: string | null;
 }
+
+const CANDIDATE_SELECT = 'id,job_url,external_job_id,source_key,description,field_evidence,salary_range,experience_min_years,experience_max_years,experience_text,workplace_type';
 
 type SupabaseClientLike = Pick<ReturnType<typeof getSupabaseClient>, 'from'>;
 
@@ -100,7 +107,7 @@ async function enrichWorkdayEmptyDescriptions(options: {
   const { client, table, fetchImpl, batchSize, concurrency, timeoutMs, nowFn } = options;
   const { data, error } = await client
     .from(table)
-    .select('id,job_url,external_job_id,source_key,description,field_evidence')
+    .select(CANDIDATE_SELECT)
     .eq('is_active', true)
     .eq('is_closed', false)
     .is('description', null)
@@ -144,6 +151,7 @@ async function enrichWorkdayEmptyDescriptions(options: {
           existingEvidence: row.field_evidence,
           evidenceUrl: jobUrl,
           verifiedAt: nowFn(),
+          existingRow: row,
         });
         const { error: writeError } = await client
           .from(table)
@@ -203,7 +211,7 @@ export async function runGreenhouseDescriptionEnrichmentCycle(options: {
 
   const { data, error } = await client
     .from(table)
-    .select('id,job_url,external_job_id,source_key,description,field_evidence')
+    .select(CANDIDATE_SELECT)
     .eq('is_active', true)
     .eq('is_closed', false)
     .is('description', null)
@@ -271,6 +279,7 @@ export async function runGreenhouseDescriptionEnrichmentCycle(options: {
         existingEvidence: row.field_evidence,
         evidenceUrl: greenhouseJobUrl(target),
         verifiedAt: nowFn(),
+        existingRow: row,
       });
 
       const { error: writeError } = await client

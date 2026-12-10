@@ -20,6 +20,7 @@ import { enrichGreenhouseOffices } from '@/lib/greenhouse-location-enrichment';
 import { enrichAshbyLocations } from '@/lib/ashby-location-enrichment';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { normalizeCompanyName } from '@/lib/job-company-name';
+import { extractSalaryFromDescription, extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -621,7 +622,17 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     && isCompanyFieldEvidenceTrusted(company, sourceUrl, resolvedDeadline.fieldSource)
     ? resolvedDeadline
     : null;
-  const salary = normalizeSalary(item, company, sourceUrl);
+  const feedSourceType = text(item.source_evidence?.source_type || item.source_type).toLowerCase();
+  const officialFeedPayload = /(?:official[_ -]?ats|oracle[_ -]?hcm|greenhouse|lever|ashby|workday|smartrecruiters|icims|taleo|successfactors|mckinsey|amazon|apple|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
+  const officialDescriptionTrusted = Boolean(description) && (officialFeedPayload || hasOfficialCompanyHost(company, sourceUrl));
+
+  let salary = normalizeSalary(item, company, sourceUrl);
+  if (!salary.value && officialDescriptionTrusted) {
+    const extractedSalary = extractSalaryFromDescription(description);
+    if (extractedSalary) {
+      salary = { value: extractedSalary.rawText, source: 'official_description' };
+    }
+  }
   const employmentSource = sourceForField(item, 'employment_type');
   const employmentCategorySource = sourceForField(item, 'employment_category') || employmentSource;
   const employmentType = isCompanyFieldEvidenceTrusted(company, sourceUrl, employmentSource) ? text(item.employment_type).slice(0, 50) || null : null;
@@ -631,8 +642,6 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     || sourceForField(item, 'location')
     || sourceForField(item, 'offices')
     || sourceForField(item, 'country');
-  const feedSourceType = text(item.source_evidence?.source_type || item.source_type).toLowerCase();
-  const officialFeedPayload = /(?:official[_ -]?ats|oracle[_ -]?hcm|greenhouse|lever|ashby|workday|smartrecruiters|icims|taleo|successfactors|mckinsey|amazon|apple|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
   // Talent Gateway list payloads used by Morgan Stanley expose a canonical
   // location but omit the individual source tag. Restrict this fallback to
   // the configured official ATS host; no generic third-party list is trusted.
@@ -644,11 +653,18 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       ? 'official_payload'
       : null;
   const inferredWorkplace = normalizeWorkplace([item.workplace_type, item.location, item.official_location]);
-  const workplaceSource = sourceForField(item, 'workplace_type')
+  let workplaceSource = sourceForField(item, 'workplace_type')
     || (inferredWorkplace.workplaceType && locationSource === 'official_payload' ? 'official_payload' : null);
-  const workplaceType = isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
+  let workplaceType = isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
     ? (text(item.workplace_type) || inferredWorkplace.workplaceType || '').slice(0, 50) || null
     : null;
+  if (!workplaceType && officialDescriptionTrusted) {
+    const extractedWorkplace = extractWorkplaceFromDescription(description);
+    if (extractedWorkplace) {
+      workplaceType = extractedWorkplace;
+      workplaceSource = 'official_description';
+    }
+  }
   const now = new Date().toISOString();
   // `source_tier` is NOT NULL on both job tables. ATS rows always carry a tier
   // from the feed; legacy official-source rows do not, so they fall back to the

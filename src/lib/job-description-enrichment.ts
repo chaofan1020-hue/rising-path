@@ -1,5 +1,6 @@
 import { jobHtmlToPlainText, isDisplayableJobDescription } from '@/lib/job-content';
 import { detectPollutedDescription } from '@/lib/job-description-quality';
+import { extractFieldsFromDescription } from '@/lib/job-text-extractor';
 
 /**
  * Official-ATS description enrichment.
@@ -182,6 +183,14 @@ export function mergeDescriptionEvidence(
   };
 }
 
+export interface ExistingJobFieldsForPatch {
+  salary_range?: string | null;
+  experience_min_years?: number | null;
+  experience_max_years?: number | null;
+  experience_text?: string | null;
+  workplace_type?: string | null;
+}
+
 /**
  * The patch a completed description implies.
  *
@@ -197,13 +206,61 @@ export function descriptionPatch(input: {
   existingEvidence: unknown;
   evidenceUrl: string;
   verifiedAt: string;
+  existingRow?: ExistingJobFieldsForPatch;
 }): Record<string, unknown> {
-  return {
+  const evidence = mergeDescriptionEvidence(input.existingEvidence, input.evidenceUrl, input.verifiedAt);
+  const patch: Record<string, unknown> = {
     description: input.text,
-    field_evidence: mergeDescriptionEvidence(input.existingEvidence, input.evidenceUrl, input.verifiedAt),
+    field_evidence: evidence,
     requirements_structured: null,
     requirements_structured_at: null,
     requirements_parser_version: null,
     updated_at: input.verifiedAt,
   };
+
+  if (input.existingRow) {
+    const extracted = extractFieldsFromDescription(input.text);
+    const fields = evidence.fields as Record<string, unknown>;
+    const descEvidenceEntry = {
+      status: 'verified',
+      source: 'official_description',
+      evidence_url: input.evidenceUrl,
+      evidence_kind: 'official_detail_page',
+      verified_at: input.verifiedAt,
+    };
+
+    if (!text(input.existingRow.salary_range) && extracted.salary) {
+      const { rawText, parsed } = extracted.salary;
+      patch.salary_range = rawText;
+      patch.salary_source = 'official_description';
+      patch.salary_min = parsed.min;
+      patch.salary_max = parsed.max;
+      patch.salary_currency = parsed.currency;
+      patch.salary_period = parsed.period;
+      patch.salary_annual_min = parsed.annualMin;
+      patch.salary_annual_max = parsed.annualMax;
+      patch.salary_period_guessed = parsed.periodGuessed;
+      patch.salary_period_inferred = parsed.periodInferred;
+      fields.salary = descEvidenceEntry;
+    }
+
+    if (
+      input.existingRow.experience_min_years == null
+      && input.existingRow.experience_max_years == null
+      && !text(input.existingRow.experience_text)
+      && (extracted.experience.min != null || extracted.experience.max != null || extracted.experience.text)
+    ) {
+      patch.experience_min_years = extracted.experience.min;
+      patch.experience_max_years = extracted.experience.max;
+      patch.experience_text = extracted.experience.text?.slice(0, 500) || null;
+      fields.experience = descEvidenceEntry;
+    }
+
+    if (!text(input.existingRow.workplace_type) && extracted.workplaceType) {
+      patch.workplace_type = extracted.workplaceType;
+      fields.workplace_type = descEvidenceEntry;
+    }
+  }
+
+  return patch;
 }

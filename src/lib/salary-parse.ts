@@ -9,16 +9,54 @@
  * Design rules, all deliberate:
  *  - Never invent a value. If a period is not stated, the numbers are kept and
  *    `period` is null with `periodGuessed` telling the caller the annualisation
- *    assumption was made on top.
+ *    assumption was made on top. Anything that cannot be read for certain is
+ *    refused with a reason (`parseSalaryRangeDetailed`), never guessed.
  *  - `0.00 - $157,450.00` exists in the data (placeholder minimum). A zero
  *    boundary is reported as null instead of a real floor, because "$0 minimum"
  *    would poison any sort.
+ *  - Pay bands are sometimes listed per region/level in one cell
+ *    ("$23.13 to $57.43; $24.42 to $51.15; $20.00 to $40.00"). Only the first
+ *    band is used — folding them together invents a range nobody posted — and
+ *    `multiBand` says so. See docs/jobs-audit/04-salary.md §4.2 R2.
  *  - Everything is normalised to an annual figure for comparison, but the raw
  *    numbers and the detected period are returned so the UI can still say
  *    "$20–24 per hour" rather than "$41,600 per year".
+ *
+ * The text layer (normalisation, currency/period markers, amount extraction,
+ * band splitting) lives in `salary-parse-bands.ts`; this file owns the rules
+ * (refusals, hourly inference, annualisation).
  */
 
-export type SalaryPeriod = 'year' | 'month' | 'biweek' | 'week' | 'day' | 'hour';
+import {
+  detectCurrency,
+  detectPeriod,
+  detectPeriods,
+  EXPLICIT_CURRENCY,
+  extractEntries,
+  normalize,
+  splitBands,
+  type AmountEntry,
+  type SalaryPeriod,
+} from './salary-parse-bands';
+
+export type { SalaryPeriod };
+
+/** Why a string produced no numbers. A refusal is an answer; it is never guessed. */
+export type SalaryRefusal =
+  /** No text at all (null/blank). */
+  | 'no_text'
+  /** Text, but no plausible number in it ("Competitive", "DOE", "Negotiable"). */
+  | 'no_amount'
+  /** Upstream cut a multi-band string: "000 - $31", "800 - $117". */
+  | 'truncated'
+  /** Company revenue/budget, not pay: "$90-120M". */
+  | 'budget'
+  /** Two different explicit periods in one string ("per hour ... per year"). */
+  | 'ambiguous_period'
+  /** Small range with no period hint; hourly inference was not asked for. */
+  | 'unstated_period'
+  /** Annualised figure is outside plausible pay (see SANITY_MAX). */
+  | 'out_of_range';
 
 export interface SalaryParseOptions {
   /**
@@ -40,42 +78,18 @@ export interface ParsedSalary {
   /** Numbers normalised to per-year; null when the period is unknown. */
   annualMin: number | null;
   annualMax: number | null;
+  /** Source listed several `;`-separated bands; only the first one is used. */
+  multiBand?: boolean;
+  /** How many bands the source listed (>= 2 whenever `multiBand` is true). */
+  bandCount?: number;
+  /** The first band failed to parse and a later band was used instead. */
+  fallbackBand?: boolean;
 }
 
-const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
-  [/\bHKD?\$|\bHK\$|港币|港元/i, 'HKD'],
-  [/\bSGD?\$|\bS\$|新币|新加坡元/i, 'SGD'],
-  [/\bCAD?\$|\bC\$|加币|加元/i, 'CAD'],
-  [/\bAUD?\$|\bA\$|澳币|澳元/i, 'AUD'],
-  [/\bNZD?\$|\bNZ\$/i, 'NZD'],
-  [/\bSGD\b/i, 'SGD'],
-  [/\bHKD\b/i, 'HKD'],
-  [/\bCAD\b/i, 'CAD'],
-  [/\bAUD\b/i, 'AUD'],
-  [/\bUSD?\b|美元|美金/i, 'USD'],
-  [/\bEUR?\b|欧元/i, 'EUR'],
-  [/\bGBP?\b|英镑|英鎊/i, 'GBP'],
-  [/円|日元|日圓/i, 'JPY'],
-  // 万 is ambiguous between CNY and JPY; it is treated as CNY unless 円/円
-  // appears above, which matches the feed mix in this catalogue.
-  [/\bCNY\b|\bRMB\b|人民币|人民幣|元\/|万/i, 'CNY'],
-  [/\bJPY\b|日元|日圓/i, 'JPY'],
-  [/\bKRW\b|韩元|韓元/i, 'KRW'],
-  [/\bINR\b|卢比|盧比/i, 'INR'],
-  [/€/, 'EUR'],
-  [/£/, 'GBP'],
-  [/¥/, 'CNY'],
-  [/\$/, 'USD'],
-];
-
-const PERIOD_PATTERNS: Array<[RegExp, SalaryPeriod]> = [
-  [/\b(?:per|an|a|\/)\s*(?:hour|hr|h)\b|hourly|\/hr\b|时薪|時薪|小时|小時/i, 'hour'],
-  [/\b(?:per|a|\/)\s*(?:month|mo)\b|monthly|\/mo\b|月薪|每月/i, 'month'],
-  [/\bbi\s*week|biweekly|fortnight/i, 'biweek'],
-  [/\b(?:per|a|\/)\s*week\b|weekly|周薪/i, 'week'],
-  [/\b(?:per|a|\/)\s*day\b|daily|日薪/i, 'day'],
-  [/\b(?:per|an|a|\/)\s*(?:year|yr|annum)\b|annual|yearly|年薪|每年|年/i, 'year'],
-];
+export interface SalaryParseResult {
+  parsed: ParsedSalary | null;
+  refusal: SalaryRefusal | null;
+}
 
 const PERIOD_TO_ANNUAL: Record<SalaryPeriod, number> = {
   hour: 2080,
@@ -98,96 +112,55 @@ const SANITY_MAX: Record<SalaryPeriod, number> = {
 
 const DEFAULT_MAX_ANNUAL = 2_500_000;
 
-function normalize(raw: string): string {
-  return raw
-    .replace(/[\u2010-\u2015\u2212]/g, '-')
-    .replace(/\u00a0/g, ' ')
-    .replace(/([a-zA-Z])[-_]([a-zA-Z])/g, '$1 $2')
-    .replace(/\s+/g, ' ')
-    .trim();
+/** R4: an `M`-suffixed amount above this is revenue/budget, never pay. */
+const BUDGET_SCALE = 10_000_000;
+
+/** Evidence for hourly: every sample that *states* "per hour" is <= 400. */
+const HOURLY_CEILING = 400;
+const HOURLY_FLOOR = 5;
+
+/**
+ * R3. Two shapes reach us from upstream band splitting: a leading-zero fragment
+ * ("000 - $31") and an inverted range ("800 - $117"). Both would otherwise be
+ * read as a real 0–31 / 117–800 range.
+ */
+function looksTruncated(text: string, entries: AmountEntry[]): boolean {
+  if (entries.length === 0) return false;
+  if (/^0{2,}/.test(entries[0].literal)) return true;
+  if (entries.length !== 2) return false;
+  if (!/\d\s*(?:-|~|to)\s*[$€£¥]?\s*\d/i.test(text)) return false;
+  return entries[0].value > entries[1].value;
 }
 
-function detectCurrency(text: string): string | null {
-  for (const [pattern, code] of CURRENCY_SYMBOLS) {
-    if (pattern.test(text)) return code;
-  }
-  return null;
-}
-
-function detectPeriod(text: string): SalaryPeriod | null {
-  for (const [pattern, period] of PERIOD_PATTERNS) {
-    if (pattern.test(text)) return period;
-  }
-  return null;
+/** R4: `$90-120M` is a company's revenue, not a salary. */
+function looksLikeBudget(entries: AmountEntry[]): boolean {
+  return entries.some((entry) => entry.suffixed && entry.value > BUDGET_SCALE);
 }
 
 /**
- * Pulls the numeric amounts. Handles 万/million/k suffixes and thousands
- * separators, but refuses bare 4-digit strings without a currency or period
- * hint — those are usually ages, levels or IDs.
+ * Parses a single range. `context` is the full original string: a band inherits
+ * the currency (and, failing that, the period) written once for all bands.
  */
-function extractAmounts(text: string): number[] {
-  const raw: Array<{ value: number; suffixed: boolean }> = [];
-  const pattern = /(\d+(?:[.,]\d+)*)\s*(万|萬|千|k|K|m|M|million|billion)?(?![a-zA-Z])/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const europeanThousands = !/,/.test(text) && /^\d{1,3}\.\d{3}$/.test(match[1]);
-    const decimalComma = /^\d+,\d{1,2}$/.test(match[1]);
-    const digits = europeanThousands
-      ? match[1].replace(/\./g, '')
-      : decimalComma
-        ? match[1].replace(',', '.')
-        : match[1].replace(/,/g, '');
-    const base = Number.parseFloat(digits);
-    if (!Number.isFinite(base)) continue;
-    const suffix = match[2];
-    let value = base;
-    if (suffix) {
-      if (suffix === '万' || suffix === '萬') value *= 10_000;
-      else if (suffix === '千' || suffix === 'k' || suffix === 'K') value *= 1_000;
-      else if (suffix === 'm' || suffix === 'M' || suffix === 'million') value *= 1_000_000;
-      else if (suffix === 'billion') value *= 1_000_000_000;
-    }
-    raw.push({ value, suffixed: Boolean(suffix) });
-  }
-  if (raw.length < 2) return raw.map((entry) => entry.value);
+function parseSingleRange(
+  text: string,
+  options: SalaryParseOptions,
+  context: string,
+): SalaryParseResult {
+  const entries = extractEntries(text);
+  if (entries.length === 0) return { parsed: null, refusal: 'no_amount' };
+  if (looksTruncated(text, entries)) return { parsed: null, refusal: 'truncated' };
+  if (looksLikeBudget(entries)) return { parsed: null, refusal: 'budget' };
 
-  // A range usually writes the unit once ("30-40万", "$157K - 184K"), so any
-  // bare number in the same string inherits it. Without this the range reads as
-  // 30 vs 400,000 and every downstream comparison collapses.
-  const hasWan = /万|萬/.test(text);
-  const hasKilo = /(?:^|[^a-zA-Z])\d[\d.,]*\s*k\b/i.test(text);
-  const scale = hasWan ? 10_000 : hasKilo ? 1_000 : 1;
-  const threshold = scale === 10_000 ? 1_000 : scale === 1_000 ? 1_000 : 0;
-  if (scale > 1) {
-    for (const entry of raw) {
-      if (!entry.suffixed && entry.value > 0 && entry.value < threshold) entry.value *= scale;
-    }
-  }
-  return raw.map((entry) => entry.value);
-}
+  const periods = detectPeriods(text);
+  if (periods.length >= 2) return { parsed: null, refusal: 'ambiguous_period' };
 
-export function parseSalaryRange(
-  raw: string | null | undefined,
-  options: SalaryParseOptions = {},
-): ParsedSalary | null {
-  if (!raw) return null;
-  const text = normalize(String(raw));
-  if (!text) return null;
+  const currency = detectCurrency(text) ?? detectCurrency(context);
+  const period = periods[0] ?? (context === text ? null : detectPeriod(context));
 
-  const currency = detectCurrency(text);
-  const statedPeriod = detectPeriod(text);
-  const amounts = extractAmounts(text);
-  if (amounts.length === 0) return null;
-
-  const period = statedPeriod;
-  // A bare "$157,450" with no period and no "per" is annual by convention in
-  // every feed we have; flag it so the UI can stay silent about the assumption.
   const assumed: SalaryPeriod = period ?? 'year';
   const ceiling = SANITY_MAX[assumed];
-
-  const plausible = amounts.filter((value) => value > 0 && value <= ceiling);
-  if (plausible.length === 0) return null;
+  const plausible = entries.map((entry) => entry.value).filter((value) => value > 0 && value <= ceiling);
+  if (plausible.length === 0) return { parsed: null, refusal: 'out_of_range' };
 
   // Placeholder zeros ("0.00 - $157,450.00") are dropped above, so a missing
   // floor stays null instead of becoming 0.
@@ -197,39 +170,87 @@ export function parseSalaryRange(
   // "Level 4", "Grade 12", "Shift 2": a bare small number with no stated period
   // is an identifier, not pay. Rejecting it here keeps junk out of the index.
   //
-  // Unless the caller opted into hourly inference, in which case a small range
-  // is read as an hourly rate. Evidence for that reading: every sample that
-  // *states* "per hour" is <= 400, and 98% of the refused rows are <= 400.
+  // R1: the exceptions are a *written* currency code plus a decimal amount
+  // ("USD 27 - USD 48.8"), and the caller's explicit opt-in for the rest.
   if (period === null && max < 1_000) {
-    if (!options.inferHourly || max > 400 || max < 5) return null;
-    const hourlyMin = Math.round(min * PERIOD_TO_ANNUAL.hour);
-    const hourlyMax = Math.round(max * PERIOD_TO_ANNUAL.hour);
+    const explicitCurrency = EXPLICIT_CURRENCY.test(text) || EXPLICIT_CURRENCY.test(context);
+    const hasDecimal = entries.some((entry) => !Number.isInteger(entry.value));
+    const hourlyShaped = max <= HOURLY_CEILING && max >= HOURLY_FLOOR;
+    const allowed =
+      explicitCurrency && hasDecimal ? hourlyShaped : options.inferHourly === true && hourlyShaped;
+    if (!allowed) return { parsed: null, refusal: 'unstated_period' };
     return {
-      min,
-      max,
-      currency,
-      period: 'hour',
-      periodGuessed: false,
-      periodInferred: true,
-      annualMin: hourlyMin,
-      annualMax: hourlyMax,
+      parsed: {
+        min,
+        max,
+        currency,
+        period: 'hour',
+        periodGuessed: false,
+        periodInferred: true,
+        annualMin: Math.round(min * PERIOD_TO_ANNUAL.hour),
+        annualMax: Math.round(max * PERIOD_TO_ANNUAL.hour),
+      },
+      refusal: null,
     };
   }
 
   const annualMin = Math.round(min * PERIOD_TO_ANNUAL[assumed]);
   const annualMax = Math.round(max * PERIOD_TO_ANNUAL[assumed]);
-  if (annualMax > DEFAULT_MAX_ANNUAL) return null;
+  if (annualMax > DEFAULT_MAX_ANNUAL) return { parsed: null, refusal: 'out_of_range' };
 
   return {
-    min,
-    max,
-    currency,
-    period,
-    periodGuessed: period === null,
-    periodInferred: false,
-    annualMin,
-    annualMax,
+    parsed: {
+      min,
+      max,
+      currency,
+      period,
+      periodGuessed: period === null,
+      periodInferred: false,
+      annualMin,
+      annualMax,
+    },
+    refusal: null,
   };
+}
+
+/** `parseSalaryRange` plus the reason when there are no numbers. */
+export function parseSalaryRangeDetailed(
+  raw: string | null | undefined,
+  options: SalaryParseOptions = {},
+): SalaryParseResult {
+  if (!raw) return { parsed: null, refusal: 'no_text' };
+  const text = normalize(String(raw));
+  if (!text) return { parsed: null, refusal: 'no_text' };
+
+  const bands = splitBands(text);
+  if (!bands) return parseSingleRange(text, options, text);
+
+  // R2: the first band is the primary answer. Falling through to a later band is
+  // allowed but recorded, so "we used band 2" is never silent.
+  let firstRefusal: SalaryRefusal | null = null;
+  for (let index = 0; index < bands.length; index += 1) {
+    const result = parseSingleRange(bands[index], options, text);
+    if (result.parsed) {
+      return {
+        parsed: {
+          ...result.parsed,
+          multiBand: true,
+          bandCount: bands.length,
+          ...(index > 0 ? { fallbackBand: true } : {}),
+        },
+        refusal: null,
+      };
+    }
+    firstRefusal = firstRefusal ?? result.refusal;
+  }
+  return { parsed: null, refusal: firstRefusal ?? 'no_amount' };
+}
+
+export function parseSalaryRange(
+  raw: string | null | undefined,
+  options: SalaryParseOptions = {},
+): ParsedSalary | null {
+  return parseSalaryRangeDetailed(raw, options).parsed;
 }
 
 /** Human-facing label used for filter chips: "$157K–184K / yr". */
