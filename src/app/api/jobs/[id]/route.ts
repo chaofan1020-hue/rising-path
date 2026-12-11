@@ -239,6 +239,7 @@ export async function GET(
       job.salary_range
         ? Promise.resolve(null)
         : loadSalaryBenchmark(client, {
+          company,
           direction: textOrNull(job.direction),
           country_code: textOrNull(job.country_code),
           experience_min_years: job.experience_min_years,
