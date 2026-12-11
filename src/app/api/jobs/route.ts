@@ -727,8 +727,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (sponsors.length > 0) {
         if (sponsors.includes('supported')) {
           const targetCountries = countries.filter((code) => code !== 'unknown' && code.length === 2);
-          const scopeCountries = targetCountries.length > 0 ? targetCountries : ['US', 'GB'];
-          const perCountryCap = Math.max(40, Math.floor(160 / scopeCountries.length));
+          const candidateCountries = targetCountries.length > 0 ? targetCountries : ['US', 'GB', 'NL', 'CA'];
+          const scopeCountries = candidateCountries.filter(
+            (cc) => (sponsorIndex.qualifiedCompanyNamesByCountry.get(cc)?.length ?? 0) > 0,
+          );
+          const perCountryCap = scopeCountries.length > 0 ? Math.max(40, Math.floor(160 / scopeCountries.length)) : 80;
           const countryClauses: string[] = [];
           for (const cc of scopeCountries) {
             const names = sponsorIndex.qualifiedCompanyNamesByCountry.get(cc) ?? [];

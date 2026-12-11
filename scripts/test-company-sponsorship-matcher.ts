@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import {
+  cleanCompanyNameForMatching,
   isGenericSingleToken,
   matchCompaniesToSponsorship,
   mergeUscisAggregates,
+  mergeUscisWithDol,
   normalizeEmployerBaseName,
   normalizeEmployerName,
+  parseCaLmiaCsv,
   parseCsvLine,
+  parseDolLcaCsv,
+  parseNlIndHtml,
   parseUkSponsorCsv,
   parseUscisH1bCsv,
 } from '@/lib/company-sponsorship-matcher';
@@ -85,8 +90,8 @@ const ukCsv = [
 ].join('\n');
 
 const ukMap = parseUkSponsorCsv(ukCsv);
-check(ukMap.has('monzo bank'), 'UK Skilled Worker included');
-eq(ukMap.get('monzo bank')?.licenseRating, 'A rating', 'UK prefers A rating over B rating');
+check(ukMap.has('monzo'), 'UK Skilled Worker included');
+eq(ukMap.get('monzo')?.licenseRating, 'A rating', 'UK prefers A rating over B rating');
 check(!ukMap.has('local charity org'), 'Charity Worker excluded');
 check(!ukMap.has('creative studio uk'), 'Creative Worker excluded');
 check(ukMap.has('deliveroo'), 'Deliveroo PLC normalized');
@@ -202,5 +207,71 @@ const protoRecords = matchCompaniesToSponsorship(
   new Map(),
 );
 eq(protoRecords.length, 0, 'Prototype key company names handled safely without crash');
+
+// 8. V2-1 dirty company name cleanup
+eq(cleanCompanyNameForMatching('DoorDash High Volume'), 'DoorDash', 'Strip High Volume');
+eq(cleanCompanyNameForMatching('Joe & the Juice / United States'), 'Joe & the Juice', 'Strip country qualifier');
+eq(cleanCompanyNameForMatching('Wolt - English'), 'Wolt', 'Strip language qualifier');
+eq(cleanCompanyNameForMatching('Find your role: Open positions at Nebius'), 'Nebius', 'Strip Find your role prefix');
+eq(cleanCompanyNameForMatching('Mercedes-Benz'), 'Mercedes-Benz', 'Preserve genuine hyphenated brands');
+
+// 9. V2-1 DOL LCA parser + non-overlapping FY merge + NL IND HTML + CA LMIA CSV
+const dolCsv = [
+  'CASE_STATUS,VISA_CLASS,EMPLOYER_NAME,DECISION_DATE',
+  'Certified,H-1B,"ORACLE AMERICA, INC.",2024-06-15',
+  'Certified,H-1B,"ORACLE AMERICA, INC.",2023-03-10',
+  'Denied,H-1B,"ORACLE AMERICA, INC.",2024-07-01',
+  'Certified - Withdrawn,H-1B,"ORACLE AMERICA, INC.",2024-07-02',
+  'Certified,H-1B,"ANOTHER AI STARTUP INC",2025-02-01',
+  'Certified,E-3,"SYDNEY TECH PTY LTD",2024-11-10',
+].join('\n');
+
+const dolMap = parseDolLcaCsv(dolCsv);
+check(dolMap.get('oracle')?.filings === 2, 'DOL parser counts only Certified H-1B/E-3 across 2023 & 2024');
+check(dolMap.get('another ai startup')?.filings === 1, 'DOL parser captures FY2025 startup');
+check(dolMap.has('sydney tech'), 'DOL parser captures Certified E-3');
+
+const mergedUsDol = mergeUscisWithDol(entMap, [dolMap]);
+// entMap had Oracle FY2023 with 1650 filings; DOL FY2023 must NOT be double-counted, only FY2024 (+1) added!
+eq(mergedUsDol.get('oracle')?.filings, 1651, 'Non-overlapping DOL FY2024 merges cleanly without double-counting FY2023');
+check(mergedUsDol.get('oracle')?.fiscalYears.includes('2024'), 'Fiscal years updated with 2024');
+
+const nlHtml = `
+  <table>
+    <thead><tr><th>Organisation</th><th>KvK number</th></tr></thead>
+    <tbody>
+      <tr><td>Adyen N.V.</td><td>34259528</td></tr>
+      <tr><td>ASML Netherlands B.V.</td><td>17085815</td></tr>
+      <tr><td>Booking.com B.V.</td><td>31047344</td></tr>
+    </tbody>
+  </table>
+`;
+const nlMap = parseNlIndHtml(nlHtml);
+check(nlMap.has('adyen'), 'NL IND parses Adyen');
+check(nlMap.has('asml'), 'NL IND normalizes ASML Netherlands B.V.');
+check(nlMap.has('booking.com'), 'NL IND normalizes Booking.com B.V.');
+
+const caCsv = [
+  'Employer,Province,Program Stream,Approved Positions,Year',
+  '"Shopify Inc.",ON,High-Wage,12,2024',
+  '"Wealthsimple Technologies Inc.",ON,Global Talent Stream,4,2025',
+].join('\n');
+const caMap = parseCaLmiaCsv(caCsv);
+eq(caMap.get('shopify')?.approvedPositions, 12, 'CA LMIA sums Shopify positions');
+eq(caMap.get('wealthsimple technologies')?.approvedPositions, 4, 'CA LMIA parses Wealthsimple');
+
+const multiRecords = matchCompaniesToSponsorship(
+  [
+    { id: 301, name: 'Adyen' },
+    { id: 302, name: 'Shopify / Canada' },
+    { id: 303, name: 'Find your role: Open positions at Nebius' },
+  ],
+  new Map(),
+  new Map(),
+  {},
+  { nlMap, caMap },
+);
+check(multiRecords.some((r) => r.company_id === 301 && r.country_code === 'NL' && r.program === 'nl_ind_sponsor'), 'NL match emitted');
+check(multiRecords.some((r) => r.company_id === 302 && r.country_code === 'CA' && r.program === 'ca_lmia' && r.filings_3yr === 12), 'CA LMIA match emitted with cleaned name');
 
 console.log(`test-company-sponsorship-matcher: ${passed} checks passed`);

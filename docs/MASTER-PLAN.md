@@ -215,6 +215,15 @@
 | **Enrich** | **E1-4** | 公司简介零爬虫反提（从 `jobs_v3` 正文提取 `About <Company>` 原文段落回填 `companies.description`，dry-run 优先） | 根仓 | ✅ 已完成 | 新增 [jd-bio.ts](src/lib/company-enrichment/jd-bio.ts) 与 [company-desc-from-jd.ts](scripts/company-desc-from-jd.ts)（过 `isUsableCompanyDescription`/`isUsableSiteDescription` 门槛并拦截招聘套话）；`test-company-jd-bio` **14 checks** 全绿；`--limit=50` dry-run 提取 **19/50（38.0%）** 家缺简介直招公司概述 |
 | **Enrich** | **E1-5** | 薪资三层参考体系（Tier 1 同公司×同方向×同国家真实在招中位数 + Tier 2 官方行业基准 + 详情页分层标注） | 双仓 | ✅ 已完成 | [salary-benchmark.ts](src/lib/salary-benchmark.ts) 新增 Tier 1 同公司同类岗 P25–P75（需 `≥3` 样本、主币种隔离、15m 缓存）并接入 `/api/jobs/[id]`；`liorvix-web@9d4dfd2`（[detail.js](liorvix-web/js/detail.js)）展示区间并严格区分「本公司参考薪资」与「同职能参考薪资」；`test-salary-benchmark-tier1` **14 checks**、`eslint`、`tsc` 及前端 12/12 E2E 全绿 |
 
+#### 签证覆盖再提速清单（V2-1 ~ V2-4）
+
+| 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
+| --- | --- | --- | --- | --- | --- |
+| **Visa v2** | **V2-1** | 迁移 `0188`（支持 `nl_ind_sponsor`）、公司名脏尾缀清洗、长尾科技/金融别名库及 DOL LCA (FY2024–2026) / 荷兰 IND / 加拿大 LMIA 解析器与导入器升级 | 根仓 | ✅ 已完成 | 77 checks 全过；5,228 家企业 dry-run：US 1,154（占比 44.91%）、GB 676（占比 25.58%）、NL 112（实采 13,104 家 IND 雇主）；DOL/CA 支持 `.tmp/visa-data/dol/` 与 `.tmp/visa-data/ca/` 本地 CSV 导入 |
+| **Visa v2** | **V2-2** | 签证分级展示（解锁 `1–4` 份获批的 `520` 家美国企业为 `limited` 档，同时不污染高置信 `supported` 筛选）与 `NL`/`CA` 国家融合支持 | 根仓 | ✅ 已完成 | `test-sponsorship-fusion` 42 checks 全过；`limited` 解锁 520 家（`usStrong=634`, `usLimited=520`）；`?sponsorship=supported` 40/40 (100%) 均为 `strong` 无低频污染 |
+| **Visa v2** | **V2-3** | `liorvix-web` 列表卡片与详情一体化签证卡支持 `少量 H-1B 记录`、`NL 持牌雇主` 与 `CA LMIA 支持` | `liorvix-web` | ✅ 已完成 | commit `2aa09ec`；Playwright mock 26/26 全过；`preflight` 8/8 PASS；实机 `:5300` 1440/390 0 溢出 0 报错 |
+| **Visa v2** | **V2-4** | 全量校验与改造前后实机 `:5200` 覆盖率对比测试 | 双仓 | ✅ 已完成 | `eslint` 0 error、`tsc` 通过；`:5200` 40条抽样覆盖率：全区 27.5%→30.0%（11→12/40），美国 40.0%→45.0%（16→18/40），英国 45.0%（18/40），荷兰 0%→42.5%（0→17/40） |
+
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
 ---

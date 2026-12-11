@@ -1,4 +1,4 @@
-export type SponsorshipProgram = 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia';
+export type SponsorshipProgram = 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia' | 'nl_ind_sponsor';
 export type SponsorshipMatchConfidence = 'exact' | 'normalized' | 'manual';
 
 export interface CompanyRef {
@@ -16,6 +16,7 @@ export interface UscisEmployerAggregate {
   approvalRate: number | null;
   fiscalYears: string[];
   rawNames: string[];
+  yearCounts?: Record<string, number>;
 }
 
 export interface UkSponsorAggregate {
@@ -24,9 +25,22 @@ export interface UkSponsorAggregate {
   rawNames: string[];
 }
 
+export interface NlSponsorAggregate {
+  key: string;
+  licenseRating: string;
+  rawNames: string[];
+}
+
+export interface CaLmiaAggregate {
+  key: string;
+  approvedPositions: number;
+  fiscalYears: string[];
+  rawNames: string[];
+}
+
 export interface CompanySponsorshipRecordInput {
   company_id: number;
-  country_code: 'US' | 'GB';
+  country_code: 'US' | 'GB' | 'NL' | 'CA';
   program: SponsorshipProgram;
   status: 'verified';
   filings_3yr: number;
@@ -71,6 +85,9 @@ const MULTI_WORD_LEGAL_SUFFIXES: ReadonlyArray<readonly string[]> = [
   ['l', 'l', 'c'],
   ['l', 'l', 'p'],
   ['n', 'a'],
+  ['n', 'v'],
+  ['b', 'v'],
+  ['s', 'a'],
 ];
 
 const BASE_TRAILING_TOKENS = new Set([
@@ -292,7 +309,79 @@ export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   snowflake: 'snowflake',
   bytedance: 'bytedance',
   tiktok: 'tiktok',
+  'sony interactive entertainment': 'playstation',
+  playstation: 'playstation',
+  'playstation global': 'playstation',
+  'doordash high volume': 'doordash',
+  crowdstrike: 'crowdstrike',
+  'palo alto networks': 'palo alto networks',
+  fortinet: 'fortinet',
+  atlassian: 'atlassian',
+  twilio: 'twilio',
+  okta: 'okta',
+  hubspot: 'hubspot',
+  shopify: 'shopify',
+  plaid: 'plaid',
+  figma: 'figma',
+  notion: 'notion',
+  canva: 'canva',
+  anthropic: 'anthropic',
+  openai: 'openai',
+  'scale ai': 'scale ai',
+  waymo: 'waymo',
+  rivian: 'rivian',
+  'rivian automotive': 'rivian',
+  bloomberg: 'bloomberg',
+  'bloomberg lp': 'bloomberg',
+  moodys: 'moodys',
+  's and p global': 'sp global',
+  'sp global': 'sp global',
+  factset: 'factset',
+  'factset research systems': 'factset',
+  msci: 'msci',
+  adyen: 'adyen',
+  'booking com': 'booking.com',
+  asml: 'asml',
+  'asml netherlands': 'asml',
+  philips: 'philips',
+  'koninklijke philips': 'philips',
+  shell: 'shell',
+  unilever: 'unilever',
+  astrazeneca: 'astrazeneca',
+  glaxosmithkline: 'gsk',
+  gsk: 'gsk',
+  revolut: 'revolut',
+  monzo: 'monzo',
+  'monzo bank': 'monzo',
+  wise: 'wise',
+  deliveroo: 'deliveroo',
 };
+
+/**
+ * Strip recruiting prefixes/suffixes and region qualifiers from noisy employer
+ * titles (e.g. "Find your role: Open positions at Nebius", "Wolt - English",
+ * "Joe & the Juice / United States", "DoorDash High Volume").
+ */
+export function cleanCompanyNameForMatching(raw: string): string {
+  let text = String(raw || '').replace(/^\uFEFF/, '').trim();
+  if (!text) return '';
+
+  text = text
+    .replace(/^find\s+your\s+role:\s*open\s+positions\s+at\s+/i, '')
+    .replace(/^open\s+positions\s+at\s+/i, '')
+    .replace(/^(?:careers?|jobs?)\s+at\s+/i, '');
+
+  const trailingCleanups: RegExp[] = [
+    /\s+\/\s*(?:united\s+states|u\.?s\.?a?\.?|united\s+kingdom|u\.?k\.?|canada|netherlands|europe|apac|emea|global|remote)\s*$/i,
+    /\s+[-–—|]\s*(?:english|agent\s+opportunities|careers?|jobs?|recruiting|staffing|remote|high\s+volume)\s*$/i,
+    /\s+(?:high\s+volume|careers?|jobs?|recruiting)\s*$/i,
+  ];
+  for (const re of trailingCleanups) {
+    const candidate = text.replace(re, '').trim();
+    if (candidate.length >= 2) text = candidate;
+  }
+  return text.trim();
+}
 
 function decodeBasicText(raw: string): string {
   return String(raw || '')
@@ -625,6 +714,245 @@ export function parseUkSponsorCsv(csvText: string): Map<string, UkSponsorAggrega
   return result;
 }
 
+function decodeHtmlCell(raw: string): string {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec) || 32))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Parse official Netherlands IND Public Register of Recognised Sponsors HTML table.
+ */
+export function parseNlIndHtml(html: string): Map<string, NlSponsorAggregate> {
+  const result = new Map<string, NlSponsorAggregate>();
+  const rowMatches = String(html || '').matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
+  for (const rowMatch of rowMatches) {
+    const cells = [...rowMatch[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => decodeHtmlCell(c[1]));
+    if (cells.length === 0) continue;
+    const rawOrg = cells[0];
+    if (!rawOrg || /^(?:organisation|organization|name|kvk|status)\b/i.test(rawOrg)) continue;
+
+    const key = resolveEmployerCanonicalKey(rawOrg, false);
+    if (!key) continue;
+
+    const existing = result.get(key);
+    if (!existing) {
+      result.set(key, {
+        key,
+        licenseRating: 'IND Recognised Sponsor',
+        rawNames: [rawOrg],
+      });
+    } else if (existing.rawNames.length < 10 && !existing.rawNames.includes(rawOrg)) {
+      existing.rawNames.push(rawOrg);
+    }
+  }
+  return result;
+}
+
+function extractFiscalYearFromDol(rawFy: string, rawDecisionDate: string, rawReceivedDate: string): string {
+  const fyMatch = rawFy.match(/(20\d{2})/);
+  if (fyMatch) return fyMatch[1];
+  const dateStr = rawDecisionDate || rawReceivedDate;
+  const iso = dateStr.match(/(20\d{2})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    return String(month >= 10 ? year + 1 : year);
+  }
+  const us = dateStr.match(/(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/);
+  if (us) {
+    const month = Number(us[1]);
+    const year = Number(us[3]);
+    return String(month >= 10 ? year + 1 : year);
+  }
+  return 'unknown';
+}
+
+/**
+ * Parse US DOL OFLC LCA disclosure CSV, filtering strictly to Certified H-1B/H-1B1/E-3 filings.
+ */
+export function parseDolLcaCsv(csvText: string): Map<string, UscisEmployerAggregate> {
+  const result = new Map<string, UscisEmployerAggregate>();
+  const lines = splitCsvRows(csvText);
+  if (lines.length < 2) return result;
+
+  const headers = parseCsvLine(lines[0]).map((h) => h.replace(/^\uFEFF/, '').trim());
+  const statusIdx = findColumnIndex(headers, [/^case[_\s]*status$/i]);
+  const visaIdx = findColumnIndex(headers, [/^visa[_\s]*class$/i]);
+  const employerIdx = findColumnIndex(headers, [/^employer[_\s]*name$/i, /^employer$/i]);
+  const fyIdx = findColumnIndex(headers, [/^fiscal[_\s]*year$/i, /^fy$/i]);
+  const decisionIdx = findColumnIndex(headers, [/^decision[_\s]*date$/i]);
+  const receivedIdx = findColumnIndex(headers, [/^received[_\s]*date$/i]);
+
+  if (employerIdx < 0 || statusIdx < 0) {
+    throw new Error(`DOL LCA CSV missing required headers. Found: ${headers.join(', ')}`);
+  }
+
+  const buckets = new Map<string, { yearCounts: Record<string, number>; rawNames: Set<string>; filings: number }>();
+  for (let i = 1; i < lines.length; i++) {
+    const row = parseCsvLine(lines[i]);
+    const status = (row[statusIdx] ?? '').trim();
+    if (!/^certified$/i.test(status)) continue;
+
+    if (visaIdx >= 0) {
+      const visa = (row[visaIdx] ?? '').trim();
+      if (!/^(?:h-?1b1?|e-?3)/i.test(visa)) continue;
+    }
+
+    const rawEmployer = (row[employerIdx] ?? '').trim();
+    if (!rawEmployer) continue;
+
+    const key = resolveEmployerCanonicalKey(rawEmployer, false);
+    if (!key) continue;
+
+    const fy = extractFiscalYearFromDol(
+      fyIdx >= 0 ? (row[fyIdx] ?? '') : '',
+      decisionIdx >= 0 ? (row[decisionIdx] ?? '') : '',
+      receivedIdx >= 0 ? (row[receivedIdx] ?? '') : '',
+    );
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { yearCounts: {}, rawNames: new Set<string>(), filings: 0 };
+      buckets.set(key, bucket);
+    }
+    bucket.filings += 1;
+    if (fy !== 'unknown') {
+      bucket.yearCounts[fy] = (bucket.yearCounts[fy] ?? 0) + 1;
+    }
+    if (bucket.rawNames.size < 10) bucket.rawNames.add(rawEmployer);
+  }
+
+  for (const [key, b] of buckets.entries()) {
+    const years = Object.keys(b.yearCounts).sort();
+    result.set(key, {
+      key,
+      initialApprovals: 0,
+      initialDenials: 0,
+      continuingApprovals: b.filings,
+      continuingDenials: 0,
+      filings: b.filings,
+      approvalRate: null,
+      fiscalYears: years,
+      rawNames: [...b.rawNames],
+      yearCounts: b.yearCounts,
+    });
+  }
+  return result;
+}
+
+/**
+ * Merge USCIS aggregates with DOL LCA aggregates without double-counting overlapping fiscal years.
+ */
+export function mergeUscisWithDol(
+  uscisMap: Map<string, UscisEmployerAggregate>,
+  dolMaps: ReadonlyArray<Map<string, UscisEmployerAggregate>>,
+): Map<string, UscisEmployerAggregate> {
+  const merged = mergeUscisAggregates([uscisMap]);
+  for (const dolMap of dolMaps) {
+    for (const [key, item] of dolMap.entries()) {
+      const existing = merged.get(key);
+      if (!existing) {
+        merged.set(key, {
+          ...item,
+          fiscalYears: [...item.fiscalYears],
+          rawNames: [...item.rawNames],
+        });
+        continue;
+      }
+
+      const existingYears = new Set(existing.fiscalYears);
+      let addedFilings = 0;
+      const newYears: string[] = [];
+      if (item.yearCounts && Object.keys(item.yearCounts).length > 0) {
+        for (const [fy, count] of Object.entries(item.yearCounts)) {
+          if (!existingYears.has(fy)) {
+            addedFilings += count;
+            newYears.push(fy);
+          }
+        }
+      } else if (item.fiscalYears.some((y) => !existingYears.has(y))) {
+        addedFilings = item.filings;
+        for (const y of item.fiscalYears) {
+          if (!existingYears.has(y)) newYears.push(y);
+        }
+      }
+
+      if (addedFilings > 0) {
+        existing.filings += addedFilings;
+        existing.continuingApprovals += addedFilings;
+        existing.fiscalYears = [...new Set([...existing.fiscalYears, ...newYears])].sort();
+        const rawSet = new Set(existing.rawNames);
+        for (const r of item.rawNames) {
+          if (rawSet.size >= 10) break;
+          rawSet.add(r);
+        }
+        existing.rawNames = [...rawSet];
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Parse official Canada ESDC Positive LMIA Employers CSV.
+ */
+export function parseCaLmiaCsv(csvText: string): Map<string, CaLmiaAggregate> {
+  const result = new Map<string, CaLmiaAggregate>();
+  const lines = splitCsvRows(csvText);
+  if (lines.length < 2) return result;
+
+  const headers = parseCsvLine(lines[0]).map((h) => h.replace(/^\uFEFF/, '').trim());
+  const employerIdx = findColumnIndex(headers, [/^employer(?:\s*name)?$/i, /^business\s*name$/i]);
+  const positionsIdx = findColumnIndex(headers, [/approved\s*positions?/i, /approved\s*lmias?/i, /^positions?$/i]);
+  const yearIdx = findColumnIndex(headers, [/^year$/i, /^fiscal\s*year$/i, /^quarter$/i]);
+
+  if (employerIdx < 0) {
+    throw new Error(`Canada LMIA CSV missing Employer header. Found: ${headers.join(', ')}`);
+  }
+
+  const buckets = new Map<string, { positions: number; years: Set<string>; rawNames: Set<string> }>();
+  for (let i = 1; i < lines.length; i++) {
+    const row = parseCsvLine(lines[i]);
+    const rawEmployer = (row[employerIdx] ?? '').trim();
+    if (!rawEmployer) continue;
+
+    const key = resolveEmployerCanonicalKey(rawEmployer, false);
+    if (!key) continue;
+
+    const parsedPos = positionsIdx >= 0 ? parseIntCell(row[positionsIdx]) : 1;
+    const pos = parsedPos > 0 ? parsedPos : 1;
+    const yr = yearIdx >= 0 ? (row[yearIdx] ?? '').match(/(20\d{2})/)?.[1] ?? '' : '';
+
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { positions: 0, years: new Set<string>(), rawNames: new Set<string>() };
+      buckets.set(key, bucket);
+    }
+    bucket.positions += pos;
+    if (yr) bucket.years.add(yr);
+    if (bucket.rawNames.size < 10) bucket.rawNames.add(rawEmployer);
+  }
+
+  for (const [key, b] of buckets.entries()) {
+    result.set(key, {
+      key,
+      approvedPositions: b.positions,
+      fiscalYears: [...b.years].sort(),
+      rawNames: [...b.rawNames],
+    });
+  }
+  return result;
+}
+
 function stripSubsidiaryCore(raw: string): string {
   const base = resolveEmployerCanonicalKey(raw, true);
   if (!base) return '';
@@ -722,23 +1050,37 @@ function matchEmployer<T extends { key: string; rawNames: string[] }>(
 export interface MatchSourcesMeta {
   uscisSourceUrl?: string;
   ukSourceUrl?: string;
+  nlSourceUrl?: string;
+  caSourceUrl?: string;
+}
+
+export interface ExtraSponsorMaps {
+  nlMap?: Map<string, NlSponsorAggregate>;
+  caMap?: Map<string, CaLmiaAggregate>;
 }
 
 const DEFAULT_USCIS_SOURCE_URL = 'https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub';
 const DEFAULT_UK_SOURCE_URL = 'https://www.gov.uk/government/publications/register-of-licensed-sponsors-workers';
+const DEFAULT_NL_SOURCE_URL = 'https://ind.nl/en/public-register-recognised-sponsors/public-register-regular-labour-and-highly-skilled-migrants';
+const DEFAULT_CA_SOURCE_URL = 'https://open.canada.ca/';
 
 export function matchCompaniesToSponsorship(
   companies: ReadonlyArray<CompanyRef>,
   uscisMap: Map<string, UscisEmployerAggregate>,
   ukMap: Map<string, UkSponsorAggregate>,
   meta: MatchSourcesMeta = {},
+  extraMaps: ExtraSponsorMaps = {},
 ): CompanySponsorshipRecordInput[] {
   const uscisIndexes = buildLookupIndexes(uscisMap);
   const ukIndexes = buildLookupIndexes(ukMap);
+  const nlIndexes = extraMaps.nlMap ? buildLookupIndexes(extraMaps.nlMap) : null;
+  const caIndexes = extraMaps.caMap ? buildLookupIndexes(extraMaps.caMap) : null;
   const records: CompanySponsorshipRecordInput[] = [];
 
   for (const company of companies) {
-    const usMatch = matchEmployer(company.name, uscisIndexes);
+    const cleanName = cleanCompanyNameForMatching(company.name) || company.name;
+
+    const usMatch = matchEmployer(cleanName, uscisIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, uscisIndexes) : null);
     if (usMatch && usMatch.entry.filings >= 1) {
       records.push({
         company_id: company.id,
@@ -758,7 +1100,7 @@ export function matchCompaniesToSponsorship(
       });
     }
 
-    const ukMatch = matchEmployer(company.name, ukIndexes);
+    const ukMatch = matchEmployer(cleanName, ukIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, ukIndexes) : null);
     if (ukMatch) {
       records.push({
         company_id: company.id,
@@ -776,6 +1118,50 @@ export function matchCompaniesToSponsorship(
         source_name: 'UK Home Office Register of Licensed Sponsors',
         source_url: meta.ukSourceUrl || DEFAULT_UK_SOURCE_URL,
       });
+    }
+
+    if (nlIndexes) {
+      const nlMatch = matchEmployer(cleanName, nlIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, nlIndexes) : null);
+      if (nlMatch) {
+        records.push({
+          company_id: company.id,
+          country_code: 'NL',
+          program: 'nl_ind_sponsor',
+          status: 'verified',
+          filings_3yr: 0,
+          initial_approvals_3yr: 0,
+          continuing_approvals_3yr: 0,
+          approval_rate: null,
+          license_rating: nlMatch.entry.licenseRating,
+          fiscal_years: [],
+          matched_employer_names: nlMatch.entry.rawNames,
+          match_confidence: nlMatch.confidence,
+          source_name: 'Netherlands IND Recognised Sponsors Register',
+          source_url: meta.nlSourceUrl || DEFAULT_NL_SOURCE_URL,
+        });
+      }
+    }
+
+    if (caIndexes) {
+      const caMatch = matchEmployer(cleanName, caIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, caIndexes) : null);
+      if (caMatch && caMatch.entry.approvedPositions >= 1) {
+        records.push({
+          company_id: company.id,
+          country_code: 'CA',
+          program: 'ca_lmia',
+          status: 'verified',
+          filings_3yr: caMatch.entry.approvedPositions,
+          initial_approvals_3yr: 0,
+          continuing_approvals_3yr: 0,
+          approval_rate: null,
+          license_rating: null,
+          fiscal_years: caMatch.entry.fiscalYears,
+          matched_employer_names: caMatch.entry.rawNames,
+          match_confidence: caMatch.confidence,
+          source_name: 'Canada ESDC Positive LMIA Employers List',
+          source_url: meta.caSourceUrl || DEFAULT_CA_SOURCE_URL,
+        });
+      }
     }
   }
 

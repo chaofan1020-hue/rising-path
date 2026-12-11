@@ -7,7 +7,7 @@ export interface CompanySponsorshipRecord {
   company_id: number;
   company_name?: string;
   country_code: string;
-  program: 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia';
+  program: 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia' | 'nl_ind_sponsor';
   status: string;
   filings_3yr: number;
   initial_approvals_3yr: number;
@@ -54,12 +54,18 @@ export function qualifiesForLikelySponsor(record: CompanySponsorshipRecord | nul
     case 'us_h1b':
       return record.filings_3yr >= 5 || record.initial_approvals_3yr >= 2;
     case 'uk_skilled_worker':
+    case 'nl_ind_sponsor':
       return !/revok|suspend/i.test(record.license_rating ?? '');
     case 'ca_lmia':
       return record.filings_3yr >= 1;
     default:
       return false;
   }
+}
+
+export function hasLimitedSponsorHistory(record: CompanySponsorshipRecord | null | undefined): boolean {
+  if (!record || record.status !== 'verified') return false;
+  return record.program === 'us_h1b' && record.filings_3yr >= 1 && !qualifiesForLikelySponsor(record);
 }
 
 export function buildSponsorshipLookupIndex(records: ReadonlyArray<CompanySponsorshipRecord>): SponsorshipLookupIndex {
@@ -237,10 +243,17 @@ export function lookupCompanySponsorship(
 }
 
 export function toCompanySponsorshipHistory(record: CompanySponsorshipRecord | null): CompanySponsorshipHistory | null {
-  if (!record || !qualifiesForLikelySponsor(record)) return null;
+  if (!record) return null;
+  const strong = qualifiesForLikelySponsor(record);
+  const limited = !strong && hasLimitedSponsorHistory(record);
+  if (!strong && !limited) return null;
+  const countLike = (record.program === 'uk_skilled_worker' || record.program === 'nl_ind_sponsor')
+    ? Math.max(1, record.filings_3yr)
+    : record.filings_3yr;
   return {
-    similarRolesLastThreeYears: record.program === 'uk_skilled_worker' ? Math.max(1, record.filings_3yr) : record.filings_3yr,
+    similarRolesLastThreeYears: countLike,
     lastYear: record.initial_approvals_3yr > 0 ? record.initial_approvals_3yr : null,
+    sponsorshipTier: strong ? 'strong' : 'limited',
     program: record.program,
     filings3yr: record.filings_3yr,
     initialApprovals3yr: record.initial_approvals_3yr,

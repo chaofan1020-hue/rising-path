@@ -14,9 +14,15 @@ import path from 'node:path';
 import {
   matchCompaniesToSponsorship,
   mergeUscisAggregates,
+  mergeUscisWithDol,
+  parseCaLmiaCsv,
+  parseDolLcaCsv,
+  parseNlIndHtml,
   parseUkSponsorCsv,
   parseUscisH1bCsv,
+  type CaLmiaAggregate,
   type CompanyRef,
+  type NlSponsorAggregate,
   type UscisEmployerAggregate,
 } from '@/lib/company-sponsorship-matcher';
 
@@ -24,6 +30,7 @@ loadDotenv({ path: '.env.local', quiet: true });
 
 const CACHE_DIR = path.resolve('.tmp', 'visa-data');
 const UK_PUBLICATION_URL = 'https://www.gov.uk/government/publications/register-of-licensed-sponsors-workers';
+const NL_IND_URL = 'https://ind.nl/en/public-register-recognised-sponsors/public-register-regular-labour-and-highly-skilled-migrants';
 const USCIS_YEAR_FILES = [
   { year: '2022', url: 'https://www.uscis.gov/sites/default/files/document/data/h1b_datahubexport-2022.csv' },
   { year: '2023', url: 'https://www.uscis.gov/sites/default/files/document/data/h1b_datahubexport-2023.csv' },
@@ -174,11 +181,68 @@ async function loadCompanyJobVolumes(supabase: SupabaseClient): Promise<Map<stri
   return volumes;
 }
 
+async function ensureNlHtml(overridePath: string | null, refresh: boolean): Promise<string | null> {
+  if (overridePath) {
+    return await fs.readFile(overridePath, 'utf8');
+  }
+  const cachedHtml = path.join(CACHE_DIR, 'nl-ind-sponsors.html');
+  if (!refresh) {
+    try {
+      const existing = await fs.readFile(cachedHtml, 'utf8');
+      if (existing.trim().length > 0) return existing;
+    } catch {
+      // Cache miss
+    }
+  }
+  try {
+    console.log(`Downloading NL IND sponsor register: ${NL_IND_URL}`);
+    const res = await fetch(NL_IND_URL, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      console.warn(`Warning: NL IND HTTP ${res.status}; skipping NL import unless --nl-file provided.`);
+      return null;
+    }
+    const html = await res.text();
+    if (!html || !/<tr\b/i.test(html)) {
+      console.warn('Warning: NL IND response did not contain a sponsor table; skipping.');
+      return null;
+    }
+    await fs.mkdir(CACHE_DIR, { recursive: true });
+    await fs.writeFile(cachedHtml, html, 'utf8');
+    return html;
+  } catch (err) {
+    console.warn(`Warning: failed fetching NL IND register (${err instanceof Error ? err.message : String(err)}); skipping.`);
+    return null;
+  }
+}
+
+async function readOptionalCsvDir(dirPath: string): Promise<Array<{ label: string; csvText: string }>> {
+  try {
+    const entries = await fs.readdir(dirPath);
+    const csvFiles = entries.filter((f) => f.toLowerCase().endsWith('.csv')).sort();
+    const out: Array<{ label: string; csvText: string }> = [];
+    for (const file of csvFiles) {
+      out.push({ label: file, csvText: await fs.readFile(path.join(dirPath, file), 'utf8') });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 async function main() {
   const apply = hasFlag('--apply');
   const refresh = hasFlag('--refresh');
   const ukOverride = getArg('--uk-file=');
   const uscisOverride = getArg('--uscis-dir=');
+  const nlOverride = getArg('--nl-file=');
+  const dolDir = getArg('--dol-dir=') || path.join(CACHE_DIR, 'dol');
+  const caDir = getArg('--ca-dir=') || path.join(CACHE_DIR, 'ca');
 
   const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || 'http://127.0.0.1:5439').replace(/\/+$/, '');
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -188,9 +252,12 @@ async function main() {
     throw new Error(`Refusing --apply against local proxy (${url}). Point SUPABASE_URL to target DB.`);
   }
 
-  const [ukData, uscisFiles] = await Promise.all([
+  const [ukData, uscisFiles, nlHtml, dolFiles, caFiles] = await Promise.all([
     ensureUkCsv(ukOverride, refresh),
     ensureUscisCsvs(uscisOverride, refresh),
+    ensureNlHtml(nlOverride, refresh),
+    readOptionalCsvDir(dolDir),
+    readOptionalCsvDir(caDir),
   ]);
 
   const ukMap = parseUkSponsorCsv(ukData.csvText);
@@ -199,8 +266,28 @@ async function main() {
     console.log(`Parsed USCIS ${f.label}: ${parsed.size} normalized employers`);
     return parsed;
   });
-  const uscisMap = mergeUscisAggregates(uscisMaps);
-  console.log(`Merged USCIS employers: ${uscisMap.size} | UK Skilled Worker employers: ${ukMap.size}`);
+  const uscisOnlyMap = mergeUscisAggregates(uscisMaps);
+  const dolMaps = dolFiles.map((f) => {
+    const parsed = parseDolLcaCsv(f.csvText);
+    console.log(`Parsed DOL LCA ${f.label}: ${parsed.size} normalized employers`);
+    return parsed;
+  });
+  const uscisMap = dolMaps.length > 0 ? mergeUscisWithDol(uscisOnlyMap, dolMaps) : uscisOnlyMap;
+  const nlMap: Map<string, NlSponsorAggregate> = nlHtml ? parseNlIndHtml(nlHtml) : new Map();
+  const caMap: Map<string, CaLmiaAggregate> = new Map();
+  for (const f of caFiles) {
+    const parsed = parseCaLmiaCsv(f.csvText);
+    console.log(`Parsed CA LMIA ${f.label}: ${parsed.size} normalized employers`);
+    for (const [k, v] of parsed.entries()) {
+      const prev = caMap.get(k);
+      if (!prev) caMap.set(k, { ...v, fiscalYears: [...v.fiscalYears], rawNames: [...v.rawNames] });
+      else {
+        prev.approvedPositions += v.approvedPositions;
+        prev.fiscalYears = [...new Set([...prev.fiscalYears, ...v.fiscalYears])].sort();
+      }
+    }
+  }
+  console.log(`Merged US employers: ${uscisMap.size} | UK Skilled Worker: ${ukMap.size} | NL IND: ${nlMap.size} | CA LMIA: ${caMap.size}`);
 
   const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   const [companies, volumes] = await Promise.all([
@@ -209,12 +296,18 @@ async function main() {
   ]);
   const companyNameById = new Map<number, string>(companies.map((c) => [c.id, c.name]));
 
-  const records = matchCompaniesToSponsorship(companies, uscisMap, ukMap, {
-    ukSourceUrl: ukData.sourceUrl,
-  });
+  const records = matchCompaniesToSponsorship(
+    companies,
+    uscisMap,
+    ukMap,
+    { ukSourceUrl: ukData.sourceUrl },
+    { nlMap, caMap },
+  );
 
   const usRecords = records.filter((r) => r.country_code === 'US');
   const gbRecords = records.filter((r) => r.country_code === 'GB');
+  const nlRecords = records.filter((r) => r.country_code === 'NL');
+  const caRecords = records.filter((r) => r.country_code === 'CA');
   const totalActiveJobs = [...volumes.values()].reduce((acc, n) => acc + n, 0);
 
   const volOf = (companyId: number) => {
@@ -230,11 +323,16 @@ async function main() {
   const topGb = [...gbRecords]
     .sort((a, b) => volOf(b.company_id) - volOf(a.company_id))
     .slice(0, 20);
+  const topNl = [...nlRecords]
+    .sort((a, b) => volOf(b.company_id) - volOf(a.company_id))
+    .slice(0, 15);
 
   console.log(`\n=== Company Sponsorship Match Report (${apply ? 'APPLY' : 'DRY-RUN'}) ===`);
   console.log(`Companies loaded: ${companies.length}`);
   console.log(`Matched US (us_h1b): ${usRecords.length} companies (global job-volume share: ${totalActiveJobs ? ((usVolumeCovered / totalActiveJobs) * 100).toFixed(2) : 'n/a'}%)`);
   console.log(`Matched GB (uk_skilled_worker): ${gbRecords.length} companies (global job-volume share: ${totalActiveJobs ? ((gbVolumeCovered / totalActiveJobs) * 100).toFixed(2) : 'n/a'}%)`);
+  if (nlMap.size > 0) console.log(`Matched NL (nl_ind_sponsor): ${nlRecords.length} companies`);
+  if (caMap.size > 0) console.log(`Matched CA (ca_lmia): ${caRecords.length} companies`);
 
   console.log('\nTop 25 Matched US Companies (sorted by active jobs, then 3yr filings):');
   for (const r of topUs) {
@@ -253,6 +351,16 @@ async function main() {
     );
   }
 
+  if (topNl.length > 0) {
+    console.log('\nTop 15 Matched NL Companies (sorted by active jobs):');
+    for (const r of topNl) {
+      const name = companyNameById.get(r.company_id) ?? `#${r.company_id}`;
+      console.log(
+        `  [id=${r.company_id} jobs=${volOf(r.company_id)}] ${name} -> rating=${r.license_rating}, conf=${r.match_confidence}, matched=[${r.matched_employer_names.slice(0, 3).join(' | ')}]`,
+      );
+    }
+  }
+
   await fs.mkdir(CACHE_DIR, { recursive: true });
   const summaryPath = path.join(CACHE_DIR, 'import-dry-run-summary.json');
   const lookupPath = path.join(CACHE_DIR, 'company-sponsorship-lookup.json');
@@ -266,8 +374,11 @@ async function main() {
           companiesCount: companies.length,
           matchedUsCount: usRecords.length,
           matchedGbCount: gbRecords.length,
+          matchedNlCount: nlRecords.length,
+          matchedCaCount: caRecords.length,
           topUs: topUs.map((r) => ({ company: companyNameById.get(r.company_id), activeJobs: volOf(r.company_id), ...r })),
           topGb: topGb.map((r) => ({ company: companyNameById.get(r.company_id), activeJobs: volOf(r.company_id), ...r })),
+          topNl: topNl.map((r) => ({ company: companyNameById.get(r.company_id), activeJobs: volOf(r.company_id), ...r })),
         },
         null,
         2,

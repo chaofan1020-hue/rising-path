@@ -90,6 +90,7 @@ export interface SkillSignal {
 export interface SponsorshipSignal {
   kind: SponsorKind;
   basis: SponsorBasis;
+  sponsorshipTier?: 'strong' | 'limited' | null;
   reason?: string | null;
   quote?: string | null;
   program?: string | null;
@@ -158,6 +159,7 @@ export interface CompanySponsorshipHistory {
   /** Similar-role LCAs filed by this employer in the last three years. */
   similarRolesLastThreeYears?: number | null;
   lastYear?: number | null;
+  sponsorshipTier?: 'strong' | 'limited' | null;
   program?: string | null;
   filings3yr?: number | null;
   initialApprovals3yr?: number | null;
@@ -482,6 +484,7 @@ export function readSponsorshipV2(
 
   const historyMeta = history
     ? {
+      ...(history.sponsorshipTier ? { sponsorshipTier: history.sponsorshipTier } : {}),
       ...(history.program ? { program: history.program } : {}),
       ...(history.filings3yr != null ? { filings3yr: history.filings3yr } : {}),
       ...(history.initialApprovals3yr != null ? { initialApprovals3yr: history.initialApprovals3yr } : {}),

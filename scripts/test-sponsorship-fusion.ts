@@ -165,4 +165,53 @@ const cnNotApplicable = readSponsorshipV2(
 eq(cnNotApplicable.kind, 'unknown', 'CN stays unknown');
 eq(cnNotApplicable.notApplicable, true, 'CN unknown flagged notApplicable for UI noise reduction');
 
+// 8. V2-2 tiered `limited` H-1B history + NL IND + CA LMIA
+const limitedHistory = toCompanySponsorshipHistory(smallUsTransferOnly);
+check(Boolean(limitedHistory), 'Small US employer (filings=3) now surfaces limited history');
+eq(limitedHistory?.sponsorshipTier, 'limited', 'Small US employer tier is limited');
+const limitedSignal = readSponsorshipV2('unknown', null, limitedHistory, 'US');
+eq(limitedSignal.kind, 'likely', 'Limited history renders as likely with limited tier');
+eq(limitedSignal.sponsorshipTier, 'limited', 'sponsorshipTier preserved on SponsorshipSignal');
+eq(limitedSignal.filings3yr, 3, 'filings3yr preserved on limited signal');
+
+const adyenNl: CompanySponsorshipRecord = {
+  company_id: 301,
+  company_name: 'Adyen',
+  country_code: 'NL',
+  program: 'nl_ind_sponsor',
+  status: 'verified',
+  filings_3yr: 0,
+  initial_approvals_3yr: 0,
+  continuing_approvals_3yr: 0,
+  approval_rate: null,
+  license_rating: 'IND Recognised Sponsor',
+  fiscal_years: [],
+  source_name: 'Netherlands IND Recognised Sponsors Register',
+  source_url: 'https://ind.nl/en/public-register-recognised-sponsors/public-register-regular-labour-and-highly-skilled-migrants',
+};
+const shopifyCa: CompanySponsorshipRecord = {
+  company_id: 302,
+  company_name: 'Shopify',
+  country_code: 'CA',
+  program: 'ca_lmia',
+  status: 'verified',
+  filings_3yr: 12,
+  initial_approvals_3yr: 0,
+  continuing_approvals_3yr: 0,
+  approval_rate: null,
+  license_rating: null,
+  fiscal_years: ['2024'],
+  source_name: 'Canada ESDC Positive LMIA Employers List',
+  source_url: 'https://open.canada.ca/',
+};
+const euIndex = buildSponsorshipLookupIndex([adyenNl, shopifyCa]);
+check(euIndex.qualifiedCompanyNamesByCountry.get('NL')?.includes('Adyen'), 'NL IND included in supported filter index');
+check(euIndex.qualifiedCompanyNamesByCountry.get('CA')?.includes('Shopify'), 'CA LMIA included in supported filter index');
+eq(lookupCompanySponsorship(euIndex, 301, 'Adyen', 'US'), null, 'NL record never leaks to US');
+
+const nlSignal = readSponsorshipV2('unknown', null, toCompanySponsorshipHistory(adyenNl), 'NL');
+eq(nlSignal.kind, 'likely', 'NL IND renders likely');
+eq(nlSignal.program, 'nl_ind_sponsor', 'NL program preserved');
+eq(nlSignal.sponsorshipTier, 'strong', 'NL tier is strong');
+
 console.log(`test-sponsorship-fusion: ${passed} checks passed`);
