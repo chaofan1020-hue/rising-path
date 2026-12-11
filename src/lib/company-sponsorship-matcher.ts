@@ -118,6 +118,26 @@ const GENERIC_SINGLE_TOKENS = new Set([
   'services',
 ]);
 
+const SUBSIDIARY_SUFFIXES = new Set([
+  'america',
+  'services',
+  'technologies',
+  'technology',
+  'systems',
+  'solutions',
+  'laboratories',
+  'labs',
+  'financial',
+  'bank',
+  'securities',
+  'digital',
+  'software',
+  'semiconductor',
+  'pharmaceuticals',
+  'international',
+  'global',
+]);
+
 export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   'meta platforms': 'meta',
   'amazon com services': 'amazon',
@@ -127,12 +147,15 @@ export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   'jp morgan chase bank': 'jpmorgan chase',
   'goldman sachs and co': 'goldman sachs',
   'goldman sachs and': 'goldman sachs',
+  'goldman sachs services': 'goldman sachs',
   'morgan stanley and co': 'morgan stanley',
   'morgan stanley and': 'morgan stanley',
+  'morgan stanley services': 'morgan stanley',
   google: 'google',
   microsoft: 'microsoft',
   apple: 'apple',
   nvidia: 'nvidia',
+  'salesforce com': 'salesforce',
   salesforce: 'salesforce',
   'uber technologies': 'uber',
   'deloitte consulting': 'deloitte',
@@ -142,7 +165,123 @@ export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   pricewaterhousecoopers: 'pwc',
   kpmg: 'kpmg',
   'bank of america': 'bank of america',
-  citibank: 'citi',
+  citi: 'citigroup',
+  citibank: 'citigroup',
+  'citigroup global markets': 'citigroup',
+  'citigroup technology': 'citigroup',
+  citicorp: 'citigroup',
+  'oracle america': 'oracle',
+  'robert bosch': 'bosch',
+  'wells fargo bank': 'wells fargo',
+  'wells fargo securities': 'wells fargo',
+  'wells fargo clearing services': 'wells fargo',
+  'capital one services': 'capital one',
+  'capital one bank': 'capital one',
+  'capital one financial': 'capital one',
+  'state street bank and trust': 'state street',
+  'state street bank': 'state street',
+  'abbott laboratories': 'abbott',
+  'abbott diabetes care': 'abbott',
+  'abbott vascular': 'abbott',
+  'td bank': 'td bank',
+  'td securities': 'td bank',
+  'johnson and johnson services': 'johnson and johnson',
+  'janssen research and development': 'johnson and johnson',
+  'janssen pharmaceuticals': 'johnson and johnson',
+  ethicon: 'johnson and johnson',
+  'hitachi america': 'hitachi',
+  'hitachi vantara': 'hitachi',
+  'hitachi digital services': 'hitachi',
+  'hitachi energy': 'hitachi',
+  'laboratory corporation of america': 'labcorp',
+  'labcorp early development laboratories': 'labcorp',
+  'cisco systems': 'cisco',
+  intel: 'intel',
+  'qualcomm technologies': 'qualcomm',
+  'sap america': 'sap',
+  'sap labs': 'sap',
+  'adobe systems': 'adobe',
+  'visa u s a': 'visa',
+  'visa technology and operations': 'visa',
+  'visa usa': 'visa',
+  'mastercard international': 'mastercard',
+  'mastercard technologies': 'mastercard',
+  fmr: 'fidelity',
+  'fidelity management and research': 'fidelity',
+  'fidelity technology group': 'fidelity',
+  'charles schwab and co': 'charles schwab',
+  'charles schwab and': 'charles schwab',
+  'bank of new york mellon': 'bny',
+  'bny mellon': 'bny',
+  'blackrock financial management': 'blackrock',
+  'blackrock institutional trust': 'blackrock',
+  pfizer: 'pfizer',
+  'merck sharp and dohme': 'merck',
+  'eli lilly and': 'eli lilly',
+  'novartis pharmaceuticals': 'novartis',
+  'novartis institutes for biomedical research': 'novartis',
+  genentech: 'roche',
+  'sanofi us services': 'sanofi',
+  'siemens industry': 'siemens',
+  'siemens healthineers': 'siemens',
+  'siemens digital industries software': 'siemens',
+  'honeywell international': 'honeywell',
+  'ford motor': 'ford',
+  'general motors': 'general motors',
+  target: 'target',
+  'comcast cable communications': 'comcast',
+  'verizon wireless': 'verizon',
+  'cellco partnership': 'verizon',
+  'verizon corporate resources': 'verizon',
+  'at and t services': 'at and t',
+  'att services': 'at and t',
+  't mobile usa': 't mobile',
+  servicenow: 'servicenow',
+  workday: 'workday',
+  doordash: 'doordash',
+  airbnb: 'airbnb',
+  coinbase: 'coinbase',
+  'robinhood markets': 'robinhood',
+  linkedin: 'linkedin',
+  intuit: 'intuit',
+  autodesk: 'autodesk',
+  vmware: 'vmware',
+  broadcom: 'broadcom',
+  'texas instruments': 'texas instruments',
+  'applied materials': 'applied materials',
+  'lam research': 'lam research',
+  synopsys: 'synopsys',
+  'cadence design systems': 'cadence',
+  'marvell semiconductor': 'marvell',
+  'western digital technologies': 'western digital',
+  'seagate technology': 'seagate',
+  hp: 'hp',
+  'hewlett packard': 'hp',
+  'dell usa': 'dell technologies',
+  'dell products': 'dell technologies',
+  'dell technologies': 'dell technologies',
+  'advanced micro devices': 'amd',
+  'barclays services': 'barclays',
+  'barclays capital': 'barclays',
+  'barclays bank': 'barclays',
+  'ubs business solutions': 'ubs',
+  'ubs financial services': 'ubs',
+  'ubs securities': 'ubs',
+  'deutsche bank securities': 'deutsche bank',
+  'db usa core': 'deutsche bank',
+  'hsbc technology and services': 'hsbc',
+  'hsbc bank usa': 'hsbc',
+  'american express travel related services': 'american express',
+  'discover products': 'discover',
+  'mckinsey and': 'mckinsey',
+  'boston consulting': 'bcg',
+  'bain and': 'bain',
+  'accenture federal services': 'accenture',
+  'cognizant technology solutions': 'cognizant',
+  'tata consultancy services': 'tata consultancy services',
+  infosys: 'infosys',
+  wipro: 'wipro',
+  'capgemini america': 'capgemini',
   walmart: 'walmart',
   'wal mart associates': 'walmart',
   'wal mart stores': 'walmart',
@@ -226,10 +365,14 @@ export function normalizeEmployerBaseName(raw: string): string {
   return candidate;
 }
 
+function resolveAlias(key: string): string {
+  return Object.hasOwn(CURATED_EMPLOYER_ALIASES, key) ? CURATED_EMPLOYER_ALIASES[key] : key;
+}
+
 function resolveEmployerCanonicalKey(raw: string, useBase = false): string {
   const key = useBase ? normalizeEmployerBaseName(raw) : normalizeEmployerName(raw);
   if (!key) return '';
-  return CURATED_EMPLOYER_ALIASES[key] ?? key;
+  return resolveAlias(key);
 }
 
 /**
@@ -482,22 +625,48 @@ export function parseUkSponsorCsv(csvText: string): Map<string, UkSponsorAggrega
   return result;
 }
 
+function stripSubsidiaryCore(raw: string): string {
+  const base = resolveEmployerCanonicalKey(raw, true);
+  if (!base) return '';
+  const tokens = base.split(' ').filter(Boolean);
+  const stripped = stripSuffixTokens(tokens, SUBSIDIARY_SUFFIXES, []);
+  const candidate = stripped.join(' ');
+  if (candidate === base) return '';
+  if ((candidate.length >= 6 || candidate.includes(' ')) && !isGenericSingleToken(candidate)) {
+    return resolveAlias(candidate);
+  }
+  return '';
+}
+
 interface LookupIndexes<T extends { key: string; rawNames: string[] }> {
   byRawExact: Map<string, T>;
   byNorm: Map<string, T>;
   byBase: Map<string, T>;
+  bySubsidiaryBase: Map<string, T>;
 }
 
 function buildLookupIndexes<T extends { key: string; rawNames: string[] }>(sourceMap: Map<string, T>): LookupIndexes<T> {
   const byRawExact = new Map<string, T>();
   const byNorm = new Map<string, T>();
   const byBase = new Map<string, T>();
+  const bySubsidiaryBase = new Map<string, T>();
+  const ambiguousSubsidiary = new Set<string>();
 
   for (const item of sourceMap.values()) {
     byNorm.set(item.key, item);
     const baseKey = resolveEmployerCanonicalKey(item.key, true);
     if (baseKey && baseKey !== item.key && !byBase.has(baseKey)) {
       byBase.set(baseKey, item);
+    }
+    const subKey = stripSubsidiaryCore(item.key);
+    if (subKey && subKey !== item.key && subKey !== baseKey && !ambiguousSubsidiary.has(subKey)) {
+      const prev = bySubsidiaryBase.get(subKey);
+      if (prev && prev !== item) {
+        bySubsidiaryBase.delete(subKey);
+        ambiguousSubsidiary.add(subKey);
+      } else if (!prev) {
+        bySubsidiaryBase.set(subKey, item);
+      }
     }
     for (const raw of item.rawNames) {
       const exactKey = raw.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -507,7 +676,7 @@ function buildLookupIndexes<T extends { key: string; rawNames: string[] }>(sourc
     }
   }
 
-  return { byRawExact, byNorm, byBase };
+  return { byRawExact, byNorm, byBase, bySubsidiaryBase };
 }
 
 function matchEmployer<T extends { key: string; rawNames: string[] }>(
@@ -536,6 +705,14 @@ function matchEmployer<T extends { key: string; rawNames: string[] }>(
     const baseHit = indexes.byNorm.get(baseKey) ?? indexes.byBase.get(baseKey);
     if (baseHit) {
       return { entry: baseHit, confidence: 'normalized' };
+    }
+  }
+
+  const subKey = stripSubsidiaryCore(companyName) || ((normKey.length >= 6 || normKey.includes(' ')) && !isGenericSingleToken(normKey) ? normKey : '');
+  if (subKey) {
+    const subHit = indexes.bySubsidiaryBase.get(subKey);
+    if (subHit) {
+      return { entry: subHit, confidence: 'normalized' };
     }
   }
 

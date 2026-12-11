@@ -205,6 +205,16 @@
 | **Visa** | **V1-4** | `liorvix-web` 工作台签证筛选与详情页官方签证背书/JD 原文溯源展示及非签证刚需国别降噪 | `liorvix-web` | ✅ 已完成 | `liorvix-web@661499b`（`bridge.js`/`state.js`/`filters.js`/`jobs.js`/`detail.js`/`style.css`）；四态徽标（`Sponsor 明确`/`H-1B 历史支持`/`UK 持牌雇主`/`不支持 Sponsor` + `CN` 降噪）、`#visaFriendly` 切换 `sponsorship=supported` 与详情页 `.jdvisa-ev` 溯源卡上线；`node --check`、Playwright mock **26/26 PASS**、`preflight` **8/8 PASS**、`:5300` 实机 1440/390 无溢出 0 报错 |
 | **Visa** | **V1-5** | 签证官方数据季度更新手册与加拿大 LMIA / E-Verify 扩展 | 根仓 | ✅ 已完成 | 固化 [visa-sponsorship-runbook.md](docs/visa-sponsorship-runbook.md)（USCIS/GOV.UK 官方入口、0187 迁移与回滚 SQL、dry-run/`--apply`、季度核验与 CA LMIA 扩展指引） |
 
+#### 覆盖率与数据饱满度治理清单（E1-1 ~ E1-5）
+
+| 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
+| --- | --- | --- | --- | --- | --- |
+| **Enrich** | **E1-1** | 签证大厂覆盖翻倍：子公司/业务线后缀安全归一化（唯一性守卫）+ Top 企业法律主体别名表（Oracle/Citigroup/Wells Fargo/Capital One/Bosch/Hitachi/State Street/Abbott/TD Bank/J&J/Labcorp 等） | 根仓 | ✅ 已完成 | [company-sponsorship-matcher.ts](src/lib/company-sponsorship-matcher.ts)（`Object.hasOwn` 安全别名 + 唯一子公司剥离）；`test-company-sponsorship-matcher` **60 checks**、`test-sponsorship-fusion` **31 checks** 全绿；实库 dry-run：US **1,017→1,151 家**（全库岗位占比 **33.67%→44.82%**）、GB **545→669 家**（**15.60%→24.64%**），Oracle/Citigroup/JPMorgan/Bosch/Wells Fargo/Capital One/State Street/Abbott/J&J 抽检 0 误配 |
+| **Enrich** | **E1-2** | 第三方聚合站/中介刷屏源识别与默认推荐流稳态降权（`Jobgether`/`TowardJobs`/`HRtechX`/`CFO Insights` 等，保留精确搜索） | 根仓 | ✅ 已完成 | 新增 [job-aggregator-filter.ts](src/lib/job-aggregator-filter.ts) 并接入 [job-listing-gate.ts](src/lib/job-listing-gate.ts)（Direct T2 > Direct T1 > Aggregator Ready > T0，支持 `JOBS_DEMOTE_AGGREGATORS=false` 回滚）；`test-job-aggregator-filter` **19 checks** 与 `test-job-listing-gate` 全绿 |
+| **Enrich** | **E1-3** | 公司 Logo WAF 绕过补全（Wikidata `P154` 官方高清 Logo 抓取 + 已验证域名图标兜底入自有桶，dry-run 优先） | 根仓 | ⏳ 待开工 | 绕过官网 403 WAF 补齐 AMD/Goldman Sachs/Dell/State Street 等 Top 200 缺 Logo 名企 |
+| **Enrich** | **E1-4** | 公司简介零爬虫反提（从 `jobs_v3` 正文提取 `About <Company>` 原文段落回填 `companies.description`，dry-run 优先） | 根仓 | ⏳ 待开工 | 仅写通过广告过滤门槛的原文段落并带 `profile_fields` 证据 |
+| **Enrich** | **E1-5** | 薪资三层参考体系（Tier 1 同公司×同方向×同国家真实在招中位数 + Tier 2 官方行业基准 + 详情页分层标注） | 双仓 | ⏳ 待开工 | 严格区分官网明示薪资与参考区间，无误导性编造 |
+
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
 ---

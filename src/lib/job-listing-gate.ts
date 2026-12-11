@@ -10,6 +10,7 @@
  */
 
 import { isDisplayableJobDescription } from './job-content';
+import { demoteAggregatorsEnabled, isKnownAggregatorOrSpamCompany } from './job-aggregator-filter';
 
 export const READY_FIRST_GATE_FLAG = 'JOBS_READY_FIRST_GATE';
 export const READY_FIRST_FIRST_PAGE_CUSHION = 15;
@@ -67,17 +68,34 @@ export function jobReadinessTier(row: {
  * rows carry an index signature, which poisoned downstream property access in
  * `/api/jobs`. The cast below is the only place that needs the probe fields.
  */
-export function demoteIncompleteJobs<T>(rows: readonly T[]): T[] {
-  const tier2: T[] = [];
-  const tier1: T[] = [];
+export function demoteIncompleteJobs<T>(
+  rows: readonly T[],
+  env: Record<string, string | undefined> = process.env,
+): T[] {
+  const demoteAgg = demoteAggregatorsEnabled(env);
+  const directTier2: T[] = [];
+  const directTier1: T[] = [];
+  const aggReady: T[] = [];
   const tier0: T[] = [];
   for (const row of rows) {
-    const tier = jobReadinessTier(row as unknown as { description?: unknown; requirements_structured?: unknown });
-    if (tier === 2) tier2.push(row);
-    else if (tier === 1) tier1.push(row);
-    else tier0.push(row);
+    const probe = row as unknown as {
+      company?: string | null;
+      description?: unknown;
+      requirements_structured?: unknown;
+    };
+    const tier = jobReadinessTier(probe);
+    if (tier === 0) {
+      tier0.push(row);
+      continue;
+    }
+    if (demoteAgg && isKnownAggregatorOrSpamCompany(probe.company)) {
+      aggReady.push(row);
+      continue;
+    }
+    if (tier === 2) directTier2.push(row);
+    else directTier1.push(row);
   }
-  return [...tier2, ...tier1, ...tier0];
+  return [...directTier2, ...directTier1, ...aggReady, ...tier0];
 }
 
 export function shouldApplyReadyFirstGate(params: {

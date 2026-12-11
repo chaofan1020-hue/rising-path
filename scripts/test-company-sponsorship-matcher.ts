@@ -131,4 +131,76 @@ eq(monzoGb?.license_rating, 'A rating', 'Monzo license rating');
 check(!records.some((r) => r.company_id === 7), 'Generic single token Capital blocked from base match');
 check(!records.some((r) => r.company_id === 8), 'Generic single token One blocked from base match');
 
+// 7. E1-1 enterprise legal-entity aliases & unique subsidiary matching + ambiguity guard
+const enterpriseCsv = [
+  'Fiscal Year,Employer,Initial Approval,Initial Denial,Continuing Approval,Continuing Denial',
+  '2023,"ORACLE AMERICA, INC.",450,5,1200,10',
+  '2023,"CITIBANK, N.A.",120,2,400,5',
+  '2023,"CITIGROUP GLOBAL MARKETS INC.",80,1,200,3',
+  '2023,"ROBERT BOSCH LLC",90,1,150,2',
+  '2023,"WELLS FARGO BANK, N.A.",200,4,550,6',
+  '2023,"CAPITAL ONE SERVICES, LLC",310,3,620,4',
+  '2023,"ABBOTT LABORATORIES",140,2,260,3',
+  '2023,"STATE STREET BANK AND TRUST COMPANY",85,1,180,2',
+  '2023,"JOHNSON & JOHNSON SERVICES, INC.",160,2,340,4',
+  '2023,"HITACHI VANTARA LLC",60,1,110,2',
+  '2023,"LABORATORY CORPORATION OF AMERICA",45,0,90,1',
+  '2023,"TD BANK, N.A.",55,1,95,2',
+  '2023,"ADVANCED MICRO DEVICES, INC.",210,3,490,5',
+  '2023,"PALANTIR TECHNOLOGIES INC.",75,1,140,2',
+  '2023,"NEBULA TECHNOLOGIES INC.",10,0,15,0',
+  '2023,"NEBULA SOLUTIONS LLC",8,0,12,0',
+].join('\n');
+
+const entMap = parseUscisH1bCsv(enterpriseCsv);
+const entRecords = matchCompaniesToSponsorship(
+  [
+    { id: 101, name: 'Oracle' },
+    { id: 102, name: 'Citigroup' },
+    { id: 103, name: 'Citi' },
+    { id: 104, name: 'Bosch' },
+    { id: 105, name: 'Wells Fargo' },
+    { id: 106, name: 'Capital One' },
+    { id: 107, name: 'Abbott' },
+    { id: 108, name: 'State Street' },
+    { id: 109, name: 'Johnson & Johnson' },
+    { id: 110, name: 'Hitachi' },
+    { id: 111, name: 'Labcorp' },
+    { id: 112, name: 'TD Bank' },
+    { id: 113, name: 'AMD' },
+    { id: 114, name: 'Palantir' },
+    { id: 115, name: 'Nebula' },
+  ],
+  entMap,
+  new Map(),
+);
+
+const byId = new Map(entRecords.map((r) => [r.company_id, r]));
+check(byId.has(101), 'ORACLE AMERICA, INC. -> Oracle');
+check(byId.has(102) && byId.get(102)?.filings_3yr === 800, 'CITIBANK + CITIGROUP GLOBAL MARKETS -> Citigroup summed');
+check(byId.has(103), 'Citi alias also resolves cleanly');
+check(byId.has(104), 'ROBERT BOSCH LLC -> Bosch');
+check(byId.has(105), 'WELLS FARGO BANK, N.A. -> Wells Fargo');
+check(byId.has(106), 'CAPITAL ONE SERVICES, LLC -> Capital One');
+check(byId.has(107), 'ABBOTT LABORATORIES -> Abbott');
+check(byId.has(108), 'STATE STREET BANK AND TRUST -> State Street');
+check(byId.has(109), 'JOHNSON & JOHNSON SERVICES -> Johnson & Johnson');
+check(byId.has(110), 'HITACHI VANTARA LLC -> Hitachi');
+check(byId.has(111), 'LABORATORY CORPORATION OF AMERICA -> Labcorp');
+check(byId.has(112), 'TD BANK, N.A. -> TD Bank');
+check(byId.has(113), 'ADVANCED MICRO DEVICES -> AMD');
+check(byId.has(114), 'Unique subsidiary PALANTIR TECHNOLOGIES -> Palantir');
+check(!byId.has(115), 'Ambiguous subsidiary base Nebula blocked when both Technologies & Solutions exist');
+
+// Prototype property names in real company lists must never crash matcher
+const protoRecords = matchCompaniesToSponsorship(
+  [
+    { id: 201, name: 'Constructor' },
+    { id: 202, name: 'toString' },
+  ],
+  entMap,
+  new Map(),
+);
+eq(protoRecords.length, 0, 'Prototype key company names handled safely without crash');
+
 console.log(`test-company-sponsorship-matcher: ${passed} checks passed`);
