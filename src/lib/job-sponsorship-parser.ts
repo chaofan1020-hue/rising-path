@@ -1,0 +1,173 @@
+export type SponsorshipState = 'yes' | 'no' | 'unknown';
+
+export type SponsorshipReason =
+  | 'explicit_no'
+  | 'export_control_itar'
+  | 'security_clearance'
+  | 'citizenship_required'
+  | 'explicit_yes'
+  | 'not_stated';
+
+export interface ParsedSponsorship {
+  state: SponsorshipState;
+  reason: SponsorshipReason;
+  quote: string | null;
+}
+
+function normalizeTextForSponsorship(rawText: string | null | undefined): string {
+  if (!rawText) return '';
+  return String(rawText)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function isSentenceBoundaryDot(text: string, idx: number): boolean {
+  if (text[idx] !== '.') return false;
+  const next = text[idx + 1];
+  if (next && !/\s/.test(next)) return false;
+  const before = text.slice(Math.max(0, idx - 6), idx + 1).toLowerCase();
+  if (/(?:u\.s\.|u\.k\.|e\.g\.|i\.e\.|etc\.|vs\.|mr\.|ms\.|dr\.)$/.test(before)) {
+    return false;
+  }
+  return true;
+}
+
+function extractQuote(text: string, matchIndex: number, matchLength: number, maxLen = 220): string {
+  const safeStartMin = Math.max(0, matchIndex - 140);
+  let start = matchIndex;
+  while (start > safeStartMin) {
+    const ch = text[start - 1];
+    if (ch === '\n' || ch === '!' || ch === '?') break;
+    if (ch === '.' && isSentenceBoundaryDot(text, start - 1)) break;
+    start--;
+  }
+
+  const safeEndMax = Math.min(text.length, matchIndex + matchLength + 140);
+  let end = matchIndex + matchLength;
+  while (end < safeEndMax) {
+    const ch = text[end];
+    if (ch === '\n') break;
+    if (ch === '!' || ch === '?') {
+      end++;
+      break;
+    }
+    if (ch === '.' && isSentenceBoundaryDot(text, end)) {
+      end++;
+      break;
+    }
+    end++;
+  }
+
+  let snippet = text.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (snippet.length <= maxLen) return snippet;
+
+  // Keep the matched span centered if a single bullet/sentence is very long.
+  const relStart = Math.max(0, matchIndex - start);
+  const half = Math.floor((maxLen - 6) / 2);
+  const clipStart = Math.max(0, Math.min(snippet.length - maxLen, relStart - half));
+  const clipEnd = Math.min(snippet.length, clipStart + maxLen - 3);
+  snippet = snippet.slice(clipStart, clipEnd).trim();
+  if (clipStart > 0) snippet = `...${snippet}`;
+  if (clipEnd < end - start) snippet = `${snippet}...`;
+  return snippet;
+}
+
+interface RulePattern {
+  reason: SponsorshipReason;
+  state: 'yes' | 'no';
+  regex: RegExp;
+  negationGuard?: boolean;
+}
+
+const EXPORT_CONTROL_RE =
+  /\b(?:itar|international\s+traffic\s+in\s+arms(?:\s+regulations)?|export\s+administration\s+regulations|ear[- ]controlled|export[- ]controlled|u\.?s\.?\s+persons?\s+(?:only|status|as\s+defined|under\s+(?:itar|ear|u\.?s\.?\s+export)))\b/gi;
+
+const SECURITY_CLEARANCE_RE =
+  /\b(?:(?:active|current|existing|obtain|maintain|hold|eligible\s+for)\s+(?:an?\s+)?(?:u\.?s\.?\s+)?(?:top\s+secret|secret|ts\/sci|dod|federal|government|security)\s+clearance|(?:top\s+secret|secret|ts\/sci|security)\s+clearance\s+(?:is\s+)?required|requires?\s+(?:an?\s+)?(?:active\s+|current\s+)?(?:top\s+secret|secret|ts\/sci|security)\s+clearance)\b/gi;
+
+const CITIZENSHIP_REQUIRED_RE =
+  /\b(?:u\.?s\.?\s+citizens?\s+only|must\s+be\s+(?:a\s+)?u\.?s\.?\s+citizen|u\.?s\.?\s+citizenship\s+(?:is\s+)?required|requires?\s+u\.?s\.?\s+citizenship|(?:united\s+states|u\.?s\.?)\s+citizen(?:ship)?\s+(?:is\s+)?mandatory)\b/gi;
+
+const EXPLICIT_NO_PATTERNS: RegExp[] = [
+  /\b(?:does\s+not|do\s+not|doesn't|don't|will\s+not|won't|cannot|can't|can\s+not|unable\s+to|not\s+able\s+to|not\s+(?:currently\s+)?(?:able\s+to|offering|offer|providing|provide)|does\s+not\s+currently|do\s+not\s+currently)\s+(?:currently\s+)?(?:provide\s+|offer\s+|support\s+)?(?:visa\s+|work\s+visa\s+|immigration\s+|h-?1b\s+|h1b\s+|employment\s+|work\s+authorization\s+)?sponsor(?:ship)?\b/gi,
+  /\b(?:no\s+(?:visa\s+|work\s+visa\s+|immigration\s+|h-?1b\s+|h1b\s+)?sponsorship(?:\s+(?:is\s+)?(?:available|offered|provided))?|not\s+eligible\s+for\s+(?:visa\s+|work\s+visa\s+|immigration\s+|h-?1b\s+|h1b\s+)?sponsorship|(?:visa\s+|work\s+visa\s+|immigration\s+|h-?1b\s+|h1b\s+)?sponsorship\s+(?:is\s+)?not\s+(?:available|offered|provided)|without\s+(?:the\s+need\s+for\s+|requiring\s+|needing\s+)?(?:current\s+or\s+future\s+|now\s+or\s+in\s+the\s+future\s+)?(?:visa\s+|work\s+|employer\s+|immigration\s+)?sponsorship|must\s+not\s+require\s+(?:visa\s+|work\s+)?sponsorship|only\s+consider\s+(?:applicants|candidates)\s+who\s+do\s+not\s+require\s+(?:visa\s+)?sponsorship|not\s+(?:currently\s+)?sponsor(?:ing)?\s+(?:work\s+)?visas?)\b/gi,
+];
+
+const EXPLICIT_YES_PATTERNS: RegExp[] = [
+  /\b(?:(?:we\s+)?(?:will|do|can|gladly|proudly)\s+(?:provide\s+|offer\s+)?(?:skilled\s+worker\s+(?:visa\s+)?|visa\s+|work\s+visa\s+|h-?1b\s+|h1b\s+)?sponsor(?:ship)?|(?:visa|work\s+visa|h-?1b|h1b|immigration|skilled\s+worker(?:\s+visa)?)\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided)|eligible\s+for\s+(?:visa|h-?1b|h1b|work\s+visa|skilled\s+worker(?:\s+visa)?)\s+sponsorship|sponsorship\s+(?:is\s+)?(?:available|offered|provided)\s+for\s+this\s+(?:role|position)|open\s+to\s+(?:skilled\s+worker\s+(?:visa\s+)?|visa\s+|h-?1b\s+|h1b\s+|work\s+visa\s+|immigration\s+)?sponsor(?:ing|ship)|sponsor(?:s|ing)\s+(?:h-?1b|h1b|work\s+visas?|visa\s+transfers?|skilled\s+worker\s+visas?)|welcome\s+(?:candidates|applicants)\s+who\s+(?:will\s+)?(?:require|need)\s+(?:visa\s+)?sponsorship)\b/gi,
+];
+
+const PRE_MATCH_NEGATION_RE =
+  /\b(?:no|not|never|unable|cannot|can't|can\s+not|won't|will\s+not|without|don't|do\s+not|doesn't|does\s+not|neither|nor|whether|if\s+you)\b/i;
+
+const RULES: RulePattern[] = [
+  { reason: 'export_control_itar', state: 'no', regex: EXPORT_CONTROL_RE },
+  { reason: 'security_clearance', state: 'no', regex: SECURITY_CLEARANCE_RE },
+  { reason: 'citizenship_required', state: 'no', regex: CITIZENSHIP_REQUIRED_RE },
+  ...EXPLICIT_NO_PATTERNS.map((regex): RulePattern => ({ reason: 'explicit_no', state: 'no', regex })),
+  ...EXPLICIT_YES_PATTERNS.map((regex): RulePattern => ({
+    reason: 'explicit_yes',
+    state: 'yes',
+    regex,
+    negationGuard: true,
+  })),
+];
+
+function findRuleMatch(text: string, rule: RulePattern): RegExpExecArray | null {
+  rule.regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = rule.regex.exec(text)) !== null) {
+    if (rule.negationGuard) {
+      const lookbackStart = Math.max(0, match.index - 45);
+      const rawWindow = text.slice(lookbackStart, match.index);
+      const lineCut = Math.max(rawWindow.lastIndexOf('\n'), rawWindow.lastIndexOf('. '), rawWindow.lastIndexOf(';'));
+      const clausePrefix = lineCut >= 0 ? rawWindow.slice(lineCut + 1) : rawWindow;
+      if (PRE_MATCH_NEGATION_RE.test(clausePrefix)) {
+        continue;
+      }
+    }
+    return match;
+  }
+  return null;
+}
+
+/**
+ * Parse explicit visa sponsorship eligibility or hard legal restrictions from
+ * official job description text. Never guesses from EEO boilerplate or employer
+ * names; returns a verbatim `quote` whenever `state !== 'unknown'`.
+ */
+export function parseSponsorshipFromText(rawText: string | null | undefined): ParsedSponsorship {
+  const text = normalizeTextForSponsorship(rawText);
+  if (!text) {
+    return { state: 'unknown', reason: 'not_stated', quote: null };
+  }
+
+  for (const rule of RULES) {
+    const match = findRuleMatch(text, rule);
+    if (match) {
+      return {
+        state: rule.state,
+        reason: rule.reason,
+        quote: extractQuote(text, match.index, match[0].length),
+      };
+    }
+  }
+
+  return { state: 'unknown', reason: 'not_stated', quote: null };
+}

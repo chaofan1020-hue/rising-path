@@ -195,6 +195,16 @@
 | **Company** | **D1-5b** | 权威公司展示卡与公司详述补厚（Wikipedia 900 字摘要 + `company-showcase` 溯源 + `active_jobs` 聚合 + `liorvix-web` `.jdco` 展示卡与一键查该公司在招岗） | 双仓 | ✅ 已完成 | 前端 `5e407b2` + 根仓完成；[wikipedia.ts](src/lib/company-enrichment/wikipedia.ts) 放宽到 900 字多句摘要；新增 [company-showcase.ts](src/lib/company-showcase.ts) 接入 `/api/jobs/[id]` 输出有序溯源 `sources` 与 `company_job_volume.active_jobs`；`test-company-enrichment` 132 checks、`test-company-showcase` 5 checks、`eslint` 0 错、`liorvix-web` Playwright 14/14 绿、`preflight` 8/8 绿，`:5300` IBM `#694566` 实机验收（`7,692` 个在招岗、Wikidata·Wikipedia 溯源、0 控制台错、0 横向溢出） |
 | **Auth** | **A2-1** | 求职平台级认证与新用户冷启动：统一 OTP 注册/登录 + `/api/auth/me` 单一状态源 + 工作台就地登录弹窗/动作续跑 + 2 步新手引导 | 双仓 | ✅ 已完成 | `/api/auth/otp` 支持新邮箱自动创建账户（`shouldCreateUser: true`），`/api/auth/me` 严格按 Bearer token 返回认证与引导状态（不触发 `local-dev` 兜底）；`liorvix-web@e0d4b88` 就地 `#authMask` 完成登录后自动续跑待执行动作、2 步 `#onboardMask` 定制意向与上传简历，且 `/login` 保留密码登录入口；ESLint + `tsc --noEmit` 0 错误、Playwright mock 25/25 PASS、`preflight.mjs` 8/8 PASS、`:5200/:5300` Chrome 实机 0 报错 |
 
+#### 签证支持统计升级清单（V1-1 ~ V1-5）
+
+| 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
+| --- | --- | --- | --- | --- | --- |
+| **Visa** | **V1-1** | 重写岗位级高精度签证解析器 `parseSponsorshipFromText`（清除 EEO/relocation/白名单误判、修复 `require sponsorship` 反转、补齐 ITAR/EAR/Clearance/Citizenship 识别与原文摘录） | 根仓 | ✅ 已完成 | 新增 [job-sponsorship-parser.ts](src/lib/job-sponsorship-parser.ts) 并接入 [utils.ts](src/lib/utils.ts)、[jobs-feed.ts](src/lib/jobs-feed.ts)、[check-sponsor](src/app/api/jobs/check-sponsor/route.ts)；`test-job-sponsorship-parser` 44 checks 全绿；`eslint` + `tsc --noEmit` 0 错误；实库 `--limit=1000` dry-run 混淆矩阵 `unknown->no: 205`（citizenship 74 / explicit_no 50 / itar 41 / clearance 40），Blue Origin/New Relic/Rocket Lab 抽样无误判 |
+| **Visa** | **V1-2** | 官方企业签证数据表（`company_sponsorship_records`）与美/英（DOL LCA + USCIS H-1B + UK Home Office Skilled Worker）导入及实体对齐流水线 | 根仓 | 🔄 进行中 | 迁移落地且按 `company_id + country_code` 严格隔离；Top 1,000 公司对齐人工抽检错误率 `= 0`；美/英 `explicit + likely` 覆盖率显著提升 |
+| **Visa** | **V1-3** | 岗位列表/详情融合计算、高性能筛选（`supported`/`explicit`/`no`）与 `facets` 统计改造 | 根仓 | ⏳ 待开工 | `/api/jobs`、`/api/jobs/[id]` 与 `/api/jobs/facets` 输出真实四态信号 `explicit \| likely \| no \| unknown` 且查询无延迟退化 |
+| **Visa** | **V1-4** | `liorvix-web` 工作台签证筛选与详情页官方签证背书/JD 原文溯源展示及非签证刚需国别降噪 | `liorvix-web` | ⏳ 待开工 | 支持「支持 Sponsor（含历史支持）」「仅看岗位明示」「隐藏不支持」；Playwright 覆盖四态、联动与 1440/390 无溢出 |
+| **Visa** | **V1-5** | 签证官方数据季度更新手册与加拿大 LMIA / E-Verify 扩展 | 根仓 | ⏳ 待开工 | 固化 `docs/visa-sponsorship-runbook.md`（下载/导入/dry-run/回滚），可按手册独立复现更新 |
+
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
 ---

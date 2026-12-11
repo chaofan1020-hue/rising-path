@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
-import { detectSponsorship } from '@/lib/utils';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { jobWriteTable } from '@/lib/job-write-source';
@@ -30,8 +30,8 @@ export async function POST(request: NextRequest) {
     // 批量更新
     for (const job of jobs || []) {
       const fullText = (job.description || '') + ' ' + (job.requirements || '');
-      // 传入公司名以便做推断
-      const newSponsorship = detectSponsorship(fullText, job.company);
+      const parsed = parseSponsorshipFromText(fullText);
+      const newSponsorship = parsed.state;
       
       // 只更新有变化的
       if (job.sponsorship !== newSponsorship) {

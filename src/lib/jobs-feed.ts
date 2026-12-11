@@ -22,6 +22,7 @@ import { jobWriteTable } from '@/lib/job-write-source';
 import { classifyDirection, deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 import { normalizeCompanyName } from '@/lib/job-company-name';
 import { extractSalaryFromDescription, extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -688,6 +689,17 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       display_status: 'listed',
     }
     : {};
+  const parsedSponsorship = item.visa_sponsorship === true
+    ? { state: 'yes' as const, reason: 'explicit_yes' as const, quote: null }
+    : item.visa_sponsorship === false
+      ? { state: 'no' as const, reason: 'explicit_no' as const, quote: null }
+      : parseSponsorshipFromText(description);
+  const sponsorshipSource = item.visa_sponsorship === true || item.visa_sponsorship === false
+    ? 'official_payload'
+    : parsedSponsorship.state !== 'unknown'
+      ? 'official_description'
+      : null;
+
   const fieldEvidence = {
     version: 1,
     source_type: typeof item.source_evidence?.source_type === 'string' ? item.source_evidence.source_type : null,
@@ -700,6 +712,11 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       workplace_type: buildFieldEvidence(workplaceSource, sourceUrl, now),
       employment_category: buildFieldEvidence(employmentCategorySource, sourceUrl, now),
       experience: buildFieldEvidence(sourceForField(item, 'experience') || sourceForField(item, 'qualifications'), sourceUrl, now),
+      sponsorship: {
+        ...buildFieldEvidence(sponsorshipSource, sourceUrl, now),
+        ...(parsedSponsorship.state !== 'unknown' ? { reason: parsedSponsorship.reason } : {}),
+        ...(parsedSponsorship.quote ? { quote: parsedSponsorship.quote } : {}),
+      },
     },
   };
 
@@ -745,7 +762,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     field_evidence: fieldEvidence,
     job_url: sourceUrl.substring(0, 2048),
     source_url: sourceUrl.substring(0, 2048),
-    sponsorship: item.visa_sponsorship === true ? 'yes' : item.visa_sponsorship === false ? 'no' : 'unknown',
+    sponsorship: parsedSponsorship.state,
     is_active: !closed,
     is_closed: closed,
     source_system: JOBS_FEED_SOURCE,
