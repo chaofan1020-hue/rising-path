@@ -224,6 +224,15 @@
 | **Visa v2** | **V2-3** | `liorvix-web` 列表卡片与详情一体化签证卡支持 `少量 H-1B 记录`、`NL 持牌雇主` 与 `CA LMIA 支持` | `liorvix-web` | ✅ 已完成 | commit `2aa09ec`；Playwright mock 26/26 全过；`preflight` 8/8 PASS；实机 `:5300` 1440/390 0 溢出 0 报错 |
 | **Visa v2** | **V2-4** | 全量校验与改造前后实机 `:5200` 覆盖率对比测试 | 双仓 | ✅ 已完成 | `eslint` 0 error、`tsc` 通过；`:5200` 40条抽样覆盖率：全区 27.5%→30.0%（11→12/40），美国 40.0%→45.0%（16→18/40），英国 45.0%（18/40），荷兰 0%→42.5%（0→17/40） |
 
+#### 企业 Logo 质量与覆盖率升级清单（L2-1 ~ L2-4）
+
+| 批次 | 卡号 | 小任务 | 仓库 | 状态 | 验收口径 |
+| --- | --- | --- | --- | --- | --- |
+| **Logo v2** | **L2-1** | 后端运行时打通 `website -> domain` 回流、脏尾缀母公司 Logo 复用及高频知名公司域名表补全 | 根仓 | ✅ 已完成 | `test-company-logo` 新增 `website` 兜底与母公司归一化单测全绿；`Pave`/`Taxfix`/`Spear Bio`/`CLEAR - Corporate`/`Charles River Associates` 等实时补出可用 Logo |
+| **Logo v2** | **L2-2** | 离线脚本 `scripts/company-logos.ts` 支持 `website` 域名兜底与只读 `--dry-run` 校验 | 根仓 | ✅ 已完成 | `company-logos.ts --dry-run --limit=15` 跑通（`ok 10 / missing 4 / error 1`，含 8 家 ATS 直取），成功读取无 `domain` 但有 `website` 的企业 |
+| **Logo v2** | **L2-3** | `liorvix-web` 升级智能双字母 Monogram（跳过虚词/脏尾缀 + 8 色确定性色板）与 `.tile`/`.jdtile` 白底留白规范 | `liorvix-web` | ✅ 已完成 | commit `aed3f91`；Playwright mock 36/36 全过；`preflight` 8/8 PASS；实机 `:5300` 1440/390（亮/暗主题）0 溢出 0 报错 |
+| **Logo v2** | **L2-4** | 全量验证、实机 `:5200` 改造前后 Logo 覆盖率对比与双仓提交 | 双仓 | ✅ 已完成 | `eslint` 0 error、`tsc` 通过；`:5200/api/jobs?limit=100` 覆盖率 **89% → 95%**（自有桶 90 + favicon 5，缺失由 11% 降至 5%） |
+
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 
 ---

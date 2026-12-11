@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveDisplayLogoUrls } from '@/lib/company-logo';
+import { extractParentCompanyName, resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { sanitizeJobContent } from '@/lib/job-content';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
@@ -57,18 +57,22 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
     // Ignore lookup failures and use the deterministic remote fallback.
   }
 
-  // company_logos 只有人工/迁移的几十条；抓取管线的结果在 companies 表里。
+  // company_logos 只有人工/迁移的几十条；抓取管线的结果在 companies 表里（含脏尾缀母公司名复用）。
+  const parentName = extractParentCompanyName(company);
+  const lookupNames = parentName ? [company, parentName] : [company];
   try {
     const { data } = await getSupabaseClient()
       .from('companies')
-      .select('logo_url')
-      .eq('name', company)
+      .select('name,logo_url')
+      .in('name', lookupNames)
       .eq('logo_status', 'ok')
-      .not('logo_url', 'is', null)
-      .maybeSingle();
-    if (data?.logo_url) {
-      localLogosCache[company] = data.logo_url;
-      return data.logo_url;
+      .not('logo_url', 'is', null);
+    const rows = (data ?? []) as Array<{ name: string; logo_url: string | null }>;
+    const matched = rows.find((r) => r.name === company && r.logo_url)
+      || (parentName ? rows.find((r) => r.name === parentName && r.logo_url) : undefined);
+    if (matched?.logo_url) {
+      localLogosCache[company] = matched.logo_url;
+      return matched.logo_url;
     }
   } catch {
     // 新表不存在时静默跳过，详情页照常回落 favicon。
@@ -297,6 +301,7 @@ export async function GET(
         textOrNull(job.job_url),
         configuredLogo || storedLogo,
         textOrNull(typeof companyRow?.domain === 'string' ? companyRow.domain : null),
+        textOrNull(typeof companyRow?.website === 'string' ? companyRow.website : null),
       )
       : { logo_url: null, logo_fallback_url: null };
 

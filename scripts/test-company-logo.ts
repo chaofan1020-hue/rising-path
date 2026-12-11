@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import {
+  extractDomainFromWebsiteUrl,
+  extractParentCompanyName,
   getCompanyBackupFaviconUrl,
   getCompanyFaviconUrl,
   getCompanyLogoUrl,
   isMonochromeLogoUrl,
   resolveDisplayLogoUrls,
 } from '@/lib/company-logo';
+import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 
 assert.equal(getCompanyFaviconUrl('Amazon'), 'https://favicon.im/amazon.com?larger=true');
 assert.equal(getCompanyBackupFaviconUrl('Amazon'), 'https://www.google.com/s2/favicons?domain=amazon.com&sz=128');
@@ -112,7 +115,56 @@ async function testCompanyOptionsRefresh() {
   }
 }
 
-testCompanyOptionsRefresh().then(() => {
+async function testWebsiteAndParentReuse() {
+  // website -> domain 提取（剥离 www、屏蔽招聘平台 host）
+  assert.equal(extractDomainFromWebsiteUrl('http://www.crai.com/'), 'crai.com');
+  assert.equal(extractDomainFromWebsiteUrl('https://sub.example.co.uk/about'), 'example.co.uk');
+  assert.equal(extractDomainFromWebsiteUrl('https://boards.greenhouse.io/foo'), null);
+  assert.equal(extractDomainFromWebsiteUrl('crai.com'), 'crai.com');
+
+  // 脏尾缀母公司提取
+  assert.equal(extractParentCompanyName('CLEAR - Corporate'), 'CLEAR');
+  assert.equal(extractParentCompanyName('AB InBev | Growth Group'), 'AB InBev');
+  assert.equal(extractParentCompanyName('3 Day Blinds (Sales Support)'), '3 Day Blinds');
+  assert.equal(extractParentCompanyName('Bank of America'), null);
+
+  // verifiedWebsite 兜底
+  const cra = resolveDisplayLogoUrls('Unknown Cra Co', null, null, null, 'http://www.crai.com/');
+  assert.equal(cra.logo_url, 'https://favicon.im/crai.com?larger=true');
+  assert.equal(cra.logo_fallback_url, 'https://www.google.com/s2/favicons?domain=crai.com&sz=128');
+
+  // 脏尾缀公司走 curated 母公司域名 & stored logo 复用
+  const clearCorp = resolveDisplayLogoUrls('CLEAR - Corporate');
+  assert.equal(clearCorp.logo_url, 'https://favicon.im/clearme.com?larger=true');
+
+  const queries: string[][] = [];
+  const fakeSupabase = {
+    from(table: string) {
+      return {
+        select() { return this; },
+        in(_col: string, vals: string[]) {
+          queries.push([table, ...vals]);
+          return table === 'companies'
+            ? {
+                eq() { return this; },
+                not() {
+                  return Promise.resolve({
+                    data: [{ name: 'CLEAR', logo_url: 'https://supabase.liorvix.com/clear.png' }],
+                  });
+                },
+              }
+            : Promise.resolve({ data: [] });
+        },
+      };
+    },
+  };
+  const logosMap = await fetchStoredCompanyLogos(fakeSupabase as never, ['CLEAR - Corporate', 'NoLogo Inc']);
+  assert.equal(logosMap.get('CLEAR - Corporate'), 'https://supabase.liorvix.com/clear.png');
+  assert.equal(logosMap.has('NoLogo Inc'), false);
+  assert.ok(queries.some((q) => q[0] === 'companies' && q.includes('CLEAR') && q.includes('CLEAR - Corporate')));
+}
+
+Promise.all([testCompanyOptionsRefresh(), testWebsiteAndParentReuse()]).then(() => {
   console.log('company logo and filter cache tests passed');
 }).catch((error) => {
   console.error(error);

@@ -1160,8 +1160,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         job.company,
         typeof job.job_url === 'string' ? job.job_url : null,
         localLogosCache[job.company] || null,
-        // 只让"抓取管线验证过的域名"参与 favicon 兜底：不再用公司名拼 .com
+        // 只让"抓取管线验证过的域名/官网"参与 favicon 兜底：不再用公司名拼 .com
         meta?.domain ?? null,
+        meta?.website ?? null,
       );
       const companyCountry = typeof sanitizedJob.country_code === 'string' ? sanitizedJob.country_code : null;
       const companySponsorRecord = lookupCompanySponsorship(

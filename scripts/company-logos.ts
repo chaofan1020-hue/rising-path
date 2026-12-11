@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 import { atsSlug, hostOf } from '../src/lib/company-domain';
+import { extractDomainFromWebsiteUrl } from '../src/lib/company-logo';
 import { extractLogoCandidates, inspectImage, isUsableLogo, safeSlug } from '../src/lib/logo-candidates';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -81,6 +82,7 @@ type Row = {
   id: number;
   name: string;
   domain: string | null;
+  website?: string | null;
   applyUrl?: string | null;
   /** `--extra-logo-file` 带来的外部候选（Wikidata P154 → Wikimedia Commons 官方 logo）。 */
   extraUrl?: string | null;
@@ -369,10 +371,14 @@ async function main(): Promise<void> {
   }
   let query = sb
     .from('companies')
-    .select('id,name,domain')
+    .select('id,name,domain,website')
     .order('id')
     .limit(limit);
-  query = atsOnly ? query.is('domain', null) : anyDomain ? query : query.not('domain', 'is', null);
+  query = atsOnly
+    ? query.is('domain', null)
+    : anyDomain
+      ? query
+      : query.or('domain.not.is.null,website.not.is.null');
   query = retry ? query.in('logo_status', ['missing', 'error']) : query.eq('logo_status', 'pending');
   if (only?.length) query = query.in('name', only);
 
@@ -381,9 +387,12 @@ async function main(): Promise<void> {
     console.error(`读取 companies 失败：${error.message}`);
     process.exit(1);
   }
-  const rows = (data ?? []) as Row[];
+  const rows = ((data ?? []) as Row[]).map((r) => ({
+    ...r,
+    domain: r.domain || extractDomainFromWebsiteUrl(r.website),
+  }));
   if (rows.length === 0) {
-    console.log(atsOnly ? '没有待处理的公司（logo_status=pending 且 domain 为空）' : '没有待处理的公司（logo_status=pending 且 domain 非空）');
+    console.log(atsOnly ? '没有待处理的公司（logo_status=pending 且 domain 为空）' : '没有待处理的公司（logo_status=pending 且 domain/website 非空）');
     return;
   }
 
