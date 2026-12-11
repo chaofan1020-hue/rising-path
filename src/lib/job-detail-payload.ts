@@ -102,12 +102,16 @@ function readFieldEvidenceFields(evidence: unknown): Record<string, unknown> {
  */
 function compactFieldEvidence(evidence: unknown): Record<string, unknown> | null {
   if (!isRecord(evidence)) return null;
-  const fields: Record<string, { status?: string; source?: string | null }> = {};
+  const fields: Record<string, { status?: string; source?: string | null; quote?: string | null; reason?: string | null }> = {};
   for (const [name, raw] of Object.entries(readFieldEvidenceFields(evidence))) {
     if (!isRecord(raw)) continue;
-    const entry: { status?: string; source?: string | null } = {};
+    const entry: { status?: string; source?: string | null; quote?: string | null; reason?: string | null } = {};
     if (typeof raw.status === 'string') entry.status = raw.status;
     if ('source' in raw) entry.source = typeof raw.source === 'string' ? raw.source : null;
+    if (name === 'sponsorship') {
+      if (typeof raw.quote === 'string' && raw.quote.trim()) entry.quote = raw.quote.trim();
+      if (typeof raw.reason === 'string' && raw.reason.trim()) entry.reason = raw.reason.trim();
+    }
     if (Object.keys(entry).length > 0) fields[name] = entry;
   }
   const compact: Record<string, unknown> = { fields };

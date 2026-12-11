@@ -90,6 +90,18 @@ export interface SkillSignal {
 export interface SponsorshipSignal {
   kind: SponsorKind;
   basis: SponsorBasis;
+  reason?: string | null;
+  quote?: string | null;
+  program?: string | null;
+  filings3yr?: number | null;
+  initialApprovals3yr?: number | null;
+  approvalRate?: number | null;
+  licenseRating?: string | null;
+  fiscalYears?: string[] | null;
+  sourceName?: string | null;
+  sourceUrl?: string | null;
+  countryScope?: string | null;
+  notApplicable?: boolean;
 }
 
 export interface JobCardV2Model {
@@ -146,6 +158,14 @@ export interface CompanySponsorshipHistory {
   /** Similar-role LCAs filed by this employer in the last three years. */
   similarRolesLastThreeYears?: number | null;
   lastYear?: number | null;
+  program?: string | null;
+  filings3yr?: number | null;
+  initialApprovals3yr?: number | null;
+  approvalRate?: number | null;
+  licenseRating?: string | null;
+  fiscalYears?: string[] | null;
+  sourceName?: string | null;
+  sourceUrl?: string | null;
 }
 
 export interface JobCardV2Input extends CardJobInput {
@@ -162,6 +182,7 @@ export interface JobCardV2Input extends CardJobInput {
   logo_fallback_url?: string | null;
   company_meta?: CompanyMetaInput | null;
   company_sponsorship_history?: CompanySponsorshipHistory | null;
+  country_code?: string | null;
   is_active?: boolean | null;
 }
 
@@ -449,17 +470,65 @@ export function readSponsorshipV2(
   state: string | null | undefined,
   evidence: CardJobInput['field_evidence'],
   history?: CompanySponsorshipHistory | null,
+  countryCode?: string | null,
 ): SponsorshipSignal {
   const normalised = (state ?? '').trim().toLowerCase();
   const entry = evidence?.fields?.sponsorship;
   const inferred = entry?.status === 'pending_recheck' || entry?.source === 'official_description_inferred';
-  const historical = (history?.similarRolesLastThreeYears ?? 0) > 0;
+  const quote = typeof entry?.quote === 'string' && entry.quote.trim() ? entry.quote.trim() : null;
+  const reason = typeof entry?.reason === 'string' && entry.reason.trim() ? entry.reason.trim() : null;
+  const cc = (countryCode ?? '').trim().toUpperCase() || null;
+  const historical = (history?.similarRolesLastThreeYears ?? 0) > 0 || (history?.filings3yr ?? 0) > 0 || Boolean(history?.licenseRating);
 
-  if (normalised === 'no') return { kind: 'no', basis: 'jd' };
-  if (normalised === 'yes') {
-    return inferred ? { kind: 'likely', basis: 'company_history' } : { kind: 'explicit', basis: 'jd' };
+  const historyMeta = history
+    ? {
+      ...(history.program ? { program: history.program } : {}),
+      ...(history.filings3yr != null ? { filings3yr: history.filings3yr } : {}),
+      ...(history.initialApprovals3yr != null ? { initialApprovals3yr: history.initialApprovals3yr } : {}),
+      ...(history.approvalRate != null ? { approvalRate: history.approvalRate } : {}),
+      ...(history.licenseRating ? { licenseRating: history.licenseRating } : {}),
+      ...(history.fiscalYears && history.fiscalYears.length > 0 ? { fiscalYears: history.fiscalYears } : {}),
+      ...(history.sourceName ? { sourceName: history.sourceName } : {}),
+      ...(history.sourceUrl ? { sourceUrl: history.sourceUrl } : {}),
+      ...(cc ? { countryScope: cc } : {}),
+    }
+    : {};
+
+  if (normalised === 'no') {
+    return {
+      kind: 'no',
+      basis: 'jd',
+      ...(reason ? { reason } : {}),
+      ...(quote ? { quote } : {}),
+    };
   }
-  if (historical) return { kind: 'likely', basis: 'company_history' };
+  if (normalised === 'yes') {
+    if (inferred) {
+      return {
+        kind: 'likely',
+        basis: 'company_history',
+        ...(reason ? { reason } : {}),
+        ...(quote ? { quote } : {}),
+        ...historyMeta,
+      };
+    }
+    return {
+      kind: 'explicit',
+      basis: 'jd',
+      ...(reason ? { reason } : {}),
+      ...(quote ? { quote } : {}),
+    };
+  }
+  if (historical) {
+    return {
+      kind: 'likely',
+      basis: 'company_history',
+      ...historyMeta,
+    };
+  }
+  if (cc === 'CN') {
+    return { kind: 'unknown', basis: null, notApplicable: true, countryScope: 'CN' };
+  }
   return { kind: 'unknown', basis: null };
 }
 
@@ -642,7 +711,7 @@ export function buildJobCardV2(job: JobCardV2Input): JobCardV2Model {
     employment,
     salary,
     postedAt: job.posted_at ?? job.first_seen_at ?? job.created_at ?? null,
-    sponsorship: readSponsorshipV2(job.sponsorship, job.field_evidence, job.company_sponsorship_history),
+    sponsorship: readSponsorshipV2(job.sponsorship, job.field_evidence, job.company_sponsorship_history, job.country_code),
     skills: readSkillSignals(job.requirements_structured, 6),
     applyUrl: (job.apply_url ?? job.job_url ?? job.source_url ?? '').trim() || null,
     detailHref: id ? `/jobs/${id}` : '#',

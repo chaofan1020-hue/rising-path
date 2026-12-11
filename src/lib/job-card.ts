@@ -44,7 +44,7 @@ export interface CardJobInput {
   apply_url?: string | null;
   source_url?: string | null;
   requirements_structured?: { facets?: { skills?: unknown } } | null;
-  field_evidence?: { fields?: Record<string, { status?: string | null; source?: string | null }> } | null;
+  field_evidence?: { fields?: Record<string, { status?: string | null; source?: string | null; quote?: string | null; reason?: string | null }> } | null;
 }
 
 export interface JobCardModel {

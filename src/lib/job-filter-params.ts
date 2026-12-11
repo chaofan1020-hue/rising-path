@@ -27,7 +27,7 @@ import {
 export const KIND_VALUES = EMPLOYMENT_KIND_CODES;
 export const MODE_VALUES = ['remote', 'hybrid', 'onsite', 'unknown'] as const;
 export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+', 'unknown'] as const;
-export const SPONSOR_VALUES = ['yes', 'no', 'unknown'] as const;
+export const SPONSOR_VALUES = ['yes', 'no', 'unknown', 'supported', 'explicit', 'exclude_no'] as const;
 export const POSTED_VALUES = ['24h', '3d', '7d', '30d'] as const;
 export const SORT_VALUES = ['relevance', 'posted', 'salary'] as const;
 export const CONTINENT_VALUES = ['north_america', 'europe', 'asia', 'oceania', 'south_america', 'africa'] as const;
@@ -364,7 +364,15 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
     }
   }
   if (filters.continents.length) out.push({ op: 'in', column: 'continent', values: filters.continents });
-  if (filters.sponsors.length) out.push({ op: 'in', column: 'sponsorship', values: filters.sponsors });
+  if (filters.sponsors.length) {
+    if (filters.sponsors.includes('explicit')) {
+      out.push({ op: 'in', column: 'sponsorship', values: ['yes'] });
+    } else if (filters.sponsors.includes('exclude_no')) {
+      out.push({ op: 'in', column: 'sponsorship', values: ['yes', 'unknown'] });
+    } else {
+      out.push({ op: 'in', column: 'sponsorship', values: filters.sponsors });
+    }
+  }
   if (filters.hasSalary) out.push({ op: 'eq', column: 'has_salary', value: true });
   if (filters.posted) {
     const since = new Date(now.getTime() - POSTED_INTERVAL_MS[filters.posted]);

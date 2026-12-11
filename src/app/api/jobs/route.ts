@@ -12,6 +12,11 @@ import { cleanJobLocation } from '@/lib/job-location';
 import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { buildJobCardModel } from '@/lib/job-card';
 import { buildJobCardV2 } from '@/lib/job-card-v2';
+import {
+  loadCompanySponsorshipIndex,
+  lookupCompanySponsorship,
+  toCompanySponsorshipHistory,
+} from '@/lib/company-sponsorship-service';
 import { requireJobAccess } from '@/lib/job-access';
 import {
   type FilterEnumParamName,
@@ -558,6 +563,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const summaryOnly = searchParams.get('summary') === '1';
     const liteSummary = summaryOnly && searchParams.get('lite') === '1';
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
+    const sponsorIndex = await loadCompanySponsorshipIndex();
     const diverseFeed = searchParams.get('diverse') === '1';
     const limit = searchParams.get('limit');
     const offsetParam = searchParams.get('offset');
@@ -718,8 +724,36 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         const legacyKind = searchParams.get('job_type');
         if (legacyKind && legacyKind !== '全部') query = query.eq('job_type', legacyKind);
       }
-      if (sponsors.length === 1) query = query.eq('sponsorship', sponsors[0]);
-      else if (sponsors.length > 1) query = query.in('sponsorship', sponsors);
+      if (sponsors.length > 0) {
+        if (sponsors.includes('supported')) {
+          const targetCountries = countries.filter((code) => code !== 'unknown' && code.length === 2);
+          const scopeCountries = targetCountries.length > 0 ? targetCountries : ['US', 'GB'];
+          const perCountryCap = Math.max(40, Math.floor(160 / scopeCountries.length));
+          const countryClauses: string[] = [];
+          for (const cc of scopeCountries) {
+            const names = sponsorIndex.qualifiedCompanyNamesByCountry.get(cc) ?? [];
+            const quoted = quotePostgrestInValues(names, perCountryCap);
+            if (quoted.length > 0) {
+              countryClauses.push(`and(country_code.eq.${cc},company.in.(${quoted.join(',')}))`);
+            }
+          }
+          if (countryClauses.length > 0 && options.countryIndex) {
+            query = query
+              .or('sponsorship.is.null,sponsorship.neq.no')
+              .or(['sponsorship.eq.yes', ...countryClauses].join(','));
+          } else {
+            query = query.eq('sponsorship', 'yes');
+          }
+        } else if (sponsors.includes('explicit')) {
+          query = query.eq('sponsorship', 'yes');
+        } else if (sponsors.includes('exclude_no')) {
+          query = query.or('sponsorship.is.null,sponsorship.neq.no');
+        } else if (sponsors.length === 1) {
+          query = query.eq('sponsorship', sponsors[0]);
+        } else {
+          query = query.in('sponsorship', sponsors);
+        }
+      }
 
       // Canonical vocabulary: equality on derived columns, which are covered by
       // jobs_v3_active_{kind,mode,band,country_kind}_posted_idx. Measured 0.3 ms
@@ -1126,12 +1160,21 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         // 只让"抓取管线验证过的域名"参与 favicon 兜底：不再用公司名拼 .com
         meta?.domain ?? null,
       );
+      const companyCountry = typeof sanitizedJob.country_code === 'string' ? sanitizedJob.country_code : null;
+      const companySponsorRecord = lookupCompanySponsorship(
+        sponsorIndex,
+        typeof (job as { company_id?: unknown }).company_id === 'number' ? (job as { company_id?: number }).company_id : null,
+        typeof job.company === 'string' ? job.company : null,
+        companyCountry,
+      );
       const cardV2 = buildJobCardV2({
         id: cardSource.id,
         title: cardSource.title,
         company: cardSource.company,
         region: visibleLocation ? cleanedRegion : null,
+        country_code: companyCountry,
         sponsorship: cardSource.sponsorship,
+        company_sponsorship_history: toCompanySponsorshipHistory(companySponsorRecord),
         employment_kind: (sanitizedJob as { employment_kind?: string | null }).employment_kind ?? null,
         job_type: cardSource.job_type,
         employment_type: cardSource.employment_type,
@@ -1232,6 +1275,17 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
  * Only public catalogue data is stored; the access check above still runs on
  * every request, and nothing user-specific is ever cached.
  */
+function quotePostgrestInValues(names: ReadonlyArray<string>, maxCount: number): string[] {
+  const out: string[] = [];
+  for (const name of names) {
+    if (out.length >= maxCount) break;
+    const trimmed = name.trim();
+    if (!trimmed || /["()\r\n]/.test(trimmed)) continue;
+    out.push(`"${trimmed}"`);
+  }
+  return out;
+}
+
 export async function GET(request: NextRequest) {
   try {
     // 未登录访客不返回岗位数据（页面已跳登录页，接口也必须一致）

@@ -15,6 +15,13 @@ import {
   JOB_DETAIL_COMPANY_JOIN,
   buildJobDetailPayload,
 } from '@/lib/job-detail-payload';
+import { readSponsorshipV2 } from '@/lib/job-card-v2';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import {
+  loadCompanySponsorshipIndex,
+  lookupCompanySponsorship,
+  toCompanySponsorshipHistory,
+} from '@/lib/company-sponsorship-service';
 import {
   buildCompanyShowcaseProfile,
   extractJdAboutFallback,
@@ -224,8 +231,8 @@ export async function GET(
     const company = typeof job.company === 'string' ? job.company : '';
     const configuredLogo = typeof companyInfo?.logo_url === 'string' ? companyInfo.logo_url : null;
 
-    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资并行。
-    const [storedLogo, companyRow, activeJobs, salaryBenchmark] = await Promise.all([
+    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资 / 官方签证索引并行。
+    const [storedLogo, companyRow, activeJobs, salaryBenchmark, sponsorIndex] = await Promise.all([
       configuredLogo || !company ? Promise.resolve(null) : getStoredCompanyLogo(company),
       company ? getCompanyProfile(company) : Promise.resolve(null),
       company ? getCompanyActiveJobsCount(company) : Promise.resolve(null),
@@ -236,7 +243,45 @@ export async function GET(
           country_code: textOrNull(job.country_code),
           experience_min_years: job.experience_min_years,
         }),
+      loadCompanySponsorshipIndex(),
     ]);
+
+    const countryCode = textOrNull(job.country_code);
+    const dbSponsor = typeof job.sponsorship === 'string' ? job.sponsorship.toLowerCase() : null;
+    const rawDesc = typeof job.description === 'string' ? job.description : '';
+    const existingEvidenceFields =
+      job.field_evidence && typeof job.field_evidence === 'object' && !Array.isArray(job.field_evidence)
+        && (job.field_evidence as { fields?: Record<string, { status?: string | null; source?: string | null; quote?: string | null; reason?: string | null }> }).fields
+        ? (job.field_evidence as { fields: Record<string, { status?: string | null; source?: string | null; quote?: string | null; reason?: string | null }> }).fields
+        : {};
+    const existingSponsorEntry = existingEvidenceFields.sponsorship;
+
+    let effectiveSponsor = dbSponsor;
+    let effectiveSponsorEntry = existingSponsorEntry;
+    if (rawDesc && (!existingSponsorEntry?.quote || !dbSponsor || dbSponsor === 'unknown')) {
+      const parsedSponsor = parseSponsorshipFromText(rawDesc);
+      if (parsedSponsor.state !== 'unknown' && (!dbSponsor || dbSponsor === 'unknown' || parsedSponsor.state === dbSponsor)) {
+        effectiveSponsor = parsedSponsor.state;
+        effectiveSponsorEntry = {
+          status: 'verified',
+          source: 'official_description',
+          quote: parsedSponsor.quote,
+          reason: parsedSponsor.reason,
+        };
+      }
+    }
+    const companySponsorRecord = lookupCompanySponsorship(
+      sponsorIndex,
+      typeof jobRow.company_id === 'number' ? jobRow.company_id : null,
+      company,
+      countryCode,
+    );
+    const sponsorshipSignal = readSponsorshipV2(
+      effectiveSponsor,
+      effectiveSponsorEntry ? { fields: { sponsorship: effectiveSponsorEntry } } : null,
+      toCompanySponsorshipHistory(companySponsorRecord),
+      countryCode,
+    );
 
     const companyProfile = buildCompanyShowcaseProfile({
       companyRow,
@@ -261,6 +306,7 @@ export async function GET(
         logo_fallback_url,
         salary_benchmark: salaryBenchmark,
         company_profile: companyProfile,
+        sponsorship_signal: sponsorshipSignal,
       },
       linkCheck,
     }, {
