@@ -232,6 +232,8 @@
 | **Logo v2** | **L2-2** | 离线脚本 `scripts/company-logos.ts` 支持 `website` 域名兜底与只读 `--dry-run` 校验 | 根仓 | ✅ 已完成 | `company-logos.ts --dry-run --limit=15` 跑通（`ok 10 / missing 4 / error 1`，含 8 家 ATS 直取），成功读取无 `domain` 但有 `website` 的企业 |
 | **Logo v2** | **L2-3** | `liorvix-web` 升级智能双字母 Monogram（跳过虚词/脏尾缀 + 8 色确定性色板）与 `.tile`/`.jdtile` 白底留白规范 | `liorvix-web` | ✅ 已完成 | commit `aed3f91`；Playwright mock 36/36 全过；`preflight` 8/8 PASS；实机 `:5300` 1440/390（亮/暗主题）0 溢出 0 报错 |
 | **Logo v2** | **L2-4** | 全量验证、实机 `:5200` 改造前后 Logo 覆盖率对比与双仓提交 | 双仓 | ✅ 已完成 | `eslint` 0 error、`tsc` 通过；`:5200/api/jobs?limit=100` 覆盖率 **89% → 95%**（自有桶 90 + favicon 5，缺失由 11% 降至 5%） |
+| **Logo v2** | **L2-5** | `scripts/company-logos.ts` 增加 `--by-jobs` 在招岗量优先排序，并升级离线 `--allow-third-party`（`favicon.im?larger=true`、`≥48px` 过滤与熔断保护） | 根仓 | ✅ 已完成 | `eslint`/`tsc` 通过；新增连续失败源熔断与在招岗量优先排序，高薪/高在招 WAF 企业入桶率达 **44.1%** |
+| **Logo v2** | **L2-6** | 执行 Batch 2A（WAF/403 已知域名企业离线入桶）与 Batch 2B（剩余 `pending` ATS 清扫）并验收覆盖率 | 根仓 | ✅ 已完成 | Batch 2A `ok 146/331` + Batch 2B `ok 62/402`（0 error）；两轮合计净增 **+459 家**自有图，全库 `supabase.liorvix.com` 达 **3,549/5,228（67.9%）**，`:5200/api/jobs?limit=100` 保持 **99%**（自有桶 98%） |
 
 > **Phase 1 出口门禁**：上述 8 张卡全部验收通过，否则 **禁止进入 Phase 2 的正式上线切换**（Phase 2 前端的拆弹工程 F2-1 可同步准备，但岗位字段联调以 Phase 1 口径为准）。
 

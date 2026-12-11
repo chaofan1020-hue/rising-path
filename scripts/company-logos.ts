@@ -180,10 +180,12 @@ async function directFavicon(domain: string): Promise<string | null> {
  * 占位图）。所以"自有源没有"的公司应当放到生产机上重试，而不是在国内网络硬等。
  */
 const placeholderHashes = new Map<string, string | null>();
+const providerNetworkFailures = new Map<string, number>();
+const PROVIDER_BREAKER_THRESHOLD = 3;
 
 async function placeholderFor(provider: string, probeUrl: string): Promise<string | null> {
   if (placeholderHashes.has(provider)) return placeholderHashes.get(provider) ?? null;
-  const probe = await fetchBuffer(probeUrl, 8000);
+  const probe = await fetchBuffer(probeUrl, 5000);
   const hash = probe && probe.status === 200 && probe.buf.length > 0
     ? createHash('sha256').update(probe.buf).digest('hex')
     : null;
@@ -194,19 +196,14 @@ async function placeholderFor(provider: string, probeUrl: string): Promise<strin
 async function thirdPartyFavicon(domain: string): Promise<string | null> {
   const providers: Array<{ name: string; url: string; probe: string }> = [
     {
-      name: 'google-s2',
-      url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
-      probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
-    },
-    {
       name: 'unavatar',
       url: `https://unavatar.io/${domain}`,
       probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
     },
     {
-      name: 'duckduckgo',
-      url: `https://icons.duckduckgo.com/ip3/${domain}.ico`,
-      probe: 'https://icons.duckduckgo.com/ip3/no-such-company-8f3a1.liorvix.invalid.ico',
+      name: 'favicon-im',
+      url: `https://favicon.im/${encodeURIComponent(domain)}?larger=true`,
+      probe: 'https://favicon.im/no-such-company-8f3a1.liorvix.invalid?larger=true',
     },
     {
       name: 'icon-horse',
@@ -214,22 +211,38 @@ async function thirdPartyFavicon(domain: string): Promise<string | null> {
       probe: 'https://icon.horse/icon/no-such-company-8f3a1.liorvix.invalid',
     },
     {
-      name: 'favicon-im',
-      url: `https://favicon.im/${domain}`,
-      probe: 'https://favicon.im/no-such-company-8f3a1.liorvix.invalid',
+      name: 'google-s2',
+      url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
+      probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
+    },
+    {
+      name: 'duckduckgo',
+      url: `https://icons.duckduckgo.com/ip3/${domain}.ico`,
+      probe: 'https://icons.duckduckgo.com/ip3/no-such-company-8f3a1.liorvix.invalid.ico',
     },
   ];
 
   for (const provider of providers) {
-    const r = await fetchBuffer(provider.url, 8000);
-    if (!r || r.status !== 200 || r.buf.length === 0) continue;
+    const failures = providerNetworkFailures.get(provider.name) ?? 0;
+    if (failures >= PROVIDER_BREAKER_THRESHOLD) continue;
+
+    const r = await fetchBuffer(provider.url, 5000);
+    if (!r) {
+      const next = failures + 1;
+      providerNetworkFailures.set(provider.name, next);
+      if (next === PROVIDER_BREAKER_THRESHOLD) {
+        console.warn(`  ! 第三方源 ${provider.name} 连续不可达 ${next} 次，本轮熔断跳过`);
+      }
+      continue;
+    }
+    providerNetworkFailures.set(provider.name, 0);
+    if (r.status !== 200 || r.buf.length === 0) continue;
     const info = inspectImage(r.buf);
-    // 第三方兜底放宽到 32px：这批公司自有源只有小图标或干脆没有，
-    // 32px 放大到 40px 会略软，但比空白 monogram 更容易被认出来。
+    // 离线兜底要求至少 48px 方图（或 SVG >= 900B），确保 56px 列表卡片足够清晰。
     const usable = info
       ? (info.mime === 'image/svg+xml'
         ? r.buf.length >= 900
-        : info.width >= 32 && Math.abs(info.width - info.height) <= 4)
+        : info.width >= 48 && Math.abs(info.width - info.height) <= 4)
       : false;
     if (!usable) continue;
     const placeholder = await placeholderFor(provider.name, provider.probe);
@@ -347,6 +360,7 @@ async function main(): Promise<void> {
   const sb: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
 
   const retry = args.has('retry');
+  const byJobs = args.has('by-jobs');
   // --ats-only：只处理没有域名、但能拿到 ATS slug 的公司。
   // 域名缺口还很大，Top 200 里有一批站点直接封了服务器 IP，
   // 但这些公司在 Greenhouse/SmartRecruiters 上的 logo 是高清且可直接拿的。
@@ -369,11 +383,26 @@ async function main(): Promise<void> {
     }
     console.log(`外部候选 ${extraLogos.size} 条（--extra-logo-file）`);
   }
+  const jobsCountByCompany = new Map<string, number>();
+  if (byJobs) {
+    try {
+      const { data: countsData } = await sb.rpc('list_active_company_options');
+      for (const item of (countsData ?? []) as Array<{ company_name?: string; job_count?: number }>) {
+        if (item.company_name && typeof item.job_count === 'number') {
+          jobsCountByCompany.set(item.company_name, item.job_count);
+        }
+      }
+      console.log(`已加载在招岗量排序索引（${jobsCountByCompany.size} 家）`);
+    } catch {
+      console.warn('Warning: 无法读取 list_active_company_options，退回按 id 排序');
+    }
+  }
+
   let query = sb
     .from('companies')
     .select('id,name,domain,website')
     .order('id')
-    .limit(limit);
+    .limit(byJobs ? Math.max(limit, 1000) : limit);
   query = atsOnly
     ? query.is('domain', null)
     : anyDomain
@@ -387,10 +416,15 @@ async function main(): Promise<void> {
     console.error(`读取 companies 失败：${error.message}`);
     process.exit(1);
   }
-  const rows = ((data ?? []) as Row[]).map((r) => ({
+  const mappedRows = ((data ?? []) as Row[]).map((r) => ({
     ...r,
     domain: r.domain || extractDomainFromWebsiteUrl(r.website),
   }));
+  const rows = byJobs
+    ? mappedRows
+        .sort((a, b) => (jobsCountByCompany.get(b.name) ?? 0) - (jobsCountByCompany.get(a.name) ?? 0) || a.id - b.id)
+        .slice(0, limit)
+    : mappedRows;
   if (rows.length === 0) {
     console.log(atsOnly ? '没有待处理的公司（logo_status=pending 且 domain 为空）' : '没有待处理的公司（logo_status=pending 且 domain/website 非空）');
     return;
