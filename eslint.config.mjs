@@ -37,6 +37,7 @@ const eslintConfig = defineConfig([
     // reason `pnpm validate` stayed red for weeks.
     'tmp/**',
     '.tmp/**',
+    '.tmp-*/**',
     // Same category: ad-hoc browser captures under the prototype folder.
     'new_front/tmp/**',
     // Independent nested git repo (new frontend)
