@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Loader2, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { KeyRound, Loader2, RefreshCw, Trash2, UserPlus } from 'lucide-react';
+import { AdminPageShell } from '@/components/admin/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -116,22 +117,19 @@ export default function AdminAccountsPage() {
   };
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-      {permissionsLoading ? <div className="flex min-h-80 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div> : !canManageRoles ? <div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">当前管理员角色无权管理管理员账号</div> : <>
-      <div className="mb-6 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="h-5 w-5 text-zinc-900 dark:text-white" />
-          <div>
-            <h1 className="text-lg font-semibold">管理员账号</h1>
-            <p className="text-xs text-muted-foreground">直接填写邮箱即可绑定。还没有平台账号时会自动创建，之后用验证码登录后台。</p>
-          </div>
-        </div>
-        <Button variant="outline" size="sm" className="border-zinc-200 dark:border-zinc-800" onClick={() => void loadAccounts()} disabled={loading}>
-          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />刷新
+    <AdminPageShell
+      title="管理员账号"
+      description="直接填写邮箱即可绑定。还没有平台账号时会自动创建，之后用验证码登录后台。"
+      permission={ADMIN_PERMISSIONS.rolesWrite}
+      actions={
+        <Button variant="outline" size="sm" onClick={() => void loadAccounts()} disabled={loading}>
+          <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />刷新
         </Button>
-      </div>
+      }
+    >
+      {permissionsLoading ? <div className="flex min-h-80 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div> : <>
 
-      <section className="mb-6 rounded-lg border bg-background p-4">
+      <section className="admin-surface mb-6 p-4 sm:p-5">
         <div className="mb-3 flex items-center gap-2 font-medium"><UserPlus className="h-4 w-4" />新增管理员邮箱</div>
         <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto] sm:items-end">
           <div>
@@ -145,14 +143,14 @@ export default function AdminAccountsPage() {
               <SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          <Button onClick={() => void bindAccount()} disabled={saving || !email.trim()}>
+          <Button className="admin-lime-btn" onClick={() => void bindAccount()} disabled={saving || !email.trim()}>
             {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <KeyRound className="mr-2 h-4 w-4" />}绑定
           </Button>
         </div>
         {message && <p className="mt-3 text-sm text-muted-foreground">{message}</p>}
       </section>
 
-      <section className="overflow-hidden rounded-lg border bg-background">
+      <section className="admin-surface overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-sm">
             <thead className="border-b bg-muted/40"><tr><th className="px-4 py-3 text-left">邮箱</th><th className="px-4 py-3 text-left">角色</th><th className="px-4 py-3 text-left">状态</th><th className="px-4 py-3 text-left">最近登录</th><th className="px-4 py-3 text-right">操作</th></tr></thead>
@@ -196,6 +194,6 @@ export default function AdminAccountsPage() {
         </AlertDialogContent>
       </AlertDialog>
       </>}
-    </main>
+    </AdminPageShell>
   );
 }

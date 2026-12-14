@@ -40,6 +40,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useAdminPermissions } from "@/components/admin-shell";
+import { AdminPageShell } from "@/components/admin/page-shell";
 import { JobRotationChangesPanel } from "@/components/admin/job-rotation-panel";
 import { ADMIN_PERMISSIONS } from "@/lib/admin-permission-constants";
 
@@ -753,69 +754,36 @@ export default function JobSyncDashboardPage() {
         left.companyName.localeCompare(right.companyName, "zh"),
     );
   }, [dashboard, field, search, status]);
-  if (permissionsLoading || (loading && !dashboard))
-    return (
-      <main className="min-h-screen p-8">
-        <div className="mx-auto max-w-[1800px] space-y-5">
-          <div className="h-48 animate-pulse rounded-xl bg-muted" />
-          <div className="grid gap-5 sm:grid-cols-2">
-            {Array.from({ length: 6 }).map((_, index) => (
-          <div
-                key={index}
-                className="h-52 animate-pulse rounded-xl bg-muted"
-              />
-            ))}
-          </div>
-        </div>
-      </main>
-    );
-  if (!allowed)
-    return (
-      <main className="p-8">
-        <Card>
-          <CardContent className="py-12 text-center text-sm text-muted-foreground">
-            当前管理员没有查看岗位同步大屏的权限。
-          </CardContent>
-        </Card>
-      </main>
-    );
   const summary = dashboard?.summary;
   const feed = summary?.feed;
   const active = summary?.activeRun;
   const activeRuns = summary?.activeRuns || [];
   return (
-    <main className="min-h-[calc(100vh-4rem)] bg-muted/20 px-4 py-6 md:px-8 md:py-8">
-      <div className="mx-auto max-w-[1800px] space-y-5">
-        <header className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
-          <div>
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Activity className="h-4 w-4 text-primary" />
-              岗位同步运行台
-            </div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight md:text-3xl">
-              岗位同步
-            </h1>
-            <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-              只报告真正要处理的公司。缺字段和小差额算质量缺口，不进覆盖工单。
-            </p>
+    <AdminPageShell
+      title="岗位采集与同步"
+      description="只报告真正要处理的公司。缺字段和小差额算质量缺口，不进覆盖工单。"
+      permission={ADMIN_PERMISSIONS.jobsRead}
+      actions={
+        <div className="flex items-center gap-2">
+          <span className="hidden text-xs text-muted-foreground sm:inline">每 60 秒自动刷新</span>
+          <Button variant="outline" size="sm" onClick={() => void fetchDashboard()} disabled={loading}>
+            <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? "animate-spin" : ""}`} />刷新
+          </Button>
+        </div>
+      }
+    >
+      {permissionsLoading || (loading && !dashboard) ? (
+        <div className="space-y-5">
+          <div className="h-48 animate-pulse rounded-xl bg-muted" />
+          <div className="grid gap-5 sm:grid-cols-2">
+            {Array.from({ length: 6 }).map((_, index) => (
+              <div key={index} className="h-52 animate-pulse rounded-xl bg-muted" />
+            ))}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">
-              每 60 秒自动刷新
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void fetchDashboard()}
-              disabled={loading}
-            >
-              <RefreshCw
-                className={`mr-1.5 h-4 w-4 ${loading ? "animate-spin" : ""}`}
-              />
-              刷新
-            </Button>
-          </div>
-        </header>
+        </div>
+      ) : (
+      <>
+      <div className="space-y-5">
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1352,6 +1320,8 @@ export default function JobSyncDashboardPage() {
           )}
         </SheetContent>
       </Sheet>
-    </main>
+      </>
+      )}
+    </AdminPageShell>
   );
 }

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useAdminPermissions } from '@/components/admin-shell';
+import { AdminPageShell } from '@/components/admin/page-shell';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 import {
   Loader2, Building2, MessageSquare, Dna, CheckCircle2, RefreshCw,
@@ -210,27 +211,22 @@ function DNAReviewContent() {
 
   return (
     <div className="bg-background">
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 md:py-8">
+      <AdminPageShell
+        title="企业基因与反馈审查"
+        description="审查低分真实度反馈、编辑并发布企业面试基因（version+1）。"
+        permission={ADMIN_PERMISSIONS.dnaRead}
+      >
         {permissionsLoading ? (
           <div className="flex min-h-80 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-zinc-400" /></div>
-        ) : !canReadDNA ? (
-          <div className="rounded-lg border border-dashed py-20 text-center text-sm text-muted-foreground">当前管理员角色无权查看 DNA 审核台</div>
         ) : <>
-        <div className="mb-6 flex items-start gap-3">
-          <Dna className="mt-0.5 h-5 w-5 shrink-0 text-zinc-900 dark:text-white" />
-          <div>
-            <h1 className="text-xl font-semibold">面试基因审查</h1>
-            <p className="mt-1 text-sm text-muted-foreground">审查真实度反馈，维护企业面试基因和版本历史。</p>
-          </div>
-        </div>
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {TABS.map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
-              className={`h-9 rounded-md border px-3 text-sm transition-colors ${
+              className={`h-9 rounded-lg border px-3 text-sm font-medium transition-colors ${
                 tab === t.key
-                  ? 'border-primary bg-primary text-primary-foreground'
+                  ? 'admin-lime-btn'
                   : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
               }`}
             >
@@ -416,7 +412,7 @@ function DNAReviewContent() {
                     <Button
                       onClick={saveDNA}
                       disabled={!canPublishDNA || saving || !dnaText.trim()}
-                      className="h-9 px-4"
+                      className="admin-lime-btn h-9 px-4"
                     >
                       {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : '保存基因（版本 +1）'}
                     </Button>
@@ -433,7 +429,7 @@ function DNAReviewContent() {
           </div>
         </div>
         </>}
-      </main>
+      </AdminPageShell>
     </div>
   );
 }

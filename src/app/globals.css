@@ -532,3 +532,131 @@ body[data-job-sync-dashboard='true'] [class~='text-[11px]'] {
   font-size: 0.8125rem;
   line-height: 1.125rem;
 }
+
+/* ============================================================
+ * Unified Liorvix Admin Design System Tokens ([data-admin-shell])
+ * Maps directly onto liorvix-web light/dark workspace palette.
+ * ============================================================ */
+[data-admin-shell],
+[data-admin-login] {
+  --admin-bg: #f8f9f8;
+  --admin-sur: #ffffff;
+  --admin-sur-2: #f1f4f3;
+  --admin-ink: #001d21;
+  --admin-muted: #52676a;
+  --admin-muted-2: #768b8e;
+  --admin-line: #dce3e1;
+  --admin-line-soft: #e9eeec;
+  --admin-lime: #e8fe64;
+  --admin-lime-deep: #c3de1e;
+  --admin-on-lime: #001d21;
+  --admin-shadow: 0 1px 2px rgba(0, 29, 33, 0.04), 0 8px 24px rgba(0, 29, 33, 0.04);
+  background-color: var(--admin-bg);
+  color: var(--admin-ink);
+}
+
+[data-admin-shell][data-admin-theme='dark'],
+[data-admin-login][data-admin-theme='dark'],
+.dark [data-admin-shell],
+.dark [data-admin-login] {
+  --admin-bg: #071618;
+  --admin-sur: #0c1f22;
+  --admin-sur-2: #11292d;
+  --admin-ink: #ecf2f0;
+  --admin-muted: #98b0ac;
+  --admin-muted-2: #6d8884;
+  --admin-line: #1c383d;
+  --admin-line-soft: #142c30;
+  --admin-lime: #e8fe64;
+  --admin-lime-deep: #d4ec45;
+  --admin-on-lime: #071618;
+  --admin-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.25);
+  color-scheme: dark;
+}
+
+.admin-surface {
+  background-color: var(--admin-sur);
+  border: 1px solid var(--admin-line);
+  border-radius: 0.875rem;
+  box-shadow: var(--admin-shadow);
+}
+
+.admin-lime-btn {
+  background-color: var(--admin-lime);
+  color: var(--admin-on-lime);
+  border: 1px solid var(--admin-lime-deep);
+  font-weight: 600;
+}
+
+.admin-lime-btn:hover:not(:disabled) {
+  background-color: var(--admin-lime-deep);
+}
+
+[data-admin-shell][data-admin-theme='dark'] [data-slot='card'],
+[data-admin-shell][data-admin-theme='dark'] .bg-white {
+  background-color: var(--admin-sur);
+  border-color: var(--admin-line);
+  color: var(--admin-ink);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .bg-zinc-50,
+[data-admin-shell][data-admin-theme='dark'] .bg-zinc-100 {
+  background-color: var(--admin-sur-2);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .text-zinc-900,
+[data-admin-shell][data-admin-theme='dark'] .text-zinc-800 {
+  color: var(--admin-ink);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .text-zinc-600,
+[data-admin-shell][data-admin-theme='dark'] .text-zinc-500 {
+  color: var(--admin-muted);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .border-zinc-200 {
+  border-color: var(--admin-line);
+}
+
+[data-admin-shell] [data-slot='card'] {
+  background-color: var(--admin-sur);
+  border-color: var(--admin-line);
+  border-radius: 0.875rem;
+  box-shadow: var(--admin-shadow);
+}
+
+[data-admin-shell] table {
+  border-collapse: collapse;
+}
+
+[data-admin-shell] thead th {
+  color: var(--admin-muted);
+  font-weight: 600;
+  background-color: var(--admin-sur-2);
+  border-bottom: 1px solid var(--admin-line);
+}
+
+[data-admin-shell] tbody tr {
+  border-bottom: 1px solid var(--admin-line-soft);
+}
+
+[data-admin-shell] tbody tr:hover {
+  background-color: var(--admin-sur-2);
+}
+
+[data-admin-shell] input:not([type='checkbox']):not([type='radio']),
+[data-admin-shell] select,
+[data-admin-shell] textarea {
+  background-color: var(--admin-sur-2);
+  border-color: var(--admin-line);
+  color: var(--admin-ink);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .text-muted-foreground {
+  color: var(--admin-muted);
+}
+
+[data-admin-shell][data-admin-theme='dark'] .bg-zinc-900 {
+  background-color: var(--admin-lime);
+  color: var(--admin-on-lime);
+}

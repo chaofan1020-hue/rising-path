@@ -107,7 +107,13 @@ export function AdminOverviewPanel({ initialAnalytics }: { initialAnalytics: Ana
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <span className="shrink-0 text-sm text-muted-foreground">时间范围：</span>
           {(Object.keys(RANGE_LABELS) as Array<keyof typeof RANGE_LABELS>).map((item) => (
-            <Button key={item} variant={range === item ? 'default' : 'outline'} size="sm" className="h-8 px-3 text-xs" onClick={() => setRange(item)}>
+            <Button
+              key={item}
+              variant={range === item ? 'default' : 'outline'}
+              size="sm"
+              className={`h-8 px-3 text-xs ${range === item ? 'admin-lime-btn' : ''}`}
+              onClick={() => setRange(item)}
+            >
               {RANGE_LABELS[item]}
             </Button>
           ))}

@@ -102,24 +102,51 @@ export function AdminLoginForm({
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 p-4 dark:bg-zinc-950">
-      <Card className="w-full max-w-md border-zinc-200 shadow-sm dark:border-zinc-800">
+    <div
+      data-admin-login
+      className="flex min-h-screen items-center justify-center p-4 sm:p-6"
+      style={{ backgroundColor: 'var(--admin-bg)', color: 'var(--admin-ink)' }}
+    >
+      <Card
+        className="w-full max-w-md shadow-sm"
+        style={{ backgroundColor: 'var(--admin-sur)', borderColor: 'var(--admin-line)', color: 'var(--admin-ink)' }}
+      >
         <CardHeader className="text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-white dark:text-zinc-900">
+          <div
+            className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl"
+            style={{ backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)' }}
+          >
             <ShieldCheck className="h-5 w-5" />
           </div>
-          <CardTitle>运营后台登录</CardTitle>
-          <CardDescription>
+          <CardTitle className="text-xl tracking-tight">Liorvix 运营后台</CardTitle>
+          <CardDescription style={{ color: 'var(--admin-muted)' }}>
             {passwordLoginAllowed
-              ? '尚未绑定超级管理员时，可先用启动密码进入，再在「管理员」里绑定邮箱。'
-              : '使用已绑定的管理员邮箱收取验证码。'}
+              ? '尚未绑定超级管理员时，可先用启动密码进入，再在「管理员账号」里绑定邮箱。'
+              : '使用已绑定的管理员邮箱收取一次性验证码登录。'}
           </CardDescription>
         </CardHeader>
         <CardContent>
           {passwordLoginAllowed && (
-            <div className="mb-4 flex rounded-lg border border-zinc-200 p-1 dark:border-zinc-800">
-              <button type="button" className={`flex-1 rounded-md px-3 py-1.5 text-sm ${mode === 'otp' ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900' : 'text-zinc-600'}`} onClick={() => { setMode('otp'); setError(''); }}>邮箱验证码</button>
-              <button type="button" className={`flex-1 rounded-md px-3 py-1.5 text-sm ${mode === 'password' ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900' : 'text-zinc-600'}`} onClick={() => { setMode('password'); setError(''); }}>启动密码</button>
+            <div
+              className="mb-4 flex rounded-xl border p-1"
+              style={{ borderColor: 'var(--admin-line)', backgroundColor: 'var(--admin-sur-2)' }}
+            >
+              <button
+                type="button"
+                className="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+                style={mode === 'otp' ? { backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)', fontWeight: 600 } : { color: 'var(--admin-muted)' }}
+                onClick={() => { setMode('otp'); setError(''); }}
+              >
+                邮箱验证码
+              </button>
+              <button
+                type="button"
+                className="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+                style={mode === 'password' ? { backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)', fontWeight: 600 } : { color: 'var(--admin-muted)' }}
+                onClick={() => { setMode('password'); setError(''); }}
+              >
+                启动密码
+              </button>
             </div>
           )}
           {mode === 'password' && passwordLoginAllowed ? (
@@ -137,11 +164,11 @@ export function AdminLoginForm({
                 />
               </div>
               {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="w-full bg-zinc-900 text-white hover:bg-zinc-800" disabled={loading || !password}>
+              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !password}>
                 {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <KeyRound className="mr-2 h-4 w-4" />}
                 进入后台
               </Button>
-              <p className="text-xs text-muted-foreground">绑定至少一名超级管理员后，启动密码会自动关闭。</p>
+              <p className="text-xs" style={{ color: 'var(--admin-muted-2)' }}>绑定至少一名超级管理员后，启动密码会自动关闭。</p>
             </form>
           ) : step === 'email' ? (
             <form onSubmit={(event) => void sendCode(event)} className="space-y-4">
@@ -169,14 +196,14 @@ export function AdminLoginForm({
                 resetSignal={captchaKey}
               />
               {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="w-full bg-zinc-900 text-white hover:bg-zinc-800" disabled={loading || !email || !captchaReady || (captchaEnabled && !captchaToken)}>
+              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !email || !captchaReady || (captchaEnabled && !captchaToken)}>
                 {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}
                 发送验证码
               </Button>
             </form>
           ) : (
             <form onSubmit={(event) => void verifyCode(event)} className="space-y-4">
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm" style={{ color: 'var(--admin-muted)' }}>
                 6 位数字验证码已发往 {email}。请填邮件里的验证码，不要点注册确认链接。
               </p>
               <div>
@@ -192,9 +219,9 @@ export function AdminLoginForm({
                   required
                 />
               </div>
-              {message && <p className="text-sm text-muted-foreground">{message}</p>}
+              {message && <p className="text-sm" style={{ color: 'var(--admin-muted)' }}>{message}</p>}
               {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="w-full bg-zinc-900 text-white hover:bg-zinc-800" disabled={loading || !code}>
+              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !code}>
                 {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 登录
               </Button>

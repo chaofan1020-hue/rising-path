@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ChevronLeft, ChevronRight, Loader2, Search, Trash2, Users } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, Search, Trash2 } from 'lucide-react';
+import { AdminPageShell } from '@/components/admin/page-shell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -151,20 +152,15 @@ export default function AdminStudentsPage() {
     }
   };
 
-  if (permissionsLoading) return <main className="flex min-h-80 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin" /></main>;
-  if (!allowed) return <main className="mx-auto max-w-6xl px-4 py-8"><div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">当前管理员角色无权查看学生目录</div></main>;
-
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl font-semibold"><Users className="h-5 w-5" />学员</h1>
-          <p className="mt-1 text-sm text-zinc-500">没有姓名时用邮箱名区分。可搜姓名、邮箱、学校或短码。</p>
-        </div>
-        <p className="pt-1 text-sm text-muted-foreground">共 {number(total)} 名</p>
-      </div>
-      <Card className="mt-6 border-zinc-200 shadow-sm dark:border-zinc-800">
+    <AdminPageShell
+      title="学员与简历"
+      description="没有姓名时用邮箱名区分。可搜姓名、邮箱、学校或短码。"
+      permission={ADMIN_PERMISSIONS.usersRead}
+      actions={<span className="text-xs font-medium" style={{ color: 'var(--admin-muted)' }}>共 {number(total)} 名</span>}
+    >
+      <Card>
         <CardContent className="p-5 sm:p-6">
           <div className="mb-5 flex flex-col gap-3 sm:flex-row">
             <div className="relative flex-1">
@@ -258,6 +254,6 @@ export default function AdminStudentsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </main>
+    </AdminPageShell>
   );
 }
