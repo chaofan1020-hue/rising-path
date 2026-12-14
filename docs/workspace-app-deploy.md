@@ -1,14 +1,23 @@
 # 独立工作台部署与登录方案
 
-> 适用对象：`workspace-app/`（`node server.mjs`，默认 `:5300`）作为独立站点上线，
-> 旧 Next 站（`src/`，生产 `liorvix.service`，默认 `:5000`）继续提供 API、登录页与老页面。
+> **2026-12-14 状态更新（先读这一段）**
+>
+> - 目录 / 仓库已更名：`workspace-app/` → `liorvix-web/`（独立 git 仓库，生产建议放 `/opt/liorvix-web`）。
+> - 登录页已由新前端自建：`/login` 直接由 `liorvix-web/login.html` 提供，不再反代旧站；
+>   下文 2026-12-07 版本里「登录页资源靠 `/_next/*` 代理」的结论只对
+>   `/auth/callback` 回跳页与 `/admin` 后台仍然成立。
+> - 上线操作以 `liorvix-web/deploy/README.md` 与 `liorvix-web/deploy/CHECKLIST.md` 为准。
+
+> 适用对象：`liorvix-web/`（`node server.mjs`，默认 `:5300`）作为独立站点上线，
+> 后端 Next（`src/`，生产 `liorvix.service`，默认 `:5000`）继续提供 API、`/admin` 后台与
+> `/auth/callback` 回跳页；`/login` 已由 `liorvix-web/login.html` 自建。
 >
 > 状态：2026-12-07 第一版。登录代理已改完并本地实测；**登录回跳只完成诊断与补丁方案，
 > 本次没有修改 `src/`**，需要下一次改动 + 域名/邮箱决策后才能闭环。
 >
 > 相关文档：[deployment.md](deployment.md)（旧站发布/回滚）、
 > [new-frontend-port-plan.md](new-frontend-port-plan.md)（工作台拆分背景）、
-> `workspace-app/README.md`（本地运行与代理行为）。
+> `liorvix-web/README.md`（本地运行与代理行为）。
 
 ---
 
@@ -255,7 +264,7 @@ sudo nginx -t && sudo systemctl reload nginx
 | `src/app/login/page.tsx:137,149,199,373,485` | 登录/注册/OTP 成功后一律 `router.replace('/home')` 或 `/ai-match` | 永远回旧站自己的路由 |
 | `src/app/auth/callback/page.tsx:93-95` | `next` 只接受 `/` 开头且非 `//` 的相对路径 | 绝对地址（含 `http://127.0.0.1:5300/...`）被丢弃，回落 `/home` |
 | `src/app/login/page.tsx:409-413` | OAuth 回调写死 `https://liorvix.com/auth/callback?next=/home` | 从新域发起的 OAuth 也会在旧域完成 |
-| `workspace-app/bridge.js:34-37` | 401 跳 `loginBase + '/login?next=' + encodeURIComponent(location.pathname + location.hash)` | 只发**相对路径**，不带 origin |
+| `liorvix-web/bridge.js:34-37` | 401 跳 `loginBase + '/login?next=' + encodeURIComponent(location.pathname + location.hash)` | 只发**相对路径**，不带 origin |
 
 本地实测（5300 上的真实 Next 登录页）：
 
@@ -353,7 +362,7 @@ const next = resolveNext(
 if (mounted) window.location.replace(next);
 ```
 
-**(4) `workspace-app/bridge.js`（由工作台任务改，本任务未动）**
+**(4) `liorvix-web/bridge.js`（由工作台任务改，本任务未动）**
 
 ```js
 function loginUrl() {
@@ -379,7 +388,7 @@ NEXT_PUBLIC_WORKSPACE_ORIGIN=https://app.liorvix.com   # 本地：http://127.0.0
 
 ### 4.3.1 已落地实现（2026-12-07，已解决）
 
-> 本节描述**当前代码**。改动只碰登录回跳：登录 UI、鉴权接口、`workspace-app/` 均未动。
+> 本节描述**当前代码**。改动只碰登录回跳：登录 UI、鉴权接口、`liorvix-web/` 均未动。
 
 **改动**
 
@@ -424,7 +433,7 @@ $ pnpm run ts-check   # 通过
 $ pnpm exec eslint src/app/login src/lib/auth-return-to.ts scripts/test-auth-return-to.ts   # 0 error
 ```
 
-浏览器实测（headless Chromium + 旧站 dev server `:5200` + 真实 `workspace-app` `:5300`）：
+浏览器实测（headless Chromium + 旧站 dev server `:5200` + 真实 `liorvix-web` `:5300`）：
 
 ```text
 PASS  allowlisted absolute + hash   /login?next=http%3A%2F%2F127.0.0.1%3A5300%2F%23jobs -> http://127.0.0.1:5300/#jobs
@@ -444,7 +453,7 @@ offsite attempts: none
 
 **仍遗留**
 
-1. 跨域时 `next` 必须是**绝对地址**。`workspace-app/bridge.js:34-37` 目前只传
+1. 跨域时 `next` 必须是**绝对地址**。`liorvix-web/bridge.js:34-37` 目前只传
    `location.pathname + location.hash`（相对路径），本地 `loginBase` 指向旧站 `:5200` 时，
    相对 `next` 会被解析成旧站自己的路径，仍然回不到 5300。这属于工作台任务，不在本次范围。
 2. **登录态不跨 origin**：会话存在 `localStorage['liorvix.auth.session.v1']`
@@ -482,7 +491,7 @@ offsite attempts: none
 ### 4.5 Cookie / token 存储注意
 
 - 工作台的会话来源是 Supabase 浏览器客户端，存储在 **`localStorage['liorvix.auth.session.v1']`**
-  （`workspace-app/bridge.js:9`、`src/lib/supabase-browser.ts:21`），**不是 Cookie**。
+  （`liorvix-web/bridge.js:9`、`src/lib/supabase-browser.ts:21`），**不是 Cookie**。
   `localStorage` 按 origin 隔离：`liorvix.com` 与 `app.liorvix.com` 互不可见。
 - 因此“同域反代”是让登录态可用的前提；一旦 `/login` 跑在旧域，新域拿不到 token。
 - 管理员会话用 HttpOnly Cookie（`ADMIN_SESSION_COOKIE`），host-only；不要给新域复用，
@@ -509,7 +518,7 @@ After=network.target
 Type=simple
 User=www-data
 Group=www-data
-WorkingDirectory=/opt/liorvix/workspace-app
+WorkingDirectory=/opt/liorvix-web
 
 # 5300 只监听本机，由 nginx 对外；API_ORIGIN 指向生产 Next（liorvix.service）
 Environment=NODE_ENV=production
@@ -543,14 +552,14 @@ curl -fsS http://127.0.0.1:5300/ >/dev/null && echo "workspace ok"
 > 如果 Node 不在 `/usr/bin/node`，`command -v node` 查到什么就写什么（systemd 不读 shell PATH）。
 > 环境变量也可以用 `EnvironmentFile=/etc/liorvix/workspace.env` 集中管理，
 > 注意该文件不要进 git。模板见
-> [`workspace-app/deploy/production.env.example`](../workspace-app/deploy/production.env.example)：
+> [`liorvix-web/deploy/production.env.example`](../liorvix-web/deploy/production.env.example)：
 > `NODE_ENV` / `PORT` / `HOST` / `API_ORIGIN` / `WORKSPACE_ALLOWED_ORIGINS` 五项都带注释，
 > 开头写清了「生产必须同域反代」的四段路径分流。
 
 ### 5.2 PM2（备选）
 
 ```bash
-cd /opt/liorvix/workspace-app
+cd /opt/liorvix-web
 pm2 start server.mjs \
   --name liorvix-workspace \
   --time \
@@ -562,13 +571,13 @@ pm2 startup   # 按提示执行它输出的 root 命令
 等价 ecosystem 文件（环境更可控）：
 
 ```js
-// /opt/liorvix/workspace-app/ecosystem.config.cjs
+// /opt/liorvix-web/ecosystem.config.cjs
 module.exports = {
   apps: [
     {
       name: 'liorvix-workspace',
       script: 'server.mjs',
-      cwd: '/opt/liorvix/workspace-app',
+      cwd: '/opt/liorvix-web',
       instances: 1,
       autorestart: true,
       max_memory_restart: '256M',
@@ -611,7 +620,7 @@ PM2 与 systemd 二选一，不要同时托管 5300，否则会抢端口/产生�
 
 ```bash
 node tmp/sse-upstream.mjs                         # 另开终端，监听 5998
-cd workspace-app && PORT=5311 API_ORIGIN=http://127.0.0.1:5998 node server.mjs
+cd liorvix-web && PORT=5311 API_ORIGIN=http://127.0.0.1:5998 node server.mjs
 node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
 ```
 
@@ -643,8 +652,8 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
    sudo systemctl disable --now liorvix-workspace.service
    # PM2：pm2 stop liorvix-workspace && pm2 save
    ```
-3. **代码回滚**：`workspace-app/` 与旧站同仓，直接
-   `git checkout <上一版> -- workspace-app`（或整仓回滚 `liorvix-deploy --rollback <sha>`），
+3. **代码回滚**：`liorvix-web/` 与旧站同仓，直接
+   `git checkout <上一版> -- liorvix-web`（或整仓回滚 `liorvix-deploy --rollback <sha>`），
    5300 是静态服务，不需要 build。
 4. **验证**：`curl -fsS https://liorvix.com/`、`/login`、`/api/jobs` 正常；
    `systemctl status liorvix.service` 仍是 `active`。
@@ -680,7 +689,7 @@ node tmp/sse-probe.mjs http://127.0.0.1:5311/api/interview/chat
 域名 / `NODE_ENV` / 登录白名单」这类只靠记性才不出错的项。
 
 ```bash
-cd /opt/liorvix/workspace-app
+cd /opt/liorvix-web
 node scripts/preflight.mjs            # 人读
 node scripts/preflight.mjs --json     # CI / 部署脚本（有 FAIL 时同样 exit 1）
 ```
@@ -782,16 +791,16 @@ PASS  登录白名单         未设置，使用默认本地白名单 ...
 
 | 文件 | 说明 |
 | --- | --- |
-| [`workspace-app/deploy/nginx.conf`](../workspace-app/deploy/nginx.conf) | 完整 server 块：静态白名单（html/js/css `no-store`、`assets/**` 1h）、`/api/`、`/login`、`/_next/` 反代、SSE `proxy_buffering off` + `proxy_read_timeout 300s`、`client_max_body_size 12m`、安全头、gzip、HTTPS 注释 |
-| [`workspace-app/deploy/liorvix-workspace.service`](../workspace-app/deploy/liorvix-workspace.service) | systemd unit：`EnvironmentFile=/etc/liorvix/workspace.env`、`ExecStart=node server.mjs`、`Restart=always`、`ProtectSystem=strict` / `NoNewPrivileges` / `PrivateTmp` 等加固 |
-| [`workspace-app/deploy/README.md`](../workspace-app/deploy/README.md) | 从零部署手册：Node 20+、目录、env、systemd、nginx、5 条验证命令、更新、回滚、Docker、排障 |
-| [`workspace-app/Dockerfile`](../workspace-app/Dockerfile) | `node:22-alpine`，非 root（`node`）、`EXPOSE 5300`、`HEALTHCHECK` 打 `/`、`CMD node server.mjs` |
-| [`workspace-app/.dockerignore`](../workspace-app/.dockerignore) | 构建上下文排除 `.env` / `.git` / `tmp` / `deploy` / `Dockerfile` |
+| [`liorvix-web/deploy/nginx.conf`](../liorvix-web/deploy/nginx.conf) | 完整 server 块：静态白名单（html/js/css `no-store`、`assets/**` 1h）、`/api/`、`/login`、`/_next/` 反代、SSE `proxy_buffering off` + `proxy_read_timeout 300s`、`client_max_body_size 12m`、安全头、gzip、HTTPS 注释 |
+| [`liorvix-web/deploy/liorvix-workspace.service`](../liorvix-web/deploy/liorvix-workspace.service) | systemd unit：`EnvironmentFile=/etc/liorvix/workspace.env`、`ExecStart=node server.mjs`、`Restart=always`、`ProtectSystem=strict` / `NoNewPrivileges` / `PrivateTmp` 等加固 |
+| [`liorvix-web/deploy/README.md`](../liorvix-web/deploy/README.md) | 从零部署手册：Node 20+、目录、env、systemd、nginx、5 条验证命令、更新、回滚、Docker、排障 |
+| [`liorvix-web/Dockerfile`](../liorvix-web/Dockerfile) | `node:22-alpine`，非 root（`node`）、`EXPOSE 5300`、`HEALTHCHECK` 打 `/`、`CMD node server.mjs` |
+| [`liorvix-web/.dockerignore`](../liorvix-web/.dockerignore) | 构建上下文排除 `.env` / `.git` / `tmp` / `deploy` / `Dockerfile` |
 
 要点：
 
 - **两种形态二选一**：A. `node server.mjs`（5300）+ nginx 反代（systemd/Docker 用这个）；
-  B. nginx 直接服务 `workspace-app` 静态（`nginx.conf` 默认形态，不需要 5300）。
+  B. nginx 直接服务 `liorvix-web` 静态（`nginx.conf` 默认形态，不需要 5300）。
   切换方式写在 `nginx.conf` 末尾的「备选」注释块。
 - `nginx.conf` 的 upstream 默认写 **5200（本地 dev）**；systemd unit 与
   `/etc/liorvix/workspace.env` 的 `API_ORIGIN` 默认写 **5000（生产 Next）**。
@@ -809,5 +818,5 @@ PASS  登录白名单         未设置，使用默认本地白名单 ...
 
 | 文件 | 说明 |
 | --- | --- |
-| [`workspace-app/scripts/preflight.mjs`](../workspace-app/scripts/preflight.mjs) | 上线前预检：8 项 PASS/WARN/FAIL、`--json`、FAIL 时 `exit 1`；零依赖只读 GET（详见 §8.1） |
-| [`workspace-app/deploy/production.env.example`](../workspace-app/deploy/production.env.example) | 生产环境变量模板：`NODE_ENV` / `PORT` / `HOST` / `API_ORIGIN` / `WORKSPACE_ALLOWED_ORIGINS`，注释写清同域反代的四段路径分流与白名单由旧站进程消费 |
+| [`liorvix-web/scripts/preflight.mjs`](../liorvix-web/scripts/preflight.mjs) | 上线前预检：8 项 PASS/WARN/FAIL、`--json`、FAIL 时 `exit 1`；零依赖只读 GET（详见 §8.1） |
+| [`liorvix-web/deploy/production.env.example`](../liorvix-web/deploy/production.env.example) | 生产环境变量模板：`NODE_ENV` / `PORT` / `HOST` / `API_ORIGIN` / `WORKSPACE_ALLOWED_ORIGINS`，注释写清同域反代的四段路径分流与白名单由旧站进程消费 |
