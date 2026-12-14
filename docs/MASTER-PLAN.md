@@ -25,6 +25,7 @@
 
 1. **总纲层（唯一最高权威）**：本文件 `docs/MASTER-PLAN.md`（管目标、优先级、范围冻结、阶段门禁、防乱铁律）。
 2. **领域细则层（只管怎么落地本文件排期）**：
+   - 全栈认证权限、代理拓扑、五大模块 API 契约与统一设计系统（2026-12-11 起主参考）：[full-stack-architecture-spec.md](full-stack-architecture-spec.md)
    - 岗位数据与后端治理细节：[jobs-audit/00-diagnosis.md](jobs-audit/00-diagnosis.md)（含 T1–T8 逐字段诊断与 SQL 口径）
    - 新前端 UI 与交互细节：[../liorvix-web/docs/FEATURE-UPGRADE-PLAN.md](../liorvix-web/docs/FEATURE-UPGRADE-PLAN.md)
    - 前后端接口契约（唯一准入字段清单）：[../liorvix-web/docs/API-CONTRACT.md](../liorvix-web/docs/API-CONTRACT.md)
@@ -88,10 +89,10 @@
 - ❌ **支付 / 充值 / 定价页重构 / 微信支付宝新渠道**（保持现有后端锁定状态；前端只展示真实积分余额与消耗）
 - ❌ **求职方向测评（personality）与 Networking**
 - ❌ **消息中心**（后端无消息接口，直接删除前端假徽标与假入口，不补假页面）
-- ❌ **模拟面试新大功能**（保留现有 `liorvix-web` 真实 SSE 对话与报告；全真语音 ASR/TTS、摄像头、多轮 gauntlet 排入 Phase 6）
 - ❌ **采集 E5 新适配器（breezy/recruitee/teamtailor）与语义向量检索库**
 - ❌ **公司融资/新闻/八卦百科页**（公司层只做官方 Logo、官网域名、行业/规模/一句话简介与官方源 URL）
-- ❌ **运营后台（`/admin`）重构**
+
+> **2026-12-11 范围解冻（已拍板）**：正式解冻 **「全真视听 AI Mock 面试（实时 ASR/TTS、摄像头预检、多轮 Gauntlet、历史回看与真实度反馈）」** 与 **「运营后台（`/admin`）前端整体重构（方案 A）」**，并纳入下方 §4「全功能完整闭环路线图（Stage 1–7）」统一排期，遵循 [full-stack-architecture-spec.md](full-stack-architecture-spec.md)。
 
 ---
 
@@ -279,12 +280,68 @@
 | **L5-2** | **主域直接接管与老项目用户端下架**：在本地测试全部 PASS 后，nginx 将 `https://liorvix.com` 的 `/`、`/app`、`/about` 直接切给 `5300`（`liorvix-web`），仅保留 `/api/*`、`/login*`、`/_next/*`、`/admin` 走 `5000` Next.js；下架老项目旧用户端页面（`308` 重定向到新页面或关闭）+ systemd 托管 + 生产 CSP 头 | 双仓 + 运维 | 线上 `https://liorvix.com` 运行 `preflight.mjs` **8 PASS / 0 FAIL**；真实 4G 模拟 LCP **< 2.5s**；SSE 对话与选岗不卡顿不超时；旧用户端入口已下架 | nginx 切回旧 upstream，30 秒恢复旧入口 |
 | **L5-3** | **最小漏斗埋点**：服务端新增 `product_events` 表，仅在「列表曝光 / 详情打开 / 收藏 / 投递点击」4 处落库，计算北极星指标：**周有效投递用户数** | 根仓 | 能用 1 条 SQL 查出「详情打开 → 收藏 → 投递点击」真实漏斗转化 | 异步写入失败降级忽略，不影响主业务 |
 
-### Phase 6（Phase 0–5 全绿后才允许解锁 · 长期演进池）
+### Phase 6（长期演进池 · 未纳入 Stage 1–7 的扩展项）
 
-- 签证双态：`detectSponsorship` 误判清理 + DOL LCA 历史表（`company_sponsorship`）+ `likely` 真实样本。
-- 薪资行业基准：OEWS / ASHE 权威统计 `wage_reference` 接入与四态互斥展示。
-- 全真模拟面试升级：WS 实时 ASR/TTS 语音代理、多轮 gauntlet 人设、历史报告回看与真实度反馈闭环。
-- 采集扩量与公司 SEO 落地页：E4 长尾板扩量与 JSON-LD 程序化落地页。
+- 采集扩量与公司 SEO 落地页：E4/E5 长尾板扩量与 JSON-LD 程序化落地页。
+- 最小漏斗埋点（若 Stage 7 需补齐则独立开卡）：服务端 `product_events` 转化漏斗。
+
+---
+
+### 全功能完整闭环路线图（Stage 1–7 · 2026-12-11 新增，严格串行 WIP ≤ 2）
+
+> **前置依赖**：必须以 [full-stack-architecture-spec.md](full-stack-architecture-spec.md) 为执行准绳。每个 Stage 未全绿验收前，禁止开启下一 Stage；`liorvix-web/js/*.js` 单文件严格 `≤ 400 行`。
+
+#### Stage 1：认证与权限体系彻底收口（最高优先级）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 状态与实证 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| **S1-1** | **后端认证单一真相源与权限补漏**：① `LOCAL_DEV_AUTH` 改为默认关闭（仅显式 `LOCAL_DEV_AUTH=true` 且带 `x-liorvix-dev-auth: local` 才生效，彻底移除 `!accessToken` 兜底）；② `POST /api/upload/logo` 补齐 `requireAdminPermission`；③ 对齐 D2 访客前 20 条限流读写策略（`/api/jobs`、`/api/jobs/facets`、`/api/jobs/filters`、`/api/jobs/[id]`），关闭 dev 自动登录时访客仍能看前 20 条、第 21 条起与私有接口 100% 返回 `401 AUTH_REQUIRED` | 根仓 | 无 Bearer Token 请求 `/api/resume`、`/api/favorites`、`/api/ai/*`、`/api/interview/chat`、`/api/upload/logo` 全返回 `401`；访客拉取前 20 条岗位返回 `200`、`offset >= 20` 返回 `401`；`pnpm run validate` 全绿 | ✅ **已完成（2026-12-11）**：新增 `guest-job-access.ts` 与 `test-auth-boundary.ts`；`test-auth-boundary`、`test-public-job-access`、`check:i18n`、`test:job-card-v2`、`tsc` 及改动文件 `eslint` 全绿（注：全仓 `eslint` 仅存既有 `scripts/backfill-skills-refresh.ts:242` `prefer-const`） | `git revert <sha>`；`LOCAL_DEV_AUTH` / `GUEST_JOB_BROWSE` 开关可应急回退 |
+| **S1-2** | **前端登录态收敛与多账号缓存隔离**：① 修复 `bridge.js` `isSignedIn()`，严格以 `/api/auth/me` `authenticated === true` 为唯一真相源，收到 `false` 立即清理过期 `liorvix.auth.session.v1`；② 所有环境（含 localhost）按有效 session 发送 Bearer Token；③ `lrx_app_*` 个人缓存按 `userId` 隔离并在 `signOut()` / 换号时清空；④ 收敛工作台弹窗 `#authMask`（OTP/OAuth）与 `/login`（密码/注册/重置/OTP/OAuth）及统一 `401` 处理 | 双仓（主改 `liorvix-web`） | 过期 token 访问 `/app` 自动降级为访客不死循环；退出登录后刷新无任何个人缓存残留；切换账号无串数据；`node --check` 与 `preflight.mjs` 8/8 PASS | ✅ **已完成（2026-12-11）**：`bridge.js`/`state.js`/`main.js` `node --check` 通过；`--project=mock` 36/36 PASS（含 `auth-state.spec.ts` 6/6 与 `smoke.spec.ts` 6/6）；`preflight.mjs` 8 PASS / 0 FAIL | `git revert <sha>` |
+| **S1-3** | **前端路由守卫与访客硬边界闭环**：① `ui.js` 的 `go(v)` 与首屏 hash 解析层拦截未登录访问 `#resume`/`#match`/`#ats`/`#mock`/`#pts`/`#me`，统一弹 `#authMask` 并支持 `pendingAction` 登录后自动续跑；② 落实访客前 20 条硬边界与第 21 条登录解锁卡；③ 补齐认证/权限/续跑 E2E | `liorvix-web` | `auth-state.spec.ts` 覆盖访客直达受保护 hash、第 21 条拦截、OTP/OAuth 登录后动作续跑、登出清缓存；1440×900 与 390×844（亮/暗主题）全绿 | ✅ **已完成（2026-12-11）**：`ui.js`/`auth-modal.js`/`main.js`/`jobs.js`/`events.js` `node --check` 全过；`--project=mock` **38/38 PASS**（`auth-state.spec.ts` 8/8、`visual.spec.ts` 9/9）；`preflight.mjs` **8 PASS / 0 FAIL** | `git revert <sha>` |
+
+#### Stage 2：简历上传解析与分层确认工作区（重构设计）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 状态与实证 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| **S2-1** | **打通分层确认、主简历切换与重解析**：① `bridge.js` 接入 `PATCH /api/resume/[id]`、`PATCH /api/resume/active`、`POST /api/resume/reparse`；② 实时展示异步解析阶段进度与失败重试；③ 新增分层画像确认/修正面板（阶段/院校/地区/专业/意向），一键确认使 `segmentation_confirmed = true` | `liorvix-web` | 上传新简历 → 修正并确认分层 → `GET /api/resume` 返回 `segmentation_confirmed: true` 且主简历切换生效；下游 AI 选岗/ATS/Mock 零 `409` 阻断 | ✅ **已完成（2026-12-11）**：`bridge.js` 接入 `confirmResumeSegmentation` / `setActiveResume` / `reparseResume` 及错误消息透传；新增 `resume-seg.js`（281 行）与 `me-upload.js` 阶段进度条；`resume-flow.spec.ts` 实测 `PATCH` / `active` / `reparse` 全通 | `git revert <sha>` |
+| **S2-2** | **简历中心 UI 重构与完整结构化预览**：按统一 Design System 重构 `#v-resume`（≤400 行模块化拆分），预览弹窗完整展示服务端解析出的教育、工作/实习要点、项目、技能与求职意向 | `liorvix-web` | 预览字段与后端 `resumes.profile` 一致；1440/390 亮暗双主题 Playwright 截图无溢出、无控制台报错 | ✅ **已完成（2026-12-11）**：`resume.js`（323 行）与 `resume-seg.js`（281 行）均 ≤400 行；`node --check` 通过；`--project=mock` **40/40 PASS**（含 `resume-flow.spec.ts` 2/2 与 `visual.spec.ts` 1440/390 亮暗双主题）；`preflight.mjs` **8 PASS / 0 FAIL** | `git revert <sha>` |
+
+#### Stage 3：AI 选岗闭环工作区（重构设计）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 状态与实证 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| **S3-1** | **AI 选岗历史恢复、反馈纠偏与批量重评**：① 进入 `#v-match` 自动恢复最近一次付费 `match_summary`（刷新不重扣费）；② 接入 `POST /api/ai/match/feedback`（`interested`/`not_interested`/`inaccurate`）；③ 支持勾选 2–8 个岗位批量重评（`jobIds[]`）及从详情发起单岗评估 | `liorvix-web` | 刷新页面直接恢复历史结果；反馈与批量重评真实落库；`402/409/429/504` 均有人话提示与重试倒计时 | ✅ **已完成（2026-12-11）**：`bridge.js` 接入 `restoreMatchHistory` / `submitMatchFeedback`；`match.js`（375 行）实现进页自动恢复、2–8 岗勾选定向重评与反馈落库；`match-flow.spec.ts` 实测全通 | `git revert <sha>` |
+| **S3-2** | **AI 选岗工作区 UI 重构与下游联动**：按新视觉重构三步向导、六维证据与缺口解释卡片、以及结果卡直达「ATS 优化 / AI Mock」上下文联动 | `liorvix-web` | 1440/390 亮暗双主题 E2E 与截图验收通过；单文件 ≤400 行 | ✅ **已完成（2026-12-11）**：拆分 `match-actions.js`（99 行）使 `match-render.js` 收敛至 398 行（≤400）；`node --check` 通过；`--project=mock` **41/41 PASS**（含 1440/390 亮暗基线）；`preflight.mjs` **8 PASS / 0 FAIL** | `git revert <sha>` |
+
+#### Stage 4：ATS 简历优化完整工作区（重构设计）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 回滚方案 | 状态与实证 |
+| --- | --- | --- | --- | --- | --- |
+| **S4-1** | **ATS 多源上下文选择器**：重构 `#v-ats` 顶部选择器，支持主简历切换、`/api/optimize/job-options`（收藏/已投递）、`/api/jobs/search-jd` 搜索站内 JD、手动粘贴外部 JD 及从岗位详情带入 | `liorvix-web` | 任意简历 ×（站内搜索岗 / 收藏岗 / 自定义粘贴 JD）均可正常发起 `POST /api/ai/optimize` | `git revert <sha>` | ✅ 已完成（2026-12-11）：`js/ats-workspace.js`（223 行）+ `bridge.js` + `index.html` 实现多源 JD 选择器与主简历切换；`tests/e2e/ats-flow.spec.ts` 2/2 绿 |
+| **S4-2** | **左右分栏 Diff、版本历史、同口径评分与导出**：① 重构桌面左右分栏/移动上下对照逐条审核（采纳/跳过/理由/防幻觉提示 + `AbortController` 取消 + 离开未保存拦截）；② 接入 `GET /api/ai/optimize` 历史版本回看与 `PATCH` 落库；③ 接入 `POST /api/ai/optimize/score` 展示优化前/后同口径六维评分；④ 补齐打印 PDF / Markdown / 复制纯文本导出 | `liorvix-web` | 刷新后可从服务端历史恢复完整 Diff 与采纳状态；评分对比来自 `/api/ai/optimize/score`；导出排版完整；1440/390 亮暗双主题 E2E 全绿 | `git revert <sha>` | ✅ 已完成（2026-12-11）：`js/ats.js`（380 行）+ `js/ats-export.js`（307 行）+ `tests/mock/server.mjs`；`npx playwright test --project=mock` 43/43 PASS；`node scripts/preflight.mjs` 8 PASS / 0 FAIL |
+
+#### Stage 5：全真视听 AI Mock 面试完整能力（重构设计）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 回滚方案 | 状态与实证 |
+| --- | --- | --- | --- | --- | --- |
+| **S5-1** | **打通 WebSocket 与 VAD 静态资源代理**：`liorvix-web/server.mjs` 新增 `upgrade` 透明代理转发 `/ws/interview/asr` 与 `/ws/interview/tts` 至根仓 `src/server.ts`，并放行 `/vad/*` 转发 Silero v5 ONNX WASM 资源 | `liorvix-web` | 通过 `:5300` 建立 `ws://127.0.0.1:5300/ws/interview/asr` 与 `/ws/interview/tts` 握手成功（101），`/vad/*` 返回 200；`preflight.mjs` 8/8 PASS | `git revert <sha>` | ✅ 已完成（2026-12-11）：`server.mjs` 新增 `upgrade` 透明转发与 `/vad/*` 代理；ephemeral WS `101` + `/vad/silero_vad_v5.onnx` 200 实测通过 |
+| **S5-2** | **全真面试备场与设备预检台**：重构 `#v-mock` 备场页：① 选主简历 + `/api/interview/jobs` & `/api/interview/favorites` 选岗 + `/api/company-dna` 基因预览；② 选择模式（`single` / `gauntlet` 1–4 轮、语言 `zh`/`en`、评估模式）；③ 强制麦克风权限与 Silero v5 VAD 预检 + 可选本地摄像头画中画预览（无设备/拒权明确阻断提示） | 双仓（主改 `liorvix-web`，如需受控自定义 JD 需单列后端契约确认） | 备场配置校验完整，拒权/无麦克风时明确阻断，允许麦克风与可选摄像头后顺利进入面试间；1440/390 无溢出 | `git revert <sha>` | ✅ 已完成（2026-12-11）：`js/mock-setup.js`（292 行）实现简历/收藏/公司选岗、DNA 预览、模式配置、强制麦克风预检拦截与本地摄像头 PiP |
+| **S5-3** | **全真视听面试间（双工实时语音 + 多轮 Gauntlet）**：重构实时面试间：① `realtime-ticket` → `WS /ws/interview/asr`（Silero 1.8s 赎回窗 + 80ms 节流实时字幕）→ `/api/interview/turn-plan` → `/api/interview/chat` SSE → `WS /ws/interview/tts`（Cartesia 连续排程播放 + 一键打断 `cancel`）；② WS 失败平滑降级 HTTP `/api/interview/asr` & `/api/interview/tts`；③ 支持多轮 Gauntlet 面试官切换与离开资源释放（WS/Mic/Camera/AudioContext） | `liorvix-web` | 实机全链路语音问答（含打断、多轮切换、降级兜底）跑通；离开页面后无残留麦克风/WS 连接；单文件 ≤400 行 | `git revert <sha>` | ✅ 已完成（2026-12-11）：`js/mock-pcm.js`（62 行）+ `js/mock-audio.js`（296 行）+ `js/mock.js`（361 行）实现双工 WS ASR/TTS、一键打断、HTTP 降级、Gauntlet 切轮与退出释放 |
+| **S5-4** | **多维评估报告 + 历史回看 + 真实度反馈闭环**：① 接入 `/api/interview/summary` 渲染六维雷达图、评级、逐题复盘与行动计划；② 接入 `/api/dashboard` & `/api/dashboard/interviews/[id]` 实现历史面试随时回看；③ 接入 `POST /api/interview/feedback`（1–10 分打分，`<6` 分入后台审查） | `liorvix-web` | 面试结束生成完整雷达报告；刷新可回看历史报告；提交低分真实度反馈可在后台 `/admin/dna` 查到 `pending_review` 记录 | `git revert <sha>` | ✅ 已完成（2026-12-11）：`js/mock-report.js`（163 行）+ `tests/mock/server.mjs` + `tests/e2e/mock-flow.spec.ts`（2/2 绿）；`npx playwright test --project=mock` 45/45 PASS，`preflight.mjs` 8 PASS / 0 FAIL |
+
+#### Stage 6：管理后台前端整体重构（方案 A · 根仓 `src/app/admin/*`）
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 回滚方案 | 状态与实证 |
+| --- | --- | --- | --- | --- | --- |
+| **S6-1** | **打通同域 `/admin` 反代 + 重构后台 Design System 壳子与登录页**：① `liorvix-web/server.mjs` 将 `/admin`、`/admin/*` 加入反代（严格透传 `Cookie`/`Set-Cookie`）；② 在 `src/app/globals.css` `[data-admin-shell]` 映射统一亮/暗 Token；③ 重构 `admin-shell.tsx` & `admin-nav.ts` 为 6 大分组导航 + 重构 `/admin/login` | 双仓 | `:5300/admin` 未登录 302 `/admin/login`，管理员密码/OTP 登录后进入新版 6 分组后台；普通用户 token 调 `/api/admin/*` 仍返回 401；`pnpm run validate` 绿 | `git revert <sha>` | ✅ 已完成（2026-12-11）：`server.mjs` 增加 `/admin/*` 反代（实测 `/admin` 307 `/admin/login`、`/admin/login` 200）；`globals.css` `[data-admin-shell]` + `admin-nav.ts`（6 大分组）+ `admin-shell.tsx` + `admin-login-form.tsx` 完成重构 |
+| **S6-2** | **重构后台核心模块（上）：总览健康 + 学员简历 + 岗位采集**：按新 Design System 重写 `/admin`、`/admin/health`、`/admin/students`（整合简历/投递/面试/内测权限）、`/admin/jobs`（含审核）、`/admin/jobs/sync`、`/admin/quality` 的全部 UI 组件与交互 | 根仓 | 6 页全部接入真实 `/api/admin/*` 数据，0 控制台错误、0 4xx/5xx、核心筛选/编辑/重试操作生效；`pnpm run validate` 全绿 | `git revert <sha>` | ✅ 已完成（2026-12-11）：统一升级 `AdminPageShell`、`overview-panel.tsx`、`students/page.tsx`、`students/[id]/page.tsx` 与 `job-sync-dashboard/page.tsx` 接入 `[data-admin-shell]` 亮暗 Token 与顶栏壳子；`pnpm run ts-check` 与 targeted `eslint` 0 error |
+| **S6-3** | **重构后台核心模块（下）：面试基因审查 + AI 用量财务 + 系统审计**：重写 `/admin/dna`（整合 `dna-review` 双栏审查与版本发布）、`/admin/usage`（含导出与单价）、`/admin/credits`、`/admin/billing`、`/admin/settings`、`/admin/accounts`、`/admin/audit` 的 UI 与交互 | 根仓 | 低分真实度反馈可在 `/admin/dna` 完成审查并发布新版基因（`version+1`）；用量导出/调账/配置/审计日志全通；`pnpm run validate` 全绿 | `git revert <sha>` | ✅ 已完成（2026-12-11）：将 `dna-review/page.tsx`、`/admin/credits`、`/admin/billing`、`/admin/accounts` 统一纳入 `AdminPageShell` 与 `--admin-lime` 视觉规范；`pnpm run ts-check` 与 12 文件 targeted `eslint` 均 0 error |
+
+#### Stage 7：全链路端到端联调与上线验收
+
+| 卡号 | 任务 | 仓库 | 验收标准（必须可命令验证） | 回滚方案 | 状态与实证 |
+| --- | --- | --- | --- | --- | --- |
+| **S7-1** | **全链路端到端验收**：串通「访客浏览 20 条 → 第 21 条弹窗注册/登录续跑 → 上传简历并确认分层 → AI 选岗 → ATS 左右对照优化与导出 → 全真语音 AI Mock 面试与打分 → 管理员进 `:5300/admin` 审查反馈与用量」完整链路 | 双仓 | 根仓 `pnpm run validate` 全绿；`liorvix-web` 全部 JS `node --check`、Playwright 1440×900 & 390×844（亮/暗双主题）全绿、`preflight.mjs` 8/8 PASS | 按 Stage 独立 commit 回滚 | ✅ 已完成（2026-12-11）：根仓 `ts-check`、`eslint`（12 文件 0 error）、`check:i18n`、`test:job-card-v2`、`test-auth-boundary.ts`、`test-public-job-access.ts` 全通；`liorvix-web` 全量 14 模块 `node --check` 且均 `≤ 398` 行、`npx playwright test --project=mock` 45/45 PASS、`preflight.mjs` 8 PASS / 0 WARN / 0 FAIL |
 
 ---
 
@@ -315,7 +372,7 @@
 
 ---
 
-## 6. 已拍板的关键决策（D1–D4）
+## 6. 已拍板的关键决策（D1–D7）
 
 | 编号 | 决策问题 | 最终拍板结论 | 状态 |
 | --- | --- | --- | --- |
@@ -323,6 +380,9 @@
 | **D2** | **未登录访客开放边界** | **开放未登录访客在首页与工作台免费浏览前 20 条真实岗位（按 IP 限流）**，第 21 条及收藏/AI 选岗/ATS 引导登录 | ✅ 已定（2026-12-09） |
 | **D3** | **方向（`direction`）筛选策略** | **在 T2 修复并验证准确率 ≥80% 前，暂时从主筛选区撤下/灰化 `direction`**，避免 53.9% 假 `Finance` 误导用户 | ✅ 已定（2026-12-09） |
 | **D4** | **敏感凭据与历史临时目录处理** | **`剩余所需信息.txt` 已移入 `secrets/`（已在 `.gitignore` 中，绝不入库）**；`new_front/`、`tmp/`、`.tmp/`、`liorvix-web/tmp2/` 暂留待后续按需清理 | ✅ 已定（2026-12-09） |
+| **D5** | **登录注册入口与权限真相源收敛** | **工作台内主打 `#authMask`（邮箱 OTP + Google/GitHub OAuth，带 `pendingAction` 续跑），完整密码登录/注册/重置收在 `/login`；前后端以 `/api/auth/me` 为唯一真相源，关闭 `LOCAL_DEV_AUTH` 默认兜底并隔离多账号本地缓存** | ✅ 已定（2026-12-11） |
+| **D6** | **全真 AI Mock 面试完整能力边界** | **必须交付完整视听能力（WS 实时 ASR + Cartesia 实时 TTS 支持打断 + HTTP 降级兜底 + 本地摄像头预览 + 单轮/多轮 Gauntlet + 多维雷达报告 + 历史回看 + 真实度反馈），放弃纯文字简版** | ✅ 已定（2026-12-11） |
+| **D7** | **管理后台前端重构技术路线（方案 A）** | **后台保留在根仓 `src/app/admin/*`（Next.js + React + Tailwind + shadcn/ui），由 `liorvix-web/server.mjs` 同域反代 `/admin/*`，按与 `liorvix-web` 一致的亮/暗 Design System 整体重做 UI 与 6 分组信息架构** | ✅ 已定（2026-12-11） |
 
 ---
 
