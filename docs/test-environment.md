@@ -97,6 +97,7 @@ pwsh -File scripts/dev-test.ps1
 | `node scripts/test-env/test-env.mjs stop` | 停容器，保留数据（下次 `up` 秒起） |
 | `node scripts/test-env/test-env.mjs down` | 删容器与网络，保留数据卷 |
 | `node scripts/test-env/test-env.mjs reset` | 清空数据卷并重新引导（全新空库，需确认） |
+| `node scripts/test-env/test-env.mjs seed` | 写入一批本地岗位种子（只写测试库，可重复执行，刷新同一批）。`reset` 之后岗位板是空的，先跑这个 |
 | `node scripts/test-env/test-env.mjs setup` | 只生成配置：`deploy/supabase-test/.env` 与 `.env.test.local`。`--force` 重新生成（会换掉后台初始密码） |
 | `node scripts/test-env/test-env.mjs up --studio` | 额外启动 Supabase Studio（`127.0.0.1:5102`，可选） |
 | `node scripts/test-env/smoke.mjs` | 真实写链路冒烟（10 步，见 §10）。`--skip-ai` 跳过消耗 AI 配额的三步 |
@@ -130,7 +131,27 @@ AI 与岗位 feed 凭据（`AI_ / DASHSCOPE_ / ALIBABA_ / CARTESIA_ / TTS_ / JOB
 
 ## 6. 岗位数据
 
-测试库是空的，岗位按需同步。来源是正式的采集 feed（只读），写入只发生在测试库：
+**测试库刚从迁移回放出来时没有任何岗位**——迁移只建表、写分类与国家表，不带岗位数据。
+所以刚 `up` / `reset` 完打开工作台，岗位板、AI 选岗看到的都是空列表，这是数据问题，不是前端坏了。
+
+### 6.1 本地种子（默认做法）
+
+```powershell
+node scripts/test-env/test-env.mjs seed     # 或 pnpm test:env seed
+```
+
+写入 27 条可筛选的岗位 + 10 家公司，覆盖美国 / 英国 / 加拿大 / 新加坡 / 香港 / 澳大利亚，
+三种招聘类型（实习 / 校招 / 社招）与常见方向（SDE / ML/AI / Data / PM / Quant / Finance / Risk / Consulting / MKT / IBD）。
+所有行都带 `source_system = 'local_seed'`，重复执行只删写这一批，不影响冒烟或同步回来的数据；
+脚本写库前会校验环境标记 `liorvix_environment = 'test'`，不会写到生产库。岗位链接指向 `example.com`，
+岗位内容是为了把界面和筛选跑起来，不是真实招聘信息。
+
+`scripts/dev-test.ps1` 启动时会自动跑一次 `seed --if-empty`：库里一条在架岗位都没有才写种子，
+已有岗位则跳过——所以 `reset` 之后直接启动也能看到岗位板，不需要记命令。
+
+### 6.2 从正式 feed 同步（需要真实数据时）
+
+来源是正式的采集 feed（只读），写入只发生在测试库：
 
 ```powershell
 # 同步 1 页（页大小取 .env.test.local 的 JOBS_FEED_PAGE_SIZE）
@@ -207,6 +228,7 @@ pnpm exec tsx scripts/sync-jobs-feed.ts --mode=incremental --max-pages=1
 | 真实写链路 | `smoke.mjs` **10/10 通过**：注册（确认链接）→ 验证码登录 → 上传简历 → 后台解析（AI，18s）→ 分层确认 → 岗位种子 + 收藏 → ATS 优化并保存（AI，75–120s）→ AI Mock 开场 + 作答（`interview_sessions` 3 条消息）→ 后台共享密码建超管 → 后台验证码登录再写一个管理员账号 |
 | 一键启动 | `scripts/dev-test.ps1` 起 5200 + 5300；`/api/auth/config` 经 5200 与 5300 同域代理都返回 200，5300 首页 200 |
 | 入口收敛 | 5300 工作台 / `5300/login` / `5300/admin` 均 200；注册确认邮件实测 `redirect_to=http://127.0.0.1:5300`；5200 只提供 API，不再作为页面入口 |
+| 岗位种子 | `test-env.mjs seed` 写入 27 条岗位 + 10 家公司；headless Chromium 打开 `5300/app` 实测渲染 27 张卡片、筛选项与「今日新增」正常，无 console 错误 |
 | 静态检查 | `pnpm run validate`（`tsc` + `eslint . --quiet`）通过 |
 
 ### 10.1 实测中发现并修掉的问题（都是「只在全新库/全新环境才暴露」的）

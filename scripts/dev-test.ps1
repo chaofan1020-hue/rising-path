@@ -94,6 +94,13 @@ if (-not $NoUp) {
   Write-Host '[dev-test] 确保测试栈就绪（首次会拉镜像并跑完全部迁移）…' -ForegroundColor Cyan
   & node scripts/test-env/test-env.mjs up
   if ($LASTEXITCODE -ne 0) { throw '测试栈自检未通过，已停止启动。看上面的 FAIL 项。' }
+
+  # 岗位板读的是测试库；全新库 / reset 之后一条岗位都没有，页面看着像坏了。
+  # 只在这个本地开发脚本里兜底：库里没岗位就写一批本地种子（已有的不动）。
+  & node scripts/test-env/test-env.mjs seed --if-empty
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host '[dev-test] 岗位种子写入失败。不影响启动，可稍后手动运行 pnpm test:env seed。' -ForegroundColor Yellow
+  }
 }
 
 $web = $null

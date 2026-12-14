@@ -9,6 +9,7 @@
  *   node scripts/test-env/test-env.mjs stop              停止容器（保留数据，下次 up 秒起）
  *   node scripts/test-env/test-env.mjs down              删除容器与网络（保留数据卷）
  *   node scripts/test-env/test-env.mjs reset [--yes]     清空数据卷，回到全新空库并重新引导
+ *   node scripts/test-env/test-env.mjs seed [--if-empty] 写一批本地岗位种子（只写测试库，可重复执行；--if-empty 只在库里没岗位时写）
  *
  * 与生产的关系：只复用生产的镜像版本、角色引导脚本、迁移文件、邮件模板与 CORS 片段；
  * 不读取、不连接任何生产地址。所有子命令都幂等，失败后重跑会从断点继续。
@@ -35,6 +36,7 @@ import { compose, requireDocker } from './lib/docker.mjs';
 import { assertTestDatabase, dbUrl, waitUntil, withDb } from './lib/db.mjs';
 import { CLOUD_DEFAULT_PRIVILEGES, ENV_MARKER_SQL, REASSIGN_PUBLIC_OWNER } from './lib/sql.mjs';
 import { runDoctor } from './lib/doctor.mjs';
+import { seedJobs } from './seed.mjs';
 
 const require = createRequire(import.meta.url);
 const readEnvFile = (file) => (existsSync(file) ? dotenv.parse(readFileSync(file)) : {});
@@ -277,7 +279,12 @@ async function reset({ yes }) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const flags = new Set(rest.filter((arg) => arg.startsWith('-')));
-  const options = { force: flags.has('--force'), studio: flags.has('--studio'), yes: flags.has('--yes') };
+  const options = {
+    force: flags.has('--force'),
+    studio: flags.has('--studio'),
+    yes: flags.has('--yes'),
+    ifEmpty: flags.has('--if-empty'),
+  };
   switch (command) {
     case 'setup':
       await setup(options);
@@ -304,6 +311,9 @@ async function main() {
       break;
     case 'reset':
       await reset(options);
+      break;
+    case 'seed':
+      await seedJobs({ ifEmpty: options.ifEmpty });
       break;
     default:
       throw new Error(`未知命令：${command ?? '(空)'}。用法见文件头注释或 docs/test-environment.md。`);
