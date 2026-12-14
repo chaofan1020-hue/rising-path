@@ -239,7 +239,7 @@ function evaluate(row: JobRow, now: string): Candidate | null {
   const oldExact = oldSkills.map((value) => String(value));
 
   const oldSet = toLowerSet(oldExact);
-  let nextSet = toLowerSet(nextSkills);
+  const nextSet = toLowerSet(nextSkills);
   let salvaged = 0;
   for (const legacy of TRUSTED_LEGACY_SKILLS) {
     if (nextSkills.length >= MAX_SKILLS) break;
