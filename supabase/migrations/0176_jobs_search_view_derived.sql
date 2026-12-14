@@ -7,12 +7,21 @@
 -- the backfilled values are invisible to PostgREST and the UI cannot use them.
 --
 -- Rebuilt once, not once per track: two rebuilds would mean whichever ran last
--- dropped the other's columns. CREATE OR REPLACE is legal here because the 11 new
--- columns are appended at the end and the first 68 are byte-identical to 0174.
+-- dropped the other's columns.
+--
+-- On production the 11 new columns are appended at the end and the first 68 are
+-- byte-identical to 0174, so CREATE OR REPLACE would be legal. On a from-scratch
+-- replay it is NOT: 0148 adds the production-only jobs columns (experience_requirement,
+-- requirements_structured*) after the migration-created ones, so 0174's positional
+-- projection and this one disagree in the middle and PostgreSQL raises
+-- `cannot change name of view column "employment_type" to "experience_requirement"`.
+-- Dropping first makes the rebuild order-independent, same approach as 0161
+-- (`CREATE OR REPLACE VIEW cannot reorder: drop and re-create`).
 --
 -- Rollback: re-apply 0174's projection (the view without the 11 trailing columns).
 
-create or replace view public.jobs_search_v1 as
+drop view if exists public.jobs_search_v1;
+create view public.jobs_search_v1 as
 select
   v.id,
   v.title,

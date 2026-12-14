@@ -20,7 +20,9 @@ set -Eeuo pipefail
 # supabase_admin（容器内 socket 是 trust，无需密码；VPS 实测）。
 PSQL_DB="${POSTGRES_DB:-postgres}"
 PSQL_USER="${POSTGRES_USER:-postgres}"
-if [ "$(psql -U "${PSQL_USER}" -d "${PSQL_DB}" -tAc 'select rolsuper' 2>/dev/null || true)" != "t" ]; then
+# 注意：`select rolsuper` 不是合法 SQL（少 FROM），以前写错时永远走进下面的 fallback。
+# 这里按「当前连接用户」查，postgres 不是超级用户时再切到 supabase_admin。
+if [ "$(psql -U "${PSQL_USER}" -d "${PSQL_DB}" -tAc "select rolsuper from pg_roles where rolname = current_user" 2>/dev/null || true)" != "t" ]; then
   if psql -U supabase_admin -d "${PSQL_DB}" -tAc 'select 1' >/dev/null 2>&1; then
     PSQL_USER=supabase_admin
   fi

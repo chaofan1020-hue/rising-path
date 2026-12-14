@@ -16,6 +16,9 @@
 --   * `liorvix.c6_drop_confirm` must be 'yes'.
 --   * the table must still have its rows; an empty archive means something went
 --     wrong upstream and dropping it would destroy the only copy.
+--     `liorvix.c6_drop_allow_empty` = 'yes' 是唯一的例外开关：从零重放的库
+--     （本机测试栈 / 灾备演练）里 public.jobs 本来就是空的，归档行数不可能是 45 万，
+--     此时唯一副本并不存在，丢的是一张空表。生产永远不设这个开关。
 --
 -- Rollback: restore the dump into public.jobs (it is a plain table, no
 -- dependencies anymore because 0164 repointed every foreign key).
@@ -37,8 +40,12 @@ begin
 
   select count(*) into archive_rows from archive.jobs_20261127;
   if archive_rows < 400000 then
-    raise exception
-      'refusing to drop archive.jobs_20261127: only % rows, expected the full ~452k', archive_rows;
+    if coalesce(current_setting('liorvix.c6_drop_allow_empty', true), '') = 'yes' then
+      raise notice 'archive.jobs_20261127 holds only % row(s); empty-archive override set, continuing', archive_rows;
+    else
+      raise exception
+        'refusing to drop archive.jobs_20261127: only % rows, expected the full ~452k', archive_rows;
+    end if;
   end if;
   raise notice 'dropping archive.jobs_20261127 with % rows', archive_rows;
 end;

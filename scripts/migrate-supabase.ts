@@ -16,6 +16,9 @@ type Options = {
   check: boolean;
   dryRun: boolean;
   baseline: boolean;
+  // 会话级 GUC：有些迁移用 current_setting('liorvix.xxx') 做人工确认闸门
+  // （例如 0164 的 C6 归档需要 liorvix.c6_confirm=yes）。--set=name=value 显式打开。
+  settings: Record<string, string>;
 };
 
 function getQueryTimeoutMs(): number {
@@ -35,6 +38,11 @@ function parseOptions(): Options {
   const toValue = value('--to');
   const to = toValue ? Number(toValue) : null;
   const only = value('--only') || null;
+  const settings: Record<string, string> = {};
+  for (const arg of args) {
+    const setting = /^--set=([A-Za-z_][A-Za-z0-9_.]*)=([\s\S]*)$/u.exec(arg);
+    if (setting) settings[setting[1]] = setting[2];
+  }
   if (!Number.isInteger(from) || from < 0 || (to !== null && (!Number.isInteger(to) || to < from))) {
     throw new Error('迁移范围无效，请使用 --from=0017 [--to=0034]');
   }
@@ -48,6 +56,7 @@ function parseOptions(): Options {
     check: args.includes('--check'),
     dryRun: args.includes('--dry-run'),
     baseline: args.includes('--baseline'),
+    settings,
   };
 }
 
@@ -107,6 +116,121 @@ function redactConnection(value: string): string {
   }
 }
 
+/**
+ * 把迁移文件切成单条语句，按 `psql -f` 的语义逐条执行（自动提交）。
+ *
+ * 为什么不能整段 client.query(sql)：多语句字符串会被 PostgreSQL 放进一个隐式事务，
+ * 于是 0184 的 `create index concurrently` 直接报
+ * "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"。
+ * psql -f 是逐条发送的，这里必须一致；带显式 begin/commit 的文件（0163）也照原样生效。
+ *
+ * 需要正确跳过：行注释、可嵌套块注释、单引号（'' 转义与 E'' 反斜杠转义）、双引号标识符、
+ * $tag$ / $$ 美元引用（函数体里到处是分号）。
+ */
+export function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let buffer = '';
+  let index = 0;
+  const length = sql.length;
+  const flush = () => {
+    const trimmed = buffer.trim();
+    if (trimmed) statements.push(trimmed);
+    buffer = '';
+  };
+
+  while (index < length) {
+    const ch = sql[index];
+    const next = sql[index + 1];
+
+    if (ch === '-' && next === '-') {
+      const end = sql.indexOf('\n', index);
+      const stop = end === -1 ? length : end + 1;
+      buffer += sql.slice(index, stop);
+      index = stop;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      let cursor = index + 2;
+      while (cursor < length && depth > 0) {
+        if (sql[cursor] === '/' && sql[cursor + 1] === '*') { depth += 1; cursor += 2; continue; }
+        if (sql[cursor] === '*' && sql[cursor + 1] === '/') { depth -= 1; cursor += 2; continue; }
+        cursor += 1;
+      }
+      buffer += sql.slice(index, cursor);
+      index = cursor;
+      continue;
+    }
+
+    if (ch === "'") {
+      // E'...' 里反斜杠是转义符；普通 '...' 里反斜杠是字面量（standard_conforming_strings）
+      const escapeString = /(^|[^A-Za-z0-9_])[Ee]$/u.test(buffer);
+      let cursor = index + 1;
+      while (cursor < length) {
+        const current = sql[cursor];
+        if (escapeString && current === '\\') { cursor += 2; continue; }
+        if (current === "'") {
+          if (sql[cursor + 1] === "'") { cursor += 2; continue; }
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      buffer += sql.slice(index, cursor);
+      index = cursor;
+      continue;
+    }
+
+    if (ch === '"') {
+      let cursor = index + 1;
+      while (cursor < length) {
+        if (sql[cursor] === '"') {
+          if (sql[cursor + 1] === '"') { cursor += 2; continue; }
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      buffer += sql.slice(index, cursor);
+      index = cursor;
+      continue;
+    }
+
+    if (ch === '$') {
+      const opener = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(sql.slice(index));
+      if (opener) {
+        const tag = opener[0];
+        const end = sql.indexOf(tag, index + tag.length);
+        const stop = end === -1 ? length : end + tag.length;
+        buffer += sql.slice(index, stop);
+        index = stop;
+        continue;
+      }
+    }
+
+    if (ch === ';') {
+      flush();
+      index += 1;
+      continue;
+    }
+
+    buffer += ch;
+    index += 1;
+  }
+
+  flush();
+  return statements;
+}
+
+function isLoopbackDatabase(connectionString: string): boolean {
+  try {
+    return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(new URL(connectionString).hostname);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const options = parseOptions();
   const connectionString = process.env.SUPABASE_DB_URL;
@@ -125,7 +249,8 @@ async function main() {
 
   const client = new Client({
     connectionString,
-    ssl: { rejectUnauthorized: false },
+    // 本地测试栈（deploy/supabase-test）没有 TLS：pg 在服务端回复「不支持 SSL」时会直接断开连接
+    ssl: isLoopbackDatabase(connectionString) ? false : { rejectUnauthorized: false },
     connectionTimeoutMillis: 15000,
     query_timeout: getQueryTimeoutMs(),
   });
@@ -133,6 +258,13 @@ async function main() {
   try {
     await client.connect();
     await client.query('select 1');
+    for (const [key, val] of Object.entries(options.settings)) {
+      // set_config 支持参数绑定；SET 语句不能，直接拼字符串会有注入面
+      await client.query('select set_config($1, $2, false)', [key, val]);
+    }
+    if (Object.keys(options.settings).length > 0) {
+      console.log(`会话参数：${Object.keys(options.settings).join('、')}（值不打印）`);
+    }
     await client.query(`
       create table if not exists ${MIGRATION_TABLE} (
         migration_key text primary key,
@@ -166,7 +298,17 @@ async function main() {
     for (const file of pending) {
       console.log(`执行：${file}`);
       const sql = await fs.readFile(path.join(process.cwd(), 'supabase', 'migrations', file), 'utf8');
-      await client.query(sql);
+      const statements = splitSqlStatements(sql);
+      for (const [position, statement] of statements.entries()) {
+        try {
+          await client.query(statement);
+        } catch (error) {
+          const summary = statement.replace(/\s+/gu, ' ').slice(0, 180);
+          throw new Error(
+            `${file} 第 ${position + 1}/${statements.length} 条语句失败：${(error as Error).message}\n语句：${summary}`,
+          );
+        }
+      }
       await client.query(`insert into ${MIGRATION_TABLE} (migration_key) values ($1) on conflict do nothing`, [file]);
       console.log(`完成：${file}`);
     }
