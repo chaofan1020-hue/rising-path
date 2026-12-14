@@ -49,7 +49,10 @@ export function AdminLoginForm({
         body: JSON.stringify({ email, captchaToken }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '验证码发送失败');
+      if (!response.ok) {
+        const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
+        throw new Error(msg || '验证码发送失败');
+      }
       setStep('code');
       setMessage(data.message || '如果该邮箱已绑定管理员，将收到验证码');
     } catch (reason) {
@@ -72,7 +75,10 @@ export function AdminLoginForm({
         body: JSON.stringify({ password }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '登录失败');
+      if (!response.ok) {
+        const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
+        throw new Error(msg || '登录失败');
+      }
       enterAdmin();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '登录失败');
@@ -92,7 +98,10 @@ export function AdminLoginForm({
         body: JSON.stringify({ email, token: code }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '验证失败');
+      if (!response.ok) {
+        const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
+        throw new Error(msg || '验证失败');
+      }
       enterAdmin();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '验证失败');

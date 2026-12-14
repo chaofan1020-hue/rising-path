@@ -82,7 +82,6 @@ const AltchaWidget = memo(function AltchaWidget({
     if (!widget) return;
     onTokenRef.current(null);
     widget.reset();
-    void widget.verify();
   }, [resetSignal]);
 
   return (
@@ -91,7 +90,7 @@ const AltchaWidget = memo(function AltchaWidget({
         ref={(node) => {
           widgetRef.current = node as AltchaWidgetElement | null;
         }}
-        auto="onload"
+        auto="off"
         challenge="/api/auth/captcha"
         configuration={ALTCHA_CONFIGURATION}
         language={language}
