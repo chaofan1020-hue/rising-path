@@ -5,7 +5,8 @@
 - 计划、优先级、验收标准一律以 **`docs/MASTER-PLAN.md`** 为唯一真相；其它计划文档与它冲突时以它为准。
 - 新增计划前，先在 `docs/MASTER-PLAN.md` §4 登记任务卡；没有归属的任务卡不排期、不开工、不验收。
 - 动手前严格执行 `docs/MASTER-PLAN.md` §4–§5 的验收标准、回滚方案与六条铁律（WIP ≤ 2、每步查验 PASS 才进下一步）。
-- **双仓分工硬边界**：本仓库只负责后端 `/api/*`、Supabase 数据库、采集同步器、`/login` 与管理后台；**所有新前端界面一律在 `./liorvix-web`（独立 git 仓库，5300）开发，禁止在 `src/app/` 新建用户端页面**。
+- **双仓分工硬边界**：本仓库只负责后端 `/api/*`、Supabase 数据库、采集同步器、`/login` 与管理后台；**所有新前端界面一律在 `./liorvix-web`（独立 git 仓库，5300）开发**。
+- **旧前端已归档（2026-12-14）**：`src/app/` 现在只有 `api/**`、`admin/**`、`auth/callback`、`login`、`layout.tsx`、`page.tsx`（仅跳转桩）。旧用户端界面在 `archive/legacy-web/`，设计稿在 `archive/design-prototypes/`——**两者都是只读历史：禁止新增、禁止修改、禁止被 `src/**` import**（ESLint 已拦截）。要复用旧功能，读它 → 在 `liorvix-web` 重写，不要搬 TSX。明细见 `docs/legacy-web-archive-plan.md`。
 - 每个提交只做一件事；合并前 `pnpm run validate` 必须绿。
 
 ### 项目概述
@@ -29,17 +30,16 @@
 ├── public/                 # 静态资源
 ├── scripts/                # 构建与启动脚本
 ├── src/
-│   ├── app/                # 页面路由与API
-│   │   ├── api/            # 后端API接口
+│   ├── app/                # 只剩服务端（用户端页面已归档，见 src/app/README.md）
+│   │   ├── api/            # 后端API接口（唯一的业务能力出口）
 │   │   │   ├── ai/         # AI相关接口 (match, optimize)
 │   │   │   ├── jobs/       # 岗位管理接口
 │   │   │   ├── resume/     # 简历管理接口
 │   │   │   └── applications/ # 网申管理接口
-│   │   ├── jobs/           # 岗位查询页面
-│   │   ├── resume/         # 简历管理页面
-│   │   ├── ai-match/       # AI选岗页面
-│   │   ├── optimize/       # 简历优化页面
-│   │   └── applications/   # 网申管理页面
+│   │   ├── admin/          # 管理后台
+│   │   ├── auth/callback/  # OAuth / 邮箱验证回跳
+│   │   ├── login/          # 旧登录页（过渡期保留）
+│   │   └── page.tsx        # 仅跳转桩：/ → 新前端
 │   ├── components/ui/      # Shadcn UI 组件库
 │   ├── hooks/              # 自定义 Hooks
 │   ├── lib/                # 工具库
@@ -47,6 +47,8 @@
 │   ├── storage/database/   # 数据库相关
 │   │   └── supabase-client.ts  # Supabase 客户端
 │   └── server.ts           # 自定义服务端入口
+├── archive/                # 只读历史：legacy-web/（旧界面）+ design-prototypes/（设计稿）
+├── liorvix-web/            # 新前端（独立 git 仓库，5300）—— 所有 UI 在这里
 ├── next.config.ts          # Next.js 配置
 ├── package.json            # 项目依赖管理
 └── tsconfig.json           # TypeScript 配置
@@ -146,7 +148,7 @@
 - `src/lib/user-segmentation.ts` - 用户分层引擎（院校库/推导规则/评估标尺 prompt 块）
 - `src/lib/company-dna.ts` - 企业面试基因库（12 家精调）
 - `src/lib/company-dna-service.ts` - 基因四级获取（manual > curated > cached > generated）
-- `src/components/segmentation-card.tsx` - 简历页分层确认卡片（透明展示+可修正）
+- `archive/legacy-web/components/segmentation-card.tsx` - 旧简历页分层确认卡片（**已归档，仅作行为参照**；新前端在 `liorvix-web` 重做）
 
 ## 排障知识库
 

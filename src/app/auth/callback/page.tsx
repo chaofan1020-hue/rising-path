@@ -91,7 +91,8 @@ export default function AuthCallbackPage() {
           if (!data.session) throw new Error(copy.invalid);
         }
         const next = searchParams.get('next') || hashParams.get('next');
-        const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/home';
+        // 兜底不再是旧站 `/home`（已归档到 archive/legacy-web）；新前端工作台是 `/app`。
+        const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/app';
         if (mounted) router.replace(safeNext);
       } catch (callbackError) {
         if (mounted) setError(getCallbackErrorMessage(callbackError, copy));
