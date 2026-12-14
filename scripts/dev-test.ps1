@@ -10,10 +10,11 @@
   4) 前端：liorvix-web 5300（把 /api、/admin、/_next 反代到 5200）
   Ctrl+C 退出时一并关掉前端；测试栈保留运行，数据保留（停栈：test-env.mjs stop）。
 
-  打开：
-    http://127.0.0.1:5300        工作台（新前端）
-    http://localhost:5200        后端页面与 /login（OAuth 回跳只认 localhost）
-    http://127.0.0.1:8025        收件箱：邮箱验证码 / 确认邮件都在这里
+  打开（用户入口全部走新前端 5300；5200 只提供 API，不要打开它的旧页面）：
+    http://127.0.0.1:5300          工作台（新前端）
+    http://127.0.0.1:5300/login    登录 / 注册（新前端自建）
+    http://127.0.0.1:5300/admin    管理后台（同域反代到后端）
+    http://127.0.0.1:8025          收件箱：邮箱验证码 / 确认邮件都在这里
 
 .EXAMPLE
   pwsh -File scripts/dev-test.ps1
@@ -110,7 +111,8 @@ try {
   }
 
   Write-Host ''
-  Write-Host "[dev-test] 后端 http://localhost:$Port  ·  工作台 http://127.0.0.1:5300  ·  收件箱 http://127.0.0.1:8025" -ForegroundColor Green
+  Write-Host "[dev-test] 新前端 http://127.0.0.1:5300  ·  登录 http://127.0.0.1:5300/login  ·  后台 http://127.0.0.1:5300/admin" -ForegroundColor Green
+  Write-Host "[dev-test] 收件箱 http://127.0.0.1:8025  ·  API :$Port（仅由 5300 反代，不用直接打开）" -ForegroundColor Green
   Write-Host '[dev-test] 这是可写的测试库，随便注册、上传、保存。Ctrl+C 退出。' -ForegroundColor Green
   Write-Host ''
 

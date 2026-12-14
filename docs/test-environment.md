@@ -115,11 +115,13 @@ AI 与岗位 feed 凭据（`AI_ / DASHSCOPE_ / ALIBABA_ / CARTESIA_ / TTS_ / JOB
 | 入口 | 地址 | 说明 |
 | --- | --- | --- |
 | 工作台（新前端） | <http://127.0.0.1:5300> | 岗位、简历、AI 选岗、ATS、AI Mock |
-| 后端页面与 `/login` | <http://localhost:5200> | **必须用 `localhost`**：`/login` 的 OAuth 回跳只认这个主机名 |
+| 登录 / 注册 | <http://127.0.0.1:5300/login> | 新前端自建登录页，直接走 `/api/auth/*`，不再反代旧站 `/login` |
+| 管理后台 | <http://127.0.0.1:5300/admin> | 新后台，经前端同域反代到后端的 `/admin` |
 | 收件箱 | <http://127.0.0.1:8025> | 注册验证码、确认邮件、后台登录验证码都在这里 |
-| 管理后台 | <http://127.0.0.1:5300/admin> | 经前端同域反代 |
+| 后端 API | <http://127.0.0.1:5200> | 只提供 `/api/*`、`/admin/*`、`/auth/callback`；**不要直接打开 5200 的旧页面** |
 
 - **普通用户**：工作台里用任意邮箱注册，验证码去收件箱取。没有真实邮件发出。
+  注册确认链接与 OAuth 回跳都指向 5300（`AUTH_SITE_URL` 与 GoTrue `SITE_URL`），不会落回旧站。
 - **管理员**：首次用共享密码登录，密码在 `.env.test.local` 的 `ADMIN_BOOTSTRAP_PASSWORD`。
   登录后在「账号管理」添加管理员邮箱（第一个自动成为超管），之后用邮箱验证码登录——
   这一步会真实写入 `admin_users` 与 `admin_sessions`。建好超管后共享密码入口自动失效（与线上一致）。
@@ -204,6 +206,7 @@ pnpm exec tsx scripts/sync-jobs-feed.ts --mode=incremental --max-pages=1
 | `doctor` | **27 项全 PASS**（7 个容器、网关三个上游、邮件模板、Mailpit、迁移 187、两个 bucket、简历桶 4 条策略、关键角色权限、`.env.test.local` 五项隔离检查） |
 | 真实写链路 | `smoke.mjs` **10/10 通过**：注册（确认链接）→ 验证码登录 → 上传简历 → 后台解析（AI，18s）→ 分层确认 → 岗位种子 + 收藏 → ATS 优化并保存（AI，75–120s）→ AI Mock 开场 + 作答（`interview_sessions` 3 条消息）→ 后台共享密码建超管 → 后台验证码登录再写一个管理员账号 |
 | 一键启动 | `scripts/dev-test.ps1` 起 5200 + 5300；`/api/auth/config` 经 5200 与 5300 同域代理都返回 200，5300 首页 200 |
+| 入口收敛 | 5300 工作台 / `5300/login` / `5300/admin` 均 200；注册确认邮件实测 `redirect_to=http://127.0.0.1:5300`；5200 只提供 API，不再作为页面入口 |
 | 静态检查 | `pnpm run validate`（`tsc` + `eslint . --quiet`）通过 |
 
 ### 10.1 实测中发现并修掉的问题（都是「只在全新库/全新环境才暴露」的）
