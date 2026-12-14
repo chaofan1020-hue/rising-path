@@ -100,7 +100,10 @@ export function getAuthRedirectOrigin(request: NextRequest): string {
       const requestIsLoopback =
         requestHostname === 'localhost' ||
         requestHostname === '127.0.0.1' ||
-        requestHostname === '::1';
+        requestHostname === '::1' ||
+        // 自定义 server.ts 监听 0.0.0.0 时，NextRequest 会把请求主机解析成
+        // 0.0.0.0；它同样是本机，不能因此把 redirect origin 换成不可达的地址。
+        requestHostname === '0.0.0.0';
       if (!requestIsLoopback) return request.nextUrl.origin;
     }
     return parsed.origin;
