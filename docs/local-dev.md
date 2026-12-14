@@ -96,18 +96,17 @@ $env:PORT='5200'; $env:JOBS_AUTO_WORKER='false'; $env:APPLICATION_PROFILE_AUTO_W
 
 ---
 
-## 6. 想要可写的独立开发库（下一步，未做）
+## 6. 要测写入流程：改用可写的测试环境
 
-需要一个新的 Supabase 项目（本地没有 Docker，也不建议把生产库写到可写模式）。两条路：
+只读模式看不了任何落库结果。要完整走「注册 → 上传简历 → AI 选岗 → ATS → AI Mock → 后台写操作」，
+用 **测试模式**（本机 Docker 起一套与生产同版本的自托管 Supabase，与 `.env.local` 互不污染）：
 
-**A. 新建一个 Supabase Cloud 免费项目**（最快）
-1. 你提供 4 个值：`SUPABASE_URL` / `ANON_KEY` / `SERVICE_ROLE_KEY` / `SUPABASE_DB_URL`；
-2. 我改 `.env.local` 指向它（并把 `SUPABASE_URL` 换回直连、去掉代理）；
-3. 跑迁移：`DOTENV_CONFIG_PATH=.env.local pnpm exec tsx scripts/migrate-supabase.ts --from=0`（脚本按 `supabase/migrations/` 顺序执行，记录在 `liorvix_migration_history`）；
-4. 灌数据：`pnpm sync:jobs`（用 `JOBS_FEED_URL` 的正式 feed）；或从生产库 `pg_dump` 只导 `jobs/companies` 等公共表。
+```powershell
+pwsh -File scripts/dev-test.ps1
+```
 
-**B. 在 VPS 上再起一套 self-hosted Supabase**（隔离最彻底，复用 `deploy/supabase/`，换端口 + 换库名 + 换 JWT secret，nginx 加一个 `dev-supabase.liorvix.com`）。
-需要动生产服务器，建议单独开一次任务再做。
+安装、命令、与生产的边界全部写在 [test-environment.md](test-environment.md)。两种模式可以并存：只读模式用
+`.env.local` + `5439` 代理，测试模式用 `.env.test.local` + `127.0.0.1:5440` 的测试栈。
 
 ---
 

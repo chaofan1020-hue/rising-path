@@ -57,6 +57,7 @@
 - [deployment.md](deployment.md) — 后端主站一键部署与自动回滚手册
 - [workspace-app-deploy.md](workspace-app-deploy.md) — 新前端同域反代（nginx / systemd / 登录与 SSE）部署方案
 - [local-dev.md](local-dev.md) — 本地开发环境配置与只读数据库代理说明
+- [test-environment.md](test-environment.md) — 可写本地测试环境：Docker 复刻生产 Supabase 栈，全真模拟注册 / 简历 / AI / 后台写操作
 - [monitoring-and-drills.md](monitoring-and-drills.md) — 生产监控、告警与备份恢复演练
 - [server-storage-capacity-plan.md](server-storage-capacity-plan.md) — 生产服务器磁盘与存储容量规划
 - [admin-console-performance.md](admin-console-performance.md) — 运营后台性能排查记录
