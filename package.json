@@ -160,7 +160,8 @@
     "test:beta-entitlements": "tsx scripts/test-beta-entitlements.ts",
     "test:credits": "tsx scripts/test-credits.ts",
     "lint:build": "eslint . --quiet",
-    "validate": "pnpm run ts-check && pnpm run lint:build"
+    "validate": "pnpm run ts-check && pnpm run lint:build",
+    "test:env": "node scripts/test-env/test-env.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.958.0",
