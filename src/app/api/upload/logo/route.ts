@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 
 export async function POST(request: NextRequest) {
+  const permissionError = await requireAdminPermission(request, ADMIN_PERMISSIONS.configWrite);
+  if (permissionError) return permissionError;
+
   try {
     const formData = await request.formData();
     const file = formData.get('file') as File;

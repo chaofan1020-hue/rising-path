@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient, getSupabaseCredentials, getSupabaseServiceRoleKey } from '@/storage/database/supabase-client';
 import { requireJobAccess } from '@/lib/job-access';
+import { enforceGuestJobRateLimit, isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -238,7 +239,11 @@ function unavailableFacets() {
 export async function GET(request: NextRequest) {
   try {
     const denied = await requireJobAccess(request);
-    if (denied) return denied;
+    if (denied) {
+      if (!isGuestJobBrowseEnabled()) return denied;
+      const limited = await enforceGuestJobRateLimit(request, 'facets');
+      if (limited) return limited;
+    }
 
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
       return NextResponse.json(cached.facets, {

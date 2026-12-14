@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { requireJobAccess } from '@/lib/job-access';
+import { enforceGuestJobRateLimit, isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { BAND_VALUES, FUNCTION_VALUES, KIND_VALUES, MODE_VALUES, SPONSOR_VALUES } from '@/lib/job-filter-params';
 
 export const dynamic = 'force-dynamic';
@@ -105,7 +106,11 @@ async function loadLiveEmploymentKindCounts(
 
 export async function GET(request: NextRequest) {
   const denied = await requireJobAccess(request);
-  if (denied) return denied;
+  if (denied) {
+    if (!isGuestJobBrowseEnabled()) return denied;
+    const limited = await enforceGuestJobRateLimit(request, 'facets');
+    if (limited) return limited;
+  }
 
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
     return NextResponse.json(cached.payload, { headers: { 'Cache-Control': 'private, max-age=300' } });

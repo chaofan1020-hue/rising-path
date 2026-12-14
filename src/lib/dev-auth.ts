@@ -8,9 +8,9 @@ export const LOCAL_DEV_USER_ID = '00000000-0000-4000-a000-000000000001';
 export const LOCAL_DEV_USER_EMAIL = 'local-dev@localhost';
 
 export function isLocalDevAuthEnabled(): boolean {
-  // LOCAL_DEV_AUTH=false 显式关掉：公开接口要验"未登录"分支时，开发态默认的
-  // 自动登录会把所有请求都当成已登录，匿名路径永远跑不到。
-  return process.env.NODE_ENV !== 'production' && process.env.LOCAL_DEV_AUTH !== 'false';
+  // 默认关闭本地模拟登录：只有非生产环境且显式设置 LOCAL_DEV_AUTH=true 时，
+  // 才允许凭 dev header / local-dev token 使用开发态账号，避免匿名请求被静默当成已登录。
+  return process.env.NODE_ENV !== 'production' && process.env.LOCAL_DEV_AUTH === 'true';
 }
 
 export function hasLocalDevAuthHeader(request: Request): boolean {

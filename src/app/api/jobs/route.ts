@@ -19,6 +19,11 @@ import {
 } from '@/lib/company-sponsorship-service';
 import { requireJobAccess } from '@/lib/job-access';
 import {
+  enforceGuestJobRateLimit,
+  isGuestJobBrowseEnabled,
+  resolveGuestListWindow,
+} from '@/lib/guest-job-access';
+import {
   type FilterEnumParamName,
   POSTED_INTERVAL_MS,
   inspectJobFilterParams,
@@ -1292,11 +1297,22 @@ function quotePostgrestInValues(names: ReadonlyArray<string>, maxCount: number):
 
 export async function GET(request: NextRequest) {
   try {
-    // 未登录访客不返回岗位数据（页面已跳登录页，接口也必须一致）
+    // 决策 D2：登录用户/管理员全量放行；未登录访客仅放行前 20 条真实岗位（按 IP 限流），
+    // 第 21 条起返回 401 AUTH_REQUIRED 引导登录。
     const denied = await requireJobAccess(request);
-    if (denied) return denied;
+    let isGuestPreview = false;
+    let effectiveParams = request.nextUrl.searchParams;
+    if (denied) {
+      if (!isGuestJobBrowseEnabled()) return denied;
+      const guestWindow = resolveGuestListWindow(request.nextUrl.searchParams);
+      if (!guestWindow.allowed) return denied;
+      const limited = await enforceGuestJobRateLimit(request, 'list');
+      if (limited) return limited;
+      isGuestPreview = true;
+      effectiveParams = guestWindow.clampedParams;
+    }
 
-    const searchParams = request.nextUrl.searchParams;
+    const searchParams = effectiveParams;
     const cacheKey = buildJobsListCacheKey(searchParams);
     const startedAt = Date.now();
     // A background refresh may outlive this request, so it gets its own copy of
@@ -1332,7 +1348,17 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    return NextResponse.json(outcome.body, {
+    const responseBody = isGuestPreview && outcome.body && typeof outcome.body === 'object' && 'pagination' in outcome.body
+      ? {
+          ...outcome.body,
+          pagination: {
+            ...(outcome.body as { pagination: Record<string, unknown> }).pagination,
+            has_more: false,
+          },
+        }
+      : outcome.body;
+
+    return NextResponse.json(responseBody, {
       headers: {
         // Catalogue data is not user-specific, but the endpoint still requires
         // auth: `private` keeps intermediaries from serving one user's cached
@@ -1340,6 +1366,7 @@ export async function GET(request: NextRequest) {
         // reuse it for a moment.
         'Cache-Control': 'private, max-age=5',
         'X-Jobs-Cache': lookup.status,
+        ...(isGuestPreview ? { 'X-Guest-Preview': '1' } : {}),
         // How old the served payload is. Only meaningful (and only sent) for a
         // stale serve: it is what tells "refresh is running, data is N s old".
         ...(lookup.status === 'stale'

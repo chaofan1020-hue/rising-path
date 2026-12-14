@@ -7,6 +7,7 @@ import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audi
 import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
 import { requireJobAccess } from '@/lib/job-access';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
+import { isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
 import { jobDeleteTables, jobWriteTable } from '@/lib/job-write-source';
@@ -169,7 +170,7 @@ export async function GET(
     // 放开时按 10 次/分钟/IP 限流（登录用户不占桶）。
     const denied = await requireJobAccess(request);
     if (denied) {
-      if (!isPublicJobDetailEnabled()) return denied;
+      if (!isPublicJobDetailEnabled() && !isGuestJobBrowseEnabled()) return denied;
       const limited = await enforcePublicJobRateLimit(request);
       if (limited) return limited;
     }

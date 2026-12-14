@@ -6,6 +6,7 @@ import { isVerifiedField } from '@/lib/job-field-provenance';
 import { cleanJobLocation, isMissingLocationText } from '@/lib/job-location';
 import { requireJobAccess } from '@/lib/job-access';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
+import { isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
 
@@ -192,10 +193,10 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  // 与详情接口同一套访问控制：登录后权益；公开详情开关打开时按 IP 限流。
+  // 与详情接口同一套访问控制：登录后权益；访客预览/公开详情放行时按 IP 限流。
   const denied = await requireJobAccess(request);
   if (denied) {
-    if (!isPublicJobDetailEnabled()) return denied;
+    if (!isPublicJobDetailEnabled() && !isGuestJobBrowseEnabled()) return denied;
     const limited = await enforcePublicJobRateLimit(request);
     if (limited) return limited;
   }

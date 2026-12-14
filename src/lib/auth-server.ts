@@ -24,7 +24,7 @@ export function getBearerToken(request: Request): string | null {
 
 export async function getAuthContext(request: NextRequest): Promise<AuthContext | null> {
   const accessToken = getBearerToken(request);
-  if (isLocalDevAuthEnabled() && (hasLocalDevAuthHeader(request) || isLocalDevAccessToken(accessToken) || !accessToken)) {
+  if (isLocalDevAuthEnabled() && (hasLocalDevAuthHeader(request) || isLocalDevAccessToken(accessToken))) {
     try {
       const client = getSupabaseClient();
       const userId = await resolveLocalDevUserId(client);
