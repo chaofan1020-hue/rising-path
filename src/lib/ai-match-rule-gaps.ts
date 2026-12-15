@@ -66,44 +66,53 @@ const MIN_YEARS_PATTERNS: RegExp[] = [
   /(\d+(?:\.\d+)?)\s*(?:or more|or greater|or above)\s*(?:years?|yrs?)/i,
   /at least\s+(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
   /minimum\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
+  // Approximate bars ("~5 years", "around 3 years") are also requirements;
+  // a range ("3-5 years") is not matched here.
+  /(?:~|approximately|approx\.?|around)\s*(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?)/i,
 ];
 
 /** Free-text experience bar, matching the frozen gold annotation rule. */
 const EXPERIENCE_TEXT_PATTERN = /(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?|年)/i;
 
 /**
- * Hard minimum years: the structured column, the experience text's stated
- * bar, and every "N+ years / N or more years / at least N years / minimum N
- * years" statement in the description and requirements. The highest bar wins.
- * A bare "N years" in a JD body is *not* trusted (it can be "founded 10 years
- * ago"); only the explicit hard forms above are, exactly like the frozen
- * annotation rule.
+ * Minimum years used by the stage rule. This mirrors the frozen gold
+ * annotation exactly: the structured column wins when present, otherwise the
+ * first "N years" in `experience_text`. A range such as "1-3 years" therefore
+ * yields 1, not its upper bound.
  */
-export function hardMinimumYears(job: {
+export function stageMinimumYears(job: {
+  experience_min_years?: number | null;
+  experience_text?: string | null;
+}): number | null {
+  const stored = Number(job.experience_min_years);
+  if (job.experience_min_years !== null && job.experience_min_years !== undefined
+    && Number.isFinite(stored) && stored >= 0) {
+    return stored;
+  }
+  const experienceText = typeof job.experience_text === 'string' ? job.experience_text : '';
+  if (!experienceText) return null;
+  const match = experienceText.match(EXPERIENCE_TEXT_PATTERN);
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * Hard years bar from explicit "N+ years / N or more years / at least N years
+ * / minimum N years" statements. A range ("3-5 years") and a bare "N years"
+ * in a JD body are *not* hard bars: the former is not a floor, and the latter
+ * can be "founded 10 years ago". The fixture builder uses the same four
+ * patterns to move conflicting rows to `uncertain`.
+ *
+ * `experience_text` is included because the snapshot truncates JD bodies while
+ * retaining the structured experience summary.
+ */
+export function jdMinimumYears(job: {
   experience_min_years?: number | null;
   experience_text?: string | null;
   description?: string | null;
   requirements?: string | null;
 }): number | null {
   const values: number[] = [];
-  const stored = Number(job.experience_min_years);
-  if (job.experience_min_years !== null && job.experience_min_years !== undefined
-    && Number.isFinite(stored) && stored >= 0) {
-    values.push(stored);
-  }
-  const experienceText = typeof job.experience_text === 'string' ? job.experience_text : '';
-  if (experienceText) {
-    for (const pattern of [EXPERIENCE_TEXT_PATTERN, ...MIN_YEARS_PATTERNS]) {
-      const global = new RegExp(pattern.source, 'gi');
-      let match = global.exec(experienceText);
-      while (match) {
-        const value = Number(match[1]);
-        if (Number.isFinite(value) && value >= 0) values.push(value);
-        match = global.exec(experienceText);
-      }
-    }
-  }
-  for (const field of [job.description, job.requirements]) {
+  for (const field of [job.experience_text, job.description, job.requirements]) {
     if (typeof field !== 'string' || !field) continue;
     for (const pattern of MIN_YEARS_PATTERNS) {
       const global = new RegExp(pattern.source, 'gi');

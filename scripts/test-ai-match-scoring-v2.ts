@@ -34,9 +34,10 @@ import type { ResumeProfile, UserSegmentation } from '../src/lib/resume-types';
 import {
   engineeringSubfamilyOfTitle,
   goldRoleFamilyOfTitle,
-  hardMinimumYears,
+  jdMinimumYears,
   roleFamilyGap,
   stageGap,
+  stageMinimumYears,
 } from '../src/lib/ai-match-rule-gaps';
 import {
   aiMatchTargetRegionScopeKeys,
@@ -501,21 +502,39 @@ function testExperienceAndManagerGate() {
     track: 'campus',
   }), 'stage');
 
-  // The structured minimum can be lower than the JD body: the hard gate takes
-  // the higher bar instead of trusting the lenient column.
-  assert.equal(hardMinimumYears({
+  // The stage rule trusts the structured column first, exactly like the frozen
+  // gold rule. Without a structured value the frozen regex picks the last
+  // number before "years" (the upper bound of "3-5 years").
+  assert.equal(stageMinimumYears({
+    experience_min_years: 1,
+    experience_text: '5 or more years of relevant work experience',
+  }), 1);
+  assert.equal(stageMinimumYears({
+    experience_min_years: null,
+    experience_text: '3-5 years of experience',
+  }), 5);
+  // The hard JD statement is a separate bar: only "N+ / N or more / at least /
+  // minimum" forms count. Ranges and bare "N years" do not.
+  assert.equal(jdMinimumYears({
     experience_min_years: 1,
     experience_text: '5 or more years of relevant work experience',
   }), 5);
-  assert.equal(hardMinimumYears({
+  assert.equal(jdMinimumYears({
+    experience_text: '3-5 years of experience',
+  }), null, 'a range is not a hard minimum');
+  assert.equal(jdMinimumYears({
     experience_min_years: null,
     experience_text: null,
     description: 'We were founded 10 years ago. Our offices span several countries.',
   }), null, 'a bare "N years" in the JD body is not a hard minimum');
-  assert.equal(hardMinimumYears({
+  assert.equal(jdMinimumYears({
     experience_min_years: 1,
     experience_text: '1-2+ years of experience designing applications',
   }), 2);
+  assert.equal(jdMinimumYears({
+    experience_min_years: 1,
+    experience_text: '~5 years of Salesforce development experience',
+  }), 5);
   assert.equal(evaluateGatesWith(
     baseJob({
       ...base,
@@ -546,6 +565,61 @@ function testExperienceAndManagerGate() {
       targetRoles: ['Software Engineer'],
     },
   ).code, 'experience');
+  // A range's upper bound must not block a candidate whose structured minimum
+  // is inside the 1-3 year band.
+  assert.equal(evaluateGatesWith(
+    baseJob({
+      ...base,
+      experience_min_years: 3,
+      experience_text: '3-5 years of marketing experience',
+    }),
+    target,
+  ).blocked, false);
+  // A new-grad posting whose experience summary says "~5 years" is still a
+  // 5-year requirement even when the structured column says 1.
+  assert.equal(evaluateGatesWith(
+    baseJob({
+      title: 'Software Engineer',
+      region: 'Boston, Massachusetts, United States',
+      job_type: 'Full-time',
+      audience: null,
+      experience_min_years: 1,
+      experience_text: '~5 years of software development experience',
+      description: 'Build backend services.',
+      requirements: 'Bachelor degree in Computer Science.',
+    }),
+    {
+      careerStage: 'senior' as const,
+      experienceYears: 0.5,
+      regionKeys: ['us'],
+      seeksInternship: false,
+      needsSponsorship: true,
+      jobTypes: ['校招' as const],
+      targetRoles: ['Software Engineer'],
+    },
+  ).code, 'experience');
+  // A new-grad posting that says "0-2 years" is still entry-level.
+  assert.equal(evaluateGatesWith(
+    baseJob({
+      title: 'Software Engineer',
+      region: 'Boston, Massachusetts, United States',
+      job_type: 'Full-time',
+      audience: null,
+      experience_min_years: 0,
+      experience_text: '0-2 years of software development experience',
+      description: 'Build backend services.',
+      requirements: 'Bachelor degree in Computer Science.',
+    }),
+    {
+      careerStage: 'senior' as const,
+      experienceYears: 0.5,
+      regionKeys: ['us'],
+      seeksInternship: false,
+      needsSponsorship: true,
+      jobTypes: ['校招' as const],
+      targetRoles: ['Software Engineer'],
+    },
+  ).blocked, false);
 }
 
 process.env.AI_MATCH_SCORING_V2 = '1';
