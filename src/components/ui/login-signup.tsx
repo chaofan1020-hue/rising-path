@@ -27,6 +27,15 @@ const Logo = (props: JSX.IntrinsicAttributes & SVGProps<SVGSVGElement>) => (
       <path d="m13.9956 29.8973c-.9518-1.019-1.6451-2.2826-1.9751-3.6862l-10.95836 2.9363 1.05385 3.933z" />
     </g>
   </svg>
+  );
+
+const GoogleIcon = (props: JSX.IntrinsicAttributes & SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+    <path d="M21.9999 12.24C21.9999 11.4933 21.9333 10.76 21.8066 10.0533H12.3333V14.16H17.9533C17.7333 15.3467 17.0133 16.3733 15.9666 17.08V19.68H19.5266C21.1933 18.16 21.9999 15.4533 21.9999 12.24Z" fill="#4285F4" />
+    <path d="M12.3333 22C15.2333 22 17.6866 21.0533 19.5266 19.68L15.9666 17.08C15.0199 17.7333 13.7933 18.16 12.3333 18.16C9.52659 18.16 7.14659 16.28 6.27992 13.84H2.59326V16.5133C4.38659 20.0267 8.05992 22 12.3333 22Z" fill="#34A853" />
+    <path d="M6.2799 13.84C6.07324 13.2267 5.9599 12.58 5.9599 11.92C5.9599 11.26 6.07324 10.6133 6.2799 10L2.59326 7.32667C1.86659 8.78667 1.45326 10.32 1.45326 11.92C1.45326 13.52 1.86659 15.0533 2.59326 16.5133L6.2799 13.84Z" fill="#FBBC05" />
+    <path d="M12.3333 5.68C13.8933 5.68 15.3133 6.22667 16.3866 7.24L19.6 4.02667C17.68 2.29333 15.2266 1.33333 12.3333 1.33333C8.05992 1.33333 4.38659 3.97333 2.59326 7.32667L6.27992 10C7.14659 7.56 9.52659 5.68 12.3333 5.68Z" fill="#EA4335" />
+  </svg>
 );
 
 export interface RegisterData {
@@ -53,6 +62,7 @@ type AuthCopy = {
   forgotPassword: string;
   signIn: string;
   continueGithub: string;
+  continueGoogle: string;
   createAccount: string;
   completeRegistration: string;
   sendSignupCode: string;
@@ -87,13 +97,13 @@ type AuthCopy = {
 
 const AUTH_COPY: Record<Locale, AuthCopy> = {
   'zh-CN': {
-    signInTitle: '使用密码登录', signInSubtitle: '', signUpTitle: '注册账号', signUpSubtitle: '填写信息后，通过邮箱验证码完成注册', email: '邮箱地址', emailPlaceholder: 'name@example.com', password: '密码', confirmPassword: '确认密码', username: '你的名字', usernamePlaceholder: '输入你希望展示的名字', forgotPassword: '忘记密码？通过重置邮件设置新密码', signIn: '登录', continueGithub: '使用 GitHub 继续', createAccount: '注册', completeRegistration: '完成注册', sendSignupCode: '发送邮箱验证码', resendSignupCode: '重新发送验证码', alreadyAccount: '已经有账号了？', or: '或', agreePrefix: '注册即表示你同意我们的', terms: '服务条款', and: '和', conditions: '隐私政策', otpTitle: '邮箱验证重置密码', sendCode: '发送验证码', verificationCode: '邮箱验证码', verifyCode: '验证并设置新密码', backToSignIn: '返回密码登录', resetTitle: '重置密码', sendResetLink: '发送重置邮件', verifyTitle: '完成邮箱验证', verifyDescription: '输入邮箱中的验证码后，账号才会注册成功。', confirmationCode: '邮箱验证码', verifyEmail: '验证并完成注册', resendConfirmation: '重新发送验证码', resendIn: (seconds) => `${seconds} 秒后可重新发送`, useAnotherEmail: '使用其他邮箱', updateTitle: '设置新密码', newPassword: '新密码', updatePassword: '更新密码并登录', welcome: '验证成功后，请设置新的登录密码。', showPassword: '显示密码', hidePassword: '隐藏密码',
+    signInTitle: '使用密码登录', signInSubtitle: '', signUpTitle: '注册账号', signUpSubtitle: '填写信息后，通过邮箱验证码完成注册', email: '邮箱地址', emailPlaceholder: 'name@example.com', password: '密码', confirmPassword: '确认密码', username: '你的名字', usernamePlaceholder: '输入你希望展示的名字', forgotPassword: '忘记密码？通过重置邮件设置新密码', signIn: '登录', continueGithub: '使用 GitHub 继续', continueGoogle: '使用 Google 继续', createAccount: '注册', completeRegistration: '完成注册', sendSignupCode: '发送邮箱验证码', resendSignupCode: '重新发送验证码', alreadyAccount: '已经有账号了？', or: '或', agreePrefix: '注册即表示你同意我们的', terms: '服务条款', and: '和', conditions: '隐私政策', otpTitle: '邮箱验证重置密码', sendCode: '发送验证码', verificationCode: '邮箱验证码', verifyCode: '验证并设置新密码', backToSignIn: '返回密码登录', resetTitle: '重置密码', sendResetLink: '发送重置邮件', verifyTitle: '完成邮箱验证', verifyDescription: '输入邮箱中的验证码后，账号才会注册成功。', confirmationCode: '邮箱验证码', verifyEmail: '验证并完成注册', resendConfirmation: '重新发送验证码', resendIn: (seconds) => `${seconds} 秒后可重新发送`, useAnotherEmail: '使用其他邮箱', updateTitle: '设置新密码', newPassword: '新密码', updatePassword: '更新密码并登录', welcome: '验证成功后，请设置新的登录密码。', showPassword: '显示密码', hidePassword: '隐藏密码',
   },
   'zh-TW': {
-    signInTitle: '使用密碼登入', signInSubtitle: '', signUpTitle: '註冊帳號', signUpSubtitle: '填寫資料後，透過信箱驗證碼完成註冊', email: '電子郵件', emailPlaceholder: 'name@example.com', password: '密碼', confirmPassword: '確認密碼', username: '你的名字', usernamePlaceholder: '輸入你希望顯示的名字', forgotPassword: '忘記密碼？透過重設郵件設定新密碼', signIn: '登入', continueGithub: '使用 GitHub 繼續', createAccount: '註冊', completeRegistration: '完成註冊', sendSignupCode: '傳送信箱驗證碼', resendSignupCode: '重新傳送驗證碼', alreadyAccount: '已經有帳號了？', or: '或', agreePrefix: '註冊即表示你同意我們的', terms: '服務條款', and: '和', conditions: '隱私政策', otpTitle: '信箱驗證重設密碼', sendCode: '傳送驗證碼', verificationCode: '信箱驗證碼', verifyCode: '驗證並設定新密碼', backToSignIn: '返回密碼登入', resetTitle: '重設密碼', sendResetLink: '傳送重設郵件', verifyTitle: '完成信箱驗證', verifyDescription: '輸入信箱中的驗證碼後，帳號才會註冊成功。', confirmationCode: '信箱驗證碼', verifyEmail: '驗證並完成註冊', resendConfirmation: '重新傳送驗證碼', resendIn: (seconds) => `${seconds} 秒後可重新傳送`, useAnotherEmail: '使用其他信箱', updateTitle: '設定新密碼', newPassword: '新密碼', updatePassword: '更新密碼並登入', welcome: '驗證成功後，請設定新的登入密碼。', showPassword: '顯示密碼', hidePassword: '隱藏密碼',
+    signInTitle: '使用密碼登入', signInSubtitle: '', signUpTitle: '註冊帳號', signUpSubtitle: '填寫資料後，透過信箱驗證碼完成註冊', email: '電子郵件', emailPlaceholder: 'name@example.com', password: '密碼', confirmPassword: '確認密碼', username: '你的名字', usernamePlaceholder: '輸入你希望顯示的名字', forgotPassword: '忘記密碼？透過重設郵件設定新密碼', signIn: '登入', continueGithub: '使用 GitHub 繼續', continueGoogle: '使用 Google 繼續', createAccount: '註冊', completeRegistration: '完成註冊', sendSignupCode: '傳送信箱驗證碼', resendSignupCode: '重新傳送驗證碼', alreadyAccount: '已經有帳號了？', or: '或', agreePrefix: '註冊即表示你同意我們的', terms: '服務條款', and: '和', conditions: '隱私政策', otpTitle: '信箱驗證重設密碼', sendCode: '傳送驗證碼', verificationCode: '信箱驗證碼', verifyCode: '驗證並設定新密碼', backToSignIn: '返回密碼登入', resetTitle: '重設密碼', sendResetLink: '傳送重設郵件', verifyTitle: '完成信箱驗證', verifyDescription: '輸入信箱中的驗證碼後，帳號才會註冊成功。', confirmationCode: '信箱驗證碼', verifyEmail: '驗證並完成註冊', resendConfirmation: '重新傳送驗證碼', resendIn: (seconds) => `${seconds} 秒後可重新傳送`, useAnotherEmail: '使用其他信箱', updateTitle: '設定新密碼', newPassword: '新密碼', updatePassword: '更新密碼並登入', welcome: '驗證成功後，請設定新的登入密碼。', showPassword: '顯示密碼', hidePassword: '隱藏密碼',
   },
   en: {
-    signInTitle: 'Sign in with password', signInSubtitle: '', signUpTitle: 'Register your account', signUpSubtitle: 'Verify your email to complete registration', email: 'Email address', emailPlaceholder: 'name@example.com', password: 'Password', confirmPassword: 'Confirm password', username: 'Your name', usernamePlaceholder: 'Enter the name you want to display', forgotPassword: 'Forgot password? Reset by email', signIn: 'Sign in', continueGithub: 'Continue with GitHub', createAccount: 'Register', completeRegistration: 'Complete registration', sendSignupCode: 'Send email verification code', resendSignupCode: 'Resend verification code', alreadyAccount: 'Already have an account?', or: 'or', agreePrefix: 'By creating an account, you agree to our', terms: 'Terms of Service', and: 'and', conditions: 'Privacy Policy', otpTitle: 'Verify email to reset password', sendCode: 'Send code', verificationCode: 'Email verification code', verifyCode: 'Verify and set new password', backToSignIn: 'Back to password sign in', resetTitle: 'Reset your password', sendResetLink: 'Send reset email', verifyTitle: 'Complete email verification', verifyDescription: 'Your account is registered only after the email code is verified.', confirmationCode: 'Email verification code', verifyEmail: 'Verify and finish registration', resendConfirmation: 'Resend verification code', resendIn: (seconds) => `Resend in ${seconds}s`, useAnotherEmail: 'Use another email', updateTitle: 'Set a new password', newPassword: 'New password', updatePassword: 'Update password and sign in', welcome: 'Verification complete. Set a new password to continue.', showPassword: 'Show password', hidePassword: 'Hide password',
+    signInTitle: 'Sign in with password', signInSubtitle: '', signUpTitle: 'Register your account', signUpSubtitle: 'Verify your email to complete registration', email: 'Email address', emailPlaceholder: 'name@example.com', password: 'Password', confirmPassword: 'Confirm password', username: 'Your name', usernamePlaceholder: 'Enter the name you want to display', forgotPassword: 'Forgot password? Reset by email', signIn: 'Sign in', continueGithub: 'Continue with GitHub', continueGoogle: 'Continue with Google', createAccount: 'Register', completeRegistration: 'Complete registration', sendSignupCode: 'Send email verification code', resendSignupCode: 'Resend verification code', alreadyAccount: 'Already have an account?', or: 'or', agreePrefix: 'By creating an account, you agree to our', terms: 'Terms of Service', and: 'and', conditions: 'Privacy Policy', otpTitle: 'Verify email to reset password', sendCode: 'Send code', verificationCode: 'Email verification code', verifyCode: 'Verify and set new password', backToSignIn: 'Back to password sign in', resetTitle: 'Reset your password', sendResetLink: 'Send reset email', verifyTitle: 'Complete email verification', verifyDescription: 'Your account is registered only after the email code is verified.', confirmationCode: 'Email verification code', verifyEmail: 'Verify and finish registration', resendConfirmation: 'Resend verification code', resendIn: (seconds) => `Resend in ${seconds}s`, useAnotherEmail: 'Use another email', updateTitle: 'Set a new password', newPassword: 'New password', updatePassword: 'Update password and sign in', welcome: 'Verification complete. Set a new password to continue.', showPassword: 'Show password', hidePassword: 'Hide password',
   },
 };
 
@@ -113,6 +123,7 @@ interface LoginSignupProps {
   onResendVerification: (email: string, captchaToken?: string | null) => void | Promise<boolean>;
   onResetPassword: (email: string, captchaToken?: string | null) => void | Promise<void>;
   onGithubSignIn: () => void | Promise<void>;
+  onGoogleSignIn: () => void | Promise<void>;
   onSignOut: () => void | Promise<void>;
   onUpdatePassword: (password: string, confirmPassword: string) => void | Promise<void>;
   verificationEmail?: string;
@@ -197,6 +208,7 @@ export default function LoginSignup({
   onResendVerification,
   onResetPassword,
   onGithubSignIn,
+  onGoogleSignIn,
   onSignOut,
   onUpdatePassword,
   verificationEmail,
@@ -390,7 +402,8 @@ export default function LoginSignup({
           <Button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={loading}>{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : copy.signIn}</Button>
         </form>
         <div className="relative my-6"><Separator /><span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-card px-3 text-xs text-muted-foreground">{copy.or}</span></div>
-        <Button variant="outline" className="w-full text-foreground dark:text-white hover:!bg-zinc-100 hover:!text-foreground hover:!border-zinc-300 dark:hover:!bg-zinc-800 dark:hover:!text-white" onClick={onGithubSignIn} disabled={loading}><Github className="h-4 w-4" />{copy.continueGithub}</Button>
+        <Button variant="outline" className="w-full text-foreground dark:text-white hover:!bg-zinc-100 hover:!text-foreground hover:!border-zinc-300 dark:hover:!bg-zinc-800 dark:hover:!text-white" onClick={onGoogleSignIn} disabled={loading}><GoogleIcon className="h-4 w-4" />{copy.continueGoogle}</Button>
+        <Button variant="outline" className="mt-3 w-full text-foreground dark:text-white hover:!bg-zinc-100 hover:!text-foreground hover:!border-zinc-300 dark:hover:!bg-zinc-800 dark:hover:!text-white" onClick={onGithubSignIn} disabled={loading}><Github className="h-4 w-4" />{copy.continueGithub}</Button>
         <Button variant="outline" className="mt-3 w-full text-foreground dark:text-white hover:!bg-zinc-100 hover:!text-foreground hover:!border-zinc-300 dark:hover:!bg-zinc-800 dark:hover:!text-white" onClick={() => onToggleMode('signup')}>{copy.createAccount}</Button>
       </section>
     </AuthPage>
