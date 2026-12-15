@@ -38,6 +38,11 @@ import {
   roleFamilyGap,
   stageGap,
 } from '../src/lib/ai-match-rule-gaps';
+import {
+  aiMatchTargetRegionScopeKeys,
+  configuredAiMatchRegionScopeKeys,
+  configuredRegionScopeKeys,
+} from '../src/lib/job-region-scope';
 
 const NOW = Date.parse('2026-12-14T12:00:00Z');
 
@@ -435,6 +440,21 @@ function testChinaRegionGate() {
   ).blocked, false);
 }
 
+function testChinaRegionScopeKeys() {
+  // The legacy route (v7) keeps its six-market scope contract.
+  assert.deepEqual(configuredRegionScopeKeys(['国内一线']), []);
+  // The v2 retrieval path (v8_light + 0195 classifier) gets the CN scope.
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['国内一线']), ['china']);
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['国内二三线']), ['china']);
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['cn_t1']), ['china']);
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['新加坡']), ['singapore']);
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['新加坡', '国内一线']), ['singapore', 'china']);
+  assert.deepEqual(configuredAiMatchRegionScopeKeys(['未知市场']), []);
+  assert.deepEqual(aiMatchTargetRegionScopeKeys(), [
+    'us', 'canada', 'uk', 'australia', 'hong_kong', 'singapore', 'china',
+  ]);
+}
+
 function testExperienceAndManagerGate() {
   const target = {
     careerStage: 'experienced' as const,
@@ -542,5 +562,6 @@ testWeightsAreNormalised();
 testRoleFamilyGate();
 testEntryEvidenceGate();
 testChinaRegionGate();
+testChinaRegionScopeKeys();
 testExperienceAndManagerGate();
 console.log('ai-match scoring v2 tests passed');

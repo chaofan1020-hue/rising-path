@@ -171,6 +171,37 @@ export function targetRegionScopeKeys(): string[] {
 }
 
 /**
+ * Mainland-China labels the resume/region UI can emit (canonical cn_t1/cn_t2
+ * and the raw labels they resolve from). They all collapse to the single AI
+ * retrieval scope `china` added by migration 0195.
+ */
+const CHINA_REGION_LABELS = [
+  'cn_t1', 'cn_t2', 'cn',
+  '国内一线', '国内二三线', '国内一线（北上深杭）', '国内二三线（新一线/省会）',
+  '北上深杭', '北上广深', '一线', '新一线', '二三线', '省会', '中国', '国内',
+];
+
+const AI_MATCH_REGION_SCOPE_KEYS: Record<string, string[]> = {
+  ...CONFIGURED_REGION_SCOPE_KEYS,
+  ...Object.fromEntries(CHINA_REGION_LABELS.map((label) => [label, ['china']])),
+};
+
+/**
+ * Region scopes for the AI-match v2 retrieval path (migration 0195). Same as
+ * the legacy map plus mainland China. `configuredRegionScopeKeys` stays
+ * untouched because /api/ai/match still calls v7, whose classification does
+ * not know `china`.
+ */
+export function configuredAiMatchRegionScopeKeys(regions: string[]): string[] {
+  return [...new Set(regions.flatMap((region) => AI_MATCH_REGION_SCOPE_KEYS[region.trim()] || []))];
+}
+
+/** Scope union for an AI-match search with no explicit region preference. */
+export function aiMatchTargetRegionScopeKeys(): string[] {
+  return [...targetRegionScopeKeys(), 'china'];
+}
+
+/**
  * Market scopes covered by each grouping returned from `getTargetRegion`.
  * `north_america` intentionally spans both countries because feeds frequently
  * only publish city or state names, which cannot be split into `us`/`canada`
