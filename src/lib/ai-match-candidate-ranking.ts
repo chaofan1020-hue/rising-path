@@ -54,7 +54,9 @@ export type MatchExclusionReason =
   | 'sponsorship'
   | 'job_type'
   | 'region'
-  | 'internship';
+  | 'internship'
+  | 'role'
+  | 'stage';
 
 export interface MatchExclusionCounts {
   experience: number;
@@ -63,6 +65,9 @@ export interface MatchExclusionCounts {
   job_type: number;
   region: number;
   internship: number;
+  /** Added by R-1e; optional so rows persisted before it stay readable. */
+  role?: number;
+  stage?: number;
   feedback: number;
 }
 
@@ -166,7 +171,17 @@ function sponsorshipMatchesFilter(job: CandidateRankJob, profile: CandidateRankP
 }
 
 export function emptyMatchExclusionCounts(): MatchExclusionCounts {
-  return { experience: 0, senior_title: 0, sponsorship: 0, job_type: 0, region: 0, internship: 0, feedback: 0 };
+  return {
+    experience: 0,
+    senior_title: 0,
+    sponsorship: 0,
+    job_type: 0,
+    region: 0,
+    internship: 0,
+    role: 0,
+    stage: 0,
+    feedback: 0,
+  };
 }
 
 const GATE_TO_EXCLUSION: Record<MatchGateCode, MatchExclusionReason> = {
@@ -176,6 +191,8 @@ const GATE_TO_EXCLUSION: Record<MatchGateCode, MatchExclusionReason> = {
   experience: 'experience',
   sponsorship: 'sponsorship',
   job_type: 'job_type',
+  role: 'role',
+  stage: 'stage',
 };
 
 function gateTargetFromRankProfile(profile: CandidateRankProfile): GateTargetProfile {
@@ -188,6 +205,7 @@ function gateTargetFromRankProfile(profile: CandidateRankProfile): GateTargetPro
     seeksInternship: jobTypes.includes('实习') || careerStage === 'junior' || careerStage === 'returning_intern',
     needsSponsorship: profile.needsSponsorship === true,
     jobTypes,
+    targetRoles: profile.targetRoles,
   };
 }
 

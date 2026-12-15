@@ -103,7 +103,9 @@ export type MatchGateCode =
   | 'seniority'
   | 'experience'
   | 'sponsorship'
-  | 'job_type';
+  | 'job_type'
+  | 'role'
+  | 'stage';
 
 export interface MatchGateResult {
   blocked: boolean;
@@ -123,6 +125,8 @@ export interface GateTargetProfile {
   seeksInternship: boolean;
   needsSponsorship: boolean;
   jobTypes: Array<'实习' | '校招' | '社招'>;
+  /** Target roles named by the searcher (resume intention or segmentation). */
+  targetRoles?: string[];
 }
 
 const INTERNSHIP_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent)\b|实习|暑期/i;
@@ -352,6 +356,7 @@ export function gateTargetFromDerived(target: DerivedTargetProfile): GateTargetP
     seeksInternship: target.seeksInternship,
     needsSponsorship: target.needsSponsorship,
     jobTypes: target.jobTypes,
+    targetRoles: target.targetRoles,
   };
 }
 

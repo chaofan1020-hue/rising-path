@@ -9,6 +9,7 @@
     "test:ats-discovery": "tsx scripts/test-ats-discovery.ts",
     "test:ats-engine": "tsx scripts/test-ats-engine.ts",
     "test:ats-browser-e2e": "node scripts/test-env/run-ats-browser-e2e.mjs",
+    "test:ai-match-scoring-v2": "tsx scripts/test-ai-match-scoring-v2.ts",
     "probe:ats": "tsx scripts/ats-discovery/probe.ts",
     "summarize:ats": "tsx scripts/ats-discovery/summarize-probe.ts",
     "sanitize:job-content": "tsx scripts/sanitize-job-content.ts",

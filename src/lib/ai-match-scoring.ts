@@ -206,6 +206,16 @@ const GATE_REASON_COPY: Record<MatchGateCode, Record<MatchLocale, string>> = {
     'zh-TW': '職位的工作類型與你選擇的求職類型不一致，已排除',
     en: 'The job type does not match the one you selected, so it is excluded',
   },
+  role: {
+    'zh-CN': '岗位的职能方向与你的目标岗位不一致，已从推荐名单中排除',
+    'zh-TW': '職位的職能方向與你的目標職位不一致，已從推薦名單中排除',
+    en: 'The role family does not match your target role, so it is excluded from the shortlist',
+  },
+  stage: {
+    'zh-CN': '岗位的职级或校招证据与你当前的求职阶段不符，已排除',
+    'zh-TW': '職位的職級或校招證據與你目前的求職階段不符，已排除',
+    en: 'The level or entry evidence does not match your current career stage, so it is excluded',
+  },
 };
 
 const SPONSORSHIP_UNCONFIRMED_COPY: Record<MatchLocale, string> = {
