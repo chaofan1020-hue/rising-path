@@ -39,6 +39,7 @@ import { expandRoleAliases, normalizeRoleText, roleFamilyFromText } from '@/lib/
 import type { RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
+import { roleFamilyGap } from '@/lib/ai-match-rule-gaps';
 
 export type ScoringEngine = 'v1' | 'v2';
 
@@ -343,6 +344,10 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
       value === '实习' ? 'internship' : value === '校招' ? 'campus' : 'experienced'
     ));
     if (!wanted.includes(track)) return { blocked: true, code: 'job_type' };
+  }
+
+  if (roleFamilyGap(job, target.targetRoles)) {
+    return { blocked: true, code: 'role' };
   }
 
   return { blocked: false, code: null };

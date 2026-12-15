@@ -31,6 +31,11 @@ import {
 } from '../src/lib/ai-match-scoring-v2';
 import { matchScoreVersion } from '../src/lib/ai-match-scoring';
 import type { ResumeProfile, UserSegmentation } from '../src/lib/resume-types';
+import {
+  engineeringSubfamilyOfTitle,
+  goldRoleFamilyOfTitle,
+  roleFamilyGap,
+} from '../src/lib/ai-match-rule-gaps';
 
 const NOW = Date.parse('2026-12-14T12:00:00Z');
 
@@ -301,6 +306,49 @@ function testWeightsAreNormalised() {
   assert.ok(Math.abs(total - 1) < 1e-9, `rank weights must sum to 1, got ${total}`);
 }
 
+function testRoleFamilyGate() {
+  const target = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.5,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['校招' as const],
+    targetRoles: ['Software Engineer', 'Backend Engineer'],
+  };
+  // A genuine software posting passes.
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Software Engineer' }), target).blocked, false);
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Backend Engineer, Payments' }), target).blocked, false);
+  // Hardware / electrical / mechanical engineering is not software engineering.
+  for (const title of [
+    'Electrical Engineer, Facilities Infrastructure',
+    'Mechanical Commissioning Engineer',
+    'Test Engineer I, Structures Test',
+    'Controls Engineer',
+  ]) {
+    assert.equal(evaluateGatesWith(baseJob({ title }), target).code, 'role', title);
+  }
+  // The frozen sub-family order lets hardware words win over "software".
+  assert.equal(engineeringSubfamilyOfTitle('CAD Software Engineer, Silicon Design Infrastructure'), 'hardware');
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'CAD Software Engineer, Silicon Design Infrastructure' }),
+    target,
+  ).code, 'role');
+  // A different role family is excluded even when it is a plausible neighbour.
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Data Analyst' }), target).code, 'role');
+  // Security engineers are part of the engineering family and the software sub-family.
+  assert.equal(goldRoleFamilyOfTitle('Security Engineer'), 'engineering');
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Security Engineer' }), target).blocked, false);
+
+  // Product / finance targets keep their own family and reject cross-family roles.
+  assert.equal(roleFamilyGap({ title: 'Product Manager, Growth' }, ['Product Manager']), null);
+  assert.equal(roleFamilyGap({ title: 'Product Marketing Analyst' }, ['Product Manager']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Finance Analyst' }, ['Investment Banking Analyst']), null);
+  assert.equal(roleFamilyGap({ title: 'Event Volunteer' }, ['Investment Banking Analyst']), 'role');
+  // A data target is not a software-engineering target, so the sub-family rule does not apply.
+  assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data Analyst']), null);
+}
+
 process.env.AI_MATCH_SCORING_V2 = '1';
 
 testFlagDefaultsToV1();
@@ -312,4 +360,5 @@ testRankingPolicy();
 testTrackAndFamilyTables();
 testV2AdapterAndConfidence();
 testWeightsAreNormalised();
+testRoleFamilyGate();
 console.log('ai-match scoring v2 tests passed');
