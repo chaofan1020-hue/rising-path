@@ -1,0 +1,250 @@
+// Resume text → section-tagged corpus.
+//
+// The engine needs two things from a resume: which section a keyword appears in (a skill in
+// "Skills" is weaker evidence than the same skill inside an experience bullet), and the
+// experience / project bullets that impact analysis rewrites. `parsed_content` gives the raw
+// text; the structured `profile` gives cleaner entries when the parser produced them, so both
+// are merged — a keyword found in either place counts, labelled with the section it came from.
+
+import { detectLanguage, normalizeLines } from './lexicon';
+import type { ResumeSectionKey } from './types';
+
+export interface ResumeSection {
+  key: ResumeSectionKey;
+  title: string;
+  text: string;
+}
+
+export interface ResumeEntry {
+  section: 'experience' | 'projects';
+  heading: string;
+  bullets: string[];
+}
+
+export interface ResumeCorpus {
+  sections: ResumeSection[];
+  entries: ResumeEntry[];
+  plainText: string;
+  language: 'zh' | 'en' | 'mixed';
+  headingCount: number;
+}
+
+const SECTION_ORDER: ResumeSectionKey[] = [
+  'summary', 'experience', 'projects', 'skills', 'education', 'certifications', 'other',
+];
+
+const SECTION_TITLES: Record<ResumeSectionKey, string> = {
+  summary: '个人简介',
+  experience: '经历',
+  projects: '项目',
+  skills: '技能',
+  education: '教育',
+  certifications: '证书',
+  other: '其他',
+};
+
+const HEADING_RULES: Array<{ key: ResumeSectionKey; pattern: RegExp }> = [
+  { key: 'summary', pattern: /^(?:summary|profile|objective|about\s*me|personal\s+statement|个人简介|自我评价|个人总结|求职意向)\b/i },
+  { key: 'experience', pattern: /^(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|internships?|research\s+experience|工作经历|实习经历|相关经历|实践经历|经历)\b/i },
+  { key: 'projects', pattern: /^(?:projects?|project\s+experience|research\s+projects?|项目经历|项目经验|科研经历)\b/i },
+  { key: 'skills', pattern: /^(?:technical\s+skills|skills?|technologies|core\s+competencies|技术栈|专业技能|技能|专业能力)\b/i },
+  { key: 'education', pattern: /^(?:education(?:\s+background)?|academic\s+background|教育背景|教育经历)\b/i },
+  { key: 'certifications', pattern: /^(?:certifications?|certificates?|awards?|honors?|证书|荣誉|奖项|获奖)\b/i },
+];
+
+const BULLET = /^\s*(?:[-•*·▪◦‣]|\d+[.)、]|[（(]\d+[)）]|●)\s*/;
+
+function headingKey(line: string): ResumeSectionKey | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > 60) return null;
+  if (/[。.!?！？]\s*$/.test(trimmed) && !/[:：]\s*$/.test(trimmed)) return null;
+  const probe = trimmed.replace(/[:：]\s*$/, '').trim();
+  for (const rule of HEADING_RULES) {
+    if (rule.pattern.test(probe)) return rule.key;
+  }
+  return null;
+}
+
+function emptySection(): Record<ResumeSectionKey, string[]> {
+  return {
+    summary: [], experience: [], projects: [], skills: [], education: [], certifications: [], other: [],
+  };
+}
+
+export function splitSections(text: string): { sections: ResumeSection[]; headingCount: number } {
+  const lines = normalizeLines(text);
+  const bucket = emptySection();
+  const seen = new Set<ResumeSectionKey>();
+  let current: ResumeSectionKey = 'other';
+  let headingCount = 0;
+  lines.forEach((line) => {
+    const key = headingKey(line);
+    if (key) {
+      current = key;
+      seen.add(key);
+      headingCount += 1;
+      return;
+    }
+    if (line.trim()) bucket[current].push(line);
+  });
+  return {
+    headingCount,
+    sections: SECTION_ORDER
+      .filter((key) => bucket[key].length)
+      .map((key) => ({ key, title: SECTION_TITLES[key], text: bucket[key].join('\n') })),
+  };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item ?? '').trim()).filter(Boolean) : [];
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function recordList(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    : [];
+}
+
+function periodOf(item: Record<string, unknown>): string {
+  const start = textOf(item.startDate) || (item.startYear === undefined ? '' : String(item.startYear));
+  const end = textOf(item.endDate) || (item.endYear === undefined ? '' : String(item.endYear));
+  return [start, end].filter(Boolean).join(' – ');
+}
+
+function profileEntries(profile: Record<string, unknown>): { entries: ResumeEntry[]; blocks: Record<string, string[]> } {
+  const entries: ResumeEntry[] = [];
+  const blocks: Record<string, string[]> = { experience: [], projects: [], skills: [], education: [], certifications: [], summary: [] };
+  const work = [...recordList(profile.workExperience), ...recordList(profile.internships)];
+  work.forEach((item) => {
+    const heading = [textOf(item.role) || textOf(item.title), textOf(item.company), periodOf(item)]
+      .filter(Boolean).join(' · ');
+    const bullets = stringList(item.highlights);
+    if (!heading && !bullets.length) return;
+    entries.push({ section: 'experience', heading, bullets });
+    if (heading) blocks.experience.push(heading);
+    blocks.experience.push(...bullets);
+  });
+  recordList(profile.projects).forEach((item) => {
+    const heading = [textOf(item.name), textOf(item.role), periodOf(item)].filter(Boolean).join(' · ');
+    const bullets = [...stringList(item.outcomes), ...stringList(item.highlights)];
+    const stack = stringList(item.techStack).join(', ');
+    if (!heading && !bullets.length) return;
+    entries.push({ section: 'projects', heading, bullets });
+    if (heading) blocks.projects.push(heading);
+    if (stack) blocks.projects.push(stack);
+    blocks.projects.push(...bullets);
+  });
+  blocks.skills.push(...stringList(profile.skills));
+  recordList(profile.education).forEach((item) => {
+    const line = [textOf(item.school), textOf(item.degree), textOf(item.major), periodOf(item), textOf(item.gpa)]
+      .filter(Boolean).join(' · ');
+    if (line) blocks.education.push(line);
+  });
+  blocks.certifications.push(...stringList(profile.certificates));
+  blocks.summary.push(textOf(profile.summary), textOf(profile.objective));
+  return { entries, blocks };
+}
+
+/** Text-layer entries, used when the structured profile has no work/project entries. */
+export function textEntries(section: ResumeSection): ResumeEntry[] {
+  const entries: ResumeEntry[] = [];
+  let current: ResumeEntry | null = null;
+  section.text.split(/\n/).forEach((line) => {
+    if (!line.trim()) return;
+    if (BULLET.test(line)) {
+      const bullet = line.replace(BULLET, '').trim();
+      if (!bullet) return;
+      if (!current) {
+        current = { section: section.key === 'projects' ? 'projects' : 'experience', heading: '', bullets: [] };
+        entries.push(current);
+      }
+      current.bullets.push(bullet);
+      return;
+    }
+    current = {
+      section: section.key === 'projects' ? 'projects' : 'experience',
+      heading: line.trim(),
+      bullets: [],
+    };
+    entries.push(current);
+  });
+  return entries.filter((entry) => entry.heading || entry.bullets.length);
+}
+
+export interface CorpusInput {
+  parsedContent?: unknown;
+  profile?: unknown;
+  userInfo?: unknown;
+}
+
+export function buildResumeCorpus(input: CorpusInput): ResumeCorpus {
+  const parsedContent = textOf(input.parsedContent);
+  const profile = input.profile && typeof input.profile === 'object' && !Array.isArray(input.profile)
+    ? input.profile as Record<string, unknown>
+    : {};
+  const userInfo = input.userInfo && typeof input.userInfo === 'object' && !Array.isArray(input.userInfo)
+    ? input.userInfo as Record<string, unknown>
+    : {};
+
+  const { sections, headingCount } = splitSections(parsedContent);
+  const byKey = new Map(sections.map((section) => [section.key, section]));
+  const structured = profileEntries(profile);
+
+  // Structured content is appended, never replaced: a keyword that only survives in the raw
+  // text still counts, and duplicate mentions do not change a boolean match.
+  Object.entries(structured.blocks).forEach(([key, lines]) => {
+    if (!lines.length) return;
+    const sectionKey = key as ResumeSectionKey;
+    const extra = lines.filter(Boolean).join('\n');
+    const existing = byKey.get(sectionKey);
+    if (existing) {
+      existing.text = `${existing.text}\n${extra}`;
+    } else {
+      const created = { key: sectionKey, title: SECTION_TITLES[sectionKey], text: extra };
+      sections.push(created);
+      byKey.set(sectionKey, created);
+    }
+  });
+
+  const contactLines = [textOf(userInfo.name), textOf(userInfo.email), textOf(userInfo.phone)]
+    .filter(Boolean).join(' ');
+  if (contactLines) {
+    const existing = byKey.get('other');
+    if (existing) existing.text = `${contactLines}\n${existing.text}`;
+  }
+
+  const ordered = SECTION_ORDER
+    .map((key) => byKey.get(key))
+    .filter((section): section is ResumeSection => Boolean(section && section.text.trim()))
+    .map((section) => ({ ...section, text: section.text.trim() }));
+
+  const entries: ResumeEntry[] = structured.entries.length
+    ? structured.entries
+    : ordered
+      .filter((section) => section.key === 'experience' || section.key === 'projects')
+      .flatMap((section) => textEntries(section));
+
+  const plainText = ordered.map((section) => section.text).join('\n');
+  return {
+    sections: ordered,
+    entries,
+    plainText,
+    language: detectLanguage(plainText || String(contactLines)),
+    headingCount,
+  };
+}
+
+/** Section keys where a keyword was found; `experience` / `projects` are the strong evidence. */
+export function locateSections(corpus: ResumeCorpus, keyword: string): ResumeSectionKey[] {
+  const matcher = keyword.trim().toLowerCase();
+  if (!matcher) return [];
+  return corpus.sections
+    .filter((section) => section.text.toLowerCase().includes(matcher))
+    .map((section) => section.key);
+}
+
+export const EVIDENCE_SECTIONS: ReadonlySet<ResumeSectionKey> = new Set<ResumeSectionKey>(['experience', 'projects']);

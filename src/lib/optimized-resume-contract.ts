@@ -38,10 +38,16 @@ const changeItemSchema = z.object({
   before: z.string().max(2000),
   after: z.string().trim().min(1).max(2000),
   rationale: z.string().trim().min(1).max(1000),
+  /** Verbatim original-resume wording this rewrite is based on. Empty means the model gave none. */
+  evidence: z.string().max(2000).optional(),
+  /** JD keywords this rewrite aligns with; used by the provenance check. */
+  jd_keywords: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
 });
 
 export const optimizationChangeStateSchema = changeItemSchema.extend({
-  status: z.enum(['pending', 'accepted', 'rejected']),
+  // `skipped` is what the workspace client sends for a change the user turned off; without it
+  // every partially-accepted save was rejected by validation with a generic 400.
+  status: z.enum(['pending', 'accepted', 'rejected', 'skipped']),
 });
 
 export type OptimizationChange = z.infer<typeof optimizationChangeStateSchema>;
@@ -142,8 +148,10 @@ export const OPTIMIZED_RESUME_RESPONSE_SCHEMA: Record<string, unknown> = {
           before: { type: 'string', maxLength: 2000 },
           after: { type: 'string', minLength: 1, maxLength: 2000 },
           rationale: { type: 'string', minLength: 1, maxLength: 1000 },
+          evidence: { type: 'string', maxLength: 2000 },
+          jd_keywords: { type: 'array', maxItems: 12, items: { type: 'string', minLength: 1, maxLength: 80 } },
         },
-        required: ['id', 'section', 'title', 'before', 'after', 'rationale'],
+        required: ['id', 'section', 'title', 'before', 'after', 'rationale', 'evidence', 'jd_keywords'],
       },
     },
   },

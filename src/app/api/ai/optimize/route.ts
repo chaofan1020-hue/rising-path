@@ -15,6 +15,14 @@ import {
 } from '@/lib/optimized-resume-contract';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { jobReadTable } from '@/lib/job-read-source';
+import { downloadResumeFile } from '@/lib/resume-storage';
+import { diagnoseGenerated, diagnoseResume } from '@/lib/ats-engine/diagnose';
+import { ATS_ENGINE_VERSION, type JdKeyword } from '@/lib/ats-engine/types';
+import { verifyChanges } from '@/lib/ats-engine/verify';
+import { buildSnapshot } from '@/lib/ats-engine/snapshot';
+import {
+  isMissingColumnError, stripEngineColumns, OPTIMIZATION_ENGINE_SELECT, OPTIMIZATION_LEGACY_SELECT,
+} from '@/lib/ats-optimization-store';
 
 // 地区名称映射
 const REGION_NAMES: Record<string, string> = {
@@ -35,8 +43,27 @@ function positiveInteger(value: unknown): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function nonNegativeInteger(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 function textValue(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+const MAX_DIAGNOSED_FILE_BYTES = 15 * 1024 * 1024;
+
+async function readResumeBytes(fileKey: string): Promise<Uint8Array | null> {
+  if (!fileKey || fileKey.startsWith('local://')) return null;
+  try {
+    const buffer = await downloadResumeFile(fileKey);
+    if (buffer.byteLength > MAX_DIAGNOSED_FILE_BYTES) return null;
+    return new Uint8Array(buffer);
+  } catch {
+    return null;
+  }
 }
 
 function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResumeData {
@@ -143,8 +170,32 @@ export async function POST(request: NextRequest) {
     // AI optimization
     const llmClient = createTextProviderClient({ requestHeaders: request.headers });
     
-    const resumeContent = resume.parsed_content || JSON.stringify(resume.user_info);
+    const resumeContent = (typeof resume.parsed_content === 'string' ? resume.parsed_content : '')
+      || JSON.stringify(resume.user_info);
     const originalData = buildOriginalResumeData(resume);
+
+    // Deterministic pre-diagnosis (the same engine behind POST /api/ai/optimize/diagnose). Its
+    // missing keywords and weak bullets become concrete instructions for the rewrite, and its
+    // format report is reused afterwards so the "after" score measures content, not file layout.
+    const focusKeywords = Array.isArray(body?.focusKeywords)
+      ? body.focusKeywords.map((item: unknown) => textValue(item)).filter(Boolean).slice(0, 12)
+      : [];
+    const diagnosisTarget = {
+      jobId, position: targetPosition, company: targetCompany, region: targetRegion, jdContent,
+    };
+    const beforeDiagnosis = await diagnoseResume({
+      resume: {
+        id: resume.id,
+        fileName: textValue(resume.file_name) || 'resume',
+        parsedContent: resumeContent,
+        profile: resume.profile,
+        userInfo: resume.user_info,
+        segmentation: (resume.segmentation || null) as UserSegmentation | null,
+      },
+      target: diagnosisTarget,
+      buffer: await readResumeBytes(textValue(resume.file_key)),
+    });
+    const jdKeywords: JdKeyword[] = beforeDiagnosis.jdKeywords;
 
     // 构建地区信息：深度地区招聘逻辑（ATS 偏好/简历写法/关键信号），
     // 优先用户指定地区，其次用简历分层推导的地区（地区为分层第一权重）
@@ -178,9 +229,31 @@ export async function POST(request: NextRequest) {
       ? untrustedBusinessDataBlock('user_optimization_suggestions', suggestions)
       : '';
 
+    // Deterministic findings for this exact resume + JD. Handing the model a checklist it cannot
+    // argue with ("these 6 skills never appear", "these bullets have no number") is what keeps the
+    // rewrite anchored to facts instead of generic advice.
+    const diagnosisSection = untrustedBusinessDataBlock('ats_diagnosis', {
+      overall_score: beforeDiagnosis.score.overall,
+      grade: beforeDiagnosis.score.grade,
+      missing_keywords: beforeDiagnosis.keywords.hard.missing.slice(0, 12).map((item) => item.name),
+      skills_only_in_list: beforeDiagnosis.keywords.hard.matched
+        .filter((item) => !item.sections.includes('experience') && !item.sections.includes('projects'))
+        .slice(0, 8)
+        .map((item) => item.name),
+      bullets_without_metrics: beforeDiagnosis.impact.issues
+        .filter((issue) => issue.kind === 'no_metric')
+        .slice(0, 6)
+        .map((issue) => issue.text),
+      weak_openers: beforeDiagnosis.impact.issues
+        .filter((issue) => issue.kind === 'weak_opener')
+        .slice(0, 6)
+        .map((issue) => issue.text),
+      priority_keywords: focusKeywords,
+    });
+
     const prompt = `你是一个专业的简历优化专家，擅长针对ATS（Applicant Tracking System）系统优化简历。
 
-请根据以下信息优化简历：
+ 请根据以下信息优化简历：
 
 ${untrustedBusinessDataPolicy('zh')}
 
@@ -192,13 +265,15 @@ ${untrustedBusinessDataBlock('optimization_target', {
 
 ${segmentSection}
 
-${jdSection}
+ ${jdSection}
 
-${untrustedBusinessDataBlock('original_resume', resumeContent)}
+ ${untrustedBusinessDataBlock('original_resume', resumeContent)}
 
 ${suggestionsSection}
 
-重要：请保持与原简历相同的语言！如果原简历是中文，则优化后的简历全部使用中文；如果原简历是英文，则优化后的简历全部使用英文。
+${diagnosisSection}
+
+ 重要：请保持与原简历相同的语言！如果原简历是中文，则优化后的简历全部使用中文；如果原简历是英文，则优化后的简历全部使用英文。
 
 请优化简历并以JSON格式输出，格式如下：
 {
@@ -246,20 +321,28 @@ ${suggestionsSection}
       "title": "个人简介更贴近岗位",
       "before": "原简历中的对应内容；没有内容时填写空字符串",
       "after": "修改后的完整内容",
-      "rationale": "对应目标岗位的具体要求"
+      "rationale": "对应目标岗位的具体要求",
+      "evidence": "原简历中逐字存在、支撑这条改写的片段；找不到就留空字符串",
+      "jd_keywords": ["这条改写对齐的 JD 关键词，必须是 JD 原文出现过的词"]
     }
   ]
 }
 
 优化要求：
-1. 添加目标岗位相关的关键词和技能
+1. 对齐关键词，而不是添加关键词：原简历里**已经做过**、但用词与 JD 不一致的技能，改用 JD 的说法表达；原简历里没有的技能一个都不要新增（包括 skills 列表）。JD 要求但候选人不具备的技能，宁可不提。
 2. 使用STAR法则量化工作成果
 3. 突出与目标岗位最相关的经验
 4. 保持内容真实，基于原简历优化
 5. 保持与原简历相同的语言（中文或英文）
 6. change_items 的 section 只能使用 summary、skills、experience、education、projects、certifications 或 contact；after 必须逐字对应上方结构化简历中新增或修改后的内容，before 必须逐字对应原简历内容，没有原内容时填写空字符串
+7. **禁止编造数字**：after 里出现的任何百分比、金额、人数、时长、QPS、时长倍数，都必须能在原简历中找到。原简历没有量化结果时，就只写做法与范围，宁可不量化，也不要凑一个数字。
+8. **禁止编造技能**：只能写原简历中已经出现、或能由原简历中的经历直接推出的技能。ats_diagnosis.missing_keywords 里的词只能在你确知候选人具备时写入，否则改写要在不声称该技能的前提下表达可迁移能力。
+9. 每条 change_item 必须给出 evidence：从 original_resume 里逐字复制的一段原文（可以是整句或半个句子）。找不到对应原文时，说明这条改写没有依据，不要输出这条。
+10. jd_keywords 只填 JD 原文里出现过的词；与 target_job_description 无关的词不要填。
+11. 优先修复 ats_diagnosis 指出的具体问题：给没有数字的要点补上原简历已有的数字，把「负责 / 参与」开头改写成「动词 + 做法 + 结果」。
+12. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
 
-只返回JSON，不要其他说明文字。`;
+ 只返回JSON，不要其他说明文字。`;
 
     const generated = await consumeTrackedTextStream(llmClient, [
       { role: 'system', content: `你是一个专业的简历优化专家，擅长针对ATS系统优化简历，提高简历通过率。请始终以有效的JSON格式输出，并保持与原简历相同的语言。${untrustedBusinessDataPolicy('zh')}` },
@@ -297,45 +380,100 @@ ${suggestionsSection}
       status: 'pending' as const,
     }));
 
+    // Provenance check: numbers that do not exist in the original resume, skills the candidate
+    // never claimed, and rewrites with no quoted evidence are flagged. They are not deleted —
+    // the user decides — but the client leaves them unchecked by default.
+    const verification = verifyChanges(
+      resumeContent,
+      changeItems.map((item) => ({
+        id: item.id,
+        after: item.after,
+        evidence: item.evidence || '',
+        jdKeywords: item.jd_keywords || [],
+      })),
+      jdKeywords,
+    );
+
     const textToCheck = `${resumeData.name} ${resumeData.summary} ${resumeData.skills.join(' ')}`;
     const englishCharCount = (textToCheck.match(/[a-zA-Z]/g) || []).length;
     const chineseCharCount = (textToCheck.match(/[\u4e00-\u9fa5]/g) || []).length;
     const isEnglish = englishCharCount > chineseCharCount;
 
-    const { data: optimization, error: optimizationError } = await client
+    // Score the rewrite on exactly the same scale as the original: same keyword list, same format
+    // report (the uploaded file did not change), same stage weights.
+    const afterDiagnosis = diagnoseGenerated({
+      resumeData,
+      target: diagnosisTarget,
+      keywords: jdKeywords,
+      segmentation: (resume.segmentation || null) as UserSegmentation | null,
+      format: beforeDiagnosis.format,
+    });
+    const snapshot = buildSnapshot({
+      engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
+      jdKeywords,
+      format: beforeDiagnosis.format,
+      target: diagnosisTarget,
+      careerStage: (resume.segmentation as UserSegmentation | null)?.careerStage || null,
+      before: beforeDiagnosis.score,
+      after: afterDiagnosis.score,
+      verification: { flaggedCount: verification.flaggedCount, flagged: verification.flagged },
+    });
+
+    const insertPayload: Record<string, unknown> = {
+      user_id: auth.user.id,
+      resume_id: resume.id,
+      job_id: targetJob?.id || null,
+      resume_profile_version: Number(resume.profile_version),
+      target_company: targetCompany,
+      target_position: targetPosition,
+      target_region: targetRegion || null,
+      original_content: resumeContent,
+      original_data: originalData,
+      optimized_content: resumeData,
+      reviewed_content: resumeData,
+      change_items: changeItems,
+      is_english: isEnglish,
+      jd_content: jdContent || null,
+      diagnosis: snapshot,
+      engine_version: ATS_ENGINE_VERSION,
+    };
+    const insertSelect = 'id, resume_id, job_id, resume_profile_version, target_company, target_position, target_region, is_english, created_at, updated_at';
+    let { data: optimization, error: optimizationError } = await client
       .from('resume_optimizations')
-      .insert({
-        user_id: auth.user.id,
-        resume_id: resume.id,
-        job_id: targetJob?.id || null,
-        resume_profile_version: Number(resume.profile_version),
-        target_company: targetCompany,
-        target_position: targetPosition,
-        target_region: targetRegion || null,
-        original_content: resumeContent,
-        original_data: originalData,
-        optimized_content: resumeData,
-        reviewed_content: resumeData,
-        change_items: changeItems,
-        is_english: isEnglish,
-      })
-      .select('id, resume_id, job_id, resume_profile_version, target_company, target_position, target_region, is_english, created_at, updated_at')
+      .insert(insertPayload)
+      .select(insertSelect)
       .single();
+    if (optimizationError && isMissingColumnError(optimizationError)) {
+      // Database not on migration 0193 yet: persist the legacy shape, keep the response identical.
+      const retry = await client
+        .from('resume_optimizations')
+        .insert(stripEngineColumns(insertPayload))
+        .select(insertSelect)
+        .single();
+      optimization = retry.data;
+      optimizationError = retry.error;
+    }
     if (optimizationError || !optimization) {
       throw new Error(`保存简历优化版本失败: ${optimizationError?.message || '未返回记录'}`);
     }
 
-    return NextResponse.json({ 
-      optimized_content: optimizedContent,
-      resume_data: resumeData,
-      change_items: changeItems,
-      original_content: resumeContent,
-      original_data: originalData,
-      is_english: isEnglish,
-      optimization_id: optimization.id,
-      resume_profile_version: Number(resume.profile_version),
-      job_id: targetJob?.id || null,
-    });
+    return NextResponse.json(
+      {
+        optimized_content: optimizedContent,
+        resume_data: resumeData,
+        change_items: changeItems,
+        original_content: resumeContent,
+        original_data: originalData,
+        is_english: isEnglish,
+        optimization_id: optimization.id,
+        resume_profile_version: Number(resume.profile_version),
+        job_id: targetJob?.id || null,
+        engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
+        diagnosis: { before: beforeDiagnosis, after: afterDiagnosis },
+        verification,
+      },
+      { headers: { 'x-ats-engine': ATS_ENGINE_VERSION } },
+    );
   } catch (error) {
     console.error('Optimization error:', error);
     const betaResponse = betaEntitlementResponse(error);
@@ -354,43 +492,71 @@ export async function GET(request: NextRequest) {
 
     const resumeIdValue = request.nextUrl.searchParams.get('resumeId');
     const jobIdValue = request.nextUrl.searchParams.get('jobId');
+    const limitValue = request.nextUrl.searchParams.get('limit');
+    const offsetValue = request.nextUrl.searchParams.get('offset');
     const resumeId = resumeIdValue ? positiveInteger(resumeIdValue) : null;
     const jobId = jobIdValue ? positiveInteger(jobIdValue) : null;
+    const requestedLimit = limitValue ? positiveInteger(limitValue) : 20;
+    const requestedOffset = offsetValue ? nonNegativeInteger(offsetValue) : 0;
     if ((resumeIdValue && resumeId === null) || (jobIdValue && jobId === null)) {
       return NextResponse.json({ error: '简历 ID 或岗位 ID 无效' }, { status: 400 });
     }
+    if (requestedLimit === null || requestedLimit > 20 || requestedOffset === null) {
+      return NextResponse.json({ error: '分页参数无效' }, { status: 400 });
+    }
+    const limit = requestedLimit;
+    const offset = requestedOffset;
 
-    let query = auth.client
-      .from('resume_optimizations')
-      .select('id, resume_id, job_id, resume_profile_version, target_company, target_position, target_region, original_content, original_data, optimized_content, reviewed_content, edited_content, change_items, score_comparison, original_score, optimized_score, is_english, created_at, updated_at')
-      .eq('user_id', auth.user.id)
-      .order('created_at', { ascending: false })
-      .limit(20);
-    if (resumeId !== null) query = query.eq('resume_id', resumeId);
-    if (jobId !== null) query = query.eq('job_id', jobId);
+    const buildQuery = (select: string) => {
+      let query = auth.client
+        .from('resume_optimizations')
+        .select(select)
+        .eq('user_id', auth.user.id)
+        .order('created_at', { ascending: false })
+        // 多取一条只用于判断 hasMore，不会返回给客户端。
+        .range(offset, offset + limit);
+      if (resumeId !== null) query = query.eq('resume_id', resumeId);
+      if (jobId !== null) query = query.eq('job_id', jobId);
+      return query;
+    };
 
-    const { data, error } = await query;
-    if (error) throw new Error(`读取简历优化历史失败: ${error.message}`);
+    let rows: Array<Record<string, unknown>> = [];
+    let listError: { message: string } | null = null;
+    for (const select of [OPTIMIZATION_ENGINE_SELECT, OPTIMIZATION_LEGACY_SELECT]) {
+      const { data: page, error } = await buildQuery(select);
+      listError = error ? { message: error.message } : null;
+      if (!error) {
+        rows = (page || []) as unknown as Array<Record<string, unknown>>;
+        break;
+      }
+      // Migration 0193 not applied here yet: the history list must still load.
+      if (!isMissingColumnError(error)) break;
+    }
+    if (listError) throw new Error(`读取简历优化历史失败: ${listError.message}`);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows = rows.slice(0, limit);
 
     const resumeCache = new Map<number, Record<string, unknown>>();
-    const optimizations = await Promise.all((data || []).map(async (item) => {
-      const hasOriginalData = item.original_data
-        && typeof item.original_data === 'object'
-        && !Array.isArray(item.original_data)
-        && Object.keys(item.original_data as Record<string, unknown>).length > 0;
-      if (hasOriginalData || !item.resume_id) return item;
+    const optimizations = await Promise.all(rows.map(async (item) => {
+      const originalDataValue = item.original_data;
+      const hasOriginalData = Boolean(originalDataValue)
+        && typeof originalDataValue === 'object'
+        && !Array.isArray(originalDataValue)
+        && Object.keys(originalDataValue as Record<string, unknown>).length > 0;
+      const itemResumeId = typeof item.resume_id === 'number' ? item.resume_id : null;
+      if (hasOriginalData || !itemResumeId) return item;
 
-      let resume = resumeCache.get(item.resume_id);
+      let resume = resumeCache.get(itemResumeId);
       if (!resume) {
         const { data: resumeData, error: resumeError } = await auth.client
           .from('resumes')
           .select('*')
-          .eq('id', item.resume_id)
+          .eq('id', itemResumeId)
           .eq('user_id', auth.user.id)
           .maybeSingle();
         if (!resumeError && resumeData) {
           resume = resumeData as Record<string, unknown>;
-          resumeCache.set(item.resume_id, resume);
+          resumeCache.set(itemResumeId, resume);
         }
       }
 
@@ -399,7 +565,7 @@ export async function GET(request: NextRequest) {
         : item;
     }));
 
-    return NextResponse.json({ optimizations });
+    return NextResponse.json({ optimizations, hasMore });
   } catch (error) {
     console.error('Error fetching resume optimizations:', error);
     return NextResponse.json({ error: '读取简历优化历史失败' }, { status: 500 });

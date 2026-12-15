@@ -101,6 +101,8 @@ pwsh -File scripts/dev-test.ps1
 | `node scripts/test-env/test-env.mjs setup` | 只生成配置：`deploy/supabase-test/.env` 与 `.env.test.local`。`--force` 重新生成（会换掉后台初始密码） |
 | `node scripts/test-env/test-env.mjs up --studio` | 额外启动 Supabase Studio（`127.0.0.1:5102`，可选） |
 | `node scripts/test-env/smoke.mjs` | 真实写链路冒烟（10 步，见 §10）。`--skip-ai` 跳过消耗 AI 配额的三步 |
+| `node scripts/test-env/verify-ats-route.mjs` | ATS diagnose / score / export / 历史分页的接口级验证（需测试栈后端在 5201） |
+| `node scripts/test-env/run-ats-browser-e2e.mjs`（`pnpm test:ats-browser-e2e`） | 真实浏览器 + 真实登录会话的 ATS E2E：自起 5201 / 5301，建一次性用户 + 已确认简历，走真实 `/login` → `#v-ats` → 诊断，结束自动清理；5201 / 5301 需空闲 |
 
 以上命令也可以写成 `pnpm test:env <子命令>`。
 

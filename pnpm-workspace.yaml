@@ -10,9 +10,14 @@ allowBuilds:
   unrs-resolver: true
 
 overrides:
+  # pdf.js 只在渲染位图时才需要 canvas；ATS 诊断只读文字坐标，不装原生渲染包
+  '@napi-rs/canvas': '-'
   fast-xml-parser: ^5.7.0
   lodash: ^4.18.1
   '@xmldom/xmldom': ^0.9.12
+  # mammoth@1.12 still calls parseFromString(source) without a mimeType, which 0.9 rejects.
+  # Keep 0.9 for the rest of the workspace, but pin mammoth's own transitive copy to 0.8.
+  'mammoth>@xmldom/xmldom': ^0.8.12
   postcss: ^8.5.26
   sharp: ^0.35.3
   nanoid: ^5.1.16

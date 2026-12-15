@@ -1,0 +1,554 @@
+// Unit tests for the deterministic ATS engine (`src/lib/ats-engine`).
+//
+// Everything asserted here is a promise the engine makes to the product:
+//   * the same resume + JD always scores the same;
+//   * keyword matching respects symbol boundaries ("C" never hits "C++", "Go" never hits "good");
+//   * format checks run on the real file bytes, not on prose;
+//   * a rewrite that invents numbers or claims unsupported skills is flagged, not silently accepted;
+//   * the exported DOCX survives a mammoth round-trip line by line.
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { matchTerm, maskNonHeldClauses } from '@/lib/ats-engine/lexicon';
+import { buildResumeCorpus } from '@/lib/ats-engine/corpus';
+import { extractJdKeywords, keywordsFromNames } from '@/lib/ats-engine/jd-keywords';
+import { matchKeywords, listedOnlyKeywords } from '@/lib/ats-engine/keywords';
+import { analyzeImpact } from '@/lib/ats-engine/impact';
+import { analyzeFormat, detectFileType } from '@/lib/ats-engine/format';
+import { scoreResume } from '@/lib/ats-engine/score';
+import { verifyChanges, findNewNumbers } from '@/lib/ats-engine/verify';
+import { diagnoseResume, diagnoseGenerated } from '@/lib/ats-engine/diagnose';
+import { resumeToDocx, resumeToMarkdown, safeExportName } from '@/lib/ats-engine/render';
+import { readDocxContent } from '@/lib/ats-engine/docx-reader';
+import { extractTextFromResumeFile } from '@/lib/resume-parser';
+import type { AtsDiagnosis } from '@/lib/ats-engine/types';
+
+const FIXTURES = join(process.cwd(), 'scripts', 'fixtures', 'ats-engine');
+const PDF_PATH = join(FIXTURES, 'sample-sde-resume.pdf');
+
+const SAMPLE_RESUME_TEXT = [
+  'ZHANG WEI',
+  'Seattle, WA | +1 206 555 0100 | zhang.wei@example.com',
+  'EDUCATION',
+  'New York University, New York, NY',
+  'Master of Science in Computer Science, Sep 2023 - Jun 2025, GPA 3.8/4.0',
+  'EXPERIENCE',
+  'Software Engineering Intern, Contoso Cloud, Jun 2024 - Sep 2024, Seattle',
+  '- Built an internal resume parsing service in TypeScript and Node.js, 12k documents/day.',
+  '- Reduced p95 latency from 1.8s to 420ms by batching PostgreSQL queries and adding Redis.',
+  'Research Assistant, NYU Database Lab, Jan 2024 - Jun 2024',
+  '- Implemented a query planner benchmark on PostgreSQL 16.',
+  'PROJECTS',
+  'Liorvix Job Matcher - TypeScript, Next.js, Supabase, PostgreSQL',
+  '- Built a job matching web app with resume upload, ATS rewriting and mock interviews.',
+  'SKILLS',
+  'TypeScript, JavaScript, Python, SQL, Node.js, React, PostgreSQL, Redis, AWS, Docker',
+].join('\n');
+
+const JD_TEXT = `Research Intern, NLP — Meridian
+About the role
+You will work with our applied NLP team on large language models for enterprise search.
+
+Responsibilities
+- Train and fine-tune LLM and transformer models on internal corpora
+- Run distributed training experiments and profile GPU memory
+- Ship evaluation pipelines with unit testing and CI/CD
+
+Requirements
+- Proficiency with Python and PyTorch
+- Experience with LLM, prompt engineering and quantization
+- Familiarity with PyTorch Distributed and FlashAttention
+- Hands-on experience with BERT or RoBERTa
+- Strong communication and collaboration skills
+
+Nice to have
+- Experience with CUDA and Triton kernels
+- Publication record in NLP venues
+`;
+
+const MARKETING_JD = `Brand Marketing Manager — Meridian
+About the role
+We are hiring a Brand Marketing Manager to own our brand positioning and integrated campaigns.
+
+Responsibilities
+- Own brand positioning and messaging across paid social, influencer partnerships, and content strategy
+- Plan integrated campaigns end to end: audience research, creative briefs, and campaign measurement
+- Partner with product marketing on launch campaigns and sales enablement content
+- Track campaign performance; report conversion rate and funnel health each month
+- Manage relationships with agencies and influencer partners
+
+Requirements
+- 4+ years of brand marketing or integrated campaigns experience
+- Hands-on ownership of paid social campaigns and influencer partnerships
+- Experience with marketing analytics tools and A/B testing
+- Strong copywriting and stakeholder management skills
+
+Nice to have
+- Familiarity with SEO and email automation
+`;
+
+interface Counter { passed: number; failed: number }
+const counter: Counter = { passed: 0, failed: 0 };
+
+function check(name: string, fn: () => void | Promise<void>) {
+  return Promise.resolve()
+    .then(fn)
+    .then(() => { counter.passed += 1; })
+    .catch((error) => {
+      counter.failed += 1;
+      console.error(`FAIL ${name}`);
+      console.error(error instanceof Error ? error.message : error);
+    });
+}
+
+function test(name: string, fn: () => void) {
+  return check(name, fn);
+}
+
+function near(actual: number, expected: number, tolerance: number, message: string) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ~${expected}, got ${actual}`);
+}
+
+function dims(diagnosis: AtsDiagnosis): Record<string, number> {
+  const result: Record<string, number> = {};
+  diagnosis.score.dimensions.forEach((dimension) => { result[dimension.key] = dimension.score; });
+  return result;
+}
+
+async function lexiconSuite() {
+  await test('lexicon: symbol-aware boundaries', () => {
+    assert.equal(matchTerm('I write C++ daily', 'C').matched, false, 'C must not match C++');
+    assert.equal(matchTerm('I write C code', 'C').matched, true, 'plain C should match');
+    assert.equal(matchTerm('I write Go services', 'Go').matched, true);
+    assert.equal(matchTerm('Go to market strategy', 'Go').matched, false, 'Go the verb is not Golang');
+    assert.equal(matchTerm('a good engineer', 'Go').matched, false, 'Go must not match good');
+    assert.equal(matchTerm('Node.js services', 'Node.js').matched, true);
+    assert.equal(matchTerm('NodeJS services', 'Node.js').matched, true);
+    assert.equal(matchTerm('example.net hosting', '.NET').matched, false, '.NET must not match a domain');
+    assert.equal(matchTerm('built with .NET 8', '.NET').matched, true);
+    assert.equal(matchTerm('Python 3.11', 'Python').kind, 'version');
+    assert.equal(matchTerm('K8s operator', 'Kubernetes').kind, 'alias');
+    assert.equal(matchTerm('PyTorch', 'Triton').matched, false);
+  });
+
+  await test('lexicon: unheld skills are masked out', () => {
+    const masked = maskNonHeldClauses('Eager to learn Kubernetes and interested in Spark. Built services in Python.');
+    assert.equal(matchTerm(masked, 'Kubernetes').matched, false, '"eager to learn" is not a claim');
+    assert.equal(matchTerm(masked, 'Python').matched, true, 'real claims survive');
+  });
+}
+
+async function jdKeywordSuite() {
+  await test('jd: extracts hard skills with must/nice split', () => {
+    const keywords = extractJdKeywords(JD_TEXT);
+    const names = keywords.map((item) => item.name);
+    ['Python', 'PyTorch', 'LLM', 'BERT', 'RoBERTa', 'Prompt Engineering'].forEach((expected) => {
+      assert.ok(names.includes(expected), `expected ${expected} in ${names.join(', ')}`);
+    });
+    const cuda = keywords.find((item) => item.name === 'CUDA');
+    assert.ok(cuda, 'CUDA should be captured from "Experience with CUDA"');
+    assert.equal(cuda?.importance, 'nice_to_have', 'CUDA sits under "Nice to have"');
+    assert.equal(keywords.find((item) => item.name === 'Python')?.importance, 'must_have');
+    assert.ok(keywords.length >= 10 && keywords.length <= 40, `keyword count out of range: ${keywords.length}`);
+    assert.ok(!names.includes('Experience'), 'generic words are rejected');
+  });
+
+  await test('jd: deterministic order and no duplicates', () => {
+    const first = extractJdKeywords(JD_TEXT);
+    const second = extractJdKeywords(JD_TEXT);
+    assert.deepEqual(first, second, 'same JD must produce the same list');
+    const keys = first.map((item) => item.name.toLowerCase());
+    assert.equal(new Set(keys).size, keys.length, 'no duplicate keywords');
+  });
+
+  await test('jd: empty / tiny text yields nothing', () => {
+    assert.deepEqual(extractJdKeywords(''), []);
+    assert.deepEqual(extractJdKeywords('Hiring.'), []);
+  });
+
+  await test('jd: non-technical roles get frequency fallback keywords', () => {
+    const keywords = extractJdKeywords(MARKETING_JD);
+    const names = keywords.map((item) => item.name);
+    ['paid social', 'integrated campaigns', 'brand positioning'].forEach((expected) => {
+      assert.ok(names.includes(expected), `expected ${expected} in ${names.join(', ')}`);
+    });
+    const paidSocial = keywords.find((item) => item.name === 'paid social');
+    assert.equal(paidSocial?.category, 'domain');
+    assert.equal(paidSocial?.importance, 'must_have');
+    assert.ok(
+      !names.some((name) => ['experience', 'skills', 'team', 'manager'].includes(name.toLowerCase())),
+      `stopword noise leaked into keywords: ${names.join(', ')}`,
+    );
+    // "A/B Testing" already covers the concept — no "B testing" fragment.
+    assert.ok(!names.some((name) => name.toLowerCase() === 'b testing'), 'fragment of A/B Testing must not be added');
+    assert.deepEqual(extractJdKeywords(MARKETING_JD), keywords, 'fallback must stay deterministic');
+  });
+
+  await test('jd: frequency fallback stays off when curated passes already cover the JD', () => {
+    const withNoise = extractJdKeywords(`${JD_TEXT}\n- Own camera angles review\n- Run camera angles checks\n`);
+    const names = withNoise.map((item) => item.name);
+    assert.ok(!names.includes('camera angles'), 'technical JD keeps the curated keyword scale');
+  });
+}
+
+async function corpusSuite() {
+  await test('corpus: sections and entries', () => {
+    const corpus = buildResumeCorpus({ parsedContent: SAMPLE_RESUME_TEXT });
+    const keys = corpus.sections.map((section) => section.key);
+    ['education', 'experience', 'projects', 'skills'].forEach((key) => {
+      assert.ok(keys.includes(key as never), `missing section ${key}`);
+    });
+    const experience = corpus.entries.filter((entry) => entry.section === 'experience');
+    assert.ok(experience.length >= 2, `expected 2 experience entries, got ${experience.length}`);
+    const bullets = experience.flatMap((entry) => entry.bullets);
+    assert.ok(bullets.some((bullet) => bullet.includes('p95 latency')), 'bullets parsed');
+    assert.equal(corpus.headingCount >= 3, true, 'headings detected');
+  });
+
+  await test('corpus: structured profile entries win over text parsing', () => {
+    const corpus = buildResumeCorpus({
+      parsedContent: 'EXPERIENCE\n- something vague',
+      profile: {
+        workExperience: [{ role: 'ML Intern', company: 'Meridian', startDate: '2024-06', endDate: '2024-09', highlights: ['Trained a 7B LLM with LoRA'] }],
+      },
+    });
+    const entries = corpus.entries.filter((entry) => entry.section === 'experience');
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].heading.includes('Meridian'), true);
+    assert.equal(entries[0].bullets[0].includes('LoRA'), true);
+  });
+}
+
+async function keywordMatchSuite() {
+  await test('keywords: coverage + missing', () => {
+    const corpus = buildResumeCorpus({ parsedContent: SAMPLE_RESUME_TEXT });
+    const keywords = extractJdKeywords(JD_TEXT);
+    const report = matchKeywords(corpus, keywords);
+    const hitNames = report.hard.matched.map((item) => item.name);
+    const missNames = report.hard.missing.map((item) => item.name);
+    assert.ok(hitNames.includes('Python'), `Python should match: ${hitNames.join(', ')}`);
+    assert.ok(hitNames.includes('PyTorch') === false, 'PyTorch is not in this resume');
+    assert.ok(missNames.includes('PyTorch'), 'PyTorch should be missing');
+    assert.ok(report.coverage > 0 && report.coverage < 100, `coverage out of range: ${report.coverage}`);
+    assert.equal(report.hard.matchedCount + report.hard.missingCount, report.hard.total);
+  });
+
+  await test('keywords: skills-only hits are reported', () => {
+    const corpus = buildResumeCorpus({ parsedContent: SAMPLE_RESUME_TEXT });
+    const report = matchKeywords(corpus, [
+      { name: 'Docker', category: 'tool', importance: 'must_have' },
+      { name: 'PostgreSQL', category: 'tool', importance: 'must_have' },
+    ]);
+    const listed = listedOnlyKeywords(report).map((item) => item.name);
+    assert.ok(listed.includes('Docker'), 'Docker only appears in the skills line');
+    assert.ok(!listed.includes('PostgreSQL'), 'PostgreSQL appears in experience bullets');
+  });
+
+  await test('keywords: curated names keep the same scale', () => {
+    const curated = keywordsFromNames(['Python', 'LLM', 'python']);
+    assert.equal(curated.length, 2, 'duplicates collapse');
+    assert.equal(curated.every((item) => item.importance === 'must_have'), true);
+  });
+}
+
+async function impactSuite() {
+  await test('impact: weak openers and missing metrics', () => {
+    const report = analyzeImpact([{
+      section: 'experience',
+      heading: 'Meridian — Research Intern',
+      bullets: [
+        'Responsible for training NLP models on research datasets.',
+        'Reduced VRAM footprint by 34% with LoRA and DeepSpeed.',
+      ],
+    }]);
+    assert.equal(report.bulletCount, 2);
+    assert.equal(report.quantifiedCount, 1);
+    const kinds = report.issues.map((issue) => issue.kind);
+    assert.ok(kinds.includes('no_metric'), 'first bullet has no number');
+    assert.ok(kinds.includes('weak_opener'), 'first bullet starts with "Responsible for"');
+    assert.equal(report.issues.every((issue) => issue.id.startsWith('impact-')), true);
+    assert.ok(report.score > 0 && report.score < 100, `impact score out of range: ${report.score}`);
+  });
+
+  await test('impact: vague wording is flagged', () => {
+    const report = analyzeImpact([{
+      section: 'projects', heading: 'Campus app', bullets: ['Helped various teams improve processes.'],
+    }]);
+    const kinds = report.issues.map((issue) => issue.kind);
+    assert.ok(kinds.includes('vague'), `expected vague, got ${kinds.join(', ')}`);
+  });
+}
+
+async function formatSuite() {
+  await test('format: detects file type from name and magic bytes', () => {
+    assert.equal(detectFileType('cv.pdf'), 'pdf');
+    assert.equal(detectFileType('cv.docx'), 'docx');
+    assert.equal(detectFileType('cv.txt'), 'txt');
+    assert.equal(detectFileType('cv', new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])), 'pdf');
+    assert.equal(detectFileType('cv', new Uint8Array([0x50, 0x4b, 0x03, 0x04])), 'docx');
+  });
+
+  await test('format: real PDF geometry (page count, extractable text, single column)', async () => {
+    const warnings: string[] = [];
+    const buffer = readFileSync(PDF_PATH);
+    const report = await analyzeFormat({
+      buffer: new Uint8Array(buffer),
+      fileName: 'sample-sde-resume.pdf',
+      parsedText: SAMPLE_RESUME_TEXT,
+      headingCount: 4,
+      careerStage: 'senior',
+      warnings,
+    });
+    assert.equal(report.file?.pages, 1, 'sample PDF is one page');
+    const extractable = report.checks.find((item) => item.key === 'text_extractable');
+    assert.equal(extractable?.status, 'pass', `expected pass, got ${extractable?.status}: ${extractable?.detail}`);
+    const layout = report.checks.find((item) => item.key === 'layout_columns');
+    assert.equal(layout?.status, 'pass', `sample is single column: ${layout?.detail}`);
+    assert.equal(report.checks.length, 5);
+    assert.ok(report.score > 60, `format score should reflect a clean file, got ${report.score}`);
+    assert.deepEqual(warnings, [], `no degradation warnings expected: ${warnings.join('; ')}`);
+  });
+
+  await test('format: unreadable file degrades honestly instead of passing', async () => {
+    const warnings: string[] = [];
+    const report = await analyzeFormat({
+      buffer: null,
+      fileName: 'photo-resume.pdf',
+      parsedText: SAMPLE_RESUME_TEXT,
+      headingCount: 4,
+      careerStage: 'junior',
+      warnings,
+    });
+    const extractable = report.checks.find((item) => item.key === 'text_extractable');
+    assert.equal(extractable?.status, 'warn', 'must not claim a pass without the bytes');
+    assert.equal(warnings.length, 1, 'degradation must be reported to the user');
+  });
+}
+
+async function scoreSuite() {
+  await test('score: applied weights renormalise to 1', async () => {
+    const diagnosis = await diagnoseResume({
+      resume: { id: 1, fileName: 'sample-sde-resume.pdf', parsedContent: SAMPLE_RESUME_TEXT, profile: {}, userInfo: {} },
+      target: { jobId: null, position: 'Research Intern, NLP', company: 'Meridian', region: 'us', jdContent: JD_TEXT },
+      buffer: new Uint8Array(readFileSync(PDF_PATH)),
+    });
+    const total = diagnosis.score.dimensions
+      .filter((dimension) => dimension.applied)
+      .reduce((sum, dimension) => sum + dimension.weight, 0);
+    near(total, 1, 0.02, 'weights of applied dimensions');
+    assert.equal(diagnosis.score.dimensions.length, 6, 'six dimensions, always');
+    assert.equal(diagnosis.score.dimensions.every((dimension) => dimension.applied === (dimension.weight > 0)), true);
+    assert.ok(diagnosis.score.overall >= 0 && diagnosis.score.overall <= 100);
+    assert.ok(['pass', 'risk', 'fail'].includes(diagnosis.score.grade));
+  });
+
+  await test('score: same input twice gives the identical score', async () => {
+    const run = () => diagnoseResume({
+      resume: { id: 1, fileName: 'sample-sde-resume.pdf', parsedContent: SAMPLE_RESUME_TEXT, profile: {}, userInfo: {} },
+      target: { jobId: null, position: 'Research Intern, NLP', company: 'Meridian', region: 'us', jdContent: JD_TEXT },
+      buffer: null,
+    });
+    const first = await run();
+    const second = await run();
+    assert.equal(first.score.overall, second.score.overall);
+    assert.deepEqual(dims(first), dims(second));
+  });
+
+  await test('score: no JD drops the keyword dimension instead of scoring 0', async () => {
+    const diagnosis = await diagnoseResume({
+      resume: { id: 1, fileName: 'sample-sde-resume.pdf', parsedContent: SAMPLE_RESUME_TEXT, profile: {}, userInfo: {} },
+      target: { jobId: null, position: 'Software Engineer', company: '', region: 'us', jdContent: '' },
+      buffer: null,
+    });
+    const keywords = diagnosis.score.dimensions.find((dimension) => dimension.key === 'keywords');
+    assert.equal(keywords?.applied, false, 'keyword dimension must be dropped without a JD');
+    assert.equal(keywords?.weight, 0);
+  });
+}
+
+async function verificationSuite() {
+  await test('verify: invented numbers are caught', () => {
+    const fresh = findNewNumbers('Reduced latency by 30% and cut cost by half.', 'Reduced latency by 42% and cut cost by 30%.');
+    assert.deepEqual(fresh, ['42']);
+  });
+
+  await test('verify: numbers that exist in the original pass', () => {
+    const result = verifyChanges(
+      'Reduced p95 latency from 1.8s to 420ms.',
+      [{ id: 'change-1', after: 'Reduced p95 latency from 1.8s to 420ms by batching queries.', evidence: 'Reduced p95 latency from 1.8s to 420ms.' }],
+      [],
+    );
+    assert.equal(result.flaggedCount, 0, JSON.stringify(result.flagged));
+  });
+
+  await test('verify: unsupported skill claims are flagged', () => {
+    const result = verifyChanges(
+      'Built services in Python.',
+      [{ id: 'change-2', after: 'Built Kubernetes operators in Python.', evidence: 'Built services in Python.', jdKeywords: ['Kubernetes'] }],
+      [{ name: 'Kubernetes', category: 'tool', importance: 'must_have' }],
+    );
+    const kinds = result.flagged.map((item) => item.kind);
+    assert.ok(kinds.includes('unsupported_skill'), JSON.stringify(result.flagged));
+  });
+
+  await test('verify: fabricated evidence is flagged', () => {
+    const result = verifyChanges(
+      'Trained NLP models.',
+      [{ id: 'change-3', after: 'Trained NLP models at scale.', evidence: 'this sentence is not in the resume' }],
+      [],
+    );
+    assert.ok(result.flagged.some((item) => item.kind === 'empty_evidence'));
+  });
+
+  await test('verify: invented work-authorization facts are flagged', () => {
+    const result = verifyChanges(
+      'Seattle, WA | +1 206 555 0100 | zhang.wei@example.com',
+      [{
+        id: 'change-4',
+        after: 'Seattle, WA | +1 206 555 0100 | zhang.wei@example.com | Visa: F-1 OPT/CPT',
+        evidence: 'Seattle, WA | +1 206 555 0100 | zhang.wei@example.com',
+      }],
+      [],
+    );
+    const kinds = result.flagged.map((item) => item.kind);
+    assert.ok(kinds.includes('unsupported_fact'), JSON.stringify(result.flagged));
+  });
+
+  await test('verify: work authorization already stated is not flagged', () => {
+    const original = 'Status: F-1 OPT, will need H-1B sponsorship in 2026.';
+    const result = verifyChanges(original, [{
+      id: 'change-5',
+      after: 'Status: F-1 OPT, will need H-1B sponsorship in 2026.',
+      evidence: 'Status: F-1 OPT',
+    }], []);
+    assert.equal(result.flagged.some((item) => item.kind === 'unsupported_fact'), false, JSON.stringify(result.flagged));
+  });
+}
+
+async function comparisonSuite() {
+  await test('comparison: after-score uses the same keyword scale', async () => {
+    const before = await diagnoseResume({
+      resume: { id: 1, fileName: 'sample-sde-resume.pdf', parsedContent: SAMPLE_RESUME_TEXT, profile: {}, userInfo: {} },
+      target: { jobId: null, position: 'Research Intern, NLP', company: 'Meridian', region: 'us', jdContent: JD_TEXT },
+      buffer: new Uint8Array(readFileSync(PDF_PATH)),
+    });
+    const after = diagnoseGenerated({
+      resumeData: {
+        name: 'ZHANG WEI',
+        contact: { email: 'zhang.wei@example.com', phone: '+1 206 555 0100' },
+        summary: 'NLP engineer with LLM fine-tuning experience.',
+        skills: ['Python', 'PyTorch', 'LLM', 'LoRA', 'PostgreSQL', 'Redis'],
+        experience: [{
+          title: 'Software Engineering Intern',
+          company: 'Contoso Cloud',
+          period: 'Jun 2024 - Sep 2024',
+          highlights: [
+            'Fine-tuned a 7B LLM with LoRA and DeepSpeed, cutting VRAM footprint by 34%.',
+            'Reduced p95 latency from 1.8s to 420ms by batching PostgreSQL queries and adding Redis.',
+          ],
+        }],
+        education: [{ degree: 'Master of Science in Computer Science', school: 'New York University', period: '2023 - 2025' }],
+      },
+      target: { jobId: null, position: 'Research Intern, NLP', company: 'Meridian', region: 'us', jdContent: JD_TEXT },
+      keywords: before.jdKeywords,
+      format: before.format,
+    });
+    assert.deepEqual(after.jdKeywords, before.jdKeywords, 'the scale must not change between runs');
+    assert.ok(after.keywords.hard.matchedCount > before.keywords.hard.matchedCount, 'the rewrite adds PyTorch/LLM');
+    assert.equal(after.impact.quantifiedCount, after.impact.bulletCount, 'every rewritten bullet keeps a number');
+    assert.ok(after.impact.score >= 70, `rewrite impact score too low: ${after.impact.score}`);
+    assert.ok(after.score.dimensions.filter((dimension) => dimension.applied).length >= 4);
+  });
+}
+
+async function renderSuite() {
+  await test('render: markdown keeps every section', () => {
+    const markdown = resumeToMarkdown({
+      name: 'ZHANG WEI',
+      contact: { email: 'a@b.com' },
+      skills: ['Python', 'PyTorch'],
+      experience: [{ title: 'Intern', company: 'Contoso', highlights: ['Built a service, 12k docs/day.'] }],
+    });
+    assert.ok(markdown.startsWith('# ZHANG WEI'));
+    assert.ok(markdown.includes('## Skills'));
+    assert.ok(markdown.includes('- Built a service, 12k docs/day.'));
+  });
+
+  await test('render: DOCX survives a round-trip through the reader', async () => {
+    const data = {
+      name: 'ZHANG WEI',
+      contact: { email: 'zhang.wei@example.com', phone: '+1 206 555 0100', location: 'Seattle, WA' },
+      summary: 'NLP engineer focused on LLM fine-tuning.',
+      skills: ['Python', 'PyTorch', 'LLM'],
+      experience: [{
+        title: 'Software Engineering Intern',
+        company: 'Contoso Cloud',
+        period: 'Jun 2024 - Sep 2024',
+        highlights: ['Reduced p95 latency from 1.8s to 420ms.', 'Raised test coverage from 55% to 82%.'],
+      }],
+      education: [{ degree: 'MSc Computer Science', school: 'New York University', period: '2023 - 2025' }],
+      certifications: ['AWS Certified Solutions Architect'],
+    };
+    const buffer = await resumeToDocx(data);
+    const parsed = readDocxContent(new Uint8Array(buffer));
+    assert.ok(parsed, 'exported DOCX must be a readable zip container');
+    const text = parsed.text;
+    [
+      'ZHANG WEI', 'zhang.wei@example.com', 'Python, PyTorch, LLM',
+      'Reduced p95 latency from 1.8s to 420ms.', 'Raised test coverage from 55% to 82%.',
+      'EXPERIENCE', 'EDUCATION', 'CERTIFICATIONS', 'AWS Certified Solutions Architect',
+    ].forEach((needle) => {
+      assert.ok(text.includes(needle), `mammoth round-trip lost: ${needle}`);
+    });
+    assert.equal(parsed.tables, 0, 'the export must not use tables');
+    assert.equal(parsed.hasImages, false, 'the export must not embed images');
+    assert.equal(parsed.paragraphs.length >= 6, true, 'paragraph structure is preserved');
+  });
+
+  await test('render: export file name is safe', () => {
+    assert.equal(safeExportName('Meridian — Research Intern, NLP'), 'Meridian-Research-Intern-NLP');
+    assert.equal(safeExportName(''), 'resume-ats');
+  });
+
+  await test('upload: exported DOCX is readable by the resume import path', async () => {
+    const buffer = await resumeToDocx({
+      name: 'ZHANG WEI',
+      contact: { email: 'zhang.wei@example.com' },
+      summary: 'NLP engineer focused on LLM fine-tuning.',
+      skills: ['Python', 'PyTorch'],
+      experience: [{
+        title: 'Software Engineering Intern',
+        company: 'Contoso Cloud',
+        highlights: ['Reduced p95 latency from 1.8s to 420ms.'],
+      }],
+    });
+    const extracted = await extractTextFromResumeFile(buffer, { fileName: 'ats-export.docx' });
+    assert.ok(extracted.text.includes('ZHANG WEI'), 'DOCX upload lost the candidate name');
+    assert.ok(
+      extracted.text.includes('Reduced p95 latency from 1.8s to 420ms.'),
+      'DOCX upload lost an experience bullet',
+    );
+  });
+}
+
+async function main() {
+  await lexiconSuite();
+  await jdKeywordSuite();
+  await corpusSuite();
+  await keywordMatchSuite();
+  await impactSuite();
+  await formatSuite();
+  await scoreSuite();
+  await verificationSuite();
+  await comparisonSuite();
+  await renderSuite();
+
+  console.log(`ats-engine: ${counter.passed} passed, ${counter.failed} failed`);
+  if (counter.failed > 0) process.exit(1);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

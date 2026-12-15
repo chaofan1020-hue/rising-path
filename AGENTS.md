@@ -175,6 +175,9 @@
 | /api/applications | GET/POST | 获取/创建网申记录 |
 | /api/ai/match | POST | AI岗位匹配 |
 | /api/ai/optimize | POST | AI简历优化（注入地区规则+分层上下文） |
+| /api/ai/optimize/diagnose | POST | ATS 确定性诊断（零 LLM、零积分，含真实 PDF/DOCX 格式检查与关键词缺口） |
+| /api/ai/optimize/score | POST | 同口径评分对比（有引擎快照时零积分重评，旧记录回退 LLM） |
+| /api/ai/optimize/export | POST | 导出优化版简历（原生 docx / md / txt） |
 | /api/personality/assessment | GET/POST | 获取/提交求职方向测评并更新简历画像 |
 | /api/networking/recommend | GET | 获取分层化 Networking 建议 |
 | /api/networking/progress | GET/PATCH | 获取/更新 Networking 进度 |
