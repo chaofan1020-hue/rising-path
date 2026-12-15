@@ -1,0 +1,315 @@
+/**
+ * R-1c — scoring engine v2 unit tests.
+ *
+ *   pnpm tsx scripts/test-ai-match-scoring-v2.ts
+ *
+ * Covers the three invariants the rewrite is judged on, plus the flag and the
+ * gate set:
+ *   - a posting without a description is *not* scored as a miss
+ *   - region is a binary gate, never a ranking deduction
+ *   - the same company cannot take over the shortlist
+ */
+import assert from 'node:assert/strict';
+
+import { scoreMatchFeatures } from '../src/lib/ai-match-features';
+import type { FeatureJob } from '../src/lib/ai-match-features';
+import { selectMatchCandidates } from '../src/lib/ai-match-candidate-ranking';
+import type { CandidateRankProfile } from '../src/lib/ai-match-candidate-ranking';
+import {
+  MATCH_RANK_WEIGHTS,
+  MATCH_SCORE_VERSION_V2,
+  RANK_TARGET_COMPANY_BONUS,
+  RANK_TIER_STEP,
+  activeScoringEngine,
+  evaluateGatesWith,
+  evaluateMatchV2,
+  familyCapFor,
+  matchScoringV2Enabled,
+  roleFamilyOfTitle,
+  trackOf,
+  V2_DIVERSITY_POLICY,
+} from '../src/lib/ai-match-scoring-v2';
+import { matchScoreVersion } from '../src/lib/ai-match-scoring';
+import type { ResumeProfile, UserSegmentation } from '../src/lib/resume-types';
+
+const NOW = Date.parse('2026-12-14T12:00:00Z');
+
+function daysAgo(days: number): string {
+  return new Date(NOW - days * 86_400_000).toISOString();
+}
+
+const profile = {
+  education: [{ school: 'Cornell University', degree: 'MEng', major: 'Computer Science', startYear: 2024, endYear: 2026 }],
+  internships: [
+    { company: 'Amazon', role: 'Software Development Engineer Intern', months: 6, highlights: ['Cut P95 latency by 32%'] },
+  ],
+  workExperience: [],
+  projects: [{ name: 'Queue', role: 'Lead', techStack: ['TypeScript', 'Redis', 'PostgreSQL'] }],
+  skills: ['TypeScript', 'Python', 'React', 'PostgreSQL', 'Redis', 'AWS'],
+  intention: {
+    roles: ['Software Engineer'],
+    locations: ['美国'],
+    targetCompanies: ['Amazon'],
+    visaStatus: 'us_f1_opt',
+  },
+  meta: { pages: 1, wordDensity: 'normal', resumeLanguage: 'en' },
+} as unknown as ResumeProfile;
+
+const segmentation = {
+  careerStage: 'senior',
+  schoolTier: 1,
+  majorMatch: 'aligned',
+  targetRole: 'Software Engineer',
+  regions: ['us'],
+} as unknown as UserSegmentation;
+
+const context = { profile, segmentation, now: NOW };
+
+function baseJob(overrides: Record<string, unknown> = {}): FeatureJob & { id: number; title: string } {
+  const job = {
+    id: 1,
+    title: 'Software Engineer',
+    company: 'Globex',
+    region: 'Seattle, WA, United States',
+    job_type: '校招',
+    audience: '2026 grads',
+    description: 'We build backend services in TypeScript, Python and Redis on AWS.',
+    requirements: 'TypeScript, PostgreSQL',
+    sponsorship: 'yes',
+    experience_min_years: 0,
+    experience_max_years: 2,
+    created_at: daysAgo(2),
+    salary_range: null,
+    ...overrides,
+  };
+  return job as unknown as FeatureJob & { id: number; title: string };
+}
+
+function testFlagDefaultsToV1() {
+  assert.equal(matchScoringV2Enabled({}), false);
+  assert.equal(matchScoringV2Enabled({ AI_MATCH_SCORING_V2: '1' }), true);
+  assert.equal(matchScoringV2Enabled({ AI_MATCH_SCORING_V2: 'v2' }), true);
+  assert.equal(matchScoringV2Enabled({ AI_MATCH_SCORING_V2: '0' }), false);
+  assert.equal(activeScoringEngine({ AI_MATCH_SCORING_V2: 'on' }), 'v2');
+  assert.equal(activeScoringEngine({}), 'v1');
+  // The evaluator prints whichever version is active.
+  assert.equal(matchScoreVersion({ AI_MATCH_SCORING_V2: '1' }), MATCH_SCORE_VERSION_V2);
+  assert.notEqual(matchScoreVersion({}), MATCH_SCORE_VERSION_V2);
+}
+
+/** A posting with no description must not be scored as if it matched nothing. */
+function testMissingDescriptionIsNotZero() {
+  const withTextNoSkillHits = baseJob({
+    id: 2,
+    title: 'Software Engineer',
+    description: 'We look for people who enjoy distributed systems and on-call ownership.',
+    requirements: 'Communication, ownership',
+  });
+  const withoutAnyText = baseJob({ id: 3, title: 'Software Engineer', description: null, requirements: null });
+  const withTextAndSkillHits = baseJob({ id: 4, title: 'Software Engineer', company: 'Initech' });
+
+  const noText = evaluateMatchV2(withoutAnyText, context);
+  const noHits = evaluateMatchV2(withTextNoSkillHits, context);
+  const hits = evaluateMatchV2(withTextAndSkillHits, context);
+
+  assert.equal(noText.signals.skill, null, 'missing posting text must make the skill signal unavailable');
+  assert.ok(noText.notes.includes('skills:no_posting_text'));
+  assert.equal(noHits.signals.skill, 0, 'posting text without a single skill hit is a real zero');
+  assert.ok((hits.signals.skill ?? 0) > 0);
+
+  assert.ok(
+    noText.score > noHits.score,
+    `a posting without text must not fall below one that clearly does not match (${noText.score} vs ${noHits.score})`,
+  );
+  // The unavailable signal is removed from the denominator instead of counted as 0.
+  assert.ok(noText.weightsUsed < noHits.weightsUsed);
+  assert.ok((noText.weightsUsed / 1) < 1);
+  // v1's bug produced ~36 here; v2 must stay near the other two signals.
+  assert.ok(noText.score >= 70, `expected a healthy score without posting text, got ${noText.score}`);
+}
+
+/** Region is pass/fail: it must not shave points off an otherwise identical job. */
+function testRegionIsABinaryGate() {
+  const inRegion = evaluateMatchV2(baseJob({ id: 10 }), context);
+  const outOfRegion = evaluateMatchV2(baseJob({ id: 11, region: 'London, United Kingdom' }), context);
+
+  assert.equal(inRegion.gate.blocked, false);
+  assert.equal(outOfRegion.gate.blocked, true);
+  assert.equal(outOfRegion.gate.code, 'region');
+  assert.equal(outOfRegion.score, 0);
+  // Ranking never turns the region into a deduction: the four signals are the
+  // same object, only the gate differs.
+  assert.deepEqual(outOfRegion.signals, inRegion.signals);
+  assert.equal(outOfRegion.rankScore, 0);
+
+  // An unparseable region is "unknown", never a failure.
+  const unknownRegion = evaluateMatchV2(baseJob({ id: 12, region: 'Fully remote' }), context);
+  assert.equal(unknownRegion.gate.blocked, false);
+
+  // A job in another market is never ranked into the list, even when fresh.
+  const selection = selectMatchCandidates(
+    [
+      { ...baseJob({ id: 20 }), rank_score: 300, feature_score: 90, feature_notes: [] },
+      { ...baseJob({ id: 21, region: 'Berlin, Germany' }), rank_score: 300, feature_score: 90, feature_notes: [] },
+    ],
+    {
+      experienceYears: 0.5,
+      careerStage: 'senior',
+      targetRoles: ['Software Engineer'],
+      targetCompanies: [],
+      regions: ['us'],
+      needsSponsorship: true,
+      sponsorshipFilter: 'exclude_no',
+      jobTypes: ['校招'],
+    },
+    24,
+  );
+  assert.deepEqual(selection.jobs.map((job) => job.id), [20]);
+}
+
+function testCompanyAndFamilyConverge() {
+  const sameCompany = Array.from({ length: 6 }, (_, index) => ({
+    ...baseJob({ id: 30 + index, title: `Software Engineer ${index}` }),
+    rank_score: 300 - index,
+    feature_score: 90,
+    feature_notes: [],
+  }));
+  const otherCompanies = Array.from({ length: 6 }, (_, index) => ({
+    ...baseJob({ id: 36 + index, title: `Software Engineer Role ${index}`, company: `Company ${index}` }),
+    rank_score: 290 - index,
+    feature_score: 88,
+    feature_notes: [],
+  }));
+  const rankProfile: CandidateRankProfile = {
+    experienceYears: 0.5,
+    careerStage: 'senior',
+    targetRoles: ['Software Engineer'],
+    targetCompanies: [],
+    regions: ['us'],
+    needsSponsorship: true,
+    sponsorshipFilter: 'exclude_no',
+    jobTypes: ['校招'],
+  };
+  const selection = selectMatchCandidates([...sameCompany, ...otherCompanies], rankProfile, 6);
+  const fromOneCompany = selection.jobs.filter((job) => job.company === 'Globex').length;
+  assert.equal(selection.jobs.length, 6);
+  assert.equal(fromOneCompany, V2_DIVERSITY_POLICY.companyCap, 'one company may not exceed the cap');
+
+  // Exact re-publications of the same posting are collapsed as well.
+  const duplicates = [
+    { ...baseJob({ id: 40, title: 'Software Engineer, Payments' }), rank_score: 300, feature_score: 90, feature_notes: [] },
+    { ...baseJob({ id: 41, title: 'Software Engineer, Payments' }), rank_score: 299, feature_score: 90, feature_notes: [] },
+    { ...baseJob({ id: 42, title: 'Backend Engineer', company: 'Umbrella' }), rank_score: 298, feature_score: 90, feature_notes: [] },
+  ];
+  const deduped = selectMatchCandidates(duplicates, rankProfile, 6);
+  assert.deepEqual(deduped.jobs.map((job) => job.id), [40, 42]);
+
+  // The target family is not capped; a different family is.
+  assert.equal(familyCapFor(V2_DIVERSITY_POLICY, 24), Math.max(
+    V2_DIVERSITY_POLICY.familyFloor,
+    Math.ceil(24 * V2_DIVERSITY_POLICY.familyShare),
+  ));
+  const mixed = Array.from({ length: 10 }, (_, index) => ({
+    ...baseJob({
+      id: 50 + index,
+      title: `Account Executive ${index}`,
+      company: `Company${index}`,
+    }),
+    rank_score: 300 - index,
+    feature_score: 80,
+    feature_notes: [],
+  }));
+  const capped = selectMatchCandidates(mixed, rankProfile, 24);
+  assert.ok(
+    capped.jobs.length <= Math.ceil(24 * V2_DIVERSITY_POLICY.familyShare),
+    `a non-target family must stay under its cap, got ${capped.jobs.length}`,
+  );
+}
+
+function testGateSet() {
+  const target = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.5,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['校招' as const],
+  };
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Software Engineering Intern' }), target).code, 'internship');
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Senior Software Engineer' }), target).code, 'seniority');
+  assert.equal(evaluateGatesWith(baseJob({ experience_min_years: 6 }), target).code, 'experience');
+  assert.equal(evaluateGatesWith(baseJob({ sponsorship: 'no' }), target).code, 'sponsorship');
+  assert.equal(evaluateGatesWith(baseJob({ job_type: '社招', title: 'Account Executive' }), target).code, 'job_type');
+  assert.equal(evaluateGatesWith(baseJob({}), target).blocked, false);
+
+  // "Junior" is an entry signal, so the seniority gate must let it through.
+  assert.equal(evaluateGatesWith(baseJob({ title: 'Junior Software Engineer' }), target).blocked, false);
+}
+
+function testRankingPolicy() {
+  const fresh = evaluateMatchV2(baseJob({ id: 60, created_at: daysAgo(1) }), context);
+  const stale = evaluateMatchV2(baseJob({ id: 61, created_at: daysAgo(45) }), context);
+  assert.equal(fresh.tier, stale.tier);
+  assert.ok(fresh.rankScore > stale.rankScore, 'inside a tier, the more current posting wins');
+
+  // A different function is a worse tier even when it is much fresher.
+  const unrelated = evaluateMatchV2(
+    baseJob({ id: 62, title: 'Account Executive', created_at: daysAgo(0) }),
+    context,
+  );
+  assert.ok(unrelated.tier > fresh.tier);
+  assert.ok(unrelated.rankScore < stale.rankScore, 'a fresh mismatch cannot outrank a stale match');
+
+  // Tier spacing must dominate any within-tier difference.
+  assert.ok(RANK_TIER_STEP > 100 + RANK_TARGET_COMPANY_BONUS);
+
+  // `direction` is not read anywhere: it cannot change a score.
+  const withDirection = evaluateMatchV2({ ...baseJob({ id: 63 }), direction: 'SDE' } as never, context);
+  const withoutDirection = evaluateMatchV2(baseJob({ id: 63 }), context);
+  assert.equal(withDirection.score, withoutDirection.score);
+  assert.equal(withDirection.rankScore, withoutDirection.rankScore);
+}
+
+function testTrackAndFamilyTables() {
+  assert.equal(trackOf({ title: 'Software Engineering Intern', job_type: '实习' }), 'internship');
+  assert.equal(trackOf({ title: 'Software Engineer, New Grad', job_type: null }), 'campus');
+  assert.equal(trackOf({ title: 'Data Analyst', job_type: '社招' }), 'experienced');
+  assert.equal(trackOf({ title: 'Data Analyst', job_type: null }), 'unknown');
+  assert.equal(roleFamilyOfTitle('Full Stack Engineer, Product Risk'), 'engineering');
+  assert.equal(roleFamilyOfTitle('Growth Data Analyst'), 'marketing');
+  assert.equal(roleFamilyOfTitle('Investment Banking Analyst'), 'finance');
+}
+
+function testV2AdapterAndConfidence() {
+  const features = scoreMatchFeatures(baseJob({ id: 70 }), context);
+  assert.equal(features.engine, 'v2');
+  assert.ok(features.v2);
+  assert.equal(features.rankScore, features.v2.rankScore);
+  // The legacy six-key breakdown stays populated for the API shape.
+  assert.ok(features.breakdown.keywords >= 0 && features.breakdown.profile_fit >= 0);
+
+  // Confidence describes the profile, not the posting: an empty profile is less
+  // certain than a complete one, for the same job.
+  const thin = evaluateMatchV2(baseJob({ id: 71 }), { profile: {} as ResumeProfile, segmentation: null, now: NOW });
+  const complete = evaluateMatchV2(baseJob({ id: 71 }), context);
+  assert.ok(complete.confidence > thin.confidence, `${complete.confidence} should exceed ${thin.confidence}`);
+  assert.ok(complete.confidence <= 95 && thin.confidence >= 20);
+}
+
+function testWeightsAreNormalised() {
+  const total = MATCH_RANK_WEIGHTS.role + MATCH_RANK_WEIGHTS.stage + MATCH_RANK_WEIGHTS.skill + MATCH_RANK_WEIGHTS.freshness;
+  assert.ok(Math.abs(total - 1) < 1e-9, `rank weights must sum to 1, got ${total}`);
+}
+
+process.env.AI_MATCH_SCORING_V2 = '1';
+
+testFlagDefaultsToV1();
+testMissingDescriptionIsNotZero();
+testRegionIsABinaryGate();
+testCompanyAndFamilyConverge();
+testGateSet();
+testRankingPolicy();
+testTrackAndFamilyTables();
+testV2AdapterAndConfidence();
+testWeightsAreNormalised();
+console.log('ai-match scoring v2 tests passed');
