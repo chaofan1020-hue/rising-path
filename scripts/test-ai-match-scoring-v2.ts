@@ -434,6 +434,53 @@ function testChinaRegionGate() {
   ).blocked, false);
 }
 
+function testExperienceAndManagerGate() {
+  const target = {
+    careerStage: 'experienced' as const,
+    experienceYears: 2.83,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['社招' as const],
+    targetRoles: ['Growth Marketing'],
+  };
+  const base = {
+    title: 'Marketing Specialist',
+    job_type: '社招',
+    region: 'Austin, TX, United States',
+  };
+  assert.equal(evaluateGatesWith(baseJob({ ...base, experience_min_years: 2 }), target).blocked, false);
+  // A manager posting with no stated minimum is a level mismatch for 1-3y.
+  assert.equal(evaluateGatesWith(
+    baseJob({ ...base, title: 'Content & Editorial Manager', experience_min_years: null, description: 'Own the content calendar.', requirements: 'Editorial judgement.' }),
+    target,
+  ).code, 'stage');
+  // Manager with a plausible minimum (<= 3 years) is still allowed by the frozen rule.
+  assert.equal(evaluateGatesWith(
+    baseJob({ ...base, title: 'Marketing Manager', experience_min_years: 2, description: 'Coordinate campaigns.', requirements: 'Marketing experience.' }),
+    target,
+  ).blocked, false);
+  // The ceiling is tightened from ~6.8 years to four; the 1-3y band itself is enforced by the stage gate.
+  assert.equal(evaluateGatesWith(
+    baseJob({ ...base, title: 'Marketing Specialist', experience_min_years: 3.5, description: 'Coordinate campaigns.', requirements: 'Marketing experience.' }),
+    target,
+  ).code, 'stage');
+  assert.equal(evaluateGatesWith(
+    baseJob({ ...base, title: 'Marketing Specialist', experience_min_years: 5, description: 'Coordinate campaigns.', requirements: 'Marketing experience.' }),
+    target,
+  ).code, 'experience');
+  // A sub-0.5-year minimum is not a 1-3y posting.
+  assert.equal(stageGap({ title: 'Marketing Specialist' }, 'experienced', {
+    minimumYears: 0,
+    track: 'experienced',
+  }), 'stage');
+  // New-grad-only programs are excluded from a 1-3y search.
+  assert.equal(stageGap({ title: 'Graduate Program, Marketing', job_type: '校招' }, 'experienced', {
+    minimumYears: null,
+    track: 'campus',
+  }), 'stage');
+}
+
 process.env.AI_MATCH_SCORING_V2 = '1';
 
 testFlagDefaultsToV1();
@@ -448,4 +495,5 @@ testWeightsAreNormalised();
 testRoleFamilyGate();
 testEntryEvidenceGate();
 testChinaRegionGate();
+testExperienceAndManagerGate();
 console.log('ai-match scoring v2 tests passed');

@@ -337,9 +337,14 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
 
   const minimum = jobExperienceMinYears(job);
   if (minimum !== null && minimum > 0) {
-    const ceiling = stageCeiling(target.careerStage)
-      + experienceTolerance(track, target.careerStage)
-      + target.experienceYears;
+    // A 1-3 year searcher never gets the old ~6.8-year ceiling: at most four
+    // years (and the stage gate below keeps the exact band). New-grad searches
+    // keep the entry-level ceiling.
+    const ceiling = target.careerStage === 'experienced'
+      ? 4
+      : stageCeiling(target.careerStage)
+        + experienceTolerance(track, target.careerStage)
+        + target.experienceYears;
     if (minimum > ceiling) return { blocked: true, code: 'experience' };
   }
 
@@ -358,7 +363,7 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
     return { blocked: true, code: 'role' };
   }
 
-  if (target.careerStage === 'senior' && stageGap(job, target.careerStage, { minimumYears: minimum, track })) {
+  if (stageGap(job, target.careerStage, { minimumYears: minimum, track })) {
     return { blocked: true, code: 'stage' };
   }
 
