@@ -55,6 +55,69 @@ export const INTERN_TITLE = /\b(intern|internship|co-?op|summer associate|summer
 export const GRAD_PROGRAM_TITLE = /\b(new grad|graduate program|campus program)\b|校园招聘|校招/i;
 export const MANAGER_TITLE = /\bmanager\b|经理/i;
 
+/**
+ * Statements that state a *hard* minimum in free text. The structured
+ * `experience_min_years` column is frequently lower than the JD body (the
+ * fixture builder moves those rows to `uncertain` instead of gold), so the
+ * hard gate must read both and keep the higher bar.
+ */
+const MIN_YEARS_PATTERNS: RegExp[] = [
+  /(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)/i,
+  /(\d+(?:\.\d+)?)\s*(?:or more|or greater|or above)\s*(?:years?|yrs?)/i,
+  /at least\s+(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
+  /minimum\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i,
+];
+
+/** Free-text experience bar, matching the frozen gold annotation rule. */
+const EXPERIENCE_TEXT_PATTERN = /(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?|年)/i;
+
+/**
+ * Hard minimum years: the structured column, the experience text's stated
+ * bar, and every "N+ years / N or more years / at least N years / minimum N
+ * years" statement in the description and requirements. The highest bar wins.
+ * A bare "N years" in a JD body is *not* trusted (it can be "founded 10 years
+ * ago"); only the explicit hard forms above are, exactly like the frozen
+ * annotation rule.
+ */
+export function hardMinimumYears(job: {
+  experience_min_years?: number | null;
+  experience_text?: string | null;
+  description?: string | null;
+  requirements?: string | null;
+}): number | null {
+  const values: number[] = [];
+  const stored = Number(job.experience_min_years);
+  if (job.experience_min_years !== null && job.experience_min_years !== undefined
+    && Number.isFinite(stored) && stored >= 0) {
+    values.push(stored);
+  }
+  const experienceText = typeof job.experience_text === 'string' ? job.experience_text : '';
+  if (experienceText) {
+    for (const pattern of [EXPERIENCE_TEXT_PATTERN, ...MIN_YEARS_PATTERNS]) {
+      const global = new RegExp(pattern.source, 'gi');
+      let match = global.exec(experienceText);
+      while (match) {
+        const value = Number(match[1]);
+        if (Number.isFinite(value) && value >= 0) values.push(value);
+        match = global.exec(experienceText);
+      }
+    }
+  }
+  for (const field of [job.description, job.requirements]) {
+    if (typeof field !== 'string' || !field) continue;
+    for (const pattern of MIN_YEARS_PATTERNS) {
+      const global = new RegExp(pattern.source, 'gi');
+      let match = global.exec(field);
+      while (match) {
+        const value = Number(match[1]);
+        if (Number.isFinite(value) && value >= 0) values.push(value);
+        match = global.exec(field);
+      }
+    }
+  }
+  return values.length > 0 ? Math.max(...values) : null;
+}
+
 export function goldRoleFamilyOfTitle(title?: string | null): RuleGapRoleFamily {
   const text = String(title || '');
   let best: RuleGapRoleFamily = 'other';

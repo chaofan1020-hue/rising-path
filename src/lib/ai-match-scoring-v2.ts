@@ -39,7 +39,7 @@ import { expandRoleAliases, normalizeRoleText, roleFamilyFromText } from '@/lib/
 import type { RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
-import { roleFamilyGap, stageGap } from '@/lib/ai-match-rule-gaps';
+import { hardMinimumYears, roleFamilyGap, stageGap } from '@/lib/ai-match-rule-gaps';
 
 export type ScoringEngine = 'v1' | 'v2';
 
@@ -335,7 +335,7 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
     return { blocked: true, code: 'seniority' };
   }
 
-  const minimum = jobExperienceMinYears(job);
+  const minimum = hardMinimumYears(job);
   if (minimum !== null && minimum > 0) {
     // A 1-3 year searcher never gets the old ~6.8-year ceiling: at most four
     // years (and the stage gate below keeps the exact band). New-grad searches

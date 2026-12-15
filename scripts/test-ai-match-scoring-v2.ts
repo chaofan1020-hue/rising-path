@@ -34,6 +34,7 @@ import type { ResumeProfile, UserSegmentation } from '../src/lib/resume-types';
 import {
   engineeringSubfamilyOfTitle,
   goldRoleFamilyOfTitle,
+  hardMinimumYears,
   roleFamilyGap,
   stageGap,
 } from '../src/lib/ai-match-rule-gaps';
@@ -479,6 +480,52 @@ function testExperienceAndManagerGate() {
     minimumYears: null,
     track: 'campus',
   }), 'stage');
+
+  // The structured minimum can be lower than the JD body: the hard gate takes
+  // the higher bar instead of trusting the lenient column.
+  assert.equal(hardMinimumYears({
+    experience_min_years: 1,
+    experience_text: '5 or more years of relevant work experience',
+  }), 5);
+  assert.equal(hardMinimumYears({
+    experience_min_years: null,
+    experience_text: null,
+    description: 'We were founded 10 years ago. Our offices span several countries.',
+  }), null, 'a bare "N years" in the JD body is not a hard minimum');
+  assert.equal(hardMinimumYears({
+    experience_min_years: 1,
+    experience_text: '1-2+ years of experience designing applications',
+  }), 2);
+  assert.equal(evaluateGatesWith(
+    baseJob({
+      ...base,
+      title: 'Marketing Specialist',
+      experience_min_years: 2,
+      experience_text: '5 or more years of relevant work experience',
+      description: 'Coordinate campaigns.',
+      requirements: 'Marketing experience.',
+    }),
+    target,
+  ).code, 'experience');
+  assert.equal(evaluateGatesWith(
+    baseJob({
+      title: 'Software Engineer',
+      job_type: 'Full-time',
+      audience: null,
+      experience_min_years: 1,
+      requirements: '3+ years of experience with distributed systems.',
+      description: 'Build services.',
+    }),
+    {
+      careerStage: 'senior' as const,
+      experienceYears: 0.5,
+      regionKeys: ['us'],
+      seeksInternship: false,
+      needsSponsorship: true,
+      jobTypes: ['校招' as const],
+      targetRoles: ['Software Engineer'],
+    },
+  ).code, 'experience');
 }
 
 process.env.AI_MATCH_SCORING_V2 = '1';
