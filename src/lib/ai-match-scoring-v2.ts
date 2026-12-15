@@ -39,7 +39,7 @@ import { expandRoleAliases, normalizeRoleText, roleFamilyFromText } from '@/lib/
 import type { RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
-import { roleFamilyGap } from '@/lib/ai-match-rule-gaps';
+import { roleFamilyGap, stageGap } from '@/lib/ai-match-rule-gaps';
 
 export type ScoringEngine = 'v1' | 'v2';
 
@@ -348,6 +348,10 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
 
   if (roleFamilyGap(job, target.targetRoles)) {
     return { blocked: true, code: 'role' };
+  }
+
+  if (target.careerStage === 'senior' && stageGap(job, target.careerStage, { minimumYears: minimum, track })) {
+    return { blocked: true, code: 'stage' };
   }
 
   return { blocked: false, code: null };

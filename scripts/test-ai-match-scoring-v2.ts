@@ -35,6 +35,7 @@ import {
   engineeringSubfamilyOfTitle,
   goldRoleFamilyOfTitle,
   roleFamilyGap,
+  stageGap,
 } from '../src/lib/ai-match-rule-gaps';
 
 const NOW = Date.parse('2026-12-14T12:00:00Z');
@@ -349,6 +350,52 @@ function testRoleFamilyGate() {
   assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data Analyst']), null);
 }
 
+function testEntryEvidenceGate() {
+  const target = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.5,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['校招' as const],
+    targetRoles: ['Software Engineer'],
+  };
+  // No entry evidence: a plain experienced posting without a campus signal.
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Software Engineer', job_type: 'Full-time', audience: null, experience_min_years: 2 }),
+    target,
+  ).code, 'stage');
+  // Entry evidence in the title, the audience, the job type or a <= 1 year bar passes.
+  assert.equal(stageGap({ title: 'New Grad Software Engineer' }, 'senior', {
+    minimumYears: null,
+    track: 'unknown',
+  }), null);
+  assert.equal(stageGap({ title: 'Software Engineer', audience: 'New Graduate 2026' }, 'senior', {
+    minimumYears: null,
+    track: 'unknown',
+  }), null);
+  assert.equal(stageGap({ title: 'Software Engineer', job_type: '校招' }, 'senior', {
+    minimumYears: null,
+    track: 'campus',
+  }), null);
+  assert.equal(stageGap({ title: 'Software Engineer' }, 'senior', {
+    minimumYears: 1,
+    track: 'unknown',
+  }), null);
+  // The p2 failures from the R-1d audit must all be blocked.
+  for (const title of ['Credit Specialist', 'Event Volunteer', 'Internal Audit - Executive Assistant']) {
+    assert.equal(stageGap({ title, job_type: null }, 'senior', {
+      minimumYears: null,
+      track: 'unknown',
+    }), 'stage', title);
+  }
+  // The same rule must not touch profiles that are not new-grad searches.
+  assert.equal(stageGap({ title: 'Credit Specialist' }, 'experienced', {
+    minimumYears: null,
+    track: 'unknown',
+  }), null);
+}
+
 process.env.AI_MATCH_SCORING_V2 = '1';
 
 testFlagDefaultsToV1();
@@ -361,4 +408,5 @@ testTrackAndFamilyTables();
 testV2AdapterAndConfidence();
 testWeightsAreNormalised();
 testRoleFamilyGate();
+testEntryEvidenceGate();
 console.log('ai-match scoring v2 tests passed');
