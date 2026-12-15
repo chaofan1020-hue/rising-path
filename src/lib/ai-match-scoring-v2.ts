@@ -314,8 +314,16 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
 
   const markets = targetMarkets(target.regionKeys);
   const market = jobMarket(job);
-  if (markets.size > 0 && market !== null && !markets.has(market)) {
-    return { blocked: true, code: 'region' };
+  if (markets.size > 0) {
+    if (market === null) {
+      // A mainland-China search has no "unknown" bucket to fall back to: the
+      // retrieval scope only returns Chinese postings, so an unparseable
+      // location is a region mismatch rather than a safe pass. Other markets
+      // keep the historical "unknown passes" behaviour.
+      if (markets.has('china')) return { blocked: true, code: 'region' };
+    } else if (!markets.has(market)) {
+      return { blocked: true, code: 'region' };
+    }
   }
 
   const title = String(job.title || '');

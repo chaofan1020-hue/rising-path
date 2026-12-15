@@ -396,6 +396,44 @@ function testEntryEvidenceGate() {
   }), null);
 }
 
+function testChinaRegionGate() {
+  const target = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.58,
+    regionKeys: ['cn_t1'],
+    seeksInternship: false,
+    needsSponsorship: false,
+    jobTypes: ['校招' as const],
+    targetRoles: ['Product Manager'],
+  };
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Beijing, China' }),
+    target,
+  ).blocked, false);
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Guangzhou, China' }),
+    target,
+  ).blocked, false);
+  // A mainland-China search may not let an unknown market through.
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Bangalore, India' }),
+    target,
+  ).code, 'region');
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Fully remote' }),
+    target,
+  ).code, 'region');
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Singapore' }),
+    target,
+  ).code, 'region');
+  // Other markets keep the old unknown-passes design.
+  assert.equal(evaluateGatesWith(
+    baseJob({ title: 'Product Manager', region: 'Fully remote' }),
+    { ...target, regionKeys: ['us'] },
+  ).blocked, false);
+}
+
 process.env.AI_MATCH_SCORING_V2 = '1';
 
 testFlagDefaultsToV1();
@@ -409,4 +447,5 @@ testV2AdapterAndConfidence();
 testWeightsAreNormalised();
 testRoleFamilyGate();
 testEntryEvidenceGate();
+testChinaRegionGate();
 console.log('ai-match scoring v2 tests passed');
