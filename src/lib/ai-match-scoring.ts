@@ -3,6 +3,8 @@ import type { Match, ModelMatch } from '@/lib/ai-match-contract';
 import { jobExperienceMinYears } from '@/lib/ai-match-experience';
 import { buildFeatureExplanation, scoreMatchFeatures } from '@/lib/ai-match-features';
 import type { FeatureJob, MatchFeatureScore } from '@/lib/ai-match-features';
+import { MATCH_SCORE_VERSION_V2, deriveTargetProfile, matchScoringV2Enabled } from '@/lib/ai-match-scoring-v2';
+import type { MatchGateCode, MatchV2Evaluation } from '@/lib/ai-match-scoring-v2';
 import { classifyVisaStatus, requiresSponsorshipForRegion } from '@/lib/career-route-planner';
 import { isTrustedJobFieldSource } from '@/lib/job-field-provenance';
 import { resolveRegionKey } from '@/lib/region-dna';
@@ -18,6 +20,11 @@ export type MatchFieldStatus = Match['field_quality'][keyof Match['field_quality
  * stored score can be traced back to the formula that produced it.
  */
 export const MATCH_SCORE_VERSION = 'weights-1.0.0';
+
+/** Version string of whichever engine `scoreMatchFeatures` is currently on. */
+export function matchScoreVersion(env: Record<string, string | undefined> = process.env): string {
+  return matchScoringV2Enabled(env) ? MATCH_SCORE_VERSION_V2 : MATCH_SCORE_VERSION;
+}
 
 export interface MatchCandidateJob {
   title?: string;
@@ -168,6 +175,69 @@ export function buildEligibility(
   return { status: reasons.length > 0 ? 'uncertain' : 'eligible', reasons };
 }
 
+const GATE_REASON_COPY: Record<MatchGateCode, Record<MatchLocale, string>> = {
+  region: {
+    'zh-CN': '岗位所在市场不在你的求职地区范围内，已从推荐名单中排除',
+    'zh-TW': '職位所在市場不在你的求職地區範圍內，已從推薦名單中排除',
+    en: 'The role is in a market outside your target regions, so it is excluded from the shortlist',
+  },
+  internship: {
+    'zh-CN': '这是一段实习岗位，而你当前的求职类型不含实习，已排除',
+    'zh-TW': '這是一段實習職位，而你目前的求職類型不含實習，已排除',
+    en: 'This is an internship and your search is not set to internships, so it is excluded',
+  },
+  seniority: {
+    'zh-CN': '岗位职级明显高于你当前阶段，已从推荐名单中排除',
+    'zh-TW': '職位職級明顯高於你目前階段，已從推薦名單中排除',
+    en: 'The seniority is clearly above your current level, so it is excluded from the shortlist',
+  },
+  experience: {
+    'zh-CN': '岗位经验门槛超出你当前经历，已从推荐名单中排除',
+    'zh-TW': '職位經驗門檻超出你目前經歷，已從推薦名單中排除',
+    en: 'The experience bar is above your current experience, so it is excluded from the shortlist',
+  },
+  sponsorship: {
+    'zh-CN': '岗位已明确不提供签证担保',
+    'zh-TW': '職位已明確不提供簽證擔保',
+    en: 'The job explicitly does not provide visa sponsorship',
+  },
+  job_type: {
+    'zh-CN': '岗位的工作类型与你选择的求职类型不一致，已排除',
+    'zh-TW': '職位的工作類型與你選擇的求職類型不一致，已排除',
+    en: 'The job type does not match the one you selected, so it is excluded',
+  },
+};
+
+const SPONSORSHIP_UNCONFIRMED_COPY: Record<MatchLocale, string> = {
+  'zh-CN': '签证担保信息未被官方明确确认',
+  'zh-TW': '簽證擔保資訊未被官方明確確認',
+  en: 'Visa sponsorship has not been confirmed from an official source',
+};
+
+/**
+ * v2 eligibility. Gates are binary — a blocking gate keeps exactly one reason —
+ * and the only remaining soft state is an unconfirmed sponsorship, which is a
+ * fact about the posting rather than a deduction.
+ */
+function buildEligibilityV2(
+  job: MatchCandidateJob,
+  context: MatchCandidateContext,
+  evaluation: MatchV2Evaluation,
+): Match['eligibility'] {
+  if (evaluation.gate.blocked && evaluation.gate.code) {
+    return { status: 'blocked', reasons: [GATE_REASON_COPY[evaluation.gate.code][context.locale]] };
+  }
+  const reasons: string[] = [];
+  const target = deriveTargetProfile({
+    profile: context.profile,
+    segmentation: context.segmentation,
+  });
+  if (target.needsSponsorship && job.sponsorship !== 'yes') {
+    reasons.push(SPONSORSHIP_UNCONFIRMED_COPY[context.locale]);
+  }
+  return { status: reasons.length > 0 ? 'uncertain' : 'eligible', reasons };
+}
+
 function alignedActionCopy(type: Match['recommendation_type'], locale: MatchLocale): string {
   if (type === 'apply_now') {
     return localized(locale, {
@@ -217,26 +287,38 @@ export function finalizeMatch(
   features?: MatchFeatureScore,
 ): Match {
   const field_quality = buildFieldQuality(job);
-  const eligibility = buildEligibility(job, context);
   const computed = features || scoreMatchFeatures(job as FeatureJob, {
     profile: context.profile,
     segmentation: context.segmentation as UserSegmentation | null,
     locale: context.locale,
   });
   const breakdown = computed.breakdown;
-  // Fixed weights: ats .10 / keywords .20 / experience .20 / evidence .10 /
-  // region .15 / profile_fit .25. Changing them requires bumping MATCH_SCORE_VERSION.
-  const weightedScore = Math.round(
-    breakdown.ats * 0.10
-    + breakdown.keywords * 0.20
-    + breakdown.experience * 0.20
-    + breakdown.evidence * 0.10
-    + breakdown.region * 0.15
-    + breakdown.profile_fit * 0.25,
-  );
-  const verifiedFields = Object.values(field_quality).filter((status) => status === 'verified').length;
-  const knownFields = Object.values(field_quality).filter((status) => status !== 'missing').length;
-  const confidence = Math.max(20, Math.min(100, Math.round(45 + verifiedFields * 9 + knownFields * 4 - (eligibility.status === 'uncertain' ? 12 : 0))));
+  const v2 = computed.engine === 'v2' ? computed.v2 : undefined;
+  const eligibility = v2
+    ? buildEligibilityV2(job, context, v2)
+    : buildEligibility(job, context);
+  let weightedScore: number;
+  let confidence: number;
+  if (v2) {
+    // v2: the score is already the renormalised signal average; nothing is
+    // re-weighted here, and the confidence describes the profile, not the job.
+    weightedScore = eligibility.status === 'blocked' ? 0 : computed.score;
+    confidence = Math.max(20, Math.min(100, v2.confidence - (eligibility.status === 'uncertain' ? 8 : 0)));
+  } else {
+    // Fixed weights: ats .10 / keywords .20 / experience .20 / evidence .10 /
+    // region .15 / profile_fit .25. Changing them requires bumping MATCH_SCORE_VERSION.
+    weightedScore = Math.round(
+      breakdown.ats * 0.10
+      + breakdown.keywords * 0.20
+      + breakdown.experience * 0.20
+      + breakdown.evidence * 0.10
+      + breakdown.region * 0.15
+      + breakdown.profile_fit * 0.25,
+    );
+    const verifiedFields = Object.values(field_quality).filter((status) => status === 'verified').length;
+    const knownFields = Object.values(field_quality).filter((status) => status !== 'missing').length;
+    confidence = Math.max(20, Math.min(100, Math.round(45 + verifiedFields * 9 + knownFields * 4 - (eligibility.status === 'uncertain' ? 12 : 0))));
+  }
   const match_score = eligibility.status === 'blocked'
     ? Math.min(weightedScore, 39)
     : eligibility.status === 'uncertain'

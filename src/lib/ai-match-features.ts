@@ -2,6 +2,14 @@ import { jobExperienceMinYears } from '@/lib/ai-match-experience';
 import { userNeedsSponsorship, type MatchJobType, type SponsorshipFilter } from '@/lib/ai-match-filters';
 import { expandRoleAliases, roleFamilyFromText, roleMatchLevel, roleScore, normalizeRoleText } from '@/lib/ai-match-role-aliases';
 import { REGION_DNA, resolveRegionKey, type RegionKey } from '@/lib/region-dna';
+import {
+  collectResumeSkills as collectResumeSkillsV2,
+  deriveTargetProfile,
+  evaluateMatchV2,
+  matchScoringV2Enabled,
+  projectLegacyBreakdown,
+} from '@/lib/ai-match-scoring-v2';
+import type { MatchV2Evaluation, ScoreV2Job } from '@/lib/ai-match-scoring-v2';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
 
 type MatchLocale = 'zh-CN' | 'zh-TW' | 'en';
@@ -25,6 +33,8 @@ export interface FeatureJob {
   experience_max_years?: number | null;
   experience_text?: string | null;
   valid_through?: string | null;
+  salary_range?: string | null;
+  created_at?: string | null;
 }
 
 export interface FeatureContext {
@@ -45,7 +55,15 @@ export interface MatchFeatureBreakdown {
 }
 
 export interface MatchFeatureScore {
+  /** Which engine produced this score. `v1` is the legacy six-weight sum. */
+  engine: 'v1' | 'v2';
+  /** Absolute 0..100 match score (display / explanation / bucketing). */
   score: number;
+  /**
+   * Ordering key. v2 puts the relevance tier first and orders within the tier
+   * by freshness + skill overlap; v1 has no separate notion and returns `score`.
+   */
+  rankScore: number;
   breakdown: MatchFeatureBreakdown;
   roleFit: 'direct' | 'adjacent';
   roleScore: number;
@@ -57,6 +75,8 @@ export interface MatchFeatureScore {
   needsSponsorship: boolean;
   experienceYears: number;
   notes: string[];
+  /** Full v2 evaluation (gates, signals, confidence). Present only on `v2`. */
+  v2?: MatchV2Evaluation;
 }
 
 const INTERNSHIP_PATTERN = /\b(intern|internship|co-?op|summer analyst)\b|实习|暑期/i;
@@ -81,13 +101,7 @@ export function classifyJobTrack(job: FeatureJob): JobTrack {
 }
 
 export function collectResumeSkills(profile?: ResumeProfile | null): string[] {
-  const projects = profile?.projects || [];
-  const sources = [
-    ...(profile?.skills || []),
-    ...projects.flatMap((item) => item.techStack || []),
-  ];
-  const unique = [...new Set(sources.map((item) => normalizeRoleText(item)).filter((item) => item.length >= 2 && !BROAD_SKILL_TERMS.has(item)))];
-  return unique.slice(0, 24);
+  return collectResumeSkillsV2(profile);
 }
 
 export function collectTargetRoles(profile?: ResumeProfile | null, segmentation?: SegmentationLike | null): string[] {
@@ -196,7 +210,52 @@ export function buildMatchRetrievalTerms(
   return unique;
 }
 
+/**
+ * v2 adapter: keeps the `MatchFeatureScore` shape (so the evaluator, the batch
+ * scorer and the explainer all keep working) while the score itself comes from
+ * gates + four renormalised signals. See `ai-match-scoring-v2.ts`.
+ */
+function scoreMatchFeaturesV2(job: FeatureJob, context: FeatureContext): MatchFeatureScore {
+  const profile = (context.profile || null) as ResumeProfile | null;
+  const evaluation = evaluateMatchV2(job as ScoreV2Job, {
+    profile,
+    segmentation: context.segmentation,
+    jobTypes: context.jobTypes,
+  });
+  const target = deriveTargetProfile({
+    profile,
+    segmentation: context.segmentation,
+    jobTypes: context.jobTypes,
+  });
+  const hits = new Set(evaluation.skillHits);
+  const roleFit: 'direct' | 'adjacent' = evaluation.roleRelation === 'alias' || evaluation.roleRelation === 'family'
+    ? 'direct'
+    : 'adjacent';
+  return {
+    engine: 'v2',
+    score: evaluation.score,
+    rankScore: evaluation.rankScore,
+    breakdown: projectLegacyBreakdown(job as ScoreV2Job, evaluation),
+    roleFit,
+    roleScore: Math.round((evaluation.signals.role ?? 0) * 100),
+    skillHits: evaluation.skillHits,
+    skillMisses: target.skills.filter((skill) => !hits.has(skill)).slice(0, 4),
+    regionMatch: evaluation.gate.code !== 'region',
+    track: evaluation.track,
+    targetCompany: isTargetCompany(job, collectTargetCompanies(profile)),
+    needsSponsorship: target.needsSponsorship,
+    experienceYears: target.experienceYears,
+    notes: evaluation.notes,
+    v2: evaluation,
+  };
+}
+
 export function scoreMatchFeatures(job: FeatureJob, context: FeatureContext): MatchFeatureScore {
+  if (matchScoringV2Enabled()) return scoreMatchFeaturesV2(job, context);
+  return scoreMatchFeaturesV1(job, context);
+}
+
+function scoreMatchFeaturesV1(job: FeatureJob, context: FeatureContext): MatchFeatureScore {
   const profile = (context.profile || null) as ResumeProfile | null;
   const segmentation = context.segmentation || null;
   const targetRoles = collectTargetRoles(profile, segmentation);
@@ -289,7 +348,9 @@ export function scoreMatchFeatures(job: FeatureJob, context: FeatureContext): Ma
   if (needsSponsorship && job.sponsorship !== 'yes') notes.push('sponsorship_unconfirmed');
 
   return {
+    engine: 'v1',
     score,
+    rankScore: score,
     breakdown,
     roleFit: fit,
     roleScore: role,

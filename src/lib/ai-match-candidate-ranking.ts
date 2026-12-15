@@ -1,7 +1,15 @@
 import { jobExperienceMinYears } from '@/lib/ai-match-experience';
 import { classifyJobTrack, isTargetCompany } from '@/lib/ai-match-features';
 import type { MatchJobType, SponsorshipFilter } from '@/lib/ai-match-filters';
-import { roleMatchLevel } from '@/lib/ai-match-role-aliases';
+import { roleFamilyFromText as roleFamilyOfText, roleMatchLevel } from '@/lib/ai-match-role-aliases';
+import {
+  V2_DIVERSITY_POLICY,
+  evaluateGatesWith,
+  familyCapFor,
+  matchScoringV2Enabled,
+  roleFamilyOfTitle,
+} from '@/lib/ai-match-scoring-v2';
+import type { GateTargetProfile, MatchGateCode } from '@/lib/ai-match-scoring-v2';
 import type { CareerStage } from '@/lib/resume-types';
 
 export interface CandidateRankJob {
@@ -22,6 +30,8 @@ export interface CandidateRankJob {
   created_at?: string | null;
   feedback_priority?: number | null;
   feature_score?: number | null;
+  /** v2 ordering key: relevance tier first, freshness-weighted inside a tier. */
+  rank_score?: number | null;
 }
 
 export type CandidateRoleFit = 'direct' | 'adjacent';
@@ -31,18 +41,28 @@ export interface CandidateRankProfile {
   careerStage?: CareerStage | null;
   targetRoles: string[];
   targetCompanies?: string[];
+  /** Region keys (`us`, `uk`, `sg`, ...) used by the v2 region gate. */
+  regions?: string[];
   needsSponsorship?: boolean;
   sponsorshipFilter?: SponsorshipFilter;
   jobTypes?: MatchJobType[];
 }
 
-export type MatchExclusionReason = 'experience' | 'senior_title' | 'sponsorship' | 'job_type';
+export type MatchExclusionReason =
+  | 'experience'
+  | 'senior_title'
+  | 'sponsorship'
+  | 'job_type'
+  | 'region'
+  | 'internship';
 
 export interface MatchExclusionCounts {
   experience: number;
   senior_title: number;
   sponsorship: number;
   job_type: number;
+  region: number;
+  internship: number;
   feedback: number;
 }
 
@@ -146,10 +166,36 @@ function sponsorshipMatchesFilter(job: CandidateRankJob, profile: CandidateRankP
 }
 
 export function emptyMatchExclusionCounts(): MatchExclusionCounts {
-  return { experience: 0, senior_title: 0, sponsorship: 0, job_type: 0, feedback: 0 };
+  return { experience: 0, senior_title: 0, sponsorship: 0, job_type: 0, region: 0, internship: 0, feedback: 0 };
+}
+
+const GATE_TO_EXCLUSION: Record<MatchGateCode, MatchExclusionReason> = {
+  region: 'region',
+  internship: 'internship',
+  seniority: 'senior_title',
+  experience: 'experience',
+  sponsorship: 'sponsorship',
+  job_type: 'job_type',
+};
+
+function gateTargetFromRankProfile(profile: CandidateRankProfile): GateTargetProfile {
+  const jobTypes = profile.jobTypes || [];
+  const careerStage = profile.careerStage || null;
+  return {
+    careerStage,
+    experienceYears: profile.experienceYears,
+    regionKeys: profile.regions || [],
+    seeksInternship: jobTypes.includes('实习') || careerStage === 'junior' || careerStage === 'returning_intern',
+    needsSponsorship: profile.needsSponsorship === true,
+    jobTypes,
+  };
 }
 
 export function matchExclusionReason(job: CandidateRankJob, profile: CandidateRankProfile): MatchExclusionReason | null {
+  if (matchScoringV2Enabled()) {
+    const gate = evaluateGatesWith(job, gateTargetFromRankProfile(profile));
+    return gate.blocked ? GATE_TO_EXCLUSION[gate.code as MatchGateCode] : null;
+  }
   const minimum = minimumYears(job);
   const earlyCareer = isEarlyCareer(profile);
   if (minimum !== null && minimum > profile.experienceYears + experienceTolerance(job, profile)) {
@@ -184,6 +230,9 @@ export function summarizeMatchExclusions<T extends CandidateRankJob>(
 }
 
 function suitabilityScore(job: CandidateRankJob, profile: CandidateRankProfile): number {
+  if (typeof job.rank_score === 'number' && Number.isFinite(job.rank_score)) {
+    return job.rank_score + Number(job.feedback_priority || 0);
+  }
   if (typeof job.feature_score === 'number' && Number.isFinite(job.feature_score)) {
     return job.feature_score + Number(job.feedback_priority || 0);
   }
@@ -260,37 +309,73 @@ export function selectMatchCandidates<T extends CandidateRankJob>(
   const ordered = [...suitable].sort(sort);
   const maxResults = Math.max(1, limit);
   const earlyCareer = isEarlyCareer(profile);
-  const entryLevelTarget = earlyCareer ? Math.min(Math.ceil(maxResults * 0.75), ordered.filter(isEntryLevel).length) : 0;
+  const v2Selection = matchScoringV2Enabled();
+  // v1 reserved 75% of the slots for entry-level titles whenever the searcher
+  // was early-career. v2 already expresses level agreement through the relevance
+  // tier and the level gate, so the quota only pushed better matches out.
+  const entryLevelTarget = v2Selection
+    ? 0
+    : earlyCareer
+      ? Math.min(Math.ceil(maxResults * 0.75), ordered.filter(isEntryLevel).length)
+      : 0;
   const companyCounts = new Map<string, number>();
   const familyCounts = new Map<string, number>();
   const selected: T[] = [];
   const deferred: T[] = [];
 
   const targetCompanies = profile.targetCompanies || [];
-  const companyLimit = (job: T) => (isTargetCompany(job, targetCompanies) ? 3 : 2);
+  // v2 keeps three roles per company (four for the user's target companies),
+  // drops the same posting published twice, and bounds *other* role families to
+  // 40% of the list while leaving the target family unbounded. v1's hard cap of
+  // 3 per family cannot serve a single-family search at all — with 24 slots it
+  // stranded 21 of them — and it let the same posting take three slots.
+  const companyCap = v2Selection ? V2_DIVERSITY_POLICY.companyCap : 2;
+  const targetCompanyCap = v2Selection ? V2_DIVERSITY_POLICY.targetCompanyCap : 3;
+  const otherFamilyCap = v2Selection ? familyCapFor(V2_DIVERSITY_POLICY, maxResults) : 3;
+  const targetFamilies = new Set<string>(
+    (profile.targetRoles || [])
+      .map((role) => roleFamilyOfText(role))
+      .filter((family) => family !== 'other'),
+  );
+  const familyOf = (job: T) => (v2Selection ? roleFamilyOfTitle(job.title || '') : roleFamily(job));
+  const familyCapForJob = (job: T) => {
+    if (!v2Selection) return otherFamilyCap;
+    const family = familyOf(job);
+    return targetFamilies.has(family) ? Number.POSITIVE_INFINITY : otherFamilyCap;
+  };
+  const postingKey = (job: T) => `${normalizedText(job.company) || 'unknown-company'}|${normalizedText(job.title)}`;
+  const selectedPostings = new Set<string>();
+  const isDuplicatePosting = (job: T) => v2Selection && selectedPostings.has(postingKey(job));
+  const companyLimit = (job: T) => (isTargetCompany(job, targetCompanies) ? targetCompanyCap : companyCap);
   const canAdd = (job: T, constraints: { company: boolean; family: boolean }) => {
     const company = normalizedText(job.company) || 'unknown-company';
-    const family = roleFamily(job);
+    const family = familyOf(job);
     return (!constraints.company || (companyCounts.get(company) || 0) < companyLimit(job))
-      && (!constraints.family || (familyCounts.get(family) || 0) < 3);
+      && (!constraints.family || (familyCounts.get(family) || 0) < familyCapForJob(job));
   };
   const add = (job: T) => {
     selected.push(job);
     const company = normalizedText(job.company) || 'unknown-company';
-    const family = roleFamily(job);
+    const family = familyOf(job);
+    if (v2Selection) selectedPostings.add(postingKey(job));
     companyCounts.set(company, (companyCounts.get(company) || 0) + 1);
     familyCounts.set(family, (familyCounts.get(family) || 0) + 1);
   };
 
-  const targetCompanyJobs = ordered.filter((job) => isTargetCompany(job, targetCompanies));
-  for (const job of targetCompanyJobs) {
-    if (selected.length >= Math.min(4, maxResults)) break;
-    if (selected.includes(job) || !canAdd(job, { company: true, family: true })) continue;
-    add(job);
+  // v1 reserved the first four slots for target companies unconditionally. v2
+  // scores a target company as a within-tier bonus instead, so those roles are
+  // preferred but cannot displace a better tier.
+  if (!v2Selection) {
+    const targetCompanyJobs = ordered.filter((job) => isTargetCompany(job, targetCompanies));
+    for (const job of targetCompanyJobs) {
+      if (selected.length >= Math.min(4, maxResults)) break;
+      if (selected.includes(job) || !canAdd(job, { company: true, family: true })) continue;
+      add(job);
+    }
   }
   for (const job of ordered) {
     if (selected.length >= maxResults) break;
-    if (selected.includes(job)) continue;
+    if (selected.includes(job) || isDuplicatePosting(job)) continue;
     if (!canAdd(job, { company: true, family: true })) {
       deferred.push(job);
       continue;
@@ -302,20 +387,23 @@ export function selectMatchCandidates<T extends CandidateRankJob>(
     add(job);
   }
   for (const job of [...deferred, ...ordered]) {
-    if (selected.length >= maxResults || selected.includes(job) || !canAdd(job, { company: true, family: true })) continue;
+    if (selected.length >= maxResults || selected.includes(job) || isDuplicatePosting(job)
+      || !canAdd(job, { company: true, family: true })) continue;
     add(job);
   }
   // If the available library is narrow, relax the role-family cap first so
   // users still receive a useful number of roles without one company taking
   // over the list.
   for (const job of ordered) {
-    if (selected.length >= maxResults || selected.includes(job) || !canAdd(job, { company: true, family: false })) continue;
+    if (selected.length >= maxResults || selected.includes(job) || isDuplicatePosting(job)
+      || !canAdd(job, { company: true, family: false })) continue;
     add(job);
   }
   // Only relax the company cap as a final fallback when the remaining pool
   // cannot satisfy the requested count under the diversity preferences.
   for (const job of ordered) {
-    if (selected.length >= maxResults || selected.includes(job) || !canAdd(job, { company: false, family: false })) continue;
+    if (selected.length >= maxResults || selected.includes(job) || isDuplicatePosting(job)
+      || !canAdd(job, { company: false, family: false })) continue;
     add(job);
   }
   return {
