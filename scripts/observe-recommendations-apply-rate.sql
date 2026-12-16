@@ -11,7 +11,7 @@ with rec_impressions as (
     r.id as run_id,
     r.user_id,
     r.created_at as run_created_at,
-    u.job_id,
+    u.job_id_text::integer as job_id,
     u.rank_pos::integer as rank_pos,
     case
       when u.rank_pos between 1 and 5 then 'rank_01_05'
@@ -20,9 +20,12 @@ with rec_impressions as (
       else 'rank_31_plus'
     end as rank_bucket
   from public.ai_match_runs r
-  cross join lateral unnest(coalesce(r.job_ids, '{}'::integer[])) with ordinality as u(job_id, rank_pos)
+  cross join lateral jsonb_array_elements_text(
+    case when jsonb_typeof(r.job_ids) = 'array' then r.job_ids else '[]'::jsonb end
+  ) with ordinality as u(job_id_text, rank_pos)
   where r.kind = 'recommendations'
     and r.created_at >= now() - interval '30 days'
+    and u.job_id_text ~ '^\d+$'
 ),
 attributed as (
   select
