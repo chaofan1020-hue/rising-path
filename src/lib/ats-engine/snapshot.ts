@@ -5,8 +5,9 @@
 // format report (a property of the uploaded file, not of the rewrite), the target, the career
 // stage, and the two outcomes for display.
 
-import type { AtsScore, FormatReport, JdKeyword } from './types';
+import type { AtsScore, DimensionKey, FormatReport, JdKeyword } from './types';
 import type { FlaggedChange } from './verify';
+import { pickWeights } from './score';
 import type { OptimizationScoreComparison } from '@/lib/optimization-score-contract';
 
 export interface AtsSnapshot {
@@ -54,38 +55,110 @@ export function isAtsSnapshot(value: unknown): value is AtsSnapshot {
     && Boolean(record.after);
 }
 
-const BREAKDOWN_KEYS = ['ats', 'keywords', 'experience', 'evidence', 'region', 'profile_fit'] as const;
+const BREAKDOWN_KEYS: readonly DimensionKey[] = ['ats', 'keywords', 'experience', 'evidence', 'region', 'profile_fit'];
+
+function clampScore(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
 
 export function scoreBreakdown(score: AtsScore): Record<string, number> {
   const breakdown: Record<string, number> = {};
   BREAKDOWN_KEYS.forEach((key) => {
     const dimension = score.dimensions.find((item) => item.key === key);
-    breakdown[key] = Math.max(0, Math.min(100, Math.round(dimension?.score ?? 0)));
+    breakdown[key] = dimension?.applied ? clampScore(dimension.score) : 0;
   });
   return breakdown;
 }
 
-function improvedDimensions(before: AtsScore, after: AtsScore): Array<{ label: string; delta: number }> {
-  return before.dimensions
-    .map((dimension) => {
-      const next = after.dimensions.find((item) => item.key === dimension.key);
-      return { label: dimension.label, delta: Math.round((next?.score ?? dimension.score) - dimension.score) };
-    })
-    .filter((item) => item.delta > 0)
-    .sort((left, right) => right.delta - left.delta);
+interface DimensionDelta {
+  key: DimensionKey;
+  label: string;
+  delta: number;
 }
 
-/** Turn the two engine scores into the exact shape `optimization-score-contract` already validates. */
-export function comparisonFromScores(before: AtsScore, after: AtsScore): OptimizationScoreComparison {
-  const improved = improvedDimensions(before, after);
-  const delta = after.overall - before.overall;
-  const summary = improved.length
-    ? `ATS 总分 ${before.overall} → ${after.overall}（${delta >= 0 ? '+' : ''}${delta}），主要提升在${improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join('、')}。`
-    : `ATS 总分 ${before.overall} → ${after.overall}（${delta >= 0 ? '+' : ''}${delta}），没有可验证的维度提升。`;
+function alignedOverall(
+  breakdown: Record<string, number>,
+  activeKeys: readonly DimensionKey[],
+  weights: Record<DimensionKey, number>,
+): number {
+  const weightSum = activeKeys.reduce((sum, key) => sum + (weights[key] || 0), 0);
+  if (!activeKeys.length || weightSum <= 0) return 0;
+  return clampScore(activeKeys.reduce(
+    (sum, key) => sum + (breakdown[key] ?? 0) * ((weights[key] || 0) / weightSum),
+    0,
+  ));
+}
+
+/**
+ * Turn the two engine scores into the exact shape `optimization-score-contract` already validates.
+ *
+ * Same-scale invariant (`同口径`): both sides MUST be weighted over the exact same set of active
+ * dimensions (the union of dimensions applied on either side). Without this, dropping a missing
+ * dimension on `before` while applying it on `after` can renormalise `before` upward and produce
+ * Simpson's paradox (every sub-score increases or holds steady yet overall drops).
+ */
+export function comparisonFromScores(
+  before: AtsScore,
+  after: AtsScore,
+  careerStage?: string | null,
+): OptimizationScoreComparison {
+  const beforeBreakdown = scoreBreakdown(before);
+  const afterBreakdown = scoreBreakdown(after);
+  const weights = pickWeights(careerStage);
+
+  const activeKeys = BREAKDOWN_KEYS.filter((key) => {
+    const bDim = before.dimensions.find((item) => item.key === key);
+    const aDim = after.dimensions.find((item) => item.key === key);
+    return Boolean(bDim?.applied || aDim?.applied);
+  });
+
+  const beforeOverall = alignedOverall(beforeBreakdown, activeKeys, weights);
+  const afterOverall = alignedOverall(afterBreakdown, activeKeys, weights);
+  const delta = afterOverall - beforeOverall;
+  const deltaText = `${delta >= 0 ? '+' : ''}${delta}`;
+
+  const diffs: DimensionDelta[] = activeKeys.map((key) => {
+    const meta = after.dimensions.find((item) => item.key === key)
+      || before.dimensions.find((item) => item.key === key);
+    return {
+      key,
+      label: meta?.label || key,
+      delta: (afterBreakdown[key] ?? 0) - (beforeBreakdown[key] ?? 0),
+    };
+  });
+  const improved = diffs.filter((item) => item.delta > 0).sort((a, b) => b.delta - a.delta);
+  const declined = diffs.filter((item) => item.delta < 0).sort((a, b) => a.delta - b.delta);
+
+  let summary: string;
+  if (improved.length && declined.length) {
+    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join('、');
+    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join('、');
+    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），提升在${up}；下滑在${down}。`;
+  } else if (improved.length) {
+    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join('、');
+    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要提升在${up}。`;
+  } else if (declined.length) {
+    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join('、');
+    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要下滑在${down}。`;
+  } else {
+    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），各维度得分暂无可验证变化。`;
+  }
+
+  const keyChanges = [...improved, ...declined]
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+    .slice(0, 6)
+    .map((item) => `${item.label} ${item.delta > 0 ? `+${item.delta}` : item.delta}`);
+
   return {
-    original: { match_score: before.overall, score_breakdown: scoreBreakdown(before) as OptimizationScoreComparison['original']['score_breakdown'] },
-    optimized: { match_score: after.overall, score_breakdown: scoreBreakdown(after) as OptimizationScoreComparison['optimized']['score_breakdown'] },
+    original: {
+      match_score: beforeOverall,
+      score_breakdown: beforeBreakdown as OptimizationScoreComparison['original']['score_breakdown'],
+    },
+    optimized: {
+      match_score: afterOverall,
+      score_breakdown: afterBreakdown as OptimizationScoreComparison['optimized']['score_breakdown'],
+    },
     summary,
-    key_changes: improved.slice(0, 6).map((item) => `${item.label} +${item.delta}`),
+    key_changes: keyChanges,
   };
 }

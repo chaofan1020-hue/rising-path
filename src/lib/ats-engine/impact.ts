@@ -8,7 +8,15 @@ import type { ResumeEntry } from './corpus';
 // A number only counts as evidence when it carries a unit or counts real things. "PostgreSQL 16"
 // is a version, not a result — treating any digit as quantification is how resume advice turns
 // into flattery.
-const METRIC = /(?:\d[\d.,]*\s*(?:%|％|k\b|m\b|b\b|x\b|倍|万|亿|人|项|个|条|次|ms\b|s\b|gb\b|mb\b|tb\b|qps\b|rps\b|rpm\b|users?\b|customers?\b|clients?\b|students?\b|documents?\b|requests?\b|records?\b|tests?\b|hours?\b|days?\b|weeks?\b|months?\b|teams?\b|engineers?\b|interns?\b|people\b|tickets?\b))|\$\s*\d|\d+\s*(?:元|美元)/i;
+const METRIC_COUNT_UNIT = '(?:users?|customers?|clients?|students?|documents?|requests?|records?|tests?|hours?|days?|weeks?|months?|teams?|engineers?|interns?|people|persons?|members?|developers?|tickets?|endpoints?|services?|apis?|microservices?|pipelines?|models?|tables?|queries|jobs?|tasks?|submissions?|listings?|events?|nodes?|servers?|clusters?|projects?|modules?|deployments?|orders?|transactions?|accounts?|campaigns?)\\b';
+const METRIC_DIRECT_UNIT = `(?:%|％|k\\b|m\\b|b\\b|x\\b|倍|万|亿|人|项|个|条|次|ms\\b|s\\b|sec(?:onds?)?\\b|min(?:utes?)?\\b|hrs?\\b|gb\\b|mb\\b|tb\\b|qps\\b|rps\\b|rpm\\b|${METRIC_COUNT_UNIT})`;
+const METRIC = new RegExp(
+  `(?:\\d[\\d.,]*\\+?\\s*-?\\s*${METRIC_DIRECT_UNIT})`
+  + `|(?:\\d[\\d.,]*\\+?\\s+(?:[a-z-]+\\s+){1,3}${METRIC_COUNT_UNIT})`
+  + `|(?:\\d[\\d.,]*\\+?\\s+(?:[a-z-]+\\s+){0,4}per\\s+(?:second|minute|hour|day|week|month)\\b)`
+  + `|\\$\\s*\\d|\\d+\\s*(?:元|美元)`,
+  'i',
+);
 
 const WEAK_OPENERS = [
   /^(?:responsible\s+for|worked\s+on|helped(?:\s+to)?|assisted(?:\s+(?:in|with))?|participated\s+in|involved\s+in|duties\s+included|tasked\s+with|in\s+charge\s+of|part\s+of\s+the\s+team)/i,

@@ -7,6 +7,7 @@
 // are merged — a keyword found in either place counts, labelled with the section it came from.
 
 import { detectLanguage, normalizeLines } from './lexicon';
+import type { OptimizedResumeLike } from './render';
 import type { ResumeSectionKey } from './types';
 
 export interface ResumeSection {
@@ -110,6 +111,8 @@ function recordList(value: unknown): Array<Record<string, unknown>> {
 }
 
 function periodOf(item: Record<string, unknown>): string {
+  const period = textOf(item.period);
+  if (period) return period;
   const start = textOf(item.startDate) || (item.startYear === undefined ? '' : String(item.startYear));
   const end = textOf(item.endDate) || (item.endYear === undefined ? '' : String(item.endYear));
   return [start, end].filter(Boolean).join(' – ');
@@ -118,7 +121,11 @@ function periodOf(item: Record<string, unknown>): string {
 function profileEntries(profile: Record<string, unknown>): { entries: ResumeEntry[]; blocks: Record<string, string[]> } {
   const entries: ResumeEntry[] = [];
   const blocks: Record<string, string[]> = { experience: [], projects: [], skills: [], education: [], certifications: [], summary: [] };
-  const work = [...recordList(profile.workExperience), ...recordList(profile.internships)];
+  const work = [
+    ...recordList(profile.workExperience),
+    ...recordList(profile.internships),
+    ...recordList(profile.experience),
+  ];
   work.forEach((item) => {
     const heading = [textOf(item.role) || textOf(item.title), textOf(item.company), periodOf(item)]
       .filter(Boolean).join(' · ');
@@ -131,8 +138,8 @@ function profileEntries(profile: Record<string, unknown>): { entries: ResumeEntr
   recordList(profile.projects).forEach((item) => {
     const heading = [textOf(item.name), textOf(item.role), periodOf(item)].filter(Boolean).join(' · ');
     const bullets = [...stringList(item.outcomes), ...stringList(item.highlights)];
-    const stack = stringList(item.techStack).join(', ');
-    if (!heading && !bullets.length) return;
+    const stack = stringList(item.techStack).join(', ') || textOf(item.description);
+    if (!heading && !bullets.length && !stack) return;
     entries.push({ section: 'projects', heading, bullets });
     if (heading) blocks.projects.push(heading);
     if (stack) blocks.projects.push(stack);
@@ -144,7 +151,7 @@ function profileEntries(profile: Record<string, unknown>): { entries: ResumeEntr
       .filter(Boolean).join(' · ');
     if (line) blocks.education.push(line);
   });
-  blocks.certifications.push(...stringList(profile.certificates));
+  blocks.certifications.push(...stringList(profile.certificates), ...stringList(profile.certifications));
   blocks.summary.push(textOf(profile.summary), textOf(profile.objective));
   return { entries, blocks };
 }
@@ -178,14 +185,22 @@ export function textEntries(section: ResumeSection): ResumeEntry[] {
 export interface CorpusInput {
   parsedContent?: unknown;
   profile?: unknown;
+  /** Structured resume data (`original_data` / `OptimizedResumeLike`) — used when `profile` is absent (e.g. re-scoring an optimisation row). */
+  structuredData?: OptimizedResumeLike | null;
   userInfo?: unknown;
 }
 
 export function buildResumeCorpus(input: CorpusInput): ResumeCorpus {
   const parsedContent = textOf(input.parsedContent);
-  const profile = input.profile && typeof input.profile === 'object' && !Array.isArray(input.profile)
+  const rawProfile = input.profile && typeof input.profile === 'object' && !Array.isArray(input.profile)
     ? input.profile as Record<string, unknown>
-    : {};
+    : null;
+  const rawStructured = input.structuredData && typeof input.structuredData === 'object' && !Array.isArray(input.structuredData)
+    ? input.structuredData as Record<string, unknown>
+    : null;
+  const profile = rawProfile && Object.keys(rawProfile).length
+    ? rawProfile
+    : (rawStructured || {});
   const userInfo = input.userInfo && typeof input.userInfo === 'object' && !Array.isArray(input.userInfo)
     ? input.userInfo as Record<string, unknown>
     : {};

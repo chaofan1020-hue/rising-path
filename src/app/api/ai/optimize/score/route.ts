@@ -53,13 +53,17 @@ async function loadOptimization(client: SupabaseClient, optimizationId: number, 
 
 function engineComparison(
   originalContent: string,
+  originalData: OptimizedResumeLike | null,
   optimizedContent: OptimizedResumeLike,
   snapshot: AtsSnapshot,
 ) {
   const target = snapshot.target;
   const stage = { careerStage: snapshot.careerStage || null };
-  const beforeCorpus = buildResumeCorpus({ parsedContent: originalContent });
-  const beforeScore = scoreResume({
+  const beforeCorpus = buildResumeCorpus({
+    parsedContent: originalContent,
+    structuredData: originalData,
+  });
+  const computedBefore = scoreResume({
     corpus: beforeCorpus,
     keywords: matchKeywords(beforeCorpus, snapshot.jdKeywords),
     format: snapshot.format,
@@ -70,6 +74,14 @@ function engineComparison(
     jdText: target.jdContent,
     segmentation: stage,
   });
+  // Legacy rows without `original_data` whose single-line `original_content` lost section
+  // headings fall back to `snapshot.before` (which was scored with `resume.profile` intact).
+  const snapshotHasEntries = snapshot.before.dimensions.some(
+    (item) => (item.key === 'experience' || item.key === 'evidence') && item.applied,
+  );
+  const beforeScore = !beforeCorpus.entries.length && snapshotHasEntries
+    ? snapshot.before
+    : computedBefore;
   const after = diagnoseGenerated({
     resumeData: optimizedContent,
     target: { jobId: null, ...target },
@@ -77,7 +89,7 @@ function engineComparison(
     segmentation: stage,
     format: snapshot.format,
   });
-  return comparisonFromScores(beforeScore, after.score);
+  return comparisonFromScores(beforeScore, after.score, snapshot.careerStage);
 }
 
 function asSnapshot(value: unknown): AtsSnapshot | null {
@@ -106,11 +118,15 @@ export async function POST(request: NextRequest) {
 
     const snapshot = asSnapshot((optimization as Record<string, unknown>).diagnosis);
     const originalContent = String((optimization as Record<string, unknown>).original_content || '');
+    const rawOriginalData = (optimization as Record<string, unknown>).original_data;
+    const originalData = rawOriginalData && typeof rawOriginalData === 'object' && !Array.isArray(rawOriginalData)
+      ? rawOriginalData as OptimizedResumeLike
+      : null;
     const optimizedContent = ((optimization as Record<string, unknown>).reviewed_content
       || (optimization as Record<string, unknown>).optimized_content || {}) as OptimizedResumeLike;
 
     if (snapshot && snapshot.jdKeywords.length) {
-      const comparison = engineComparison(originalContent, optimizedContent, snapshot);
+      const comparison = engineComparison(originalContent, originalData, optimizedContent, snapshot);
       const { error: updateError } = await auth.client
         .from('resume_optimizations')
         .update({

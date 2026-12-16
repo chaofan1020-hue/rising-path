@@ -166,7 +166,7 @@ function profileFit(
   return { score, applied: true, note: `岗位职级为${levelName}，与你的求职阶段基本匹配` };
 }
 
-function pickWeights(careerStage?: string | null): WeightMap {
+export function pickWeights(careerStage?: string | null): WeightMap {
   return BASE_WEIGHTS[String(careerStage || 'senior')] || BASE_WEIGHTS.senior;
 }
 

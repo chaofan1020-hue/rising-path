@@ -17,13 +17,14 @@ import { matchKeywords, listedOnlyKeywords } from '@/lib/ats-engine/keywords';
 import { analyzeImpact } from '@/lib/ats-engine/impact';
 import { analyzeFormat, detectFileType } from '@/lib/ats-engine/format';
 import { scoreResume } from '@/lib/ats-engine/score';
+import { comparisonFromScores } from '@/lib/ats-engine/snapshot';
 import { verifyChanges, findNewNumbers } from '@/lib/ats-engine/verify';
 import { diagnoseResume, diagnoseGenerated } from '@/lib/ats-engine/diagnose';
 import { resumeToDocx, resumeToMarkdown, safeExportName } from '@/lib/ats-engine/render';
 import { readDocxContent } from '@/lib/ats-engine/docx-reader';
 import { extractTextFromResumeFile } from '@/lib/resume-parser';
 import { normalizeChangeItemText, parseOptimizedResume } from '@/lib/optimized-resume-contract';
-import type { AtsDiagnosis } from '@/lib/ats-engine/types';
+import type { AtsDiagnosis, AtsScore } from '@/lib/ats-engine/types';
 
 const FIXTURES = join(process.cwd(), 'scripts', 'fixtures', 'ats-engine');
 const PDF_PATH = join(FIXTURES, 'sample-sde-resume.pdf');
@@ -219,6 +220,33 @@ async function corpusSuite() {
     assert.equal(entries[0].heading.includes('Meridian'), true);
     assert.equal(entries[0].bullets[0].includes('LoRA'), true);
   });
+
+  await test('corpus: structuredData recovers experience when parsedContent is single-line', () => {
+    const singleLine = 'ALEX CHEN EDUCATION NYU EXPERIENCE Software Intern Northstar Reduced latency by 50%';
+    const corpus = buildResumeCorpus({
+      parsedContent: singleLine,
+      structuredData: {
+        name: 'Alex Chen',
+        experience: [{
+          title: 'Software Engineering Intern',
+          company: 'Northstar Commerce',
+          period: 'May 2024 - Aug 2024',
+          highlights: ['Reduced p95 latency from 420 ms to 185 ms by adding Redis caching.'],
+        }],
+        projects: [{
+          name: 'Campus Marketplace',
+          role: 'Developer',
+          description: 'TypeScript, Node.js, PostgreSQL',
+          highlights: ['Kept search responses below 250 ms across a 50K-listing dataset.'],
+        }],
+      },
+    });
+    assert.equal(corpus.entries.filter((entry) => entry.section === 'experience').length, 1);
+    assert.equal(corpus.entries.filter((entry) => entry.section === 'projects').length, 1);
+    const impact = analyzeImpact(corpus.entries);
+    assert.equal(impact.bulletCount, 2);
+    assert.equal(impact.quantifiedCount, 2);
+  });
 }
 
 async function keywordMatchSuite() {
@@ -278,6 +306,25 @@ async function impactSuite() {
     }]);
     const kinds = report.issues.map((issue) => issue.kind);
     assert.ok(kinds.includes('vague'), `expected vague, got ${kinds.join(', ')}`);
+  });
+
+  await test('impact: recognises modified engineering metrics without counting versions', () => {
+    const report = analyzeImpact([{
+      section: 'experience',
+      heading: 'Northstar — SWE Intern',
+      bullets: [
+        'Implemented 8 REST endpoints used by 3 internal services.',
+        'Added 35+ unit and integration tests with JUnit and Testcontainers.',
+        'Sustained 1,000 simulated task submissions per minute with retry handling.',
+        'Developed search APIs for a 4-person course team.',
+        'Implemented a query planner benchmark on PostgreSQL 16 in Sep 2024.',
+      ],
+    }]);
+    assert.equal(report.bulletCount, 5);
+    assert.equal(report.quantifiedCount, 4, `expected 4 quantified bullets, got ${report.quantifiedCount}`);
+    const unquantified = report.issues.filter((issue) => issue.kind === 'no_metric').map((issue) => issue.text);
+    assert.equal(unquantified.length, 1);
+    assert.ok(unquantified[0].includes('PostgreSQL 16'), `only PostgreSQL 16 bullet should lack metric: ${unquantified[0]}`);
   });
 }
 
@@ -460,6 +507,56 @@ async function comparisonSuite() {
     assert.equal(after.impact.quantifiedCount, after.impact.bulletCount, 'every rewritten bullet keeps a number');
     assert.ok(after.impact.score >= 70, `rewrite impact score too low: ${after.impact.score}`);
     assert.ok(after.score.dimensions.filter((dimension) => dimension.applied).length >= 4);
+  });
+
+  await test('comparison: same-scale alignment prevents Simpson paradox when before drops dimensions', () => {
+    const makeScore = (overall: number, dimsList: AtsScore['dimensions']): AtsScore => ({
+      overall, grade: 'pass', label: '可投递', verdict: '', primaryReason: null, dimensions: dimsList,
+    });
+    const before = makeScore(94, [
+      { key: 'ats', label: '格式解析', labelEn: 'ATS Formatting', score: 84, weight: 0.31, applied: true, note: '' },
+      { key: 'keywords', label: '关键词匹配', labelEn: 'Keyword Match', score: 100, weight: 0.48, applied: true, note: '' },
+      { key: 'experience', label: '经历相关度', labelEn: 'Experience Relevance', score: 0, weight: 0, applied: false, note: '' },
+      { key: 'evidence', label: '成果量化', labelEn: 'Impact Quantification', score: 0, weight: 0, applied: false, note: '' },
+      { key: 'region', label: '地区适配', labelEn: 'Region Fit', score: 100, weight: 0.14, applied: true, note: '' },
+      { key: 'profile_fit', label: '画像契合', labelEn: 'Profile Fit', score: 90, weight: 0.07, applied: true, note: '' },
+    ]);
+    const after = makeScore(89, [
+      { key: 'ats', label: '格式解析', labelEn: 'ATS Formatting', score: 84, weight: 0.18, applied: true, note: '' },
+      { key: 'keywords', label: '关键词匹配', labelEn: 'Keyword Match', score: 100, weight: 0.28, applied: true, note: '' },
+      { key: 'experience', label: '经历相关度', labelEn: 'Experience Relevance', score: 100, weight: 0.24, applied: true, note: '' },
+      { key: 'evidence', label: '成果量化', labelEn: 'Impact Quantification', score: 57, weight: 0.18, applied: true, note: '' },
+      { key: 'region', label: '地区适配', labelEn: 'Region Fit', score: 100, weight: 0.08, applied: true, note: '' },
+      { key: 'profile_fit', label: '画像契合', labelEn: 'Profile Fit', score: 90, weight: 0.04, applied: true, note: '' },
+    ]);
+    const cmp = comparisonFromScores(before, after, 'senior');
+    assert.equal(cmp.original.match_score, 55, 'before must be weighted over the same 6 active dimensions');
+    assert.equal(cmp.optimized.match_score, 89);
+    assert.ok(cmp.optimized.match_score >= cmp.original.match_score, 'overall must never drop when every sub-score improves or holds');
+    assert.ok(cmp.summary.includes('55 → 89（+34）'), `unexpected summary: ${cmp.summary}`);
+  });
+
+  await test('comparison: declined dimensions are reported honestly in summary and key_changes', () => {
+    const makeScore = (overall: number, evidenceScore: number): AtsScore => ({
+      overall,
+      grade: 'pass',
+      label: '可投递',
+      verdict: '',
+      primaryReason: null,
+      dimensions: [
+        { key: 'ats', label: '格式解析', labelEn: 'ATS Formatting', score: 84, weight: 0.18, applied: true, note: '' },
+        { key: 'keywords', label: '关键词匹配', labelEn: 'Keyword Match', score: 100, weight: 0.28, applied: true, note: '' },
+        { key: 'experience', label: '经历相关度', labelEn: 'Experience Relevance', score: 100, weight: 0.24, applied: true, note: '' },
+        { key: 'evidence', label: '成果量化', labelEn: 'Impact Quantification', score: evidenceScore, weight: 0.18, applied: true, note: '' },
+        { key: 'region', label: '地区适配', labelEn: 'Region Fit', score: 100, weight: 0.08, applied: true, note: '' },
+        { key: 'profile_fit', label: '画像契合', labelEn: 'Profile Fit', score: 90, weight: 0.04, applied: true, note: '' },
+      ],
+    });
+    const cmp = comparisonFromScores(makeScore(92, 74), makeScore(89, 57), 'senior');
+    assert.equal(cmp.original.match_score, 92);
+    assert.equal(cmp.optimized.match_score, 89);
+    assert.ok(cmp.summary.includes('主要下滑在成果量化 -17'), `declined dimension must appear in summary: ${cmp.summary}`);
+    assert.ok(cmp.key_changes.includes('成果量化 -17'), `declined dimension must appear in key_changes: ${cmp.key_changes.join(', ')}`);
   });
 }
 
