@@ -60,23 +60,33 @@ let listingViewRetryAt = 0;
 let regionListingRetryAt = 0;
 let targetRegionRetryAt = 0;
 let countryIndexRetryAt = 0;
+let cityColumnRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
 const GEO_INDEX_COLUMNS = ',country_code,continent';
-const SUMMARY_COLUMNS = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 // The card projection without the three heavy columns (JD text, structured
 // requirements, field provenance). They are ~0.6 MB for 100 rows and the
 // gateway serves each large column slowly, so summary=1 fetches them in a
 // second round trip keyed by the page's ids instead (see GET below).
-const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
-const DETAIL_COLUMNS = 'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
+const DETAIL_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
-function listingColumns(summaryOnly: boolean, summaryLightProjection: boolean, includeCountryColumns: boolean): string {
+function listingColumns(
+  summaryOnly: boolean,
+  summaryLightProjection: boolean,
+  includeCountryColumns: boolean,
+  includeCity: boolean,
+): string {
   const base = summaryOnly
     ? (summaryLightProjection ? SUMMARY_COLUMNS_LIGHT : SUMMARY_COLUMNS)
     : DETAIL_COLUMNS;
-  return includeCountryColumns ? base : base.replace(GEO_INDEX_COLUMNS, '');
+  const withGeo = includeCountryColumns ? base : base.replace(GEO_INDEX_COLUMNS, '');
+  // 0191 added `city` to jobs_v3 but the listing/search views can lag behind a
+  // deployment. Drop only that column when the view rejects it; the data is
+  // null on a schema that predates it, so cards are unaffected.
+  return includeCity ? withGeo : withGeo.replace(',city,', ',');
 }
 
 // 地区映射：将具体地区映射到所属大地区
@@ -477,11 +487,15 @@ type ListingQueryOptions = {
   regionIndex: boolean;
   targetIndex: boolean;
   countryIndex: boolean;
+  city: boolean;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | null {
   const code = error.code || '';
   const message = error.message || '';
+  if ((code === '42703' || code === 'PGRST204') && /\bcity\b/i.test(message)) {
+    return 'city';
+  }
   // 42P01 undefined_table, 42703 undefined_column, PGRST204/205 schema cache.
   if (code === '42P01' || code === 'PGRST205' || /jobs_listing|relation .* does not exist/i.test(message)) {
     return 'view';
@@ -669,7 +683,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // statement timeout. It is sufficient for pagination and is marked as
       // estimated in the response. Widen the projection to `string` so the
       // generated parser does not instantiate a union of both row shapes.
-      const columns: string = listingColumns(summaryOnly, summaryLightProjection, options.countryIndex);
+      const columns: string = listingColumns(summaryOnly, summaryLightProjection, options.countryIndex, options.city);
       // C2 (0163) backfilled the ~99k historical closed rows into jobs_v3 and made
       // the two tables dual-write, so the archive no longer needs to bypass the
       // read switch. Until 0163 landed this branch read public.jobs directly;
@@ -866,6 +880,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       regionIndex: Date.now() >= regionListingRetryAt,
       targetIndex: Date.now() >= targetRegionRetryAt,
       countryIndex: Date.now() >= countryIndexRetryAt,
+      city: Date.now() >= cityColumnRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -884,6 +899,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      // The canonical view may not carry the 0191 `city` column yet. Since every
+      // row on such a schema has city = NULL, retry without the column instead
+      // of downgrading canonical filtering (which would change the result set).
+      if (missing === 'city' && options.city) {
+        cityColumnRetryAt = retryAt;
+        options.city = false;
+        result = await buildQuery(options);
+        continue;
+      }
       // Before giving up on the listing view, drop only the canonical predicates:
       // a rollback of 0174 should degrade to legacy filtering, not to an error.
       if (options.canonical) {
@@ -914,6 +938,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (options.regionIndex && regionListingFilter) regionListingRetryAt = 0;
       if (options.targetIndex && targetScopeRequested) targetRegionRetryAt = 0;
       if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
+      if (options.city) cityColumnRetryAt = 0;
     }
 
     // If the canonical view is missing (rollback / rolling deploy), `sort=salary`

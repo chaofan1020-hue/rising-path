@@ -20,6 +20,8 @@ export const JOB_DETAIL_COLUMNS = [
   'title',
   'company',
   'region',
+  'city',
+  'city_source',
   'country_code',
   'direction',
   'audience',

@@ -66,6 +66,8 @@ export interface JobsFeedItem {
   source_type?: string | null;
   location?: unknown;
   country?: unknown;
+  city?: string | null;
+  city_source?: string | null;
   offices?: unknown;
   official_location?: unknown;
   department?: string | null;
@@ -735,6 +737,11 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     title: title.substring(0, 255),
     company: company.substring(0, 255),
     region: location.substring(0, 100),
+    // Structured city, parsed upstream from the ATS location (migration 0191).
+    // `region` stays the display string: filters, country_code and SEO all read
+    // it, so the city is stored next to it rather than replacing it.
+    city: text(item.city).substring(0, 80) || null,
+    city_source: text(item.city_source).substring(0, 20) || null,
     direction: resolvedDirection.direction,
     audience: '留学生',
     job_type: inferJobType(item).substring(0, 50),

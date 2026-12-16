@@ -27,6 +27,10 @@ export interface JobSyncRecord {
   title: string;
   company: string;
   region: string;
+  /** Structured city parsed upstream from the ATS location (migration 0191). */
+  city?: string | null;
+  /** `ats_location` | `remote` | `multi` | `null`. */
+  city_source?: string | null;
   direction: string;
   direction_code?: string | null;
   direction_origin?: 'official' | 'rule' | 'unknown' | null;
