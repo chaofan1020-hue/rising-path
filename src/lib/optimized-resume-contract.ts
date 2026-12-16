@@ -168,6 +168,70 @@ export const OPTIMIZED_RESUME_RESPONSE_SCHEMA: Record<string, unknown> = {
   ],
 };
 
+function formatStructuredEntry(entry: Record<string, unknown>): string {
+  const head = [
+    entry.name ?? entry.title ?? entry.degree ?? entry.school,
+    entry.role ?? entry.company ?? entry.major,
+    entry.location,
+    entry.period,
+  ]
+    .map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''))
+    .filter(Boolean)
+    .join(' · ');
+  const desc = typeof entry.description === 'string' ? entry.description.trim() : '';
+  const rawHighlights = Array.isArray(entry.highlights)
+    ? entry.highlights
+    : Array.isArray(entry.outcomes)
+      ? entry.outcomes
+      : [];
+  const bullets = rawHighlights
+    .map((x) => (typeof x === 'string' || typeof x === 'number' ? String(x).trim() : ''))
+    .filter(Boolean)
+    .map((x) => `- ${x}`);
+  const lines = [head, desc, ...bullets].filter(Boolean);
+  if (lines.length > 0) return lines.join('\n');
+  return Object.entries(entry)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map(String).join(', ') : String(v)}`)
+    .join('\n');
+}
+
+/**
+ * Models occasionally serialize a whole projects/experience/skills array into
+ * change_items[].before or .after as raw JSON text. Convert any structured JSON
+ * payload into readable plain resume text so raw syntax never reaches the UI.
+ */
+export function normalizeChangeItemText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const startsJson = (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    || (trimmed.startsWith('{') && trimmed.endsWith('}'));
+  if (!startsJson) return trimmed;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      if (parsed.every((item) => typeof item === 'string' || typeof item === 'number')) {
+        return parsed.map((item) => String(item).trim()).filter(Boolean).join(', ').slice(0, 2000);
+      }
+      const formatted = parsed
+        .map((item) => (item && typeof item === 'object' && !Array.isArray(item)
+          ? formatStructuredEntry(item as Record<string, unknown>)
+          : String(item ?? '').trim()))
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+      return formatted ? formatted.slice(0, 2000) : trimmed;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const formatted = formatStructuredEntry(parsed as Record<string, unknown>).trim();
+      return formatted ? formatted.slice(0, 2000) : trimmed;
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 export function parseOptimizedResume(raw: string): OptimizedResumeData {
   const normalized = raw
     .trim()
@@ -175,12 +239,22 @@ export function parseOptimizedResume(raw: string): OptimizedResumeData {
     .replace(/\s*```$/, '')
     .trim();
 
+  let parsed: OptimizedResumeData;
   try {
-    return optimizedResumeSchema.parse(JSON.parse(normalized));
+    parsed = optimizedResumeSchema.parse(JSON.parse(normalized));
   } catch (firstError) {
     const start = normalized.indexOf('{');
     const end = normalized.lastIndexOf('}');
     if (start < 0 || end <= start) throw firstError;
-    return optimizedResumeSchema.parse(JSON.parse(normalized.slice(start, end + 1)));
+    parsed = optimizedResumeSchema.parse(JSON.parse(normalized.slice(start, end + 1)));
   }
+
+  return {
+    ...parsed,
+    change_items: parsed.change_items.map((item) => ({
+      ...item,
+      before: normalizeChangeItemText(item.before),
+      after: normalizeChangeItemText(item.after) || item.after,
+    })),
+  };
 }

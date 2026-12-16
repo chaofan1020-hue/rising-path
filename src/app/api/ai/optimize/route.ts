@@ -504,6 +504,7 @@ ${diagnosisSection}
 10. jd_keywords 只填 JD 原文里出现过的词；与 target_job_description 无关的词不要填。
 11. 优先修复 ats_diagnosis 指出的具体问题：给没有数字的要点补上原简历已有的数字，把「负责 / 参与」开头改写成「动词 + 做法 + 结果」。
 12. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
+13. change_items 的 before 和 after 必须是可直接阅读的简历纯文本（例如单条经历要点、项目描述、技能列表或简介句子），严禁输出 JSON 数组或 JSON 对象字符串（如 [{"name":...}]）。如果调整了多条项目或经历的顺序，只为具体改写了文字的条目输出 change_item，不要把整个数组序列化成 JSON 塞进 after。
 
  只返回JSON，不要其他说明文字。`;
 

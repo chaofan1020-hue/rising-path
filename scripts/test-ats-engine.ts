@@ -22,6 +22,7 @@ import { diagnoseResume, diagnoseGenerated } from '@/lib/ats-engine/diagnose';
 import { resumeToDocx, resumeToMarkdown, safeExportName } from '@/lib/ats-engine/render';
 import { readDocxContent } from '@/lib/ats-engine/docx-reader';
 import { extractTextFromResumeFile } from '@/lib/resume-parser';
+import { normalizeChangeItemText, parseOptimizedResume } from '@/lib/optimized-resume-contract';
 import type { AtsDiagnosis } from '@/lib/ats-engine/types';
 
 const FIXTURES = join(process.cwd(), 'scripts', 'fixtures', 'ats-engine');
@@ -529,6 +530,36 @@ async function renderSuite() {
       extracted.text.includes('Reduced p95 latency from 1.8s to 420ms.'),
       'DOCX upload lost an experience bullet',
     );
+  });
+
+  await test('contract: parseOptimizedResume converts JSON-serialized change_items into plain text', () => {
+    const rawProjectsJson = JSON.stringify([
+      {
+        name: 'Campus Marketplace',
+        role: 'Full Stack Developer',
+        period: 'Sep 2024 – Dec 2024',
+        description: 'Built marketplace with TypeScript, Node.js, PostgreSQL.',
+        highlights: ['Kept search responses below 250 ms across 50K listings.'],
+      },
+    ]);
+    assert.equal(normalizeChangeItemText('["TypeScript","Node.js","PostgreSQL"]'), 'TypeScript, Node.js, PostgreSQL');
+    const parsed = parseOptimizedResume(JSON.stringify({
+      name: 'David Chen',
+      change_items: [{
+        id: 'c-1',
+        section: 'projects',
+        title: 'Reorder projects',
+        before: '',
+        after: rawProjectsJson,
+        rationale: 'Highlight relevant stack',
+        evidence: 'Campus Marketplace',
+        jd_keywords: ['TypeScript'],
+      }],
+    }));
+    const after = parsed.change_items[0]?.after || '';
+    assert.ok(after.includes('Campus Marketplace · Full Stack Developer'), `expected formatted heading, got: ${after}`);
+    assert.ok(after.includes('- Kept search responses below 250 ms'), `expected formatted bullet, got: ${after}`);
+    assert.ok(!after.includes('[{"name":'), 'raw JSON syntax must not survive normalization');
   });
 }
 
