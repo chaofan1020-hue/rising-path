@@ -134,6 +134,9 @@ services:
       GOTRUE_SMTP_PASS: ${SMTP_PASS:?SMTP_PASS is required}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-noreply@liorvix.com}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Liorvix}
+      # 同一邮箱两次发信的最小间隔（秒）。GoTrue 默认 60，用户点「重新发送」要干等一分钟，
+      # 2026-12-14 放宽到 30；防刷由应用侧 resend/otp 限流 + 这个间隔共同承担。
+      GOTRUE_SMTP_MAX_FREQUENCY: ${SMTP_MAX_FREQUENCY:-30s}
       GOTRUE_RATE_LIMIT_EMAIL_SENT: ${RATE_LIMIT_EMAIL_SENT:-100}
       # 邮件模板与标题：自托管镜像默认是英文、且带 Supabase 品牌，直接上线会让用户收到
       # "Confirm your signup" 这种邮件。模板正文在 ./templates，由 nginx 的
@@ -159,6 +162,10 @@ services:
       GOTRUE_EXTERNAL_GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GOTRUE_EXTERNAL_GITHUB_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}/auth/v1/callback
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: ${GOOGLE_ENABLED:-false}
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}/auth/v1/callback
       GOTRUE_API_EXTERNAL_URL: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
       GOTRUE_LOG_LEVEL: ${GOTRUE_LOG_LEVEL:-info}
     ports:

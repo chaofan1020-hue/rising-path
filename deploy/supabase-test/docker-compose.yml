@@ -132,6 +132,8 @@ services:
       GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-noreply@liorvix.test}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Liorvix (test)}
+      # 同一邮箱发信最小间隔（秒）：GoTrue 默认 60，这里与生产一致放宽到 30
+      GOTRUE_SMTP_MAX_FREQUENCY: ${SMTP_MAX_FREQUENCY:-30s}
       GOTRUE_RATE_LIMIT_EMAIL_SENT: ${RATE_LIMIT_EMAIL_SENT:-100}
       # GoTrue v2.197 的 MAILER_TEMPLATES_* 只认 URL。生产由宿主 nginx 暴露模板；这里由 gateway 容器提供，
       # 内容仍是生产的 deploy/supabase/templates（magic_link 必须保留 {{ .Token }}，/api/auth/otp 依赖它）。

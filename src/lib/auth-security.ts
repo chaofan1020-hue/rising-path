@@ -175,6 +175,13 @@ export function authErrorMessage(error: unknown): string {
     return '验证邮件发送失败，请稍后重试；若持续失败请检查 Supabase SMTP 配置';
   }
   if (message.includes('password')) return '密码不符合安全要求';
+  // GoTrue 对同一邮箱的发信冷却（默认 60s）回的是
+  // "For security purposes, you can only request this after N seconds."，
+  // 不解析就会落到「请求失败，请稍后重试」，用户不知道要等多久。
+  if (message.includes('for security purposes')) {
+    const wait = /after (\d+) seconds?/.exec(message);
+    return wait ? `刚发过一封邮件，请等 ${wait[1]} 秒后再试` : '刚发过一封邮件，请稍后再试';
+  }
   if (
     message.includes('rate limit') ||
     message.includes('too many requests') ||

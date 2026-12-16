@@ -79,3 +79,37 @@ POST /otp  429  02:28:59  over_email_send_rate_limit
 - 用一次性邮箱走一次真实注册，确认邮件正文含 6 位码，且 `/api/auth/signup/verify` 能用该码换到 session。
 - GoTrue 若缓存模板，需要重启 `liorvix-supabase-auth`（compose 里 `restart` 即可，健康检查 3 秒内）。
 - 复查：注册 → 收信 → 输码成功；链接路径仍可用。
+
+## 2026-12-14 收口：注册邮件不再发链接，只发 6 位验证码
+
+用户明确要求「注册邮件不要发链接，发验证码」。上面第 1 步的「加回验证码块、保留链接兜底」改成**彻底去掉链接**：
+
+- `deploy/supabase/templates/confirmation.html`：删掉 `{{ .ConfirmationURL }}` 按钮与裸链接，只保留 `{{ .Token }}`
+  验证码块（视觉与 `magic_link.html` 的验证码框一致；GoTrue 会按 HTML 自动生成纯文本版本）。
+- `scripts/test-env/smoke.mjs` 第 1 步从「点确认链接」改成「取 6 位码 → `POST /api/auth/signup/verify`」，
+  并新增断言：注册邮件正文不得再出现 `/auth/v1/verify`。
+- `src/lib/auth-security.ts`：GoTrue 的发信冷却报文
+  （`For security purposes, you can only request this after N seconds.`）现在翻成
+  「刚发过一封邮件，请等 N 秒后再试」，不再是笼统的「请求失败，请稍后重试」。
+- `src/components/admin/admin-login-form.tsx`：后台验证码页那句「不要点注册确认链接」随链接一起删掉。
+
+本机验收（测试栈 5440 + Mailpit 8025；一次性脚本跑完后，等价断言已并入
+`scripts/test-env/smoke.mjs` 第 1 步）：
+
+| 场景 | 结果 |
+|------|------|
+| 注册 → 收信 | 正文只有 `感谢注册…请在注册页面输入下面这个 6 位验证码` + 6 位码，无任何链接 |
+| 6 位码 → `/api/auth/signup/verify` | 200，返回 session（873 字符 access_token） |
+| 60 秒冷却内重发 | 429，提示「刚发过一封邮件，请等 57 秒后再试」 |
+| 过冷却再重发 → 新码验证 | 200，新码可换 session |
+| `node scripts/test-env/smoke.mjs --skip-ai` | **10/10 通过**（第 1 步已改成取码 + 断言无链接；2/10 的登录验证码请求在用户已确认后走 magic link 模板，不受确认邮件冷却影响） |
+
+线上生效（生产自托管 Supabase）：
+
+1. 把 `deploy/supabase/templates/confirmation.html` 覆盖到服务器 `/opt/supabase/templates/confirmation.html`；
+2. `sudo docker compose -f /opt/supabase/docker-compose.yml restart auth`
+   （GoTrue 启动时按 URL 拉取模板并缓存，不重启仍然是旧模板）；
+3. 用一次性邮箱真实注册一次，确认邮件里只有 6 位码、没有 `auth/v1/verify?token=`。
+
+注意：链接去掉后，`/auth/callback?next=/login?verify=1` 这条注册回跳路径不再会被邮件触发；
+OAuth 与密码重置仍然走 `/auth/callback`，不要一起删。

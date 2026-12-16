@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>验证你的邮箱 · Liorvix</title>
+  <title>你的注册验证码 · Liorvix</title>
 </head>
 <body style="margin:0;padding:0;background:#f5f5f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;color:#1c1917;">
-  <div style="display:none;max-height:0;overflow:hidden;">24 小时内有效 · 完成邮箱验证即可开始使用 Liorvix</div>
+  <div style="display:none;max-height:0;overflow:hidden;">你的 Liorvix 注册验证码 · 24 小时内有效</div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f4;padding:32px 12px;">
     <tr>
       <td align="center">
@@ -19,27 +19,23 @@
           </tr>
           <tr>
             <td style="padding:16px 32px 0 32px;">
-              <h1 style="margin:0 0 12px 0;font-size:20px;line-height:1.4;">验证你的邮箱</h1>
-              <p style="margin:0 0 20px 0;font-size:14px;line-height:1.7;color:#44403c;">
-                感谢注册 Liorvix。点击下面的按钮完成邮箱验证，就可以开始上传简历、使用 AI 选岗和简历优化了。
+              <h1 style="margin:0 0 12px 0;font-size:20px;line-height:1.4;">你的注册验证码</h1>
+              <p style="margin:0 0 18px 0;font-size:14px;line-height:1.7;color:#44403c;">
+                感谢注册 Liorvix。请在注册页面输入下面这个 6 位验证码完成邮箱验证，之后就可以开始上传简历、使用 AI 选岗和简历优化了。
               </p>
             </td>
           </tr>
           <tr>
             <td align="center" style="padding:0 32px;">
-              <a href="{{ .ConfirmationURL }}"
-                 style="display:inline-block;padding:13px 28px;background:#1c1917;color:#ffffff;text-decoration:none;border-radius:10px;font-size:14px;font-weight:600;">
-                完成验证
-              </a>
+              <div style="display:inline-block;padding:16px 28px;background:#f5f5f4;border:1px dashed #d6d3d1;border-radius:12px;font-size:30px;font-weight:700;letter-spacing:.32em;color:#1c1917;">
+                {{ .Token }}
+              </div>
             </td>
           </tr>
           <tr>
-            <td style="padding:22px 32px 0 32px;">
-              <p style="margin:0 0 8px 0;font-size:12px;line-height:1.6;color:#78716c;">
-                按钮无法点击？把下面这个链接复制到浏览器打开：
-              </p>
-              <p style="margin:0 0 20px 0;font-size:12px;line-height:1.6;word-break:break-all;">
-                <a href="{{ .ConfirmationURL }}" style="color:#2563eb;">{{ .ConfirmationURL }}</a>
+            <td style="padding:20px 32px 0 32px;">
+              <p style="margin:0 0 20px 0;font-size:12px;line-height:1.6;color:#78716c;">
+                验证码 24 小时内有效，且只能使用一次。如果注册页面已经关掉，重新打开注册页把验证码填进去即可；仍然没收到，可以在验证码页面点「重新发送」。
               </p>
             </td>
           </tr>
@@ -47,7 +43,7 @@
             <td style="padding:0 32px 28px 32px;">
               <div style="border-top:1px solid #e7e5e4;padding-top:16px;font-size:12px;line-height:1.7;color:#a8a29e;">
                 这封邮件由系统自动发送，请勿直接回复。如果你没有注册 Liorvix，忽略本邮件即可，账号不会被创建。<br>
-                链接 24 小时内有效。
+                请不要把验证码告诉任何人，Liorvix 不会向你索要验证码。
               </div>
             </td>
           </tr>

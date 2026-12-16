@@ -115,6 +115,26 @@ async function solveCaptcha() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 请求登录验证码。GoTrue 对同一邮箱有 60 秒发信冷却，而第 1 步刚发过注册确认邮件，
+ * 所以撞上 429「请等 N 秒后再试」时按提示等过冷却再发一次。
+ */
+async function requestLoginOtp(email) {
+  const send = async () => call('/api/auth/otp', { method: 'POST', body: { email, captchaToken: await solveCaptcha() } });
+  let response = await send();
+  if (response.status === 429) {
+    const seconds = Number(/(\d+)\s*秒/u.exec(response.text)?.[1] || 0);
+    if (seconds > 0) {
+      log(`      发信冷却 ${seconds}s，等过冷却后重发验证码…`);
+      await sleep((seconds + 2) * 1000);
+      response = await send();
+    }
+  }
+  if (response.status !== 200) {
+    throw new Error(`POST /api/auth/otp → HTTP ${response.status}: ${response.text.slice(0, 300)}`);
+  }
+}
+
 /** 从 Mailpit 收件箱里取最新一封发给 email 的邮件正文。 */
 async function readMailText(email, { timeoutMs = 30_000, subjectIncludes = null } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -147,15 +167,6 @@ function extractOtp(text) {
   const all = [...normalized.matchAll(/\b(\d{6})\b/gu)].map((match) => match[1]);
   assert(all.length > 0, '邮件里没有 6 位验证码');
   return all[all.length - 1];
-}
-
-/** 从确认邮件里取出验证链接，并改写到本机网关（邮件模板里的 host 是站点地址，不是容器入口）。 */
-function extractVerifyLink(text) {
-  const match = /https?:\/\/[^\s)"'<]+\/auth\/v1\/verify[^\s)"'<]*/iu.exec(text);
-  assert(match, '确认邮件里没有 /auth/v1/verify 链接');
-  const url = new URL(match[0].replace(/&amp;/gu, '&'));
-  const gateway = `http://127.0.0.1:${stackEnv.GATEWAY_PORT || '5440'}`;
-  return `${gateway}${url.pathname}${url.search}`;
 }
 
 /** 等待简历后台解析完成（AI 解析 + 分层推导），返回最新的简历行。 */
@@ -217,26 +228,24 @@ async function main() {
 
   // ------------------------------------------------------------------ 账号
   let accessToken = '';
-  const signupOk = await step('1/10 注册：ALTCHA + 邮箱确认链接（写 auth.users）', async () => {
+  const signupOk = await step('1/10 注册：ALTCHA + 邮箱 6 位验证码（写 auth.users）', async () => {
     const captchaToken = await solveCaptcha();
     await mustCall('/api/auth/register', {
       method: 'POST',
       body: { email: userEmail, password: userPassword, username: `smoke${runId}`.slice(0, 20), captchaToken },
     });
     const text = await readMailText(userEmail, { subjectIncludes: '验证' });
-    const link = extractVerifyLink(text);
-    // 确认链接是 GoTrue 的 /verify：GET 之后 302 到 redirect_to，session 在 Location 片段里
-    const response = await fetch(link, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
-    const location = response.headers.get('location') || '';
-    const confirmedByLink = /access_token=/.test(location) || response.status === 200;
-    assert(confirmedByLink, `确认链接没有返回会话（HTTP ${response.status}）`);
+    // 注册确认邮件只发 6 位验证码，不再带 /auth/v1/verify 确认链接
+    assert(!/\/auth\/v1\/verify/iu.test(text), '注册确认邮件里不应再出现确认链接');
+    const otp = extractOtp(text);
+    const verified = await mustCall('/api/auth/signup/verify', { method: 'POST', body: { email: userEmail, token: otp } });
+    assert(verified.json?.session?.access_token, '验证码换会话失败，没拿到 access_token');
     return `用户 ${userEmail}`;
   });
   if (!signupOk) return finish();
 
   const loginOk = await step('2/10 登录：邮箱验证码（GoTrue magic link 6 位码 → 会话）', async () => {
-    const captchaToken = await solveCaptcha();
-    await mustCall('/api/auth/otp', { method: 'POST', body: { email: userEmail, captchaToken } });
+    await requestLoginOtp(userEmail);
     const text = await readMailText(userEmail, { subjectIncludes: '验证码' });
     const otp = extractOtp(text);
     const verified = await mustCall('/api/auth/otp/verify', { method: 'POST', body: { email: userEmail, token: otp } });

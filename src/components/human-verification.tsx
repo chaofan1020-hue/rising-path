@@ -13,12 +13,39 @@ const ALTCHA_CONFIGURATION = JSON.stringify({
   hideLogo: true,
 });
 
-const ALTCHA_WIDGET_STYLE = {
+const ALTCHA_LIGHT_STYLE = {
   width: '100%',
   maxWidth: '100%',
-  '--altcha-border-color': '#e4e4e7',
-  '--altcha-border-radius': '8px',
-  '--altcha-color-base': '#fafafa',
+  colorScheme: 'light',
+  '--altcha-border-color': 'rgba(7, 30, 34, 0.16)',
+  '--altcha-border-radius': '12px',
+  '--altcha-color-base': '#ffffff',
+  '--altcha-color-base-content': '#071e22',
+  '--altcha-color-neutral': '#eef2f1',
+  '--altcha-color-neutral-content': '#3f5659',
+  '--altcha-checkbox-border-color': 'rgba(7, 30, 34, 0.36)',
+  '--altcha-color-primary': '#071e22',
+  '--altcha-color-primary-content': '#e8fe64',
+  '--altcha-color-success': '#059669',
+  '--altcha-color-success-content': '#ffffff',
+  '--altcha-max-width': '100%',
+} as const;
+
+const ALTCHA_DARK_STYLE = {
+  width: '100%',
+  maxWidth: '100%',
+  colorScheme: 'dark',
+  '--altcha-border-color': 'rgba(237, 244, 242, 0.18)',
+  '--altcha-border-radius': '12px',
+  '--altcha-color-base': '#0d2024',
+  '--altcha-color-base-content': '#edf4f2',
+  '--altcha-color-neutral': '#173036',
+  '--altcha-color-neutral-content': '#b8ccc9',
+  '--altcha-checkbox-border-color': 'rgba(237, 244, 242, 0.42)',
+  '--altcha-color-primary': '#e8fe64',
+  '--altcha-color-primary-content': '#071214',
+  '--altcha-color-success': '#10b981',
+  '--altcha-color-success-content': '#071214',
   '--altcha-max-width': '100%',
 } as const;
 
@@ -41,10 +68,12 @@ const AltchaWidget = memo(function AltchaWidget({
   language,
   onToken,
   resetSignal = 0,
+  theme = 'light',
 }: {
   language: string;
   onToken: (token: string | null) => void;
   resetSignal?: number;
+  theme?: 'light' | 'dark';
 }) {
   const widgetRef = useRef<AltchaWidgetElement | null>(null);
   const onTokenRef = useRef(onToken);
@@ -95,7 +124,7 @@ const AltchaWidget = memo(function AltchaWidget({
         configuration={ALTCHA_CONFIGURATION}
         language={language}
         type="checkbox"
-        style={ALTCHA_WIDGET_STYLE}
+        style={theme === 'dark' ? ALTCHA_DARK_STYLE : ALTCHA_LIGHT_STYLE}
       />
     </div>
   );
@@ -107,6 +136,7 @@ export function HumanVerification({
   resetSignal = 0,
   language,
   enabledHint,
+  theme = 'light',
 }: {
   onToken: (token: string | null) => void;
   onEnabled?: (enabled: boolean) => void;
@@ -118,6 +148,7 @@ export function HumanVerification({
    * appearing (and, on a distant edge, delays the whole form).
    */
   enabledHint?: boolean;
+  theme?: 'light' | 'dark';
 }) {
   const [enabled, setEnabled] = useState<boolean | null>(
     typeof enabledHint === 'boolean' ? enabledHint : null,
@@ -202,6 +233,7 @@ export function HumanVerification({
       language={localeToAltchaLanguage(language)}
       onToken={onToken}
       resetSignal={resetSignal}
+      theme={theme}
     />
   );
 }

@@ -24,8 +24,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: captchaError }, { status: 400 });
     }
 
-    const ipLimit = await consumeAuthRateLimit(`resend:ip:${ip}`, 3, 3600, 3600);
-    const emailLimit = await consumeAuthRateLimit(`resend:email:${email}`, 2, 3600, 3600);
+    const ipLimit = await consumeAuthRateLimit(`resend:ip:${ip}`, 12, 3600, 3600);
+    const emailLimit = await consumeAuthRateLimit(`resend:email:${email}`, 6, 3600, 3600);
     if (!ipLimit.allowed || !emailLimit.allowed) {
       return NextResponse.json({ error: '发送过于频繁，请稍后再试' }, { status: 429 });
     }

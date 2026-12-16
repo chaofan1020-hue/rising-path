@@ -35,8 +35,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: captchaError }, { status: 400 });
     }
 
-    const ipLimit = await consumeAuthRateLimit(`signup:ip:${ip}`, 5, 3600, 3600);
-    const emailLimit = await consumeAuthRateLimit(`signup:email:${email}`, 3, 3600, 3600);
+    const ipLimit = await consumeAuthRateLimit(`signup:ip:${ip}`, 8, 3600, 3600);
+    const emailLimit = await consumeAuthRateLimit(`signup:email:${email}`, 5, 3600, 3600);
     if (!ipLimit.allowed || !emailLimit.allowed) {
       const retryAfter = Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds, 60);
       return NextResponse.json(
@@ -52,8 +52,8 @@ export async function POST(request: NextRequest) {
       password,
       options: {
         data: { username },
-        // Keep confirmation links on our callback so both Supabase link
-        // templates and the six-digit code flow finish in the app.
+        // 注册确认邮件只发 6 位验证码（deploy/supabase/templates/confirmation.html），
+        // 不再带确认链接；redirect_to 仍然传，供 GoTrue 生成邮件里的兜底跳转参数。
         emailRedirectTo: `${redirectOrigin}/auth/callback?next=${encodeURIComponent('/login?verify=1')}`,
       },
     });

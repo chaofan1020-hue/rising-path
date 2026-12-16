@@ -27,12 +27,13 @@ const AUTH_FEEDBACK: Record<Locale, {
   invalidCode: string;
   updatePasswordFailed: string;
   githubFailed: string;
+  googleFailed: string;
   signOutFailed: string;
   passwordRules: Record<string, string>;
 }> = {
-  'zh-CN': { verifyBeforeLogin: '请先完成邮箱验证，然后再登录。', codeSentForSignup: '邮箱验证码已发送，请在注册卡片中输入验证码完成注册。', signupNeedsVerification: '请先完成邮箱验证码验证', verificationSuccess: '邮箱验证成功，请设置新的登录密码。', emailSent: '验证邮件已发送，请检查你的邮箱。', codeSent: '验证码已发送，请检查你的邮箱。', resetSent: '密码重置邮件已发送，请检查你的邮箱。', passwordsMismatch: '两次输入的密码不一致', acceptTerms: '请先同意服务条款和隐私政策', signInFailed: '登录失败', signUpFailed: '注册失败', invalidCode: '验证码无效', updatePasswordFailed: '更新密码失败', githubFailed: 'GitHub 登录失败', signOutFailed: '退出登录失败', passwordRules: { '密码至少需要 12 位': '密码至少需要 12 位', '密码不能超过 128 位': '密码不能超过 128 位', '密码不能包含空格': '密码不能包含空格', '密码需要包含小写字母': '密码需要包含小写字母', '密码需要包含大写字母': '密码需要包含大写字母', '密码需要包含数字': '密码需要包含数字', '密码需要包含特殊字符': '密码需要包含特殊字符' } },
-  'zh-TW': { verifyBeforeLogin: '請先完成信箱驗證，再登入。', codeSentForSignup: '信箱驗證碼已傳送，請在註冊卡片中輸入驗證碼完成註冊。', signupNeedsVerification: '請先完成信箱驗證碼驗證', verificationSuccess: '信箱驗證成功，請設定新的登入密碼。', emailSent: '驗證信已傳送，請檢查你的信箱。', codeSent: '驗證碼已傳送，請檢查你的信箱。', resetSent: '密碼重設信已傳送，請檢查你的信箱。', passwordsMismatch: '兩次輸入的密碼不一致', acceptTerms: '請先同意服務條款和隱私政策', signInFailed: '登入失敗', signUpFailed: '註冊失敗', invalidCode: '驗證碼無效', updatePasswordFailed: '更新密碼失敗', githubFailed: 'GitHub 登入失敗', signOutFailed: '登出失敗', passwordRules: { '密码至少需要 12 位': '密碼至少需要 12 位', '密码不能超过 128 位': '密碼不能超過 128 位', '密码不能包含空格': '密碼不能包含空格', '密码需要包含小写字母': '密碼需要包含小寫字母', '密码需要包含大写字母': '密碼需要包含大寫字母', '密码需要包含数字': '密碼需要包含數字', '密码需要包含特殊字符': '密碼需要包含特殊字元' } },
-  en: { verifyBeforeLogin: 'Verify your email before signing in.', codeSentForSignup: 'A verification code was sent. Enter it here to finish registration.', signupNeedsVerification: 'Please verify your email code first.', verificationSuccess: 'Email verified. Set a new sign-in password.', emailSent: 'Verification email sent. Check your inbox.', codeSent: 'Code sent. Check your inbox.', resetSent: 'Password reset email sent. Check your inbox.', passwordsMismatch: 'Passwords do not match', acceptTerms: 'Please accept the terms and privacy policy', signInFailed: 'Sign in failed', signUpFailed: 'Sign up failed', invalidCode: 'Invalid code', updatePasswordFailed: 'Failed to update password', githubFailed: 'GitHub sign in failed', signOutFailed: 'Sign out failed', passwordRules: { '密码至少需要 12 位': 'Password must be at least 12 characters', '密码不能超过 128 位': 'Password cannot exceed 128 characters', '密码不能包含空格': 'Password cannot contain spaces', '密码需要包含小写字母': 'Password needs a lowercase letter', '密码需要包含大写字母': 'Password needs an uppercase letter', '密码需要包含数字': 'Password needs a number', '密码需要包含特殊字符': 'Password needs a special character' } },
+  'zh-CN': { verifyBeforeLogin: '请先完成邮箱验证，然后再登录。', codeSentForSignup: '邮箱验证码已发送，请在注册卡片中输入验证码完成注册。', signupNeedsVerification: '请先完成邮箱验证码验证', verificationSuccess: '邮箱验证成功，请设置新的登录密码。', emailSent: '验证邮件已发送，请检查你的邮箱。', codeSent: '验证码已发送，请检查你的邮箱。', resetSent: '密码重置邮件已发送，请检查你的邮箱。', passwordsMismatch: '两次输入的密码不一致', acceptTerms: '请先同意服务条款和隐私政策', signInFailed: '登录失败', signUpFailed: '注册失败', invalidCode: '验证码无效', updatePasswordFailed: '更新密码失败', githubFailed: 'GitHub 登录失败', googleFailed: 'Google 登录失败', signOutFailed: '退出登录失败', passwordRules: { '密码至少需要 12 位': '密码至少需要 12 位', '密码不能超过 128 位': '密码不能超过 128 位', '密码不能包含空格': '密码不能包含空格', '密码需要包含小写字母': '密码需要包含小写字母', '密码需要包含大写字母': '密码需要包含大写字母', '密码需要包含数字': '密码需要包含数字', '密码需要包含特殊字符': '密码需要包含特殊字符' } },
+  'zh-TW': { verifyBeforeLogin: '請先完成信箱驗證，再登入。', codeSentForSignup: '信箱驗證碼已傳送，請在註冊卡片中輸入驗證碼完成註冊。', signupNeedsVerification: '請先完成信箱驗證碼驗證', verificationSuccess: '信箱驗證成功，請設定新的登入密碼。', emailSent: '驗證信已傳送，請檢查你的信箱。', codeSent: '驗證碼已傳送，請檢查你的信箱。', resetSent: '密碼重設信已傳送，請檢查你的信箱。', passwordsMismatch: '兩次輸入的密碼不一致', acceptTerms: '請先同意服務條款和隱私政策', signInFailed: '登入失敗', signUpFailed: '註冊失敗', invalidCode: '驗證碼無效', updatePasswordFailed: '更新密碼失敗', githubFailed: 'GitHub 登入失敗', googleFailed: 'Google 登入失敗', signOutFailed: '登出失敗', passwordRules: { '密码至少需要 12 位': '密碼至少需要 12 位', '密码不能超过 128 位': '密碼不能超過 128 位', '密码不能包含空格': '密碼不能包含空格', '密码需要包含小写字母': '密碼需要包含小寫字母', '密码需要包含大写字母': '密碼需要包含大寫字母', '密码需要包含数字': '密碼需要包含數字', '密码需要包含特殊字符': '密碼需要包含特殊字元' } },
+  en: { verifyBeforeLogin: 'Verify your email before signing in.', codeSentForSignup: 'A verification code was sent. Enter it here to finish registration.', signupNeedsVerification: 'Please verify your email code first.', verificationSuccess: 'Email verified. Set a new sign-in password.', emailSent: 'Verification email sent. Check your inbox.', codeSent: 'Code sent. Check your inbox.', resetSent: 'Password reset email sent. Check your inbox.', passwordsMismatch: 'Passwords do not match', acceptTerms: 'Please accept the terms and privacy policy', signInFailed: 'Sign in failed', signUpFailed: 'Sign up failed', invalidCode: 'Invalid code', updatePasswordFailed: 'Failed to update password', githubFailed: 'GitHub sign in failed', googleFailed: 'Google sign in failed', signOutFailed: 'Sign out failed', passwordRules: { '密码至少需要 12 位': 'Password must be at least 12 characters', '密码不能超过 128 位': 'Password cannot exceed 128 characters', '密码不能包含空格': 'Password cannot contain spaces', '密码需要包含小写字母': 'Password needs a lowercase letter', '密码需要包含大写字母': 'Password needs an uppercase letter', '密码需要包含数字': 'Password needs a number', '密码需要包含特殊字符': 'Password needs a special character' } },
 };
 
 const AUTH_ERROR_TRANSLATIONS: Record<Locale, Record<string, string>> = {
@@ -473,6 +474,31 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const supabase = await getSupabaseBrowserClient();
+      const appOrigin = window.location.hostname === 'localhost'
+        ? window.location.origin
+        : 'https://liorvix.com';
+      const redirectUrl = new URL('/auth/callback', appOrigin);
+      const oauthNext = returnToRef.current.startsWith('/') ? returnToRef.current : '/home';
+      redirectUrl.searchParams.set('next', oauthNext);
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: redirectUrl.toString(),
+        },
+      });
+      if (oauthError) throw oauthError;
+    } catch (err) {
+      setError(localizeAuthError(err instanceof Error ? err.message : undefined, feedback, feedback.googleFailed, locale));
+      setLoading(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setLoading(true);
     try {
@@ -507,6 +533,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
         onResendVerification={handleResendVerification}
         onResetPassword={handleResetPassword}
         onGithubSignIn={handleGithubSignIn}
+        onGoogleSignIn={handleGoogleSignIn}
         onSignOut={handleSignOut}
         onUpdatePassword={handleUpdatePassword}
         verificationEmail={verificationEmail}

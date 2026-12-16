@@ -24,8 +24,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: captchaError }, { status: 400 });
     }
 
-    const ipLimit = await consumeAuthRateLimit(`otp:ip:${ip}`, 5, 900, 1800);
-    const emailLimit = await consumeAuthRateLimit(`otp:email:${email}`, 3, 900, 1800);
+    const ipLimit = await consumeAuthRateLimit(`otp:ip:${ip}`, 10, 900, 1800);
+    const emailLimit = await consumeAuthRateLimit(`otp:email:${email}`, 6, 900, 1800);
     if (!ipLimit.allowed || !emailLimit.allowed) {
       const retryAfter = Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds, 60);
       return NextResponse.json(
