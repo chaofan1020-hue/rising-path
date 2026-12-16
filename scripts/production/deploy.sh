@@ -99,7 +99,7 @@ systemctl is-active --quiet "$SERVICE" || fail "服务未能启动"
 # ---------- 7. 验收 ----------
 if [ "${SKIP_SMOKE:-0}" != "1" ]; then
   HEALTH=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$SITE/api/health" || echo 000)
-  LOGIN_FORM=$(curl -s --max-time 20 "$SITE/admin/login" | grep -c '运营后台登录' || true)
+  LOGIN_FORM=$(curl -s --max-time 20 "$SITE/admin/login" | grep -cE '登录运营控制台|运营后台登录' || true)
   ADMIN_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$SITE/admin" || echo 000)
   AUTH_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$SITE/api/admin/analytics?range=7d" || echo 000)
   log "smoke: health=$HEALTH login_form=$LOGIN_FORM admin=$ADMIN_CODE analytics_unauth=$AUTH_CODE"
