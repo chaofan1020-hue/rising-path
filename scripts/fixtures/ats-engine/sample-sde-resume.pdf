@@ -1,0 +1,99 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 4 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 595 842 ]
+/Parent 2 0 R
+/Contents 5 0 R
+>>
+endobj
+5 0 obj
+<<
+/Length 1420
+>>
+stream
+BT
+/F1 10 Tf
+14 TL
+50 800 Td
+(ZHANG WEI) Tj T*
+(Seattle, WA | +1 206 555 0100 | zhang.wei@example.com) Tj T*
+() Tj T*
+(EDUCATION) Tj T*
+(New York University, New York, NY) Tj T*
+(Master of Science in Computer Science, Sep 2023 - Jun 2025, GPA 3.8/4.0) Tj T*
+(Tsinghua University, Beijing) Tj T*
+(Bachelor of Engineering in Software Engineering, Sep 2019 - Jun 2023) Tj T*
+() Tj T*
+(EXPERIENCE) Tj T*
+(Software Engineering Intern, Contoso Cloud, Jun 2024 - Sep 2024, Seattle) Tj T*
+(- Built an internal resume parsing service in TypeScript and Node.js, 12k documents/day.) Tj T*
+(- Reduced p95 latency from 1.8s to 420ms by batching PostgreSQL queries and adding Redis.) Tj T*
+(- Wrote integration tests with Jest and Playwright, raising coverage from 55% to 82%.) Tj T*
+() Tj T*
+(Research Assistant, NYU Database Lab, Jan 2024 - Jun 2024) Tj T*
+(- Implemented a query planner benchmark on PostgreSQL 16.) Tj T*
+() Tj T*
+(PROJECTS) Tj T*
+(Liorvix Job Matcher - TypeScript, Next.js, Supabase, PostgreSQL) Tj T*
+(- Built a job matching web app with resume upload, ATS rewriting and mock interviews.) Tj T*
+() Tj T*
+(SKILLS) Tj T*
+(TypeScript, JavaScript, Python, SQL, Node.js, React, PostgreSQL, Redis, AWS, Docker) Tj T*
+() Tj T*
+(INTENTION) Tj T*
+(Target roles: Software Engineer, Backend Engineer) Tj T*
+(Target regions: United States, Singapore) Tj T*
+(Visa status: F-1 OPT, will need H-1B sponsorship in 2026) Tj T*
+ET
+endstream
+endobj
+6 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+>>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000113 00000 n 
+0000000162 00000 n 
+0000000294 00000 n 
+0000001766 00000 n 
+trailer
+<<
+/Size 7
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1836
+%%EOF

@@ -1,0 +1,21 @@
+ZHANG WEI
+Seattle, WA | +1 206 555 0100 | zhang.wei@example.com
+EDUCATION
+New York University, New York, NY
+Master of Science in Computer Science, Sep 2023 - Jun 2025, GPA 3.8/4.0
+Tsinghua University, Beijing
+Bachelor of Engineering in Software Engineering, Sep 2019 - Jun 2023
+EXPERIENCE
+Software Engineering Intern, Contoso Cloud, Jun 2024 - Sep 2024, Seattle
+- Built an internal resume parsing service in TypeScript and Node.js, 12k documents/day.
+- Reduced p95 latency from 1.8s to 420ms by batching PostgreSQL queries and adding Redis.
+- Wrote integration tests with Jest and Playwright, raising coverage from 55% to 82%.
+Research Assistant, NYU Database Lab, Jan 2024 - Jun 2024
+- Implemented a query planner benchmark on PostgreSQL 16.
+PROJECTS
+Liorvix Job Matcher - TypeScript, Next.js, Supabase, PostgreSQL
+- Built a job matching web app with resume upload, ATS rewriting and mock interviews.
+SKILLS
+TypeScript, JavaScript, Python, SQL, Node.js, React, PostgreSQL, Redis, AWS, Docker
+INTENTION
+Target roles: Software Engineer, Backend Engineer
