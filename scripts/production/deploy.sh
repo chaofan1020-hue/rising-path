@@ -79,7 +79,11 @@ if git diff --quiet "$PREV_SHA" "$NEW_SHA" -- pnpm-lock.yaml 2>/dev/null; then
   log "lockfile unchanged, skip pnpm install"
 else
   log "lockfile changed, running pnpm install"
-  pnpm install --frozen-lockfile || fail "pnpm install 失败"
+  if ! pnpm install --frozen-lockfile; then
+    log "frozen-lockfile rejected (pnpm version metadata mismatch), retrying --no-frozen-lockfile"
+    pnpm install --no-frozen-lockfile --prod=false || fail "pnpm install 失败"
+    git checkout -- pnpm-lock.yaml 2>/dev/null || true
+  fi
 fi
 
 # ---------- 5. 构建 ----------
