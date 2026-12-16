@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
       lifetimeGranted: Number(account?.lifetime_granted || 0),
       lifetimeSpent: Number(account?.lifetime_spent || 0),
       updatedAt: account?.updated_at || null,
-      prices: mapCreditPriceRows(prices),
+      prices: mapCreditPriceRows((prices || []).filter((row) => row.metric !== 'ai_match')),
       ledger: ledger || [],
     },
     error: null,
