@@ -40,7 +40,10 @@ import type { RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
 import {
+  PHD_ONLY_TITLE,
   jdMinimumYears,
+  profileHasPhd,
+  requiresSecurityClearance,
   roleFamilyGap,
   stageGap,
   stageMinimumYears,
@@ -49,7 +52,7 @@ import {
 export type ScoringEngine = 'v1' | 'v2';
 
 /** Bump together with any change to the gate list, signal weights or levels. */
-export const MATCH_SCORE_VERSION_V2 = 'signals-2.0.0';
+export const MATCH_SCORE_VERSION_V2 = 'signals-2.2.0';
 
 export function matchScoringV2Enabled(env: Record<string, string | undefined> = process.env): boolean {
   const raw = String(env.AI_MATCH_SCORING_V2 ?? '').trim().toLowerCase();
@@ -133,11 +136,13 @@ export interface GateTargetProfile {
   jobTypes: Array<'实习' | '校招' | '社招'>;
   /** Target roles named by the searcher (resume intention or segmentation). */
   targetRoles?: string[];
+  /** `false` when education is known and contains no PhD; blocks PhD-only titles. */
+  hasPhd?: boolean;
 }
 
-const INTERNSHIP_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent)\b|实习|暑期/i;
+const INTERNSHIP_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent|summer\s+20\d{2}(?=.*\b\d+\s*months?\b))\b|实习|暑期/i;
 const CAMPUS_TITLE = /\b(new grad(?:uate)?|graduate program|campus program|early career|entry[- ]?level|junior|trainee|engineer i\b|analyst i\b)\b|校招|应届|管培|初级/i;
-const STRICT_SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|director|head|vp|chief|lead)\b|高级|资深|总监|负责人|主管/i;
+const STRICT_SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|director|head|vp|avp|svp|evp|vice president|managing director|executive director|chief|lead)\b|高级|资深|总监|负责人|主管/i;
 const ENTRY_SIGNAL = /\b(entry[- ]?level|new grad(?:uate)?|graduate|junior|trainee|engineer i\b|analyst i\b)\b|校招|应届|管培|初级/i;
 
 const CHINA_REGION = /\b(china|prc|beijing|shanghai|shenzhen|hangzhou|guangzhou|chengdu|wuhan|xian|nanjing|suzhou)\b|中国|国内|北京|上海|深圳|杭州|广州|成都|武汉|西安|南京|苏州|香港|台北/i;
@@ -201,6 +206,7 @@ export interface DerivedTargetProfile {
   skills: string[];
   needsSponsorship: boolean;
   jobTypes: Array<'实习' | '校招' | '社招'>;
+  hasPhd?: boolean;
 }
 
 const BROAD_SKILL_TERMS = new Set([
@@ -294,6 +300,7 @@ export function deriveTargetProfile(context: ScoreV2Context): DerivedTargetProfi
     skills: collectResumeSkills(profile),
     needsSponsorship: userNeedsSponsorship(profile, regionKeys),
     jobTypes,
+    hasPhd: profileHasPhd(profile),
   };
   if (profile && typeof profile === 'object') TARGET_CACHE.set(profile, { withJobTypes: cacheKey, derived });
   return derived;
@@ -364,8 +371,12 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
     return { blocked: true, code: 'experience' };
   }
 
-  if (target.needsSponsorship && job.sponsorship === 'no') {
+  if (target.needsSponsorship && (job.sponsorship === 'no' || requiresSecurityClearance(job))) {
     return { blocked: true, code: 'sponsorship' };
+  }
+
+  if (target.hasPhd === false && PHD_ONLY_TITLE.test(title)) {
+    return { blocked: true, code: 'stage' };
   }
 
   if (target.jobTypes.length > 0 && track !== 'unknown') {
@@ -395,6 +406,7 @@ export function gateTargetFromDerived(target: DerivedTargetProfile): GateTargetP
     needsSponsorship: target.needsSponsorship,
     jobTypes: target.jobTypes,
     targetRoles: target.targetRoles,
+    hasPhd: target.hasPhd,
   };
 }
 
@@ -423,13 +435,13 @@ export type RoleRelation = 'alias' | 'family' | 'adjacent' | 'unrelated';
  */
 const ROLE_FAMILY_WORDS: Array<[RoleFamily, RegExp]> = [
   ['product', /\b(product manager|product owner|product analyst|product operations|apm|product lead)\b|产品/i],
-  ['finance', /\b(finance|financial|investment bank\w*|banking|banker|\bibd\b|\bm&a\b|private equity|hedge fund|quant\w*|risk \w+|credit|equity|equities|trading|portfolio|wealth|asset management|audit|accounting|treasury|actuarial|underwriting|insurance|compliance|tax)\b|金融|投行|量化|风控|审计|会计|财务/i],
-  ['data', /\b(data|analytics|business intelligence|business analyst|machine learning|ml engineer|statistician|data science)\b|数据|机器学习|算法/i],
+  ['finance', /\b(finance|financial|investment bank\w*|banking|banker|\bibd\b|\bm&a\b|private equity|hedge fund|quant\w*|risk \w+|credit|equity|equities|trading(?!\s+(?:desk\s+operations\s+engineer|systems?\s+support|platform\s+engineer|infrastructure\s+engineer)\b)|portfolio|wealth|asset management|audit|accounting|treasury|actuarial|underwriting|insurance|compliance|tax)\b|金融|投行|量化|风控|审计|会计|财务/i],
+  ['data', /\b(data(?!\s+(?:cent(?:er|re)s?|curation|entry|annotat\w*|label\w*)\b)|analytics|business intelligence|business analyst|machine learning|ml engineer|statistician|data science)\b|数据|机器学习|算法/i],
   ['engineering', /\b(software|engineer\w*|developer|programmer|\bsde\b|\bswe\b|backend|back-end|frontend|front-end|full[- ]?stack|devops|platform|infrastructure|site reliability|\bsre\b|architect|qa)\b|软件|开发|工程师|架构|工程/i],
   ['marketing', /\b(marketing|growth|brand|content|social media|\bseo\b|demand generation|communications?|public relations)\b|市场|营销|品牌|增长/i],
   ['consulting', /\b(consultant|consulting|strategy)\b|咨询|战略/i],
   ['design', /\b(designer|design|\bux\b|\bui\b|user experience)\b|设计/i],
-  ['sales', /\b(sales|business development|account executive|account manager)\b|销售|商务/i],
+  ['sales', /\b(sales|business development|new business|account executive|account manager)\b|销售|商务/i],
   ['operations', /\b(operations|supply chain|logistics|program manager|project manager)\b|运营|供应链/i],
   ['research', /\b(research scientist|researcher|research engineer|applied scientist)\b|研究/i],
   ['security', /\b(security|cybersecurity|infosec)\b|安全/i],

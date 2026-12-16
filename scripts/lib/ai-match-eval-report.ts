@@ -41,6 +41,7 @@ import {
   roleFamilyOfTitle,
   trackOf,
 } from '../../src/lib/ai-match-scoring-v2';
+import { profileHasPhd } from '../../src/lib/ai-match-rule-gaps';
 import type { MatchJobType, SponsorshipFilter } from '../../src/lib/ai-match-filters';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '../../src/lib/resume-types';
 
@@ -351,6 +352,7 @@ function candidateProfile(item: EvalProfileFixture): CandidateRankProfile {
     needsSponsorship: item.execution.sponsorship !== 'any',
     sponsorshipFilter: item.execution.sponsorship,
     jobTypes: item.execution.jobTypes,
+    hasPhd: profileHasPhd(item.profile),
   };
 }
 

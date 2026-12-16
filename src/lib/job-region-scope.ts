@@ -27,7 +27,7 @@ export const TARGET_REGION_KEYWORDS: Record<string, string[]> = {
 const US_STATE_OR_TERRITORY_CODES = 'al|ak|as|az|ar|ca|co|ct|de|dc|fl|ga|gu|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|mp|oh|ok|or|pa|pr|ri|sc|sd|tn|tx|ut|vt|vi|va|wa|wv|wi|wy';
 
 const TARGET_PATTERNS: Array<[string, RegExp]> = [
-  ['north_america', new RegExp(`\\b(north america|north-american|northamerican|americas|united states|usa|u\\.s\\.?|us|canada|new york|san francisco|los angeles|seattle|chicago|boston|austin|dallas|houston|atlanta|denver|miami|philadelphia|washington|jersey city|newark|palo alto|mountain view|arlington|raleigh|charlotte|tampa|orlando|columbus|wilmington|fort lauderdale|milwaukee|colorado springs|baton rouge|fresno|san antonio|jacksonville|san diego|toronto|vancouver|ottawa|montreal|mississauga|quebec|${US_STATE_OR_TERRITORY_CODES})\\b`, 'i')],
+  ['north_america', new RegExp(`\\b(north america|north-american|northamerican|americas|united states|usa|u\\.s\\.?|us|canada|ontario|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|calgary|edmonton|waterloo|new york|san francisco|los angeles|seattle|chicago|boston|austin|dallas|houston|atlanta|denver|miami|philadelphia|washington|jersey city|newark|palo alto|mountain view|arlington|raleigh|charlotte|tampa|orlando|columbus|wilmington|fort lauderdale|milwaukee|colorado springs|baton rouge|fresno|san antonio|jacksonville|san diego|toronto|vancouver|ottawa|montreal|mississauga|quebec|${US_STATE_OR_TERRITORY_CODES})\\b`, 'i')],
   ['australia', /\b(australia|anz|sydney|melbourne|brisbane|perth|adelaide|canberra|ballarat)\b/i],
   ['hong_kong', /\b(hong kong|kowloon|hong kong island)\b/i],
   ['singapore', /\bsingapore\b/i],

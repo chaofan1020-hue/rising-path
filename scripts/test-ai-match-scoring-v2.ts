@@ -32,9 +32,13 @@ import {
 import { matchScoreVersion } from '../src/lib/ai-match-scoring';
 import type { ResumeProfile, UserSegmentation } from '../src/lib/resume-types';
 import {
+  dataSubfamilyOfTitle,
   engineeringSubfamilyOfTitle,
+  financeSubfamilyOfTitle,
   goldRoleFamilyOfTitle,
   jdMinimumYears,
+  profileHasPhd,
+  requiresSecurityClearance,
   roleFamilyGap,
   stageGap,
   stageMinimumYears,
@@ -353,8 +357,33 @@ function testRoleFamilyGate() {
   assert.equal(roleFamilyGap({ title: 'Product Marketing Analyst' }, ['Product Manager']), 'role');
   assert.equal(roleFamilyGap({ title: 'Finance Analyst' }, ['Investment Banking Analyst']), null);
   assert.equal(roleFamilyGap({ title: 'Event Volunteer' }, ['Investment Banking Analyst']), 'role');
-  // A data target is not a software-engineering target, so the sub-family rule does not apply.
-  assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data Analyst']), null);
+  // Data sub-family: Data Analyst targets analytics, not Data Engineer / ML Engineer / Data Scientist.
+  // Umbrella "Data" target still accepts all data sub-families; Data Engineer targets Data Engineer.
+  assert.equal(dataSubfamilyOfTitle('Data Analyst'), 'analytics');
+  assert.equal(dataSubfamilyOfTitle('Data Engineer'), 'engineering');
+  assert.equal(dataSubfamilyOfTitle('Machine Learning Engineer'), 'ml');
+  assert.equal(dataSubfamilyOfTitle('Data Scientist'), 'science');
+  assert.equal(roleFamilyGap({ title: 'Data Analyst' }, ['Data Analyst']), null);
+  assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Machine Learning Engineer' }, ['Data Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Data Scientist' }, ['Data Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data Engineer']), null);
+  assert.equal(roleFamilyGap({ title: 'Data Engineer' }, ['Data']), null);
+
+  // Finance sub-family: IB / Financial Analyst separates from Quant, Compliance/Risk, and Accounting/Audit.
+  assert.equal(financeSubfamilyOfTitle('Financial Analyst, Amazon Leo'), 'ib_corporate');
+  assert.equal(financeSubfamilyOfTitle('Quantitative Researcher'), 'quant');
+  assert.equal(financeSubfamilyOfTitle('Compliance Analyst'), 'compliance_risk');
+  assert.equal(financeSubfamilyOfTitle('Audit Associate'), 'accounting_audit');
+  assert.equal(roleFamilyGap({ title: 'Treasury Analyst' }, ['Investment Banking Analyst', 'Financial Analyst']), null);
+  assert.equal(roleFamilyGap({ title: 'Quantitative Trader' }, ['Investment Banking Analyst', 'Financial Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Compliance Analyst' }, ['Investment Banking Analyst', 'Financial Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Financial Crime Analyst' }, ['Investment Banking Analyst', 'Financial Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Quantitative Trader' }, ['Quantitative Researcher']), null);
+  assert.equal(roleFamilyGap({ title: 'Compliance Analyst' }, ['Compliance Analyst']), null);
+  assert.equal(roleFamilyGap({ title: 'Quantitative Trader' }, ['Finance']), null);
+  assert.equal(roleFamilyGap({ title: 'Sportsbook Trader, Live' }, ['Investment Banking Analyst']), 'role');
+  assert.equal(roleFamilyGap({ title: 'Robotics Data Collection Operator' }, ['Data Analyst']), 'role');
 }
 
 function testEntryEvidenceGate() {
@@ -622,6 +651,169 @@ function testExperienceAndManagerGate() {
   ).blocked, false);
 }
 
+function testBlindAuditRuleFixes() {
+  const dataTarget = {
+    careerStage: 'experienced' as const,
+    experienceYears: 3,
+    regionKeys: ['sg'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['社招' as const],
+    targetRoles: ['Data Analyst', 'Business Analyst'],
+    hasPhd: false,
+  };
+  const financeTarget = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.5,
+    regionKeys: ['uk'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['校招' as const],
+    targetRoles: ['Investment Banking Analyst', 'Financial Analyst'],
+    hasPhd: false,
+  };
+  const sweTarget = {
+    careerStage: 'senior' as const,
+    experienceYears: 0.5,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['校招' as const],
+    targetRoles: ['Software Engineer', 'Backend Engineer'],
+    hasPhd: false,
+  };
+  const mktTarget = {
+    careerStage: 'experienced' as const,
+    experienceYears: 2.5,
+    regionKeys: ['us'],
+    seeksInternship: false,
+    needsSponsorship: true,
+    jobTypes: ['社招' as const],
+    targetRoles: ['Growth Marketing', 'Marketing Manager'],
+    hasPhd: false,
+  };
+
+  // 1. Vice President / AVP / Managing Director must be blocked by seniority gate.
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Analytics Product Group, Technology Product (Aladdin), Vice President',
+    region: 'Singapore',
+    job_type: '社招',
+    experience_min_years: 2,
+  }), dataTarget).code, 'seniority');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Markets Quantitative Analyst, AVP',
+    region: 'London, United Kingdom',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), financeTarget).code, 'seniority');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Vice President, Global Marketing and Strategy',
+    region: 'Florida, United States',
+    job_type: '社招',
+    experience_min_years: 2,
+  }), mktTarget).code, 'seniority');
+
+  // 2. Clearance Required / US citizenship only must be blocked for sponsorship-needing users.
+  assert.equal(requiresSecurityClearance({ title: '.NET Developer/Tester - Clearance Required' }), true);
+  assert.equal(requiresSecurityClearance({ title: 'Software Engineer', description: 'No clearance required for this role.' }), false);
+  assert.equal(evaluateGatesWith(baseJob({
+    title: '.NET Developer/Tester - Clearance Required',
+    sponsorship: 'unknown',
+    experience_min_years: 1,
+  }), sweTarget).code, 'sponsorship');
+  // Domestic user not needing sponsorship is not blocked by clearance gate.
+  assert.equal(evaluateGatesWith(baseJob({
+    title: '.NET Developer/Tester - Clearance Required',
+    sponsorship: 'unknown',
+    experience_min_years: 1,
+  }), { ...sweTarget, needsSponsorship: false }).blocked, false);
+
+  // 3. Data Center / Data Curation / Instructor / Freelance / Admin Business Partner / IT Support / New Business.
+  for (const title of [
+    'Data Center Technician, Global Server Operations',
+    'Data Centre Engineer',
+    'Data Center Facilities Electrical Technician',
+    'Visual Data Curation Specialist',
+    'Data Analytics Instructor',
+  ]) {
+    assert.equal(evaluateGatesWith(baseJob({
+      title,
+      region: 'Singapore',
+      job_type: '社招',
+      experience_min_years: 2,
+    }), dataTarget).code, 'role', title);
+  }
+  // Real Data Analyst & Data Engineer remain allowed.
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Data Analyst',
+    region: 'Singapore',
+    job_type: '社招',
+    experience_min_years: 2,
+  }), dataTarget).blocked, false);
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Risk Analyst - AI Trainer - Freelance - 8-20hrs/week - Remote',
+    region: 'London, United Kingdom',
+    job_type: 'Contract',
+    experience_min_years: 0,
+  }), financeTarget).code, 'role');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Trading Systems Support Analyst',
+    region: 'London, United Kingdom',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), financeTarget).code, 'role');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Trading Desk Operations Engineer',
+    region: 'London, United Kingdom',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), financeTarget).code, 'role');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'New Business Executive at Private Equity Insights',
+    region: 'London, United Kingdom',
+    job_type: '未知',
+    experience_min_years: 1,
+  }), financeTarget).code, 'role');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Administrative Business Partner III, Cloud Marketing',
+    region: 'New York, NY, USA',
+    job_type: '社招',
+    experience_min_years: 2,
+  }), mktTarget).code, 'role');
+
+  // 4. 3-month Summer development programs are internships, not full-time new grad.
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Summer 2027 Software Engineering Development Program (3 Months - Path to Hire)',
+    job_type: '未知',
+    experience_min_years: 0,
+  }), sweTarget).code, 'internship');
+
+  // 5. PhD-only titles are blocked for non-PhD candidates, allowed for PhD candidates.
+  assert.equal(profileHasPhd({ education: [{ degree: 'BSc', major: 'Math' }] }), false);
+  assert.equal(profileHasPhd({ education: [{ degree: 'PhD', major: 'Economics' }] }), true);
+  assert.equal(profileHasPhd({ education: [] }), undefined);
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Quantitative Research - Economics PhD Graduate',
+    region: 'London, United Kingdom',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), financeTarget).code, 'stage');
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Quantitative Research - Economics PhD Graduate',
+    region: 'London, United Kingdom',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), { ...financeTarget, targetRoles: ['Quantitative Researcher'], hasPhd: true }).blocked, false);
+
+  // 6. London, Ontario is Canada (north_america), not UK.
+  assert.equal(evaluateGatesWith(baseJob({
+    title: 'Financial Analyst',
+    region: 'London, Ontario',
+    job_type: '校招',
+    experience_min_years: 0,
+  }), financeTarget).code, 'region');
+}
+
 process.env.AI_MATCH_SCORING_V2 = '1';
 
 testFlagDefaultsToV1();
@@ -638,4 +830,5 @@ testEntryEvidenceGate();
 testChinaRegionGate();
 testChinaRegionScopeKeys();
 testExperienceAndManagerGate();
+testBlindAuditRuleFixes();
 console.log('ai-match scoring v2 tests passed');

@@ -46,6 +46,7 @@ export interface CandidateRankProfile {
   needsSponsorship?: boolean;
   sponsorshipFilter?: SponsorshipFilter;
   jobTypes?: MatchJobType[];
+  hasPhd?: boolean;
 }
 
 export type MatchExclusionReason =
@@ -92,7 +93,7 @@ export interface FeedbackPreferenceResult<T extends CandidateRankJob> {
   excludedCount: number;
 }
 
-const SENIOR_TITLE_PATTERN = /\b(senior|sr\.?|lead|staff|principal|manager|director|head|vp|chief)\b|高级|资深|负责人|总监|经理/i;
+const SENIOR_TITLE_PATTERN = /\b(senior|sr\.?|lead|staff|principal|manager|director|head|vp|avp|svp|evp|vice president|managing director|executive director|chief)\b|高级|资深|负责人|总监|经理/i;
 const ENTRY_LEVEL_PATTERN = /\b(intern|internship|co-?op|new grad|graduate|entry[- ]?level|junior|analyst i|engineer i)\b|实习|校招|应届|初级/i;
 
 function isEarlyCareer(profile: CandidateRankProfile): boolean {
@@ -206,6 +207,7 @@ function gateTargetFromRankProfile(profile: CandidateRankProfile): GateTargetPro
     needsSponsorship: profile.needsSponsorship === true,
     jobTypes,
     targetRoles: profile.targetRoles,
+    hasPhd: profile.hasPhd,
   };
 }
 

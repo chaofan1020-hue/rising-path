@@ -33,14 +33,14 @@ export type RuleGapRoleFamily =
  */
 const ROLE_FAMILIES: Array<[RuleGapRoleFamily, RegExp]> = [
   ['product', /\b(product manager|product owner|product analyst|product operations|product lead|apm)\b|产品经理|产品运营|产品分析|产品实习/i],
-  ['finance', /\b(finance|financial|investment bank(?:ing)?|investment|banking|banker|\bibd\b|\bm&a\b|private equity|hedge fund|quant|quantitative|risk analyst|risk management|risk framework|risk reporting|risk officer|credit|equity|equities|trading|trader|portfolio|wealth|asset management|capital markets|securities|lending|audit|accounting|treasury|actuarial|underwriting|insurance|fund|reconciliation|sanctions|money laundering|\baml\b|\bkyc\b|compliance|tax|\bvat\b|financial crimes|high net worth|transaction services)\b|金融|投行|量化|风控|审计|会计|财务/i],
-  ['data', /\b(data|analytics|data science|business analyst|business intelligence|machine learning|ml engineer|statistician)\b|数据|机器学习|算法/i],
+  ['finance', /\b(finance|financial|investment bank(?:ing)?|investment|banking|banker|\bibd\b|\bm&a\b|private equity|hedge fund|quant|quantitative|risk analyst|risk management|risk framework|risk reporting|risk officer|credit|equity|equities|trading(?!\s+(?:desk\s+operations\s+engineer|systems?\s+support|platform\s+engineer|infrastructure\s+engineer)\b)|trader|portfolio|wealth|asset management|capital markets|securities|lending|audit|accounting|treasury|actuarial|underwriting|insurance|fund|reconciliation|sanctions|money laundering|\baml\b|\bkyc\b|compliance|tax|\bvat\b|financial crimes|high net worth|transaction services)\b|金融|投行|量化|风控|审计|会计|财务/i],
+  ['data', /\b(data(?!\s+(?:cent(?:er|re)s?|curation|entry|annotat\w*|label\w*)\b)|analytics|data science|business analyst|business intelligence|machine learning|ml engineer|statistician)\b|数据|机器学习|算法/i],
   ['engineering', /\b(software|engineer|engineering|developer|\bsde\b|\bswe\b|backend|back-end|frontend|front-end|full[ -]?stack|devops|platform|infrastructure|site reliability|\bsre\b|architect)\b|软件|开发|工程师|架构|工程/i],
   ['marketing', /\b(marketing|growth|brand|content|social media|\bseo\b|demand generation|communications?)\b|市场|营销|品牌|增长/i],
   ['consulting', /\b(consultant|consulting|strategy)\b|咨询|战略/i],
   ['design', /\b(designer|design|\bux\b|\bui\b|user experience)\b|设计/i],
   ['operations', /\b(operations|supply chain|program manager|project manager)\b|运营|供应链/i],
-  ['sales', /\b(sales|business development|account executive|account manager)\b|销售|商务/i],
+  ['sales', /\b(sales|business development|new business|account executive|account manager)\b|销售|商务/i],
   ['research', /\b(research scientist|researcher|research engineer|applied scientist)\b|研究/i],
 ];
 
@@ -49,11 +49,49 @@ const SOFTWARE_TITLE = /\b(software|sde|swe|developer|programmer|backend|back-en
 const HARDWARE_TITLE = /\b(electrical|electronic|\brf\b|radio[ -]?frequency|fpga|asic|silicon|physical design|analog|mixed[- ]signal|power electronics|avionics|\bradar\b|mission systems|mechanical|hardware|thermal|\bpcb\b|circuit|semiconductor|device engineer|process engineer|manufacturing engineer|field engineer|field service|controls? engineer|instrumentation|structural|\bcivil\b|chemical|industrial engineer|mechatronics?|optical|photonic)\b|电气|电子|射频|硬件|机械|结构/i;
 const NON_ENGINEERING_TITLE = /\b(support|technician|lift\s*(?:&|and)\s*transport|liaison|purchasing|procurement|buyer|recruiter|administrative|coordinator)\b|支持|技术支持/i;
 
-export const HARD_SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|director|head|vp|chief|lead)\b|高级|资深|总监|负责人|主管/i;
+export const HARD_SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|director|head|vp|avp|svp|evp|vice president|managing director|executive director|chief|lead)\b|高级|资深|总监|负责人|主管/i;
 export const ENTRY_EVIDENCE = /\b(intern|internship|co-?op|new grad(?:uate)?|graduate|entry[- ]?level|junior|analyst|associate|engineer i|analyst i|trainee)\b|实习|校招|应届|初级|管培/i;
-export const INTERN_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent)\b|实习|暑期/i;
+export const INTERN_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent|summer\s+20\d{2}(?=.*\b\d+\s*months?\b))\b|实习|暑期/i;
 export const GRAD_PROGRAM_TITLE = /\b(new grad|graduate program|campus program)\b|校园招聘|校招/i;
 export const MANAGER_TITLE = /\bmanager\b|经理/i;
+export const PHD_ONLY_TITLE = /\b(ph\.?d\.?|doctoral|postdoc(?:toral)?)\b|博士/i;
+
+/**
+ * Non-target corporate side-tracks caught by the R-1g blind cross-audit
+ * (bootcamp instructors, freelance AI trainers, admin assistants, IT support,
+ * data-center facilities, data curation/labeling, sportsbook betting, part-time
+ * roles, clinical study coordinators). Ignored when the searcher's own
+ * targetRoles explicitly asks for that category.
+ */
+export const NON_TARGET_ROLE_TITLE = /\b(instructor|lecturer|adjunct|tutor|teacher|training specialist|ai trainer|data trainer|freelance|part[- ]?time|administrative business partner|administrative assistant|executive assistant|receptionist|event volunteer|volunteer|systems? support|technical support|desktop support|it support|data cent(?:er|re)|data curation|data collection\s+operator|study coordinator|sportsbook)\b/i;
+
+const CLEARANCE_TITLE_PATTERN = /(?<!\bno\s)(?<!\bwithout\s)\b(clearance required|security clearance|top secret|ts\/sci|secret clearance|u\.?s\.?\s+citizens?\s+only)\b/i;
+const CLEARANCE_BODY_PATTERN = /\b(active\s+(?:u\.?s\.?\s+)?(?:security|secret|top secret|ts\/sci)\s+clearance|must\s+(?:hold|possess|obtain|be eligible for)\s+(?:an?\s+)?(?:active\s+)?(?:u\.?s\.?\s+)?(?:security|secret|top secret|ts\/sci)\s+clearance|(?<!\bno\s)(?<!\bwithout\s)clearance\s+required|u\.?s\.?\s+citizenship\s+(?:is\s+)?required|u\.?s\.?\s+citizens?\s+only)\b/i;
+
+/** True when the posting explicitly requires a security clearance or US citizenship. */
+export function requiresSecurityClearance(job: {
+  title?: string | null;
+  description?: string | null;
+  requirements?: string | null;
+}): boolean {
+  const title = String(job.title || '');
+  if (title && CLEARANCE_TITLE_PATTERN.test(title)) return true;
+  const body = `${job.description || ''}\n${job.requirements || ''}`.trim();
+  if (!body) return false;
+  return CLEARANCE_BODY_PATTERN.test(body.slice(0, 4000));
+}
+
+/**
+ * Returns `true` if the resume lists a PhD/doctoral degree, `false` if education
+ * is listed without any PhD, and `undefined` when education is absent/unknown.
+ */
+export function profileHasPhd(
+  profile?: { education?: Array<{ degree?: string | null; major?: string | null }> | null } | null,
+): boolean | undefined {
+  const education = Array.isArray(profile?.education) ? profile.education : [];
+  if (education.length === 0) return undefined;
+  return education.some((entry) => PHD_ONLY_TITLE.test(`${entry?.degree || ''} ${entry?.major || ''}`));
+}
 
 /**
  * Statements that state a *hard* minimum in free text. The structured
@@ -168,10 +206,64 @@ export function targetsSoftwareEngineering(targetRoles?: string[] | null): boole
   ));
 }
 
+export type DataSubfamily = 'analytics' | 'engineering' | 'science' | 'ml' | 'other';
+export type FinanceSubfamily = 'ib_corporate' | 'quant' | 'compliance_risk' | 'accounting_audit' | 'other';
+
+const DATA_ML_TITLE = /\b(machine learning|ml engineer|deep learning|nlp engineer|computer vision|ai engineer)\b|机器学习|算法工程师/i;
+const DATA_ENGINEERING_TITLE = /\b(data engineer|analytics engineer|data developer|data architect|data modell?er|data modelling|data lineage|data governance|data migration|data platform|etl\b|warehouse engineer|bi engineer)\b|数据工程|数据开发|数据架构/i;
+const DATA_SCIENCE_TITLE = /\b(data scientist|data science|statistician|applied scientist|decision scientist)\b|数据科学/i;
+const DATA_ANALYTICS_TITLE = /\b(data analyst|business analyst|bi analyst|business intelligence|product analyst|marketing analyst|commercial analyst|reporting analyst|insights analyst|analytics analyst|data analytics)\b|数据分析|商业分析|业务分析/i;
+
+const FINANCE_QUANT_TITLE = /\b(quant|quantitative|algo\s+quant|algorithmic\s+trad\w*|systematic\s+(?:credit\s+)?trader)\b|量化/i;
+const FINANCE_COMPLIANCE_RISK_TITLE = /\b(compliance|financial crime|anti[- ]?money laundering|\baml\b|\bkyc\b|sanctions|regulatory reporting|risk analyst|risk\s*(?:&|and)\s*compliance|risk officer|operational risk|credit risk)\b|合规|反洗钱|风控/i;
+const FINANCE_ACCOUNTING_AUDIT_TITLE = /\b(accounting|accountant|audit|auditor|tax|\bvat\b|bookkeep\w*|payroll|accounts payable|accounts receivable)\b|审计|会计|税务/i;
+const FINANCE_IB_CORPORATE_TITLE = /\b(investment bank\w*|\bibd\b|\bm&a\b|private equity|venture capital|financial analyst|finance analyst|corporate finance|fp&a|treasury|markets? analyst|capital markets|equity research|equities|wealth management|asset management|portfolio|credit strategy|trading operations|trading services|valuation|structured finance)\b|投行|财务分析|金融分析|资产管理|私募|基金/i;
+
+export function dataSubfamilyOfTitle(title?: string | null): DataSubfamily {
+  const text = String(title || '');
+  if (DATA_ML_TITLE.test(text)) return 'ml';
+  if (DATA_ENGINEERING_TITLE.test(text)) return 'engineering';
+  if (DATA_SCIENCE_TITLE.test(text)) return 'science';
+  if (DATA_ANALYTICS_TITLE.test(text)) return 'analytics';
+  return 'other';
+}
+
+export function financeSubfamilyOfTitle(title?: string | null): FinanceSubfamily {
+  const text = String(title || '');
+  if (FINANCE_QUANT_TITLE.test(text)) return 'quant';
+  if (FINANCE_COMPLIANCE_RISK_TITLE.test(text)) return 'compliance_risk';
+  if (FINANCE_ACCOUNTING_AUDIT_TITLE.test(text)) return 'accounting_audit';
+  if (FINANCE_IB_CORPORATE_TITLE.test(text)) return 'ib_corporate';
+  return 'other';
+}
+
+function targetDataSubfamilies(targetRoles?: string[] | null): Set<DataSubfamily> {
+  const set = new Set<DataSubfamily>();
+  for (const role of targetRoles || []) {
+    if (goldRoleFamilyOfTitle(role) !== 'data') continue;
+    const sub = dataSubfamilyOfTitle(role);
+    if (sub !== 'other') set.add(sub);
+  }
+  return set;
+}
+
+function targetFinanceSubfamilies(targetRoles?: string[] | null): Set<FinanceSubfamily> {
+  const set = new Set<FinanceSubfamily>();
+  for (const role of targetRoles || []) {
+    if (goldRoleFamilyOfTitle(role) !== 'finance') continue;
+    const sub = financeSubfamilyOfTitle(role);
+    if (sub !== 'other') set.add(sub);
+  }
+  return set;
+}
+
 /**
  * Role-family hard condition. A posting in a different family never enters the
  * shortlist; an engineering target that names software rejects hardware /
- * electrical / mechanical / support engineering and unclassified engineering.
+ * electrical / mechanical / support engineering and unclassified engineering;
+ * specific `data` (analytics vs engineering vs science vs ml) and `finance`
+ * (ib_corporate vs quant vs compliance_risk vs accounting_audit) targets keep
+ * their own hiring sub-family unless the searcher only named the umbrella word.
  */
 export function roleFamilyGap(
   job: { title?: string | null },
@@ -179,10 +271,29 @@ export function roleFamilyGap(
 ): 'role' | null {
   const families = targetRoleFamilies(targetRoles);
   if (families.size === 0) return null;
-  const jobFamily = goldRoleFamilyOfTitle(job.title);
+  const title = String(job.title || '');
+  if (NON_TARGET_ROLE_TITLE.test(title)) {
+    const userExplicitlyWants = (targetRoles || []).some((role) => NON_TARGET_ROLE_TITLE.test(String(role || '')));
+    if (!userExplicitlyWants) return 'role';
+  }
+  const jobFamily = goldRoleFamilyOfTitle(title);
   if (jobFamily === 'other' || !families.has(jobFamily)) return 'role';
   if (jobFamily === 'engineering' && families.has('engineering') && targetsSoftwareEngineering(targetRoles)) {
-    if (engineeringSubfamilyOfTitle(job.title) !== 'software') return 'role';
+    if (engineeringSubfamilyOfTitle(title) !== 'software') return 'role';
+  }
+  if (jobFamily === 'data' && families.has('data')) {
+    const wantedSubs = targetDataSubfamilies(targetRoles);
+    if (wantedSubs.size > 0) {
+      const jobSub = dataSubfamilyOfTitle(title);
+      if (jobSub === 'other' || !wantedSubs.has(jobSub)) return 'role';
+    }
+  }
+  if (jobFamily === 'finance' && families.has('finance')) {
+    const wantedSubs = targetFinanceSubfamilies(targetRoles);
+    if (wantedSubs.size > 0) {
+      const jobSub = financeSubfamilyOfTitle(title);
+      if (jobSub === 'other' || !wantedSubs.has(jobSub)) return 'role';
+    }
   }
   return null;
 }
