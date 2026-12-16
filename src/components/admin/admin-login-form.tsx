@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Lock, Moon, Sun } from 'lucide-react';
+import { LiorvixMark } from '@/components/liorvix-mark';
 import { AdminLoginShowcase } from '@/components/admin/login-showcase';
 import {
   CodeStepPanel,
@@ -197,11 +198,11 @@ export function AdminLoginForm({
             <span
               className="flex h-8 w-8 items-center justify-center rounded-[10px] shadow-xs"
               style={{
-                backgroundColor: theme === 'dark' ? 'var(--admin-lime)' : '#071E22',
-                color: theme === 'dark' ? '#071214' : '#E8FE64',
+                backgroundColor: theme === 'dark' ? '#FFFFFF' : '#111111',
+                color: theme === 'dark' ? '#111111' : '#FFFFFF',
               }}
             >
-              <ShieldCheck className="h-4 w-4" />
+              <LiorvixMark className="h-2.5 w-5" />
             </span>
             <div className="leading-none">
               <div className="text-[15px] font-semibold tracking-[-0.02em]">Liorvix</div>

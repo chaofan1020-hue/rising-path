@@ -1,6 +1,7 @@
 'use client';
 
-import { Activity, Command, Database, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
+import { Activity, Command, Database, Sparkles, Wallet } from 'lucide-react';
+import { LiorvixMark } from '@/components/liorvix-mark';
 
 const WORKSPACE_ROWS = [
   {
@@ -76,8 +77,8 @@ export function AdminLoginShowcase() {
             {/* Window header */}
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <div className="flex items-center gap-2">
-                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#E8FE64] text-[#071E22]">
-                  <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="flex h-6 w-7 items-center justify-center rounded-md bg-white text-[#111111]">
+                  <LiorvixMark className="h-2.5 w-5" />
                 </span>
                 <span className="font-mono text-[10px] tracking-[0.12em] text-white/75 uppercase">
                   CONSOLE WORKSPACE

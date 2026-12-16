@@ -10,10 +10,10 @@ import {
   Menu,
   Moon,
   Search,
-  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
+import { LiorvixMark } from '@/components/liorvix-mark';
 import { createContext, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import {
   adminNavGroups,
@@ -213,9 +213,12 @@ function AdminShellInner({
             <Link href="/admin" className="flex shrink-0 items-center gap-2.5">
               <span
                 className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{ backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)' }}
+                style={{
+                  backgroundColor: theme === 'dark' ? '#FFFFFF' : '#111111',
+                  color: theme === 'dark' ? '#111111' : '#FFFFFF',
+                }}
               >
-                <ShieldCheck className="h-4 w-4" />
+                <LiorvixMark className="h-2.5 w-5" />
               </span>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-sm font-bold tracking-tight" style={{ color: 'var(--admin-ink)' }}>
