@@ -172,6 +172,20 @@ export async function getAdminAnalytics(range: AnalyticsRange): Promise<AdminAna
   return startRefresh(range);
 }
 
+export function peekCachedAdminAnalytics(range: AnalyticsRange): AdminAnalyticsPayload | null {
+  const cached = analyticsCache.get(range);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    void startRefresh(range).catch((error: unknown) => {
+      console.error(
+        '[Admin Analytics] background refresh failed:',
+        error instanceof Error ? error.message : error,
+      );
+    });
+  }
+  return cached.payload;
+}
+
 export function invalidateAdminAnalyticsCache(): void {
   analyticsCache.clear();
   inflight.clear();

@@ -80,11 +80,27 @@ export async function GET(request: NextRequest) {
   ]);
   if (reservationError || ledgerError || trendError) return NextResponse.json({ data: null, error: { code: 'ADMIN_CREDIT_ALERT_QUERY_FAILED', message: '读取积分告警失败' } }, { status: 500 });
   const normalizedAccounts = (accounts || []).map((account) => ({ ...account, balance: Number(account.balance || 0), lifetime_granted: Number(account.lifetime_granted || 0), lifetime_spent: Number(account.lifetime_spent || 0) }));
+  const accountIds = normalizedAccounts.map((a) => a.user_id);
+  const profileNames = new Map<string, string>();
+  if (accountIds.length > 0) {
+    const { data: profiles } = await client
+      .from('profiles')
+      .select('id,display_name')
+      .in('id', accountIds.slice(0, 500));
+    for (const row of profiles || []) {
+      if (row.id && row.display_name) profileNames.set(String(row.id), String(row.display_name));
+    }
+  }
+  const enrichedAccounts = normalizedAccounts.map((account) => ({
+    ...account,
+    display_name: profileNames.get(account.user_id) || null,
+  }));
   const alerts = buildAlerts(normalizedAccounts, reservations || [], ledger || []);
+  const activePrices = (prices || []).filter((rule) => rule.metric !== 'ai_match');
   return NextResponse.json({
     data: {
-      accounts: normalizedAccounts,
-      prices: prices || [],
+      accounts: enrichedAccounts,
+      prices: activePrices,
       enforcement: {
         enabled: Boolean(enforcementSetting?.setting_value && typeof enforcementSetting.setting_value === 'object' && !Array.isArray(enforcementSetting.setting_value) && enforcementSetting.setting_value.enabled === true),
         updatedAt: enforcementSetting?.updated_at || null,

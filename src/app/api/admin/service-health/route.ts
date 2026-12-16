@@ -5,6 +5,8 @@ import { adminMigrationUnavailable } from '@/lib/admin-dependency-status';
 
 const RANGES = ['24h', '7d', '30d'] as const;
 type HealthRange = (typeof RANGES)[number];
+const healthCache = new Map<HealthRange, { expiresAt: number; payload: unknown }>();
+const HEALTH_CACHE_MS = 30_000;
 
 function isHealthRange(value: string | null): value is HealthRange {
   return RANGES.includes(value as HealthRange);
@@ -24,11 +26,17 @@ export async function GET(request: NextRequest) {
   if (permissionError) return permissionError;
 
   const range = request.nextUrl.searchParams.get('range') || '24h';
+  const forceRefresh = request.nextUrl.searchParams.get('refresh') === '1';
   if (!isHealthRange(range)) {
     return NextResponse.json(
       { data: null, error: { code: 'INVALID_RANGE', message: '统计时间范围无效' } },
       { status: 400 },
     );
+  }
+
+  const cached = !forceRefresh ? healthCache.get(range) : undefined;
+  if (cached && cached.expiresAt > Date.now()) {
+    return NextResponse.json(cached.payload);
   }
 
   const { from, to } = getRangeBounds(range);
@@ -39,7 +47,7 @@ export async function GET(request: NextRequest) {
     });
     if (error) throw new Error(error.message);
 
-    return NextResponse.json({
+    const payload = {
       data: data || null,
       meta: {
         range,
@@ -52,7 +60,9 @@ export async function GET(request: NextRequest) {
         },
       },
       error: null,
-    });
+    };
+    healthCache.set(range, { expiresAt: Date.now() + HEALTH_CACHE_MS, payload });
+    return NextResponse.json(payload);
   } catch (error) {
     console.error('[Admin Service Health] query failed:', error);
     const migrationResponse = adminMigrationUnavailable(error, ['0028_admin_service_health_aggregates.sql'], '服务健康依赖数据库迁移，当前环境尚未部署');

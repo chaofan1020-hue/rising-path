@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import { AdminUsagePanel } from '@/components/admin/usage-panel';
-
-export default function AdminUsagePage() {
-  return <AdminUsagePanel />;
+export default function AdminUsageRedirect() {
+  redirect('/admin/credits?tab=usage');
 }

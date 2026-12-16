@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import { AdminQualityPanel } from '@/components/admin/quality-panel';
-
-export default function AdminQualityPage() {
-  return <AdminQualityPanel />;
+export default function AdminQualityRedirect() {
+  redirect('/admin');
 }

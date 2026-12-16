@@ -1,18 +1,15 @@
 'use client';
 
-import { FormEvent, useState } from 'react';
-import { KeyRound, Loader2, Mail, ShieldCheck } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { HumanVerification } from '@/components/human-verification';
+import Link from 'next/link';
+import { FormEvent, useEffect, useState } from 'react';
+import { AlertCircle, ArrowLeft, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { AdminLoginShowcase } from '@/components/admin/login-showcase';
+import {
+  CodeStepPanel,
+  EmailStepPanel,
+  PasswordLoginPanel,
+} from '@/components/admin/admin-login-panels';
 
-/**
- * The admin layout resolves role/permissions on the server, so signing in must
- * reload the document: a client-side transition would keep the login-time layout
- * (empty permissions) and leave the sidebar blank.
- */
 function enterAdmin() {
   window.location.assign('/admin');
 }
@@ -20,22 +17,56 @@ function enterAdmin() {
 export function AdminLoginForm({
   passwordLoginAllowed,
   captchaEnabledHint,
+  localMailpitUrl = null,
 }: {
   passwordLoginAllowed: boolean;
   captchaEnabledHint: boolean;
+  localMailpitUrl?: string | null;
 }) {
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [mode, setMode] = useState<'otp' | 'password'>('otp');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-  const [captchaEnabled, setCaptchaEnabled] = useState(false);
-  const [captchaReady, setCaptchaReady] = useState(false);
+  const [captchaEnabled, setCaptchaEnabled] = useState(captchaEnabledHint);
+  const [captchaReady, setCaptchaReady] = useState(typeof captchaEnabledHint === 'boolean');
   const [captchaKey, setCaptchaKey] = useState(0);
+  const [cooldown, setCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('lrx_theme');
+      if (saved === 'dark' || saved === 'light') {
+        setTheme(saved);
+        return;
+      }
+    } catch {}
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      setTheme('dark');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    try {
+      window.localStorage.setItem('lrx_theme', next);
+    } catch {}
+  };
 
   const sendCode = async (event: FormEvent) => {
     event.preventDefault();
@@ -54,6 +85,7 @@ export function AdminLoginForm({
         throw new Error(msg || '验证码发送失败');
       }
       setStep('code');
+      setCooldown(60);
       setMessage(data.message || '如果该邮箱已绑定管理员，将收到验证码');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '验证码发送失败');
@@ -75,9 +107,12 @@ export function AdminLoginForm({
         body: JSON.stringify({ password }),
       });
       const data = await response.json();
-      if (!response.ok) {
-        const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
-        throw new Error(msg || '登录失败');
+      if (!response.ok || data?.valid === false) {
+        const msg =
+          typeof data?.error === 'string'
+            ? data.error
+            : data?.error?.message || data?.message;
+        throw new Error(msg || '启动密码不正确');
       }
       enterAdmin();
     } catch (reason) {
@@ -89,6 +124,10 @@ export function AdminLoginForm({
 
   const verifyCode = async (event: FormEvent) => {
     event.preventDefault();
+    if (code.length < 6) {
+      setError('请输入完整的 6 位数字验证码');
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -110,137 +149,238 @@ export function AdminLoginForm({
     }
   };
 
+  const resetToEmail = () => {
+    setStep('email');
+    setCode('');
+    setError('');
+    setMessage('');
+    setCaptchaToken(null);
+    setCaptchaKey((value) => value + 1);
+  };
+
+  const headingTitle =
+    mode === 'password' && passwordLoginAllowed
+      ? '启动密码进入后台'
+      : step === 'code'
+        ? '输入 6 位验证码'
+        : '登录运营控制台';
+
+  const headingDesc =
+    mode === 'password' && passwordLoginAllowed
+      ? '当前环境尚未绑定超级管理员。请先用启动密码进入，再在「系统管理 → 管理员账号」绑定邮箱。'
+      : step === 'code'
+        ? '我们已向已绑定的管理员邮箱发送一次性 6 位数字验证码，支持直接粘贴。'
+        : '使用已绑定的管理员邮箱收取一次性验证码进入控制台。';
+
   return (
     <div
       data-admin-login
-      className="flex min-h-screen items-center justify-center p-4 sm:p-6"
-      style={{ backgroundColor: 'var(--admin-bg)', color: 'var(--admin-ink)' }}
+      data-admin-theme={theme}
+      className="grid min-h-dvh w-full grid-cols-1 lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)]"
+      style={{
+        backgroundColor: theme === 'dark' ? '#071214' : '#f6f8f7',
+        color: theme === 'dark' ? '#edf4f2' : '#071e22',
+        colorScheme: theme,
+      }}
     >
-      <Card
-        className="w-full max-w-md shadow-sm"
-        style={{ backgroundColor: 'var(--admin-sur)', borderColor: 'var(--admin-line)', color: 'var(--admin-ink)' }}
+      <section
+        className="relative flex min-h-dvh flex-col justify-between px-6 py-6 sm:px-10 sm:py-8 xl:px-16"
+        style={{
+          background:
+            theme === 'dark'
+              ? 'radial-gradient(85% 48% at 0% 0%, rgba(232, 254, 100, 0.055), transparent 58%), var(--admin-bg)'
+              : 'radial-gradient(85% 48% at 0% 0%, rgba(232, 254, 100, 0.14), transparent 58%), linear-gradient(180deg, #ffffff 0%, #f9fbfa 60%, #f4f7f6 100%)',
+        }}
       >
-        <CardHeader className="text-center">
-          <div
-            className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl"
-            style={{ backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)' }}
-          >
-            <ShieldCheck className="h-5 w-5" />
+        <header className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <span
+              className="flex h-8 w-8 items-center justify-center rounded-[10px] shadow-xs"
+              style={{
+                backgroundColor: theme === 'dark' ? 'var(--admin-lime)' : '#071E22',
+                color: theme === 'dark' ? '#071214' : '#E8FE64',
+              }}
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+            <div className="leading-none">
+              <div className="text-[15px] font-semibold tracking-[-0.02em]">Liorvix</div>
+              <div
+                className="mt-0.5 font-mono text-[9.5px] tracking-[0.12em] uppercase"
+                style={{ color: 'var(--admin-muted-2)' }}
+              >
+                Admin Console
+              </div>
+            </div>
           </div>
-          <CardTitle className="text-xl tracking-tight">Liorvix 运营后台</CardTitle>
-          <CardDescription style={{ color: 'var(--admin-muted)' }}>
-            {passwordLoginAllowed
-              ? '尚未绑定超级管理员时，可先用启动密码进入，再在「管理员账号」里绑定邮箱。'
-              : '使用已绑定的管理员邮箱收取一次性验证码登录。'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+
+          <div className="flex items-center gap-2">
+            <Link
+              href="/"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors"
+              style={{
+                borderColor: 'var(--admin-line)',
+                backgroundColor: 'var(--admin-sur)',
+                color: 'var(--admin-muted)',
+              }}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">返回工作台</span>
+            </Link>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
+              style={{
+                borderColor: 'var(--admin-line)',
+                backgroundColor: 'var(--admin-sur)',
+                color: 'var(--admin-muted)',
+              }}
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto my-auto w-full max-w-[392px] py-10">
+          <div className="mb-7">
+            <div
+              className="mb-3 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium tracking-[0.08em] uppercase"
+              style={{
+                borderColor: 'var(--admin-line)',
+                backgroundColor: 'var(--admin-sur)',
+                color: 'var(--admin-muted)',
+              }}
+            >
+              <Lock className="h-3 w-3" />
+              {step === 'code' ? 'STEP 2 / 2 · VERIFY OTP' : 'AUTHORIZED PERSONNEL ONLY'}
+            </div>
+            <h1 className="text-[28px] leading-[1.18] font-semibold tracking-[-0.032em] sm:text-[30px]">
+              {headingTitle}
+            </h1>
+            <p className="mt-2.5 text-[13.5px] leading-relaxed" style={{ color: 'var(--admin-muted)' }}>
+              {headingDesc}
+            </p>
+          </div>
+
           {passwordLoginAllowed && (
             <div
-              className="mb-4 flex rounded-xl border p-1"
+              className="mb-6 grid grid-cols-2 gap-1 rounded-xl border p-1"
               style={{ borderColor: 'var(--admin-line)', backgroundColor: 'var(--admin-sur-2)' }}
             >
               <button
                 type="button"
-                className="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
-                style={mode === 'otp' ? { backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)', fontWeight: 600 } : { color: 'var(--admin-muted)' }}
-                onClick={() => { setMode('otp'); setError(''); }}
+                className="rounded-lg px-3 py-2 text-[13px] font-medium transition-all"
+                style={
+                  mode === 'otp'
+                    ? {
+                        backgroundColor: 'var(--admin-sur)',
+                        color: 'var(--admin-ink)',
+                        boxShadow: '0 1px 2px rgba(7,30,34,0.08)',
+                      }
+                    : { color: 'var(--admin-muted)' }
+                }
+                onClick={() => {
+                  setMode('otp');
+                  setError('');
+                }}
               >
                 邮箱验证码
               </button>
               <button
                 type="button"
-                className="flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
-                style={mode === 'password' ? { backgroundColor: 'var(--admin-lime)', color: 'var(--admin-on-lime)', fontWeight: 600 } : { color: 'var(--admin-muted)' }}
-                onClick={() => { setMode('password'); setError(''); }}
+                className="rounded-lg px-3 py-2 text-[13px] font-medium transition-all"
+                style={
+                  mode === 'password'
+                    ? {
+                        backgroundColor: 'var(--admin-sur)',
+                        color: 'var(--admin-ink)',
+                        boxShadow: '0 1px 2px rgba(7,30,34,0.08)',
+                      }
+                    : { color: 'var(--admin-muted)' }
+                }
+                onClick={() => {
+                  setMode('password');
+                  setError('');
+                }}
               >
                 启动密码
               </button>
             </div>
           )}
-          {mode === 'password' && passwordLoginAllowed ? (
-            <form onSubmit={(event) => void loginWithPassword(event)} className="space-y-4">
-              <div>
-                <Label htmlFor="admin-password">启动密码</Label>
-                <Input
-                  id="admin-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  disabled={loading}
-                  required
-                />
-              </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !password}>
-                {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <KeyRound className="mr-2 h-4 w-4" />}
-                进入后台
-              </Button>
-              <p className="text-xs" style={{ color: 'var(--admin-muted-2)' }}>绑定至少一名超级管理员后，启动密码会自动关闭。</p>
-            </form>
-          ) : step === 'email' ? (
-            <form onSubmit={(event) => void sendCode(event)} className="space-y-4">
-              <div>
-                <Label htmlFor="admin-email">管理员邮箱</Label>
-                <Input
-                  id="admin-email"
-                  type="email"
-                  autoComplete="username"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  placeholder="admin@company.com"
-                  disabled={loading}
-                  required
-                />
-              </div>
-              <HumanVerification
-                language="zh-CN"
-                enabledHint={captchaEnabledHint}
-                onToken={setCaptchaToken}
-                onEnabled={(enabled) => {
-                  setCaptchaEnabled(enabled);
-                  setCaptchaReady(true);
-                }}
-                resetSignal={captchaKey}
-              />
-              {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !email || !captchaReady || (captchaEnabled && !captchaToken)}>
-                {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Mail className="mr-2 h-4 w-4" />}
-                发送验证码
-              </Button>
-            </form>
-          ) : (
-            <form onSubmit={(event) => void verifyCode(event)} className="space-y-4">
-              <p className="text-sm" style={{ color: 'var(--admin-muted)' }}>
-                6 位数字验证码已发往 {email}。请填邮件里的验证码，不要点注册确认链接。
-              </p>
-              <div>
-                <Label htmlFor="admin-code">邮箱验证码</Label>
-                <Input
-                  id="admin-code"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={code}
-                  onChange={(event) => setCode(event.target.value.replace(/\s/g, ''))}
-                  placeholder="6 位数字"
-                  disabled={loading}
-                  required
-                />
-              </div>
-              {message && <p className="text-sm" style={{ color: 'var(--admin-muted)' }}>{message}</p>}
-              {error && <p className="text-sm text-destructive">{error}</p>}
-              <Button type="submit" className="admin-lime-btn w-full" disabled={loading || !code}>
-                {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                登录
-              </Button>
-              <Button type="button" variant="ghost" className="w-full" disabled={loading} onClick={() => { setStep('email'); setCode(''); setError(''); }}>
-                使用其他邮箱
-              </Button>
-            </form>
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[13px] leading-snug"
+              style={{
+                borderColor: theme === 'dark' ? 'rgba(248, 113, 113, 0.35)' : 'rgba(220, 38, 38, 0.25)',
+                backgroundColor: theme === 'dark' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(254, 242, 242, 0.9)',
+                color: theme === 'dark' ? '#FCA5A5' : '#B91C1C',
+              }}
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
           )}
-        </CardContent>
-      </Card>
+
+          {mode === 'password' && passwordLoginAllowed ? (
+            <PasswordLoginPanel
+              theme={theme}
+              password={password}
+              setPassword={setPassword}
+              showPassword={showPassword}
+              setShowPassword={setShowPassword}
+              loading={loading}
+              onSubmit={(event) => void loginWithPassword(event)}
+            />
+          ) : step === 'email' ? (
+            <EmailStepPanel
+              theme={theme}
+              email={email}
+              setEmail={setEmail}
+              captchaEnabledHint={captchaEnabledHint}
+              captchaEnabled={captchaEnabled}
+              captchaReady={captchaReady}
+              captchaToken={captchaToken}
+              captchaKey={captchaKey}
+              setCaptchaToken={setCaptchaToken}
+              setCaptchaEnabled={setCaptchaEnabled}
+              setCaptchaReady={setCaptchaReady}
+              loading={loading}
+              onSubmit={(event) => void sendCode(event)}
+            />
+          ) : (
+            <CodeStepPanel
+              theme={theme}
+              email={email}
+              code={code}
+              onCodeChange={(next) => {
+                setCode(next);
+                if (error) setError('');
+              }}
+              cooldown={cooldown}
+              message={message}
+              hasError={Boolean(error)}
+              localMailpitUrl={localMailpitUrl}
+              loading={loading}
+              onResetEmail={resetToEmail}
+              onSubmit={(event) => void verifyCode(event)}
+            />
+          )}
+        </main>
+
+        <footer
+          className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          style={{ color: 'var(--admin-muted-2)' }}
+        >
+          <span className="font-mono tracking-[0.12em] uppercase">RBAC · AUDIT LOGGED</span>
+          <span>© Liorvix Operations</span>
+        </footer>
+      </section>
+
+      <AdminLoginShowcase />
     </div>
   );
 }

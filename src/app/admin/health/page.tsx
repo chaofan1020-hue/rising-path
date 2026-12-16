@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import { AdminHealthPanel } from '@/components/admin/health-panel';
-
-export default function AdminHealthPage() {
-  return <AdminHealthPanel />;
+export default function AdminHealthRedirect() {
+  redirect('/admin');
 }

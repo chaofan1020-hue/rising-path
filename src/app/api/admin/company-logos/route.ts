@@ -89,8 +89,37 @@ export async function GET(request: NextRequest) {
   if (permissionError) return permissionError;
 
   try {
-    const logos = await loadCompanyLogoCatalog();
-    return NextResponse.json({ logos, total: logos.length });
+    const allLogos = await loadCompanyLogoCatalog();
+    const params = request.nextUrl.searchParams;
+    const search = (params.get('search') || '').trim().toLowerCase();
+    const sourceFilter = (params.get('source') || '').trim().toLowerCase();
+    const wantAll = params.get('all') === '1';
+
+    let filtered = allLogos;
+    if (search) {
+      filtered = filtered.filter((item) => item.company_name.toLowerCase().includes(search));
+    }
+    if (sourceFilter && sourceFilter !== 'all') {
+      filtered = filtered.filter((item) => item.source === sourceFilter);
+    }
+
+    if (wantAll) {
+      return NextResponse.json({ logos: filtered, total: filtered.length, totalAll: allLogos.length });
+    }
+
+    const page = Math.max(1, Number.parseInt(params.get('page') || '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(params.get('pageSize') || '24', 10) || 24));
+    const start = (page - 1) * pageSize;
+    const logos = filtered.slice(start, start + pageSize);
+
+    return NextResponse.json({
+      logos,
+      total: filtered.length,
+      totalAll: allLogos.length,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)),
+    });
   } catch (error) {
     console.error('Error fetching logos:', error);
     return NextResponse.json({ error: '获取 logo 列表失败' }, { status: 500 });

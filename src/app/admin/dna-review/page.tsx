@@ -1,18 +1,20 @@
 'use client';
 
-// 面试基因审查台：真实度反馈闭环的人工环节
-// 低分案例（<6）→ 对照对话记录审查差异点 → 编辑基因（版本+1，后续面试即启用新版）→ 标记已处理
-// 高分案例（>=6）→ 沉淀为训练数据（提问记录只读查看）
 import { useCallback, useEffect, useState } from 'react';
+import { Building2, CheckCircle2, Dna, Loader2, MessageSquare, RefreshCw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
 import { useAdminPermissions } from '@/components/admin-shell';
 import { AdminPageShell } from '@/components/admin/page-shell';
-import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 import {
-  Loader2, Building2, MessageSquare, Dna, CheckCircle2, RefreshCw,
-  ChevronRight, AlertTriangle, ThumbsUp,
-} from 'lucide-react';
+  AdminBanner,
+  AdminEmptyState,
+  AdminSectionCard,
+  AdminSegmentedTabs,
+  AdminStatusPill,
+} from '@/components/admin/ui-primitives';
+import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 
 interface FeedbackItem {
   id: number;
@@ -31,7 +33,6 @@ interface ChatMsg {
   role: string;
   content: string;
   round?: number;
-  ts?: number;
 }
 
 interface CaseDetail {
@@ -51,47 +52,46 @@ interface CaseDetail {
   } | null;
 }
 
-type Tab = 'pending_review' | 'high_quality' | 'reviewed';
-
-const TABS: { key: Tab; label: string; desc: string }[] = [
-  { key: 'pending_review', label: '待审查', desc: '真实度 < 6 分的低真实度案例' },
-  { key: 'high_quality', label: '高质量案例', desc: '真实度 ≥ 6 分，提问记录沉淀为训练数据' },
-  { key: 'reviewed', label: '已处理', desc: '已完成人工审查与基因更新' },
-];
-
 interface DNAHistoryVersion {
   id: number;
   version: number;
   source: string;
   review_notes: string | null;
-  published_by: string | null;
   published_at: string;
 }
 
-function DNAReviewContent() {
+type Tab = 'pending_review' | 'high_quality' | 'reviewed';
+
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'pending_review', label: '待审查 (<6 分)' },
+  { id: 'high_quality', label: '高质量 (≥6 分)' },
+  { id: 'reviewed', label: '已处理' },
+];
+
+export default function AdminDnaReviewPage() {
   const { loading: permissionsLoading, hasPermission } = useAdminPermissions();
-  const canReadDNA = hasPermission(ADMIN_PERMISSIONS.dnaRead);
-  const canPublishDNA = hasPermission(ADMIN_PERMISSIONS.dnaPublish);
-  const canReviewFeedback = hasPermission(ADMIN_PERMISSIONS.feedbackReview);
+  const canRead = hasPermission(ADMIN_PERMISSIONS.dnaRead);
+  const canPublish = hasPermission(ADMIN_PERMISSIONS.dnaPublish);
+  const canReview = hasPermission(ADMIN_PERMISSIONS.feedbackReview);
+
   const [tab, setTab] = useState<Tab>('pending_review');
   const [items, setItems] = useState<FeedbackItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<CaseDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [dnaText, setDnaText] = useState('');
   const [reviewNotes, setReviewNotes] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState('');
   const [history, setHistory] = useState<DNAHistoryVersion[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  const loadList = useCallback(async (t: Tab) => {
+  const loadList = useCallback(async (targetTab: Tab) => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/admin/dna-feedback?status=${t}`);
+      const res = await fetch(`/api/admin/dna-feedback?status=${targetTab}`, { cache: 'no-store' });
       const data = await res.json();
-      setItems(data.items || []);
+      setItems(Array.isArray(data.items) ? data.items : []);
     } catch {
       setItems([]);
     } finally {
@@ -100,340 +100,266 @@ function DNAReviewContent() {
   }, []);
 
   useEffect(() => {
-    if (permissionsLoading || !canReadDNA) return;
+    if (permissionsLoading || !canRead) return;
     setSelectedId(null);
     setDetail(null);
-    loadList(tab);
-  }, [canReadDNA, permissionsLoading, tab, loadList]);
+    setHistory([]);
+    void loadList(tab);
+  }, [canRead, loadList, permissionsLoading, tab]);
 
   const openCase = async (id: number) => {
     setSelectedId(id);
     setDetailLoading(true);
-    setSaveMsg('');
+    setNotice(null);
     setHistory([]);
     try {
-      const res = await fetch(`/api/admin/dna-feedback/${id}`);
-      const data = await res.json();
+      const res = await fetch(`/api/admin/dna-feedback/${id}`, { cache: 'no-store' });
+      const data = (await res.json()) as CaseDetail;
       setDetail(data);
       setDnaText(data.currentDNA ? JSON.stringify(data.currentDNA.dna, null, 2) : '');
-      setReviewNotes(data.feedback.review_notes || '');
+      setReviewNotes(data.feedback?.review_notes || '');
       if (data.feedback?.company) {
-        setHistoryLoading(true);
-        const historyResponse = await fetch(`/api/admin/dna/versions?company=${encodeURIComponent(data.feedback.company)}`);
-        const historyData = await historyResponse.json();
-        setHistory(Array.isArray(historyData.data) ? historyData.data : []);
+        const hRes = await fetch(`/api/admin/dna/versions?company=${encodeURIComponent(data.feedback.company)}`, {
+          cache: 'no-store',
+        });
+        const hJson = await hRes.json();
+        setHistory(Array.isArray(hJson.data) ? hJson.data : []);
       }
     } catch {
       setDetail(null);
-      setHistory([]);
     } finally {
       setDetailLoading(false);
-      setHistoryLoading(false);
     }
   };
 
-  // 保存基因：版本 +1，后续面试即启用新版（prompt 版本更新）
-  const saveDNA = async () => {
-    if (!detail || !canPublishDNA) return;
+  const publishDNA = async () => {
+    if (!detail || !canPublish) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(dnaText);
     } catch {
-      setSaveMsg('JSON 格式错误，请检查');
+      setNotice({ tone: 'error', text: 'DNA JSON 格式不合法，请修正语法后再发布。' });
       return;
     }
     setSaving(true);
-    setSaveMsg('');
+    setNotice(null);
     try {
       const res = await fetch('/api/company-dna', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ company: detail.feedback.company, dna: parsed, reviewNotes }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        setSaveMsg(`基因已更新至 v${data.version}，后续面试立即生效`);
-      } else {
-        setSaveMsg(data.error || '保存失败');
-      }
-    } catch {
-      setSaveMsg('网络错误');
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '发布企业基因失败');
+      setNotice({ tone: 'success', text: `已发布 ${detail.feedback.company} 基因 v${json.version}，后续面试即时生效` });
+      void openCase(detail.feedback.id);
+    } catch (reason) {
+      setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : '发布失败' });
     } finally {
       setSaving(false);
     }
   };
 
   const markReviewed = async () => {
-    if (!detail || !canReviewFeedback) return;
+    if (!detail || !canReview) return;
     setSaving(true);
+    setNotice(null);
     try {
-      await fetch(`/api/admin/dna-feedback/${detail.feedback.id}`, {
+      const res = await fetch(`/api/admin/dna-feedback/${detail.feedback.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'reviewed', reviewNotes }),
       });
-      await loadList(tab);
-      setSelectedId(null);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || '标记处理失败');
+      setNotice({ tone: 'success', text: '已标记该案例为「已处理」' });
       setDetail(null);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const rollbackVersion = async (versionId: number) => {
-    if (!canPublishDNA) return;
-    if (!window.confirm('确认回滚到此版本吗？回滚会生成新的当前版本，不会删除历史记录。')) return;
-    setSaving(true);
-    setSaveMsg('');
-    try {
-      const response = await fetch('/api/admin/dna/versions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ versionId }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setSaveMsg(data.error?.message || '回滚失败');
-        return;
-      }
-      setSaveMsg(`已从历史版本回滚，当前版本为 v${data.data?.version || '?'}`);
-      if (detail?.feedback.company) {
-        const historyResponse = await fetch(`/api/admin/dna/versions?company=${encodeURIComponent(detail.feedback.company)}`);
-        const historyData = await historyResponse.json();
-        setHistory(Array.isArray(historyData.data) ? historyData.data : []);
-      }
-    } catch {
-      setSaveMsg('网络错误，回滚失败');
+      setSelectedId(null);
+      void loadList(tab);
+    } catch (reason) {
+      setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : '操作失败' });
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="bg-background">
-      <AdminPageShell
-        title="企业基因与反馈审查"
-        description="审查低分真实度反馈、编辑并发布企业面试基因（version+1）。"
-        permission={ADMIN_PERMISSIONS.dnaRead}
-      >
-        {permissionsLoading ? (
-          <div className="flex min-h-80 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-zinc-400" /></div>
-        ) : <>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setTab(t.key)}
-              className={`h-9 rounded-lg border px-3 text-sm font-medium transition-colors ${
-                tab === t.key
-                  ? 'admin-lime-btn'
-                  : 'bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-          <button
-            onClick={() => loadList(tab)}
-            className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-md border text-muted-foreground hover:bg-muted hover:text-foreground"
-            title="刷新"
-            aria-label="刷新案例列表"
+    <AdminPageShell
+      title="面试基因与反馈审查"
+      description="低分真实度案例人工闭环：核对模拟对话 → 修订企业面试基因（v+1）→ 标记已处理"
+      permission={ADMIN_PERMISSIONS.dnaRead}
+      tabs={<AdminSegmentedTabs items={TABS} value={tab} onChange={setTab} />}
+      actions={
+        <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => void loadList(tab)} disabled={loading}>
+          <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        {notice && <AdminBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} />}
+
+        <div className="grid gap-4 lg:grid-cols-12">
+          {/* Left case list */}
+          <AdminSectionCard
+            className="lg:col-span-4"
+            title={`案例列表（${items.length}）`}
+            noPadding
           >
-            <RefreshCw className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="mb-5 text-xs text-muted-foreground">{TABS.find((t) => t.key === tab)?.desc}</p>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* 案例列表 */}
-          <div className="space-y-2">
             {loading ? (
-              <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+              <div className="space-y-2 p-4">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="admin-skeleton h-14 w-full" />
+                ))}
+              </div>
             ) : items.length === 0 ? (
-              <div className="py-12 text-center text-sm text-muted-foreground">暂无案例</div>
+              <AdminEmptyState icon={<Dna className="h-5 w-5" />} title="当前分类暂无反馈案例" />
             ) : (
-              items.map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => openCase(item.id)}
-                  className={`w-full text-left rounded-lg border p-3.5 transition-colors ${
-                    selectedId === item.id
-                      ? 'border-primary bg-primary/5'
-                      : 'bg-card hover:border-primary/50'
-                  }`}
-                >
-                  <div className="mb-1 flex min-w-0 items-center gap-2">
-                    <Building2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 truncate text-sm font-medium">{item.company}</span>
-                    <span className={`ml-auto text-xs font-semibold px-1.5 py-0.5 rounded ${
-                      item.realism_score < 6
-                        ? 'bg-red-100 text-red-600 dark:bg-red-950/50 dark:text-red-400'
-                        : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400'
-                    }`}>
-                      {item.realism_score} 分
-                    </span>
-                  </div>
-                  {item.feedback_text && (
-                    <p className="mb-1 text-xs text-muted-foreground line-clamp-2">{item.feedback_text}</p>
-                  )}
-                  <div className="flex min-w-0 items-center text-[11px] text-muted-foreground">
-                    <span>{new Date(item.created_at).toLocaleString('zh-CN')}</span>
-                    {item.dna_version != null && <span className="ml-2">基因 v{item.dna_version}</span>}
-                    <ChevronRight className="h-3 w-3 ml-auto" />
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-
-          {/* 案例详情 */}
-          <div className="lg:col-span-2">
-            {detailLoading ? (
-              <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-zinc-400" /></div>
-            ) : !detail ? (
-              <div className="rounded-lg border border-dashed py-20 text-center text-sm text-muted-foreground">
-                选择左侧案例开始审查
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {/* 候选人反馈 */}
-                <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
-                  <div className="flex items-center gap-2 mb-2">
-                    {detail.feedback.realism_score < 6 ? (
-                      <AlertTriangle className="h-4 w-4 text-red-500" />
-                    ) : (
-                      <ThumbsUp className="h-4 w-4 text-emerald-500" />
-                    )}
-                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      候选人反馈 · {detail.feedback.company} · {detail.feedback.realism_score}/10
-                    </h2>
-                  </div>
-                  <p className="text-sm text-zinc-600 dark:text-zinc-300">
-                    {detail.feedback.feedback_text || '（未填写文字反馈）'}
-                  </p>
-                </section>
-
-                {/* 对话记录 */}
-                <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
-                  <div className="flex min-w-0 items-start gap-2 mb-3">
-                    <MessageSquare className="h-4 w-4 text-zinc-400" />
-                    <h2 className="min-w-0 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      面试对话记录
-                      {detail.session && (
-                        <span className="ml-2 text-xs font-normal text-zinc-400">
-                          {detail.session.mode === 'gauntlet' ? `${detail.session.total_rounds} 轮闯关` : '单面'} · {detail.session.interview_type}
-                        </span>
-                      )}
-                    </h2>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-                    {(detail.session?.messages || []).map((m, i) => (
-                      <div key={i} className={`break-words text-xs rounded-lg px-3 py-2 ${
-                        m.role === 'interviewer'
-                          ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200'
-                          : 'bg-zinc-50 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800'
-                      }`}>
-                        <span className="font-medium">{m.role === 'interviewer' ? '面试官' : '候选人'}</span>
-                        {m.round ? <span className="text-zinc-400 ml-1">R{m.round}</span> : null}
-                        <p className="mt-0.5 whitespace-pre-wrap">{m.content}</p>
-                      </div>
-                    ))}
-                    {(!detail.session || detail.session.messages.length === 0) && (
-                      <p className="text-xs text-zinc-400">无对话记录</p>
-                    )}
-                  </div>
-                </section>
-
-                <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
-                  <div className="flex items-center justify-between gap-3 mb-3">
-                    <div>
-                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">版本历史</h2>
-                      <p className="text-[11px] text-zinc-400">发布和回滚都会生成新版本，历史快照不会被覆盖。</p>
-                    </div>
-                    {historyLoading && <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />}
-                  </div>
-                  <div className="space-y-2">
-                    {history.map((item) => (
-                      <div key={item.id} className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          <div className="font-medium text-zinc-900 dark:text-zinc-100">v{item.version} · {item.source === 'manual' ? '人工发布' : item.source}</div>
-                          <div className="mt-1 text-zinc-400">{new Date(item.published_at).toLocaleString('zh-CN')}{item.published_by ? ` · ${item.published_by}` : ''}</div>
-                          {item.review_notes && <div className="mt-1 break-words text-zinc-500 dark:text-zinc-400">{item.review_notes}</div>}
-                        </div>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-8 shrink-0"
-                          disabled={!canPublishDNA || saving || item.version === detail.currentDNA?.version}
-                          onClick={() => void rollbackVersion(item.id)}
-                        >
-                          回滚到此版本
-                        </Button>
-                      </div>
-                    ))}
-                    {!historyLoading && history.length === 0 && <p className="text-xs text-zinc-400">暂无版本快照</p>}
-                  </div>
-                </section>
-
-                {/* 基因编辑器（低分案例的核心操作区） */}
-                <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
-                  <div className="flex items-center gap-2 mb-1">
-                    <Dna className="h-4 w-4 text-zinc-400" />
-                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      当前基因
-                      {detail.currentDNA && (
-                        <span className="ml-2 text-xs font-normal text-zinc-400">
-                          来源 {detail.currentDNA.source} · v{detail.currentDNA.version}
-                        </span>
-                      )}
-                    </h2>
-                  </div>
-                  <p className="text-[11px] text-zinc-400 mb-2">
-                    对照候选人反馈与对话记录，直接编辑基因 JSON。保存后版本 +1，后续面试立即使用新版提问基因。
-                  </p>
-                  <Textarea
-                    value={dnaText}
-                    onChange={(e) => setDnaText(e.target.value)}
-                    rows={14}
-                    className="font-mono text-xs rounded-lg"
-                    spellCheck={false}
-                    readOnly={!canPublishDNA}
-                  />
-                  <Textarea
-                    value={reviewNotes}
-                    onChange={(e) => setReviewNotes(e.target.value)}
-                    rows={2}
-                    placeholder="审查备注：差异点诊断、本次调整说明…"
-                    className="mt-2 text-sm rounded-lg"
-                    readOnly={!canPublishDNA && !canReviewFeedback}
-                  />
-                  {saveMsg && <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{saveMsg}</p>}
-                  <div className="flex flex-wrap gap-2 mt-3">
-                    <Button
-                      onClick={saveDNA}
-                      disabled={!canPublishDNA || saving || !dnaText.trim()}
-                      className="admin-lime-btn h-9 px-4"
+              <div className="max-h-[68vh] divide-y overflow-y-auto" style={{ borderColor: 'var(--admin-line-soft)' }}>
+                {items.map((item) => {
+                  const active = selectedId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void openCase(item.id)}
+                      className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--admin-sur-2)' : 'transparent',
+                        borderLeft: active ? '3px solid var(--admin-lime-deep)' : '3px solid transparent',
+                      }}
                     >
-                      {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : '保存基因（版本 +1）'}
-                    </Button>
-                    {detail.feedback.status === 'pending_review' && canReviewFeedback && (
-                      <Button onClick={markReviewed} disabled={saving} variant="outline" className="h-9 px-4">
-                        <CheckCircle2 className="h-4 w-4 mr-1.5" />
-                        标记已处理
-                      </Button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-sm font-medium" style={{ color: 'var(--admin-ink)' }}>
+                          <Building2 className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                          <span className="truncate">{item.company || '未注明公司'}</span>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs" style={{ color: 'var(--admin-muted)' }}>
+                          {item.feedback_text || '未填写文字说明'}
+                        </p>
+                        <p className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--admin-muted-2)' }}>
+                          {new Date(item.created_at).toLocaleDateString('zh-CN')} · DNA v{item.dna_version ?? 1}
+                        </p>
+                      </div>
+                      <AdminStatusPill
+                        label={`${item.realism_score}/10`}
+                        tone={item.realism_score < 6 ? 'rose' : 'emerald'}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </AdminSectionCard>
+
+          {/* Right detail workbench */}
+          <div className="space-y-4 lg:col-span-8">
+            {detailLoading ? (
+              <AdminSectionCard>
+                <div className="flex min-h-72 items-center justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--admin-muted)' }} />
+                </div>
+              </AdminSectionCard>
+            ) : !detail ? (
+              <AdminSectionCard>
+                <AdminEmptyState
+                  icon={<MessageSquare className="h-5 w-5" />}
+                  title="请从左侧选择一个反馈案例"
+                  description="选中后可对照完整面试对话，在线修订并发布新版企业 DNA。"
+                />
+              </AdminSectionCard>
+            ) : (
+              <>
+                <AdminSectionCard
+                  title={`${detail.feedback.company} · 会话 #${detail.feedback.session_id}`}
+                  description={detail.feedback.feedback_text || '学员未留下补充文字'}
+                  actions={
+                    <AdminStatusPill
+                      label={`真实度 ${detail.feedback.realism_score}/10`}
+                      tone={detail.feedback.realism_score < 6 ? 'rose' : 'emerald'}
+                    />
+                  }
+                >
+                  <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                    {(detail.session?.messages || []).map((msg, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed"
+                        style={{
+                          backgroundColor: msg.role === 'assistant' ? 'var(--admin-sur-2)' : 'transparent',
+                          border: '1px solid var(--admin-line-soft)',
+                        }}
+                      >
+                        <span className="mr-2 font-semibold" style={{ color: 'var(--admin-muted)' }}>
+                          {msg.role === 'assistant' ? '面试官' : '候选人'}
+                        </span>
+                        <span style={{ color: 'var(--admin-ink)' }}>{msg.content}</span>
+                      </div>
+                    ))}
+                    {(!detail.session?.messages || detail.session.messages.length === 0) && (
+                      <p className="py-6 text-center text-xs" style={{ color: 'var(--admin-muted)' }}>无对话记录</p>
                     )}
                   </div>
-                </section>
-              </div>
+                </AdminSectionCard>
+
+                <AdminSectionCard
+                  title={`企业基因编辑器 · 当前 v${detail.currentDNA?.version ?? 1}`}
+                  description={`来源：${detail.currentDNA?.source || '未配置'} · 发布后自动递增版本号`}
+                  actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canPublish && (
+                        <Button size="sm" className="admin-lime-btn h-8 text-xs" onClick={() => void publishDNA()} disabled={saving}>
+                          {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1.5 h-3.5 w-3.5" />}
+                          发布新版基因
+                        </Button>
+                      )}
+                      {canReview && detail.feedback.status !== 'reviewed' && (
+                        <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => void markReviewed()} disabled={saving}>
+                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />标记已处理
+                        </Button>
+                      )}
+                    </div>
+                  }
+                >
+                  <div className="space-y-3">
+                    <Input
+                      value={reviewNotes}
+                      onChange={(e) => setReviewNotes(e.target.value)}
+                      placeholder="填写本次审查结论或修订要点（随版本归档）…"
+                      className="h-8 text-xs"
+                    />
+                    <Textarea
+                      rows={12}
+                      value={dnaText}
+                      onChange={(e) => setDnaText(e.target.value)}
+                      className="font-mono text-xs leading-relaxed"
+                      placeholder="{ ... }"
+                    />
+                    {history.length > 0 && (
+                      <div className="pt-1">
+                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--admin-muted-2)' }}>
+                          历史发布版本
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {history.slice(0, 6).map((h) => (
+                            <span
+                              key={h.id}
+                              className="rounded-lg border px-2.5 py-1 text-[11px] tabular-nums"
+                              style={{ borderColor: 'var(--admin-line)', color: 'var(--admin-muted)' }}
+                              title={h.review_notes || ''}
+                            >
+                              v{h.version} · {new Date(h.published_at).toLocaleDateString('zh-CN')}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </AdminSectionCard>
+              </>
             )}
           </div>
         </div>
-        </>}
-      </AdminPageShell>
-    </div>
+      </div>
+    </AdminPageShell>
   );
-}
-
-export default function DNAReviewPage() {
-  return <DNAReviewContent />;
 }

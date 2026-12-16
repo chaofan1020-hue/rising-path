@@ -1,7 +1,5 @@
-'use client';
-
-import { AdminJobsPanel } from '@/components/admin/jobs-panel';
+import { AdminJobsWorkspace } from '@/components/admin/jobs-workspace';
 
 export default function AdminJobsPage() {
-  return <AdminJobsPanel />;
+  return <AdminJobsWorkspace />;
 }

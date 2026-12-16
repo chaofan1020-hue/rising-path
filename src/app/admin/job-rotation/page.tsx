@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
 
-export default function LegacyJobRotationPage() {
-  redirect('/admin/jobs/sync');
+export default function AdminJobRotationRedirect() {
+  redirect('/admin/jobs?tab=sync');
 }

@@ -1,237 +1,254 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import {
-  Activity,
-  Briefcase,
-  Coins,
-  FileText,
-  Globe,
-  HeartPulse,
-  Loader2,
-  Radio,
-  Send,
-  TrendingUp,
-  Users,
-} from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Activity, ArrowUpRight, BriefcaseBusiness, FileText, Globe, RefreshCw, Send, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AdminPageShell } from '@/components/admin/page-shell';
-import { APPLICATION_STATUS_LABELS } from '@/components/admin/format';
+import {
+  AdminBanner,
+  AdminEmptyState,
+  AdminKpiCard,
+  AdminSectionCard,
+  AdminSegmentedTabs,
+  AdminTableSkeleton,
+} from '@/components/admin/ui-primitives';
+import {
+  CompactBarList,
+  OverviewHealthPulse,
+  TrendBars,
+  type ServiceHealthData,
+} from '@/components/admin/overview-widgets';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 import { studentDisplayName } from '@/lib/admin-student-identity';
 import type { AdminAnalyticsData as AnalyticsData } from '@/lib/admin-analytics';
 
-const RANGE_LABELS = { '7d': '近 7 天', '30d': '近 30 天', '90d': '近 90 天', all: '全部' } as const;
-const SHORTCUTS = [
-  { href: '/admin/students', label: '学员', icon: Users },
-  { href: '/admin/jobs', label: '岗位', icon: Briefcase },
-  { href: '/admin/jobs/sync', label: '同步', icon: Radio },
-  { href: '/admin/quality', label: '质量', icon: Activity },
-  { href: '/admin/usage', label: '用量', icon: TrendingUp },
-  { href: '/admin/health', label: '健康', icon: HeartPulse },
-  { href: '/admin/credits', label: '积分', icon: Coins },
+type RangeKey = '7d' | '30d' | '90d' | 'all';
+
+const RANGE_TABS: Array<{ id: RangeKey; label: string }> = [
+  { id: '7d', label: '近 7 天' },
+  { id: '30d', label: '近 30 天' },
+  { id: '90d', label: '近 90 天' },
+  { id: 'all', label: '全部' },
 ];
 
-function BarList({ items, color }: { items: [string, number][]; color: string }) {
-  const max = Math.max(...items.map(([, count]) => count), 1);
-  return (
-    <div className="space-y-3">
-      {items.map(([label, count]) => (
-        <div key={label} className="space-y-1">
-          <div className="flex justify-between text-sm">
-            <span className="truncate pr-2">{label}</span>
-            <span className="text-muted-foreground">{count}</span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-muted">
-            <div className={`h-full rounded-full ${color}`} style={{ width: `${Math.round((count / max) * 100)}%` }} />
-          </div>
-        </div>
-      ))}
-      {items.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">暂无数据</p>}
-    </div>
-  );
-}
+const fmt = (n: number | null | undefined) => new Intl.NumberFormat('zh-CN').format(Number(n || 0));
 
 export function AdminOverviewPanel({ initialAnalytics }: { initialAnalytics: AnalyticsData | null }) {
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(initialAnalytics);
   const [loading, setLoading] = useState(initialAnalytics === null);
   const [error, setError] = useState('');
-  const [range, setRange] = useState<keyof typeof RANGE_LABELS>('7d');
-  // The default range already arrived with the server-rendered HTML.
+  const [range, setRange] = useState<RangeKey>('7d');
+  const [health, setHealth] = useState<ServiceHealthData | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
   const skipInitialFetch = useRef(initialAnalytics !== null);
+
+  const fetchAnalytics = useCallback(async (targetRange: RangeKey) => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await fetch(`/api/admin/analytics?range=${targetRange}`, { cache: 'no-store' });
+      const json = await response.json();
+      if (!response.ok) throw new Error(json.error?.message || '分析数据加载失败');
+      setAnalytics(json.data || null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '分析数据加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const fetchHealth = useCallback(async (force = false) => {
+    setHealthLoading(true);
+    try {
+      const response = await fetch(`/api/admin/service-health?range=24h${force ? '&refresh=1' : ''}`, {
+        cache: 'no-store',
+      });
+      const json = await response.json();
+      if (response.ok) setHealth(json.data || null);
+    } catch {
+      // Non-fatal
+    } finally {
+      setHealthLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (skipInitialFetch.current && range === '7d') {
       skipInitialFetch.current = false;
       return;
     }
-    let cancelled = false;
-    setLoading(true);
-    setError('');
-    void fetch(`/api/admin/analytics?range=${range}`, { cache: 'no-store' })
-      .then(async (response) => {
-        const json = await response.json();
-        if (!response.ok) {
-          const required = Array.isArray(json.error?.requiredMigrations) ? `（所需迁移：${json.error.requiredMigrations.join('、')}）` : '';
-          throw new Error(`${json.error?.message || '分析数据加载失败'}${required}`);
-        }
-        if (!cancelled) setAnalytics(json.data || null);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setAnalytics(null);
-          setError(reason instanceof Error ? reason.message : '分析数据加载失败');
-        }
-      })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [range]);
+    void fetchAnalytics(range);
+  }, [fetchAnalytics, range]);
+
+  useEffect(() => {
+    void fetchHealth(false);
+  }, [fetchHealth]);
 
   return (
-    <AdminPageShell title="工作台" description="核心业务数据与待处理入口" permission={ADMIN_PERMISSIONS.dashboardRead}>
-      <div className="space-y-6">
-        <div className="flex flex-wrap gap-2">
-          {SHORTCUTS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Button key={item.href} variant="outline" size="sm" asChild>
-                <Link href={item.href}><Icon className="mr-1.5 h-4 w-4" />{item.label}</Link>
-              </Button>
-            );
-          })}
-        </div>
+    <AdminPageShell
+      title="运营总览"
+      description="核心业务脉搏、7 日增长趋势与底层服务运行状态"
+      permission={ADMIN_PERMISSIONS.dashboardRead}
+      tabs={<AdminSegmentedTabs items={RANGE_TABS} value={range} onChange={setRange} />}
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 text-xs"
+          disabled={loading && healthLoading}
+          onClick={() => {
+            void fetchAnalytics(range);
+            void fetchHealth(true);
+          }}
+        >
+          <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          刷新数据
+        </Button>
+      }
+    >
+      <div className="space-y-5">
+        {error && <AdminBanner tone="error" message={error} onDismiss={() => setError('')} />}
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          <span className="shrink-0 text-sm text-muted-foreground">时间范围：</span>
-          {(Object.keys(RANGE_LABELS) as Array<keyof typeof RANGE_LABELS>).map((item) => (
-            <Button
-              key={item}
-              variant={range === item ? 'default' : 'outline'}
-              size="sm"
-              className={`h-8 px-3 text-xs ${range === item ? 'admin-lime-btn' : ''}`}
-              onClick={() => setRange(item)}
-            >
-              {RANGE_LABELS[item]}
-            </Button>
-          ))}
-        </div>
-
-        {loading ? (
-          <div className="py-16 text-center">
-            <Loader2 className="mx-auto h-8 w-8 animate-spin text-muted-foreground" />
-            <p className="mt-2 text-sm text-muted-foreground">加载分析数据...</p>
+        {loading && !analytics ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="admin-surface p-5">
+                <div className="admin-skeleton h-3.5 w-24" />
+                <div className="admin-skeleton mt-4 h-7 w-28" />
+                <div className="admin-skeleton mt-3 h-3 w-36" />
+              </div>
+            ))}
           </div>
-        ) : error ? (
-          <div className="rounded-lg border border-dashed p-10 text-center text-sm text-destructive">{error}</div>
-        ) : !analytics ? (
-          <div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">暂无分析数据</div>
-        ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <Stat label="新增 / 总用户" value={`${analytics.overview.recentUsers} / ${analytics.overview.totalUsers}`} icon={<Users className="h-4 w-4" />} />
-              <Stat label="新增 / 总岗位" value={`${analytics.overview.recentJobs} / ${analytics.overview.totalJobs}`} icon={<Briefcase className="h-4 w-4" />} />
-              <Stat label="新增 / 总简历" value={`${analytics.overview.recentResumes} / ${analytics.overview.totalResumes}`} icon={<FileText className="h-4 w-4" />} />
-              <Stat label="新增 / 总网申" value={`${analytics.overview.recentApplications} / ${analytics.overview.totalApplications}`} icon={<Send className="h-4 w-4" />} />
-              <Stat label="AI 选岗次数" value={`${analytics.overview.recentAiMatches} / ${analytics.overview.totalAiMatches}`} icon={<Activity className="h-4 w-4" />} />
-              <Stat label="活跃学员平均操作" value={String(analytics.overview.averageActivityPerActiveUser)} icon={<TrendingUp className="h-4 w-4" />} />
+        ) : analytics ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <AdminKpiCard
+              label="注册学员"
+              value={fmt(analytics.overview.totalUsers)}
+              sub={`当前窗口新增 +${fmt(analytics.overview.recentUsers)} · 活跃 ${fmt(analytics.overview.activeUsers)}`}
+              icon={<Users className="h-3.5 w-3.5" />}
+              tone="lime"
+            />
+            <AdminKpiCard
+              label="在招岗位库"
+              value={fmt(analytics.overview.totalJobs)}
+              sub={`当前窗口新增 +${fmt(analytics.overview.recentJobs)}`}
+              icon={<BriefcaseBusiness className="h-3.5 w-3.5" />}
+              tone="emerald"
+            />
+            <AdminKpiCard
+              label="累计简历解析"
+              value={fmt(analytics.overview.totalResumes)}
+              sub={`当前窗口新增 +${fmt(analytics.overview.recentResumes)}`}
+              icon={<FileText className="h-3.5 w-3.5" />}
+            />
+            <AdminKpiCard
+              label="投递追踪记录"
+              value={fmt(analytics.overview.totalApplications)}
+              sub={`当前窗口新增 +${fmt(analytics.overview.recentApplications)}`}
+              icon={<Send className="h-3.5 w-3.5" />}
+            />
+          </div>
+        ) : null}
+
+        <OverviewHealthPulse health={health} loading={healthLoading} />
+
+        <div className="grid gap-4 lg:grid-cols-5">
+          <AdminSectionCard
+            className="lg:col-span-3"
+            title="近 7 天核心行为趋势"
+            description="简历上传与岗位投递日度分布"
+            actions={<Activity className="h-4 w-4" style={{ color: 'var(--admin-muted-2)' }} />}
+          >
+            {loading && !analytics ? (
+              <div className="admin-skeleton h-44 w-full" />
+            ) : (
+              <TrendBars days={analytics?.charts.dailyStats || []} />
+            )}
+          </AdminSectionCard>
+
+          <AdminSectionCard
+            className="lg:col-span-2"
+            title="热门地区分布"
+            description="按在招岗位数排序（Top 6）"
+            actions={<Globe className="h-4 w-4" style={{ color: 'var(--admin-muted-2)' }} />}
+          >
+            {loading && !analytics ? (
+              <div className="space-y-3">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="admin-skeleton h-6 w-full" />
+                ))}
+              </div>
+            ) : (
+              <CompactBarList
+                items={Object.entries(analytics?.charts.jobsByRegion || {})
+                  .sort(([, a], [, b]) => b - a)
+                  .slice(0, 6)}
+              />
+            )}
+          </AdminSectionCard>
+        </div>
+
+        <AdminSectionCard
+          title="近期活跃学员"
+          description="点击学员姓名进入个人工作台查看简历、面试与积分明细"
+          noPadding
+          actions={
+            <Button variant="ghost" size="sm" className="h-7 text-xs" asChild>
+              <Link href="/admin/students">
+                全部学员
+                <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          }
+        >
+          {loading && !analytics ? (
+            <AdminTableSkeleton rows={5} cols={4} />
+          ) : !analytics || analytics.userActivity.length === 0 ? (
+            <AdminEmptyState icon={<Users className="h-5 w-5" />} title="当前时间窗口暂无活跃学员" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left">
+                    <th className="px-5 py-2.5">学员</th>
+                    <th className="px-5 py-2.5 text-right">简历</th>
+                    <th className="px-5 py-2.5 text-right">投递</th>
+                    <th className="px-5 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analytics.userActivity.slice(0, 8).map((user) => (
+                    <tr key={user.userId}>
+                      <td className="px-5 py-3 font-medium">
+                        <Link
+                          href={`/admin/students/${encodeURIComponent(user.userId)}`}
+                          className="hover:underline"
+                          style={{ color: 'var(--admin-ink)' }}
+                        >
+                          {studentDisplayName(user.userName)}
+                        </Link>
+                      </td>
+                      <td className="px-5 py-3 text-right tabular-nums">{fmt(user.resumes)}</td>
+                      <td className="px-5 py-3 text-right tabular-nums">{fmt(user.applications)}</td>
+                      <td className="px-5 py-3 text-right">
+                        <Link
+                          href={`/admin/students/${encodeURIComponent(user.userId)}`}
+                          className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+                          style={{ color: 'var(--admin-muted)' }}
+                        >
+                          查看详情
+                          <ArrowUpRight className="h-3 w-3" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-
-            <div className="grid gap-4 lg:grid-cols-3">
-              <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2 text-base"><Globe className="h-4 w-4" />岗位地区分布</CardTitle></CardHeader>
-                <CardContent>
-                  <BarList items={Object.entries(analytics.charts.jobsByRegion).sort(([, left], [, right]) => right - left).slice(0, 6)} color="bg-zinc-900 dark:bg-zinc-100" />
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2 text-base"><Activity className="h-4 w-4" />岗位方向分布</CardTitle></CardHeader>
-                <CardContent>
-                  <BarList items={Object.entries(analytics.charts.jobsByDirection).sort(([, left], [, right]) => right - left).slice(0, 6)} color="bg-zinc-700 dark:bg-zinc-300" />
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2 text-base"><Send className="h-4 w-4" />范围内网申状态</CardTitle></CardHeader>
-                <CardContent>
-                  <BarList
-                    items={Object.entries(analytics.charts.applicationsByStatus).map(([status, count]) => [APPLICATION_STATUS_LABELS[status] || status, count])}
-                    color="bg-zinc-500"
-                  />
-                </CardContent>
-              </Card>
-            </div>
-
-            <Card>
-              <CardHeader><CardTitle className="flex items-center gap-2 text-base"><TrendingUp className="h-4 w-4" />近 7 天活跃趋势</CardTitle></CardHeader>
-              <CardContent>
-                <div className="flex h-40 items-end gap-2">
-                  {analytics.charts.dailyStats.map((day) => {
-                    const max = Math.max(...analytics.charts.dailyStats.map((item) => Math.max(item.resumes, item.applications, item.aiMatches)), 1);
-                    return (
-                      <div key={day.date} className="flex flex-1 flex-col items-center gap-1">
-                        <div className="flex w-full flex-1 items-end justify-center gap-0.5">
-                          <div className="w-2.5 rounded-t bg-emerald-500" style={{ height: `${(day.resumes / max) * 100}%`, minHeight: day.resumes ? 3 : 0 }} title={`简历 ${day.resumes}`} />
-                          <div className="w-2.5 rounded-t bg-sky-600" style={{ height: `${(day.applications / max) * 100}%`, minHeight: day.applications ? 3 : 0 }} title={`网申 ${day.applications}`} />
-                          <div className="w-2.5 rounded-t bg-zinc-700" style={{ height: `${(day.aiMatches / max) * 100}%`, minHeight: day.aiMatches ? 3 : 0 }} title={`AI 选岗 ${day.aiMatches}`} />
-                        </div>
-                        <span className="text-xs text-muted-foreground">{new Date(day.date).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="mt-4 flex justify-center gap-4 text-xs text-muted-foreground">
-                  <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded bg-emerald-500" />简历</span>
-                  <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded bg-sky-600" />网申</span>
-                  <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded bg-zinc-700" />AI 选岗</span>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader><CardTitle className="flex items-center gap-2 text-base"><Users className="h-4 w-4" />学员活跃度</CardTitle></CardHeader>
-              <CardContent>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="border-b text-left text-muted-foreground">
-                      <tr><th className="py-2">学员</th><th className="py-2 text-right">简历</th><th className="py-2 text-right">网申</th><th className="py-2 text-right">AI 选岗</th></tr>
-                    </thead>
-                    <tbody>
-                      {analytics.userActivity.slice(0, 10).map((user) => (
-                        <tr key={user.userId} className="border-b last:border-0">
-                          <td className="py-3">
-                            <Link href={`/admin/students/${encodeURIComponent(user.userId)}`} className="font-medium hover:underline">
-                              {studentDisplayName(user.userName)}
-                            </Link>
-                          </td>
-                          <td className="py-3 text-right">{user.resumes}</td>
-                          <td className="py-3 text-right">{user.applications}</td>
-                          <td className="py-3 text-right">{user.aiMatches}</td>
-                        </tr>
-                      ))}
-                      {analytics.userActivity.length === 0 && (
-                        <tr><td colSpan={4} className="py-8 text-center text-muted-foreground">暂无学员活动</td></tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
-          </>
-        )}
+          )}
+        </AdminSectionCard>
       </div>
     </AdminPageShell>
-  );
-}
-
-function Stat({ label, value, icon }: { label: string; value: string; icon: React.ReactNode }) {
-  return (
-    <Card>
-      <CardContent className="pt-5">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">{icon}{label}</div>
-        <p className="mt-2 text-xl font-semibold tabular-nums">{value}</p>
-      </CardContent>
-    </Card>
   );
 }

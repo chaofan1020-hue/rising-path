@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import { AdminAuditPanel } from '@/components/admin/audit-panel';
-
-export default function AdminAuditPage() {
-  return <AdminAuditPanel />;
+export default function AdminAuditRedirect() {
+  redirect('/admin/settings?tab=audit');
 }

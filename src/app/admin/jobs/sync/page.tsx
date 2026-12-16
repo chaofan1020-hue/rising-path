@@ -1,4 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-export { default } from '../../job-sync-dashboard/page';
-
+export default function AdminJobsSyncRedirect() {
+  redirect('/admin/jobs?tab=sync');
+}

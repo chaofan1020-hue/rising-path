@@ -1,7 +1,5 @@
-'use client';
-
-import { AdminSettingsPanel } from '@/components/admin/settings-panel';
+import { AdminSystemWorkspace } from '@/components/admin/system-workspace';
 
 export default function AdminSettingsPage() {
-  return <AdminSettingsPanel />;
+  return <AdminSystemWorkspace />;
 }

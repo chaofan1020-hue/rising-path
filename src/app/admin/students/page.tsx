@@ -2,14 +2,29 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ChevronLeft, ChevronRight, Loader2, Search, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Loader2, Search, Trash2, Users } from 'lucide-react';
 import { AdminPageShell } from '@/components/admin/page-shell';
+import {
+  AdminBanner,
+  AdminEmptyState,
+  AdminPagination,
+  AdminSectionCard,
+  AdminTableSkeleton,
+} from '@/components/admin/ui-primitives';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { useAdminPermissions } from '@/components/admin-shell';
 import { StudentIdentity } from '@/components/admin/student-identity';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
@@ -36,8 +51,8 @@ type Student = {
   last_activity_at: string;
 };
 
-const pageSize = 25;
-const number = (value: number) => new Intl.NumberFormat('zh-CN').format(Number(value || 0));
+const PAGE_SIZE = 25;
+const fmt = (value: number) => new Intl.NumberFormat('zh-CN').format(Number(value || 0));
 
 function relativeTime(value: string) {
   const delta = Date.now() - new Date(value).getTime();
@@ -49,29 +64,6 @@ function relativeTime(value: string) {
   const days = Math.round(hours / 24);
   if (days < 30) return `${days} 天前`;
   return new Date(value).toLocaleDateString('zh-CN');
-}
-
-function MetricCell({
-  label,
-  value,
-  href,
-}: {
-  label: string;
-  value: string;
-  href?: string;
-}) {
-  const content = (
-    <>
-      <span className="block text-[11px] font-medium tracking-wide text-zinc-500">{label}</span>
-      <span className="mt-1.5 block text-sm font-medium tabular-nums text-zinc-900 dark:text-zinc-100">{value}</span>
-    </>
-  );
-  if (!href) return <div className="min-w-[5.75rem]">{content}</div>;
-  return (
-    <Link href={href} className="min-w-[5.75rem] rounded-md px-1 py-0.5 hover:bg-zinc-50 dark:hover:bg-zinc-900">
-      {content}
-    </Link>
-  );
 }
 
 export default function AdminStudentsPage() {
@@ -95,7 +87,7 @@ export default function AdminStudentsPage() {
     const timer = window.setTimeout(() => {
       setPage(1);
       setSearch(searchInput);
-    }, 300);
+    }, 280);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
@@ -104,15 +96,12 @@ export default function AdminStudentsPage() {
     let cancelled = false;
     setLoading(true);
     setError('');
-    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), sort });
+    const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort });
     if (search) params.set('search', search);
     void fetch(`/api/admin/students?${params.toString()}`, { cache: 'no-store' })
       .then(async (response) => {
         const json = await response.json();
-        if (!response.ok) {
-          const required = Array.isArray(json.error?.requiredMigrations) ? `（所需迁移：${json.error.requiredMigrations.join('、')}）` : '';
-          throw new Error(`${json.error?.message || '加载学生目录失败'}${required}`);
-        }
+        if (!response.ok) throw new Error(json.error?.message || '加载学员目录失败');
         if (!cancelled) {
           setStudents(json.data || []);
           setTotal(Number(json.meta?.total || 0));
@@ -122,11 +111,15 @@ export default function AdminStudentsPage() {
         if (!cancelled) {
           setStudents([]);
           setTotal(0);
-          setError(reason instanceof Error ? reason.message : '加载学生目录失败');
+          setError(reason instanceof Error ? reason.message : '加载学员目录失败');
         }
       })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [allowed, page, permissionsLoading, search, sort]);
 
   const deleteStudent = async () => {
@@ -152,104 +145,166 @@ export default function AdminStudentsPage() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
   return (
     <AdminPageShell
-      title="学员与简历"
-      description="没有姓名时用邮箱名区分。可搜姓名、邮箱、学校或短码。"
+      title="学员管理"
+      description="支持按姓名、邮箱、院校或短码检索；点击任意学员进入简历、面试与积分工作台"
       permission={ADMIN_PERMISSIONS.usersRead}
-      actions={<span className="text-xs font-medium" style={{ color: 'var(--admin-muted)' }}>共 {number(total)} 名</span>}
     >
-      <Card>
-        <CardContent className="p-5 sm:p-6">
-          <div className="mb-5 flex flex-col gap-3 sm:flex-row">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="搜索姓名、邮箱、学校或短码" className="pl-9" />
+      <div className="space-y-4">
+        {error && <AdminBanner tone="error" message={error} onDismiss={() => setError('')} />}
+
+        <AdminSectionCard
+          noPadding
+          title={`学员目录（${fmt(total)}）`}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-56 sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5" style={{ color: 'var(--admin-muted-2)' }} />
+                <Input
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="搜姓名 / 邮箱 / 学校 / 短码"
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <Select
+                value={sort}
+                onValueChange={(v) => {
+                  setSort(v);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-8 w-36 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="recent_activity">按最近活跃</SelectItem>
+                  <SelectItem value="newest">按注册时间</SelectItem>
+                  <SelectItem value="tokens">按 AI 消耗</SelectItem>
+                  <SelectItem value="applications">按投递数</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Select value={sort} onValueChange={(value) => { setPage(1); setSort(value); }}>
-              <SelectTrigger className="w-full sm:w-44"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="recent_activity">最近活跃</SelectItem>
-                <SelectItem value="ai_usage">AI Token 用量</SelectItem>
-                <SelectItem value="resumes">简历数量</SelectItem>
-                <SelectItem value="interviews">面试次数</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {error ? <div className="py-10 text-center text-sm text-destructive">{error}</div> : (
-            <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {loading ? (
-                <div className="py-16 text-center"><Loader2 className="mx-auto h-5 w-5 animate-spin" /></div>
-              ) : students.map((student) => {
-                const href = `/admin/students/${encodeURIComponent(student.user_id)}`;
-                return (
-                  <div key={student.user_id} className="flex flex-col gap-5 py-5 first:pt-2 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="min-w-0 flex-1 lg:max-w-md xl:max-w-lg">
-                      <StudentIdentity
-                        student={identityFromDirectoryRow(student)}
-                        href={href}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-start gap-x-8 gap-y-4 lg:justify-end lg:pl-8">
-                      <MetricCell label="简历" value={number(student.resume_count)} href={`${href}?tab=resumes`} />
-                      <MetricCell label="网申" value={number(student.application_count)} href={`${href}?tab=applications`} />
-                      <MetricCell label="面试" value={number(student.interview_count)} href={`${href}?tab=interviews`} />
-                      <MetricCell label="AI 调用" value={number(student.ai_call_count)} />
-                      <MetricCell label="最近活跃" value={relativeTime(student.last_activity_at)} />
-                      {canDelete && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="mt-1 text-destructive hover:text-destructive"
-                          onClick={() => { setDeleteError(''); setConfirmCode(''); setPendingDelete(student); }}
-                        >
-                          <Trash2 className="mr-1.5 h-3.5 w-3.5" />删除
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-              {!loading && students.length === 0 && <div className="py-12 text-center text-sm text-muted-foreground">没有匹配的学员</div>}
+          }
+        >
+          {loading ? (
+            <AdminTableSkeleton rows={8} cols={6} />
+          ) : students.length === 0 ? (
+            <AdminEmptyState
+              icon={<Users className="h-5 w-5" />}
+              title="没有匹配的学员"
+              description="尝试缩短关键词，或清空搜索条件查看全部记录。"
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[780px] text-sm">
+                <thead>
+                  <tr className="text-left">
+                    <th className="px-5 py-2.5">学员身份</th>
+                    <th className="px-4 py-2.5 text-right">简历</th>
+                    <th className="px-4 py-2.5 text-right">面试</th>
+                    <th className="px-4 py-2.5 text-right">投递</th>
+                    <th className="px-4 py-2.5 text-right">AI 调用</th>
+                    <th className="px-4 py-2.5 text-right">最近活跃</th>
+                    <th className="px-5 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {students.map((student) => (
+                    <tr key={student.user_id}>
+                      <td className="px-5 py-3">
+                        <StudentIdentity
+                          student={identityFromDirectoryRow(student)}
+                          href={`/admin/students/${encodeURIComponent(student.user_id)}`}
+                        />
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{fmt(student.resume_count)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{fmt(student.interview_count)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{fmt(student.application_count)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums" style={{ color: 'var(--admin-muted)' }}>
+                        {fmt(student.ai_call_count)}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs tabular-nums" style={{ color: 'var(--admin-muted)' }}>
+                        {relativeTime(student.last_activity_at || student.created_at)}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" asChild>
+                            <Link href={`/admin/students/${encodeURIComponent(student.user_id)}`}>
+                              详情
+                              <ArrowUpRight className="ml-1 h-3 w-3" />
+                            </Link>
+                          </Button>
+                          {canDelete && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0 text-rose-600 hover:text-rose-700"
+                              onClick={() => {
+                                setPendingDelete(student);
+                                setConfirmCode('');
+                                setDeleteError('');
+                              }}
+                              title="删除学员账号"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-          <div className="mt-5 flex items-center justify-between border-t border-zinc-200 pt-4 text-sm text-muted-foreground dark:border-zinc-800">
-            <span>第 {page} / {totalPages} 页</span>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((value) => value - 1)}><ChevronLeft className="mr-1 h-4 w-4" />上一页</Button>
-              <Button variant="outline" size="sm" disabled={page >= totalPages || loading} onClick={() => setPage((value) => value + 1)}>下一页<ChevronRight className="ml-1 h-4 w-4" /></Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-      <AlertDialog open={Boolean(pendingDelete)} onOpenChange={(open) => { if (!open && !deleting) { setPendingDelete(null); setConfirmCode(''); } }}>
+
+          <AdminPagination
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            label="名学员"
+            onPageChange={setPage}
+            disabled={loading}
+          />
+        </AdminSectionCard>
+      </div>
+
+      <AlertDialog open={Boolean(pendingDelete)} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除学员账号</AlertDialogTitle>
+            <AlertDialogTitle>确认永久删除该学员账号？</AlertDialogTitle>
             <AlertDialogDescription>
-              将永久删除 {pendingDelete?.display_name || '该学员'} 的账号、简历、网申和面试数据，无法恢复。请输入短码 {pendingDelete ? (pendingDelete.public_code || studentPublicCode(pendingDelete.user_id)) : ''} 确认。
+              将清除其简历、面试记录与认证身份且无法撤销。请输入短码{' '}
+              <strong className="font-mono">{pendingDelete ? (pendingDelete.public_code || studentPublicCode(pendingDelete.user_id)) : ''}</strong>{' '}
+              以确认操作。
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="student-delete-code">学员短码</Label>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="delete-confirm-code" className="text-xs">确认短码</Label>
             <Input
-              id="student-delete-code"
+              id="delete-confirm-code"
               value={confirmCode}
-              onChange={(event) => setConfirmCode(event.target.value)}
-              placeholder="LV-XXXXXXXX"
-              autoComplete="off"
+              onChange={(e) => setConfirmCode(e.target.value)}
+              placeholder="输入上方短码"
             />
-            {deleteError && <p className="text-sm text-destructive">{deleteError}</p>}
+            {deleteError && <p className="text-xs text-rose-600">{deleteError}</p>}
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={(e) => {
+                e.preventDefault();
+                void deleteStudent();
+              }}
               disabled={deleting || !confirmCode.trim()}
-              onClick={(event) => { event.preventDefault(); void deleteStudent(); }}
+              className="bg-rose-600 text-white hover:bg-rose-700"
             >
-              {deleting ? '删除中...' : '确认删除'}
+              {deleting ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+              确认删除
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,7 +1,5 @@
-'use client';
+import { redirect } from 'next/navigation';
 
-import { AdminJobReviewPanel } from '@/components/admin/job-review-panel';
-
-export default function AdminJobReviewPage() {
-  return <AdminJobReviewPanel />;
+export default function AdminJobsReviewRedirect() {
+  redirect('/admin/jobs?tab=review');
 }
