@@ -1,0 +1,499 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-14T11:30:00+08:00",
+  "description": "AI 选岗评测画像集（R-0）。profile 字段对齐 resumes.profile，segmentation 字段对齐 resumes.segmentation；execution 是本轮评测使用的搜索配置（地区标签 / 岗位类型 / 签证偏好 / 职能方向）。",
+  "profiles": [
+    {
+      "id": "p1-us-swe-newgrad",
+      "label": "应届 · Tier1 · 对口 · 美国 · 软件工程",
+      "profile": {
+        "education": [
+          {
+            "school": "Cornell University",
+            "degree": "MEng",
+            "major": "Computer Science",
+            "startYear": 2024,
+            "endYear": 2026,
+            "gpa": "3.8",
+            "qsEstimate": 13
+          }
+        ],
+        "internships": [
+          {
+            "company": "Amazon",
+            "role": "Software Development Engineer Intern",
+            "startDate": "2025-05",
+            "endDate": "2025-08",
+            "months": 3,
+            "isInternship": true,
+            "highlights": [
+              "Shipped a React + TypeScript console used by 40+ engineers",
+              "Cut P95 API latency by 32% with a Redis cache and query rewrite"
+            ]
+          },
+          {
+            "company": "ByteDance",
+            "role": "Backend Engineer Intern",
+            "startDate": "2025-01",
+            "endDate": "2025-04",
+            "months": 3,
+            "isInternship": true,
+            "highlights": [
+              "Built Go services handling 1.2M daily tasks",
+              "Added idempotency keys to the payment callback"
+            ]
+          }
+        ],
+        "workExperience": [],
+        "projects": [
+          {
+            "name": "Distributed Job Queue",
+            "role": "Lead",
+            "techStack": ["TypeScript", "Node.js", "PostgreSQL", "Redis", "Docker"],
+            "outcomes": ["Handled 1.2M tasks/day with at-least-once delivery"]
+          }
+        ],
+        "skills": ["TypeScript", "Python", "React", "Node.js", "PostgreSQL", "Redis", "AWS", "Docker", "Kubernetes", "GraphQL"],
+        "certificates": ["AWS Certified Developer - Associate"],
+        "intention": {
+          "roles": ["Software Engineer", "Backend Engineer"],
+          "locations": ["美国"],
+          "industries": ["Technology"],
+          "targetCompanies": ["Amazon", "Microsoft", "Google"],
+          "workAuthorization": "F-1 OPT",
+          "visaStatus": "us_f1_opt",
+          "availableFrom": "2026-07"
+        },
+        "meta": {
+          "pages": 1,
+          "wordDensity": "normal",
+          "resumeLanguage": "en"
+        }
+      },
+      "segmentation": {
+        "careerStage": "senior",
+        "careerStageReason": "2026 年毕业，无全职工作经历，按校招全职处理",
+        "schoolTier": 1,
+        "schoolTierSource": "builtin",
+        "qsBand": "top20",
+        "targetSchoolHits": [],
+        "majorMatch": "aligned",
+        "majorMatchNote": "计算机科学对口软件工程",
+        "targetRole": "Software Engineer",
+        "regions": ["us"],
+        "regionSource": "intention",
+        "experienceQuality": {
+          "internshipCount": 2,
+          "bigNameCount": 2,
+          "totalMonths": 6,
+          "quantifiedDensity": "high"
+        },
+        "summary": "Tier1 CS 应届，两段大厂后端/全栈实习，目标美国校招 SWE。"
+      },
+      "execution": {
+        "regionLabels": ["美国"],
+        "jobTypes": ["校招"],
+        "sponsorship": "exclude_no",
+        "directions": ["SDE"],
+        "goldRegionPatterns": ["%United States%", "%USA%", "%California%", "%New York%"],
+        "goldScanPages": 4
+      }
+    },
+    {
+      "id": "p2-uk-finance-newgrad",
+      "label": "应届 · Tier2 · 跨专业相关 · 英国 · 金融",
+      "profile": {
+        "education": [
+          {
+            "school": "University of Warwick",
+            "degree": "BSc",
+            "major": "Mathematics",
+            "startYear": 2023,
+            "endYear": 2026,
+            "gpa": "First Class",
+            "qsEstimate": 69
+          }
+        ],
+        "internships": [
+          {
+            "company": "Deloitte",
+            "role": "Audit Intern",
+            "startDate": "2025-06",
+            "endDate": "2025-08",
+            "months": 3,
+            "isInternship": true,
+            "highlights": [
+              "Tested 12 audit workpapers and flagged two revenue-recognition issues"
+            ]
+          },
+          {
+            "company": "HSBC",
+            "role": "Risk Analyst Intern",
+            "startDate": "2025-01",
+            "endDate": "2025-03",
+            "months": 2,
+            "isInternship": true,
+            "highlights": [
+              "Built a SQL dashboard for counterparty exposure covering 8 portfolios"
+            ]
+          }
+        ],
+        "workExperience": [],
+        "projects": [
+          {
+            "name": "FTSE 100 Valuation Model",
+            "role": "Author",
+            "techStack": ["Excel", "Python", "Bloomberg Terminal"],
+            "outcomes": ["DCF and comparables model for three FTSE 100 retailers"]
+          }
+        ],
+        "skills": ["Excel", "SQL", "Python", "Financial Modeling", "Bloomberg Terminal", "PowerPoint", "Valuation"],
+        "certificates": ["CFA Level I Candidate"],
+        "intention": {
+          "roles": ["Investment Banking Analyst", "Financial Analyst"],
+          "locations": ["英国"],
+          "industries": ["Financial Services"],
+          "targetCompanies": ["Goldman Sachs", "J.P. Morgan", "HSBC"],
+          "workAuthorization": "UK Student Visa",
+          "visaStatus": "uk_student",
+          "availableFrom": "2026-09"
+        },
+        "meta": {
+          "pages": 1,
+          "wordDensity": "normal",
+          "resumeLanguage": "en"
+        }
+      },
+      "segmentation": {
+        "careerStage": "senior",
+        "careerStageReason": "2026 年毕业，两段金融相关实习，按校招处理",
+        "schoolTier": 2,
+        "schoolTierSource": "builtin",
+        "qsBand": "top100",
+        "targetSchoolHits": [],
+        "majorMatch": "related",
+        "majorMatchNote": "数学背景投金融，相关但非金融本专业",
+        "targetRole": "Investment Banking Analyst",
+        "regions": ["uk"],
+        "regionSource": "intention",
+        "experienceQuality": {
+          "internshipCount": 2,
+          "bigNameCount": 2,
+          "totalMonths": 5,
+          "quantifiedDensity": "medium"
+        },
+        "summary": "Tier2 数学应届，审计 + 风控实习，目标英国校招投行/金融分析。"
+      },
+      "execution": {
+        "regionLabels": ["英国"],
+        "jobTypes": ["校招"],
+        "sponsorship": "exclude_no",
+        "directions": ["Finance", "Quant", "Risk"],
+        "goldRegionPatterns": ["%United Kingdom%", "%London%", "%England%", "%Scotland%"],
+        "goldScanPages": 8
+      }
+    },
+    {
+      "id": "p3-cn-product-newgrad",
+      "label": "应届 · Tier3 · 跨专业 · 国内一线 · 产品",
+      "profile": {
+        "education": [
+          {
+            "school": "杭州电子科技大学",
+            "degree": "BA",
+            "major": "English",
+            "startYear": 2022,
+            "endYear": 2026,
+            "gpa": "3.6"
+          }
+        ],
+        "internships": [
+          {
+            "company": "字节跳动",
+            "role": "产品运营实习生",
+            "startDate": "2025-06",
+            "endDate": "2025-09",
+            "months": 4,
+            "isInternship": true,
+            "highlights": [
+              "负责 3 个活动专题，累计曝光 120 万，转化率提升 18%"
+            ]
+          },
+          {
+            "company": "小红书",
+            "role": "产品实习生",
+            "startDate": "2025-01",
+            "endDate": "2025-04",
+            "months": 3,
+            "isInternship": true,
+            "highlights": [
+              "独立完成搜索筛选器需求文档，上线后筛选使用率提升 9%"
+            ]
+          }
+        ],
+        "workExperience": [],
+        "projects": [
+          {
+            "name": "校园求职社区",
+            "role": "产品负责人",
+            "techStack": ["Figma", "Axure", "SQL"],
+            "outcomes": ["冷启动 2,000 名用户，次周留存 41%"]
+          }
+        ],
+        "skills": ["Axure", "Figma", "SQL", "用户研究", "数据分析", "项目管理", "文案"],
+        "certificates": [],
+        "intention": {
+          "roles": ["Product Manager", "产品经理"],
+          "locations": ["国内一线"],
+          "industries": ["互联网"],
+          "targetCompanies": ["字节跳动", "腾讯", "阿里巴巴"],
+          "workAuthorization": "无需工作许可",
+          "visaStatus": "cn_no_visa",
+          "visaByRegion": {
+            "cn_t1": "cn_no_visa"
+          },
+          "availableFrom": "2026-07"
+        },
+        "meta": {
+          "pages": 1,
+          "wordDensity": "normal",
+          "resumeLanguage": "zh"
+        }
+      },
+      "segmentation": {
+        "careerStage": "senior",
+        "careerStageReason": "2026 年毕业，两段互联网产品/运营实习，按校招处理",
+        "schoolTier": 3,
+        "schoolTierSource": "builtin",
+        "qsBand": "unknown",
+        "targetSchoolHits": [],
+        "majorMatch": "unrelated",
+        "majorMatchNote": "英语专业跨产品，专业不对口",
+        "targetRole": "Product Manager",
+        "regions": ["cn_t1"],
+        "regionSource": "intention",
+        "experienceQuality": {
+          "internshipCount": 2,
+          "bigNameCount": 2,
+          "totalMonths": 7,
+          "quantifiedDensity": "high"
+        },
+        "summary": "Tier3 英语应届，两段大厂产品/运营实习，目标国内一线校招产品岗。"
+      },
+      "execution": {
+        "regionLabels": ["国内一线"],
+        "jobTypes": ["校招"],
+        "sponsorship": "any",
+        "directions": ["PM"],
+        "goldRegionPatterns": ["%China%", "%Shanghai%", "%Beijing%", "%Shenzhen%", "%Hangzhou%", "%Guangzhou%", "%中国%", "%上海%", "%北京%", "%深圳%", "%杭州%", "%广州%"],
+        "goldScanPages": 4
+      }
+    },
+    {
+      "id": "p4-sg-data-1to3y",
+      "label": "1–3 年 · Tier2 · 对口 · 新加坡 · 数据分析",
+      "profile": {
+        "education": [
+          {
+            "school": "National University of Singapore",
+            "degree": "MSc",
+            "major": "Statistics",
+            "startYear": 2021,
+            "endYear": 2023,
+            "gpa": "4.3/5",
+            "qsEstimate": 8
+          }
+        ],
+        "internships": [
+          {
+            "company": "Sea",
+            "role": "Data Analyst Intern",
+            "startDate": "2022-05",
+            "endDate": "2022-08",
+            "months": 3,
+            "isInternship": true,
+            "highlights": ["Automated a weekly GMV report that saved 6 analyst hours per week"]
+          }
+        ],
+        "workExperience": [
+          {
+            "company": "Grab",
+            "role": "Data Analyst",
+            "startDate": "2023-07",
+            "endDate": "2025-06",
+            "months": 24,
+            "highlights": [
+              "Owned the driver-incentive A/B testing pipeline across 5 markets",
+              "Built dbt models and a Tableau dashboard used by 30 ops staff"
+            ]
+          },
+          {
+            "company": "Shopee",
+            "role": "Business Analyst",
+            "startDate": "2025-07",
+            "endDate": "2026-12",
+            "months": 12,
+            "highlights": [
+              "Reduced seller churn 7% by identifying at-risk cohorts in SQL"
+            ]
+          }
+        ],
+        "projects": [
+          {
+            "name": "Delivery ETA Prediction",
+            "role": "Data Lead",
+            "techStack": ["Python", "Pandas", "Snowflake", "dbt"],
+            "outcomes": ["Improved ETA MAE by 14% against the baseline"]
+          }
+        ],
+        "skills": ["SQL", "Python", "Pandas", "Tableau", "Power BI", "A/B Testing", "Statistics", "dbt", "Snowflake", "Excel"],
+        "certificates": ["Google Data Analytics Certificate"],
+        "intention": {
+          "roles": ["Data Analyst", "Business Analyst"],
+          "locations": ["新加坡"],
+          "industries": ["Technology", "E-commerce"],
+          "targetCompanies": ["Grab", "Shopee", "Sea"],
+          "workAuthorization": "Singapore EP",
+          "visaStatus": "sg_ep",
+          "availableFrom": "2027-01"
+        },
+        "meta": {
+          "pages": 1,
+          "wordDensity": "normal",
+          "resumeLanguage": "en"
+        }
+      },
+      "segmentation": {
+        "careerStage": "experienced",
+        "careerStageReason": "3 年全职数据分析经历，按社招（1–3 年）处理",
+        "schoolTier": 2,
+        "schoolTierSource": "builtin",
+        "qsBand": "top20",
+        "targetSchoolHits": [],
+        "majorMatch": "aligned",
+        "majorMatchNote": "统计硕士对口数据分析",
+        "targetRole": "Data Analyst",
+        "regions": ["sg"],
+        "regionSource": "intention",
+        "experienceQuality": {
+          "internshipCount": 1,
+          "bigNameCount": 2,
+          "totalMonths": 39,
+          "quantifiedDensity": "high"
+        },
+        "summary": "Tier2 统计硕士，3 年 Grab/Shopee 数据分析，目标新加坡社招数据岗。"
+      },
+      "execution": {
+        "regionLabels": ["新加坡"],
+        "jobTypes": ["社招"],
+        "sponsorship": "exclude_no",
+        "directions": ["Data", "ML/AI"],
+        "goldRegionPatterns": ["%Singapore%"],
+        "goldScanPages": 12,
+        "goldPageSize": 500
+      }
+    },
+    {
+      "id": "p5-us-marketing-1to3y",
+      "label": "1–3 年 · Tier3 · 跨专业相关 · 美国 · 市场营销",
+      "profile": {
+        "education": [
+          {
+            "school": "University of California, Riverside",
+            "degree": "BA",
+            "major": "Communication",
+            "startYear": 2020,
+            "endYear": 2023,
+            "gpa": "3.7"
+          }
+        ],
+        "internships": [
+          {
+            "company": "Ogilvy",
+            "role": "Marketing Intern",
+            "startDate": "2023-01",
+            "endDate": "2023-05",
+            "months": 5,
+            "isInternship": true,
+            "highlights": ["Coordinated a campus campaign that generated 1,800 sign-ups"]
+          }
+        ],
+        "workExperience": [
+          {
+            "company": "Ogilvy",
+            "role": "Marketing Associate",
+            "startDate": "2023-06",
+            "endDate": "2024-11",
+            "months": 17,
+            "highlights": [
+              "Managed a $180K paid social budget at a 3.4x ROAS",
+              "Grew organic Instagram reach 42% in two quarters"
+            ]
+          },
+          {
+            "company": "TikTok",
+            "role": "Growth Marketing Specialist",
+            "startDate": "2024-12",
+            "endDate": "2026-12",
+            "months": 12,
+            "highlights": [
+              "Ran 14 A/B tests on onboarding emails, lifting activation 9%"
+            ]
+          }
+        ],
+        "projects": [
+          {
+            "name": "Creator Referral Program",
+            "role": "Growth Lead",
+            "techStack": ["HubSpot", "SQL", "Google Analytics"],
+            "outcomes": ["Referred 600 creators in one quarter at 22% lower CAC"]
+          }
+        ],
+        "skills": ["SEO", "Google Analytics", "Meta Ads", "Content Marketing", "Copywriting", "HubSpot", "SQL", "A/B Testing", "Email Marketing"],
+        "certificates": ["Google Analytics Certification", "Meta Certified Digital Marketing Associate"],
+        "intention": {
+          "roles": ["Growth Marketing", "Marketing Manager"],
+          "locations": ["美国"],
+          "industries": ["Technology", "Advertising"],
+          "targetCompanies": ["TikTok", "Meta", "Google"],
+          "workAuthorization": "F-1 STEM OPT",
+          "visaStatus": "us_f1_stem_opt",
+          "availableFrom": "2027-01"
+        },
+        "meta": {
+          "pages": 1,
+          "wordDensity": "normal",
+          "resumeLanguage": "en"
+        }
+      },
+      "segmentation": {
+        "careerStage": "experienced",
+        "careerStageReason": "约 2.4 年全职市场经历，按社招（1–3 年）处理",
+        "schoolTier": 3,
+        "schoolTierSource": "builtin",
+        "qsBand": "unknown",
+        "targetSchoolHits": [],
+        "majorMatch": "related",
+        "majorMatchNote": "传播学与市场相关",
+        "targetRole": "Growth Marketing",
+        "regions": ["us"],
+        "regionSource": "intention",
+        "experienceQuality": {
+          "internshipCount": 1,
+          "bigNameCount": 2,
+          "totalMonths": 34,
+          "quantifiedDensity": "high"
+        },
+        "summary": "Tier3 传播学，2.4 年广告公司 + TikTok 增长市场，目标美国社招市场岗。"
+      },
+      "execution": {
+        "regionLabels": ["美国"],
+        "jobTypes": ["社招"],
+        "sponsorship": "exclude_no",
+        "directions": ["MKT"],
+        "goldRegionPatterns": ["%United States%", "%USA%", "%California%", "%New York%"],
+        "goldScanPages": 4
+      }
+    }
+  ]
+}
