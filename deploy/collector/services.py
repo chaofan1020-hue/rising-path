@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
@@ -59,6 +60,8 @@ def _feed_content_signature(job: Job) -> str:
         "description": job.description,
         "location": job.location,
         "country": job.country,
+        "city": job.city,
+        "city_source": job.city_source,
         "department": job.department,
         "industry": job.industry,
         "job_function": job.job_function,
@@ -115,11 +118,1182 @@ def _official_description(payload: dict[str, Any]) -> str | None:
     )
 
 
+# Country inference is deliberately table-driven: a location's last segment is
+# often a US state code, a city, or an ATS placeholder, none of which is a
+# country.  Keep the table local to this module so the collector image keeps
+# the same dependency surface.
+_COUNTRY_NAME_ALIASES: tuple[tuple[str, str], ...] = (
+    ("united states of america", "United States"),
+    ("united states", "United States"),
+    ("u s a", "United States"),
+    ("usa", "United States"),
+    ("u s", "United States"),
+    ("us", "United States"),
+    ("united kingdom", "United Kingdom"),
+    ("great britain", "United Kingdom"),
+    ("northern ireland", "United Kingdom"),
+    ("england", "United Kingdom"),
+    ("scotland", "United Kingdom"),
+    ("wales", "United Kingdom"),
+    ("u k", "United Kingdom"),
+    ("uk", "United Kingdom"),
+    ("canada", "Canada"),
+    ("australia", "Australia"),
+    ("new zealand", "New Zealand"),
+    ("singapore", "Singapore"),
+    ("hong kong", "Hong Kong"),
+    ("macau", "Macau"),
+    ("macao", "Macau"),
+    ("india", "India"),
+    ("japan", "Japan"),
+    ("germany", "Germany"),
+    ("deutschland", "Germany"),
+    ("france", "France"),
+    ("netherlands", "Netherlands"),
+    ("the netherlands", "Netherlands"),
+    ("holland", "Netherlands"),
+    ("nederland", "Netherlands"),
+    ("ireland", "Ireland"),
+    ("republic of ireland", "Ireland"),
+    ("switzerland", "Switzerland"),
+    ("schweiz", "Switzerland"),
+    ("suisse", "Switzerland"),
+    ("israel", "Israel"),
+    ("brazil", "Brazil"),
+    ("brasil", "Brazil"),
+    ("mexico", "Mexico"),
+    ("méxico", "Mexico"),
+    ("philippines", "Philippines"),
+    ("malaysia", "Malaysia"),
+    ("poland", "Poland"),
+    ("polska", "Poland"),
+    ("spain", "Spain"),
+    ("españa", "Spain"),
+    ("espana", "Spain"),
+    ("italy", "Italy"),
+    ("italia", "Italy"),
+    ("sweden", "Sweden"),
+    ("sverige", "Sweden"),
+    ("united arab emirates", "United Arab Emirates"),
+    ("uae", "United Arab Emirates"),
+    ("saudi arabia", "Saudi Arabia"),
+    ("ksa", "Saudi Arabia"),
+    ("south korea", "South Korea"),
+    ("korea", "South Korea"),
+    ("china", "China"),
+    ("taiwan", "Taiwan"),
+    ("thailand", "Thailand"),
+    ("vietnam", "Vietnam"),
+    ("viet nam", "Vietnam"),
+    ("indonesia", "Indonesia"),
+    ("pakistan", "Pakistan"),
+    ("bangladesh", "Bangladesh"),
+    ("sri lanka", "Sri Lanka"),
+    ("nepal", "Nepal"),
+    ("south africa", "South Africa"),
+    ("egypt", "Egypt"),
+    ("morocco", "Morocco"),
+    ("nigeria", "Nigeria"),
+    ("kenya", "Kenya"),
+    ("ghana", "Ghana"),
+    ("argentina", "Argentina"),
+    ("chile", "Chile"),
+    ("peru", "Peru"),
+    ("colombia", "Colombia"),
+    ("costa rica", "Costa Rica"),
+    ("guatemala", "Guatemala"),
+    ("honduras", "Honduras"),
+    ("el salvador", "El Salvador"),
+    ("nicaragua", "Nicaragua"),
+    ("venezuela", "Venezuela"),
+    ("ecuador", "Ecuador"),
+    ("panama", "Panama"),
+    ("uruguay", "Uruguay"),
+    ("paraguay", "Paraguay"),
+    ("bolivia", "Bolivia"),
+    ("dominican republic", "Dominican Republic"),
+    ("puerto rico", "United States"),
+    ("russia", "Russia"),
+    ("russian federation", "Russia"),
+    ("ukraine", "Ukraine"),
+    ("belarus", "Belarus"),
+    ("kazakhstan", "Kazakhstan"),
+    ("azerbaijan", "Azerbaijan"),
+    ("romania", "Romania"),
+    ("bulgaria", "Bulgaria"),
+    ("serbia", "Serbia"),
+    ("croatia", "Croatia"),
+    ("slovenia", "Slovenia"),
+    ("slovakia", "Slovakia"),
+    ("czech republic", "Czechia"),
+    ("czechia", "Czechia"),
+    ("hungary", "Hungary"),
+    ("austria", "Austria"),
+    ("österreich", "Austria"),
+    ("osterreich", "Austria"),
+    ("belgium", "Belgium"),
+    ("luxembourg", "Luxembourg"),
+    ("denmark", "Denmark"),
+    ("norway", "Norway"),
+    ("finland", "Finland"),
+    ("iceland", "Iceland"),
+    ("estonia", "Estonia"),
+    ("latvia", "Latvia"),
+    ("lithuania", "Lithuania"),
+    ("greece", "Greece"),
+    ("cyprus", "Cyprus"),
+    ("malta", "Malta"),
+    ("portugal", "Portugal"),
+    ("turkey", "Turkey"),
+    ("turkiye", "Turkey"),
+    ("türkiye", "Turkey"),
+    ("qatar", "Qatar"),
+    ("kuwait", "Kuwait"),
+    ("bahrain", "Bahrain"),
+    ("oman", "Oman"),
+    ("jordan", "Jordan"),
+    ("lebanon", "Lebanon"),
+    ("laos", "Laos"),
+    ("moldova", "Moldova"),
+    ("niger", "Niger"),
+    ("sudan", "Sudan"),
+    ("tunisia", "Tunisia"),
+)
+
+_US_STATE_NAMES: frozenset[str] = frozenset({
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado",
+    "connecticut", "delaware", "florida", "georgia", "hawaii", "idaho",
+    "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+    "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "new hampshire", "new jersey",
+    "new mexico", "new york", "north carolina", "north dakota", "ohio",
+    "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina",
+    "south dakota", "tennessee", "texas", "utah", "vermont", "virginia",
+    "washington", "west virginia", "wisconsin", "wyoming",
+    "district of columbia",
+})
+
+_US_STATE_CODES: frozenset[str] = frozenset({
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID",
+    "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS",
+    "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK",
+    "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
+    "WI", "WY", "DC", "PR", "VI", "GU", "AS", "MP",
+})
+
+_CA_PROVINCE_NAMES: frozenset[str] = frozenset({
+    "alberta", "british columbia", "manitoba", "new brunswick",
+    "newfoundland and labrador", "newfoundland", "labrador", "nova scotia",
+    "ontario", "prince edward island", "quebec", "saskatchewan",
+    "northwest territories", "nunavut", "yukon",
+})
+
+_CA_PROVINCE_CODES: frozenset[str] = frozenset({
+    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK",
+    "YT",
+})
+
+_AU_STATE_NAMES: frozenset[str] = frozenset({
+    "new south wales", "queensland", "south australia", "tasmania",
+    "western australia", "australian capital territory", "northern territory",
+})
+
+_AU_STATE_CODES: frozenset[str] = frozenset({
+    "NSW", "VIC", "QLD", "SA", "WA", "TAS", "ACT", "NT",
+})
+
+_IN_STATE_NAMES: frozenset[str] = frozenset({
+    "andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh",
+    "goa", "gujarat", "haryana", "himachal pradesh", "jharkhand", "karnataka",
+    "kerala", "madhya pradesh", "maharashtra", "manipur", "meghalaya",
+    "mizoram", "nagaland", "odisha", "punjab", "rajasthan", "sikkim",
+    "tamil nadu", "telangana", "tripura", "uttar pradesh", "uttarakhand",
+    "west bengal",
+})
+
+_BR_STATE_NAMES: frozenset[str] = frozenset({
+    "espirito santo", "espírito santo", "sao paulo", "são paulo",
+    "rio de janeiro", "minas gerais", "bahia", "parana", "paraná",
+    "rio grande do sul", "santa catarina", "pernambuco", "ceara", "ceará",
+    "goias", "goiás", "maranhao", "maranhão", "paraiba", "paraíba",
+    "rio grande do norte", "alagoas", "sergipe", "piaui", "piauí",
+    "tocantins", "acre", "amapa", "amapá", "roraima", "mato grosso",
+    "mato grosso do sul",
+})
+
+_ISO2_COUNTRY: dict[str, str] = {
+    "AE": "United Arab Emirates", "AR": "Argentina", "AT": "Austria",
+    "AU": "Australia", "BD": "Bangladesh", "BE": "Belgium", "BG": "Bulgaria",
+    "BH": "Bahrain", "BO": "Bolivia", "BR": "Brazil", "CA": "Canada",
+    "CH": "Switzerland", "CL": "Chile", "CN": "China", "CO": "Colombia",
+    "CR": "Costa Rica", "CY": "Cyprus", "CZ": "Czechia", "DE": "Germany",
+    "DK": "Denmark", "DO": "Dominican Republic", "EC": "Ecuador",
+    "EE": "Estonia", "EG": "Egypt", "ES": "Spain", "FI": "Finland",
+    "FR": "France", "GB": "United Kingdom", "GR": "Greece", "GT": "Guatemala",
+    "HK": "Hong Kong", "HN": "Honduras", "HR": "Croatia", "HU": "Hungary",
+    "ID": "Indonesia", "IE": "Ireland", "IL": "Israel", "IN": "India",
+    "IS": "Iceland", "IT": "Italy", "JO": "Jordan", "JP": "Japan",
+    "KE": "Kenya", "KR": "South Korea", "KW": "Kuwait", "KZ": "Kazakhstan",
+    "LB": "Lebanon", "LK": "Sri Lanka", "LT": "Lithuania", "LU": "Luxembourg",
+    "LV": "Latvia", "MA": "Morocco", "MT": "Malta", "MX": "Mexico",
+    "MY": "Malaysia", "NG": "Nigeria", "NL": "Netherlands", "NO": "Norway",
+    "NP": "Nepal", "NZ": "New Zealand", "OM": "Oman", "PA": "Panama",
+    "PE": "Peru", "PH": "Philippines", "PK": "Pakistan", "PL": "Poland",
+    "PT": "Portugal", "QA": "Qatar", "RO": "Romania", "RS": "Serbia",
+    "RU": "Russia", "SA": "Saudi Arabia", "SE": "Sweden", "SG": "Singapore",
+    "SI": "Slovenia", "SK": "Slovakia", "TH": "Thailand", "TR": "Turkey",
+    "TW": "Taiwan", "UA": "Ukraine", "US": "United States",
+    "UY": "Uruguay", "VE": "Venezuela", "VN": "Vietnam", "ZA": "South Africa",
+}
+
+_CITY_COUNTRY: tuple[tuple[str, str], ...] = (
+    ("new york", "United States"), ("san francisco", "United States"),
+    ("los angeles", "United States"), ("santa clara", "United States"),
+    ("menlo park", "United States"), ("palo alto", "United States"),
+    ("mountain view", "United States"), ("sunnyvale", "United States"),
+    ("cupertino", "United States"), ("redwood city", "United States"),
+    ("san diego", "United States"), ("san jose", "United States"),
+    ("salt lake city", "United States"), ("kansas city", "United States"),
+    ("st louis", "United States"), ("saint louis", "United States"),
+    ("new orleans", "United States"), ("baton rouge", "United States"),
+    ("oklahoma city", "United States"), ("virginia beach", "United States"),
+    ("fort lauderdale", "United States"), ("west palm beach", "United States"),
+    ("boca raton", "United States"), ("jersey city", "United States"),
+    ("silver spring", "United States"), ("chapel hill", "United States"),
+    ("winston salem", "United States"), ("colorado springs", "United States"),
+    ("little rock", "United States"), ("des moines", "United States"),
+    ("grand rapids", "United States"), ("ann arbor", "United States"),
+    ("washington", "United States"), ("chicago", "United States"),
+    ("boston", "United States"), ("seattle", "United States"),
+    ("austin", "United States"), ("dallas", "United States"),
+    ("houston", "United States"), ("atlanta", "United States"),
+    ("miami", "United States"), ("denver", "United States"),
+    ("phoenix", "United States"), ("philadelphia", "United States"),
+    ("pittsburgh", "United States"), ("cleveland", "United States"),
+    ("columbus", "United States"), ("charlotte", "United States"),
+    ("raleigh", "United States"), ("nashville", "United States"),
+    ("memphis", "United States"), ("knoxville", "United States"),
+    ("indianapolis", "United States"), ("cincinnati", "United States"),
+    ("baltimore", "United States"), ("richmond", "United States"),
+    ("arlington", "United States"), ("alexandria", "United States"),
+    ("reston", "United States"), ("mclean", "United States"),
+    ("bethesda", "United States"), ("rockville", "United States"),
+    ("princeton", "United States"), ("newark", "United States"),
+    ("stamford", "United States"), ("hartford", "United States"),
+    ("providence", "United States"), ("buffalo", "United States"),
+    ("rochester", "United States"), ("syracuse", "United States"),
+    ("albany", "United States"), ("orlando", "United States"),
+    ("tampa", "United States"), ("jacksonville", "United States"),
+    ("sarasota", "United States"), ("tallahassee", "United States"),
+    ("gainesville", "United States"), ("birmingham", "United States"),
+    ("huntsville", "United States"), ("mobile", "United States"),
+    ("montgomery", "United States"), ("jackson", "United States"),
+    ("tulsa", "United States"), ("omaha", "United States"),
+    ("madison", "United States"), ("milwaukee", "United States"),
+    ("lansing", "United States"), ("toledo", "United States"),
+    ("akron", "United States"), ("dayton", "United States"),
+    ("louisville", "United States"), ("lexington", "United States"),
+    ("chattanooga", "United States"), ("greenville", "United States"),
+    ("columbia", "United States"), ("charleston", "United States"),
+    ("savannah", "United States"), ("macon", "United States"),
+    ("augusta", "United States"), ("durham", "United States"),
+    ("greensboro", "United States"), ("norfolk", "United States"),
+    ("boise", "United States"), ("reno", "United States"),
+    ("scottsdale", "United States"), ("tempe", "United States"),
+    ("tucson", "United States"), ("albuquerque", "United States"),
+    ("san antonio", "United States"), ("el paso", "United States"),
+    ("fort worth", "United States"), ("plano", "United States"),
+    ("irving", "United States"), ("frisco", "United States"),
+    ("toronto", "Canada"), ("montreal", "Canada"), ("vancouver", "Canada"),
+    ("ottawa", "Canada"), ("calgary", "Canada"), ("edmonton", "Canada"),
+    ("winnipeg", "Canada"), ("mississauga", "Canada"), ("brampton", "Canada"),
+    ("waterloo", "Canada"), ("kitchener", "Canada"), ("hamilton", "Canada"),
+    ("halifax", "Canada"), ("quebec city", "Canada"), ("gatineau", "Canada"),
+    ("saskatoon", "Canada"), ("regina", "Canada"), ("st johns", "Canada"),
+    ("moncton", "Canada"), ("fredericton", "Canada"),
+    ("charlottetown", "Canada"), ("thunder bay", "Canada"),
+    ("sudbury", "Canada"), ("barrie", "Canada"), ("oshawa", "Canada"),
+    ("vaughan", "Canada"), ("markham", "Canada"), ("oakville", "Canada"),
+    ("burlington", "Canada"), ("guelph", "Canada"), ("sarnia", "Canada"),
+    ("brantford", "Canada"), ("london", "United Kingdom"),
+    ("manchester", "United Kingdom"), ("birmingham", "United Kingdom"),
+    ("leeds", "United Kingdom"), ("glasgow", "United Kingdom"),
+    ("edinburgh", "United Kingdom"), ("belfast", "United Kingdom"),
+    ("cardiff", "United Kingdom"), ("liverpool", "United Kingdom"),
+    ("bristol", "United Kingdom"), ("sheffield", "United Kingdom"),
+    ("newcastle", "United Kingdom"), ("nottingham", "United Kingdom"),
+    ("leicester", "United Kingdom"), ("coventry", "United Kingdom"),
+    ("southampton", "United Kingdom"), ("portsmouth", "United Kingdom"),
+    ("brighton", "United Kingdom"), ("oxford", "United Kingdom"),
+    ("reading", "United Kingdom"), ("slough", "United Kingdom"),
+    ("watford", "United Kingdom"), ("luton", "United Kingdom"),
+    ("milton keynes", "United Kingdom"), ("bournemouth", "United Kingdom"),
+    ("dorset", "United Kingdom"), ("canary wharf", "United Kingdom"),
+    ("paris", "France"), ("lyon", "France"), ("marseille", "France"),
+    ("toulouse", "France"), ("nice", "France"), ("nantes", "France"),
+    ("lille", "France"), ("strasbourg", "France"), ("bordeaux", "France"),
+    ("grenoble", "France"), ("sophia antipolis", "France"),
+    ("cergy", "France"), ("cergy pontoise", "France"),
+    ("berlin", "Germany"), ("munich", "Germany"), ("munchen", "Germany"),
+    ("hamburg", "Germany"), ("frankfurt", "Germany"), ("cologne", "Germany"),
+    ("koln", "Germany"), ("stuttgart", "Germany"), ("dusseldorf", "Germany"),
+    ("leipzig", "Germany"), ("dresden", "Germany"), ("bochum", "Germany"),
+    ("nuremberg", "Germany"), ("karlsruhe", "Germany"), ("walldorf", "Germany"),
+    ("amsterdam", "Netherlands"), ("rotterdam", "Netherlands"),
+    ("utrecht", "Netherlands"), ("the hague", "Netherlands"),
+    ("den haag", "Netherlands"), ("eindhoven", "Netherlands"),
+    ("hilversum", "Netherlands"), ("haarlem", "Netherlands"),
+    ("leiden", "Netherlands"), ("delft", "Netherlands"),
+    ("dublin", "Ireland"), ("cork", "Ireland"), ("galway", "Ireland"),
+    ("limerick", "Ireland"), ("kilkenny", "Ireland"), ("waterford", "Ireland"),
+    ("zurich", "Switzerland"), ("geneva", "Switzerland"),
+    ("basel", "Switzerland"), ("bern", "Switzerland"),
+    ("lausanne", "Switzerland"), ("zug", "Switzerland"),
+    ("lucerne", "Switzerland"),
+    ("tel aviv", "Israel"), ("jerusalem", "Israel"), ("haifa", "Israel"),
+    ("hertzlia", "Israel"), ("herzliya", "Israel"), ("netanya", "Israel"),
+    ("raanana", "Israel"), ("rehovot", "Israel"),
+    ("sydney", "Australia"), ("melbourne", "Australia"),
+    ("brisbane", "Australia"), ("perth", "Australia"),
+    ("adelaide", "Australia"), ("canberra", "Australia"),
+    ("hobart", "Australia"), ("darwin", "Australia"),
+    ("gold coast", "Australia"), ("wollongong", "Australia"),
+    ("geelong", "Australia"),
+    ("auckland", "New Zealand"), ("wellington", "New Zealand"),
+    ("christchurch", "New Zealand"),
+    ("tokyo", "Japan"), ("osaka", "Japan"), ("kyoto", "Japan"),
+    ("yokohama", "Japan"), ("nagoya", "Japan"), ("shizuoka", "Japan"),
+    ("chiyoda", "Japan"), ("minato", "Japan"), ("shibuya", "Japan"),
+    ("fukuoka", "Japan"), ("sapporo", "Japan"),
+    ("seoul", "South Korea"), ("busan", "South Korea"),
+    ("incheon", "South Korea"), ("suwon", "South Korea"),
+    ("seongnam", "South Korea"),
+    ("beijing", "China"), ("shanghai", "China"), ("shenzhen", "China"),
+    ("guangzhou", "China"), ("hangzhou", "China"), ("chengdu", "China"),
+    ("nanjing", "China"), ("wuhan", "China"), ("suzhou", "China"),
+    ("tianjin", "China"), ("qingdao", "China"),
+    ("hong kong", "Hong Kong"), ("kowloon", "Hong Kong"),
+    ("kwun tong", "Hong Kong"), ("singapore", "Singapore"),
+    ("kuala lumpur", "Malaysia"), ("selangor", "Malaysia"),
+    ("penang", "Malaysia"), ("george town", "Malaysia"),
+    ("johor bahru", "Malaysia"), ("cyberjaya", "Malaysia"),
+    ("petaling jaya", "Malaysia"), ("shah alam", "Malaysia"),
+    ("manila", "Philippines"), ("metro manila", "Philippines"),
+    ("taguig", "Philippines"), ("makati", "Philippines"),
+    ("quezon city", "Philippines"), ("pasig", "Philippines"),
+    ("cebu", "Philippines"), ("davao", "Philippines"),
+    ("mandaluyong", "Philippines"), ("paranaque", "Philippines"),
+    ("alabang", "Philippines"), ("muntinlupa", "Philippines"),
+    ("mumbai", "India"), ("bangalore", "India"), ("bengaluru", "India"),
+    ("hyderabad", "India"), ("pune", "India"), ("chennai", "India"),
+    ("gurugram", "India"), ("gurgaon", "India"), ("noida", "India"),
+    ("new delhi", "India"), ("delhi", "India"), ("kolkata", "India"),
+    ("ahmedabad", "India"), ("kochi", "India"), ("coimbatore", "India"),
+    ("jaipur", "India"), ("chandigarh", "India"), ("indore", "India"),
+    ("bhopal", "India"), ("nagpur", "India"), ("nashik", "India"),
+    ("thane", "India"), ("navi mumbai", "India"),
+    ("visakhapatnam", "India"), ("mysore", "India"), ("mysuru", "India"),
+    ("mangalore", "India"), ("trivandrum", "India"),
+    ("thiruvananthapuram", "India"), ("hosur", "India"),
+    ("hubli", "India"), ("belgaum", "India"), ("aurangabad", "India"),
+    ("surat", "India"), ("vadodara", "India"), ("rajkot", "India"),
+    ("karachi", "Pakistan"), ("lahore", "Pakistan"),
+    ("islamabad", "Pakistan"), ("rawalpindi", "Pakistan"),
+    ("dhaka", "Bangladesh"), ("chittagong", "Bangladesh"),
+    ("colombo", "Sri Lanka"), ("kathmandu", "Nepal"),
+    ("dubai", "United Arab Emirates"), ("abu dhabi", "United Arab Emirates"),
+    ("sharjah", "United Arab Emirates"), ("ajman", "United Arab Emirates"),
+    ("riyadh", "Saudi Arabia"), ("jeddah", "Saudi Arabia"),
+    ("dammam", "Saudi Arabia"), ("khobar", "Saudi Arabia"),
+    ("mecca", "Saudi Arabia"), ("medina", "Saudi Arabia"),
+    ("doha", "Qatar"), ("kuwait city", "Kuwait"), ("muscat", "Oman"),
+    ("istanbul", "Turkey"), ("ankara", "Turkey"), ("izmir", "Turkey"),
+    ("antalya", "Turkey"), ("bursa", "Turkey"),
+    ("cairo", "Egypt"), ("alexandria", "Egypt"),
+    ("casablanca", "Morocco"), ("rabat", "Morocco"),
+    ("marrakech", "Morocco"),
+    ("johannesburg", "South Africa"), ("cape town", "South Africa"),
+    ("durban", "South Africa"), ("pretoria", "South Africa"),
+    ("sao paulo", "Brazil"), ("são paulo", "Brazil"),
+    ("rio de janeiro", "Brazil"), ("belo horizonte", "Brazil"),
+    ("campinas", "Brazil"), ("curitiba", "Brazil"),
+    ("porto alegre", "Brazil"), ("salvador", "Brazil"),
+    ("brasilia", "Brazil"), ("recife", "Brazil"), ("fortaleza", "Brazil"),
+    ("florianopolis", "Brazil"), ("barueri", "Brazil"),
+    ("alphaville", "Brazil"), ("osasco", "Brazil"), ("santos", "Brazil"),
+    ("sorocaba", "Brazil"), ("jundiai", "Brazil"), ("joinville", "Brazil"),
+    ("blumenau", "Brazil"),
+    ("mexico city", "Mexico"), ("ciudad de mexico", "Mexico"),
+    ("guadalajara", "Mexico"), ("monterrey", "Mexico"),
+    ("tijuana", "Mexico"), ("queretaro", "Mexico"), ("puebla", "Mexico"),
+    ("cancun", "Mexico"), ("cancún", "Mexico"), ("merida", "Mexico"),
+    ("leon", "Mexico"), ("juarez", "Mexico"), ("chihuahua", "Mexico"),
+    ("toluca", "Mexico"),
+    ("buenos aires", "Argentina"), ("cordoba", "Argentina"),
+    ("rosario", "Argentina"), ("mendoza", "Argentina"),
+    ("santiago", "Chile"), ("valparaiso", "Chile"),
+    ("bogota", "Colombia"), ("medellin", "Colombia"),
+    ("cali", "Colombia"), ("barranquilla", "Colombia"),
+    ("lima", "Peru"), ("montevideo", "Uruguay"),
+    ("guatemala city", "Guatemala"), ("santo domingo", "Dominican Republic"),
+    ("panama city", "Panama"), ("baku", "Azerbaijan"),
+    ("almaty", "Kazakhstan"), ("astana", "Kazakhstan"),
+    ("nur sultan", "Kazakhstan"),
+    ("moscow", "Russia"), ("saint petersburg", "Russia"),
+    ("st petersburg", "Russia"), ("perm", "Russia"),
+    ("vladivostok", "Russia"), ("novosibirsk", "Russia"),
+    ("yekaterinburg", "Russia"),
+    ("kyiv", "Ukraine"), ("kiev", "Ukraine"), ("lviv", "Ukraine"),
+    ("kharkiv", "Ukraine"), ("odesa", "Ukraine"), ("minsk", "Belarus"),
+    ("bucharest", "Romania"), ("cluj", "Romania"),
+    ("timisoara", "Romania"), ("iasi", "Romania"), ("brasov", "Romania"),
+    ("sofia", "Bulgaria"), ("plovdiv", "Bulgaria"), ("varna", "Bulgaria"),
+    ("belgrade", "Serbia"), ("novi sad", "Serbia"),
+    ("zagreb", "Croatia"), ("split", "Croatia"),
+    ("ljubljana", "Slovenia"), ("budapest", "Hungary"),
+    ("debrecen", "Hungary"), ("prague", "Czechia"), ("brno", "Czechia"),
+    ("ostrava", "Czechia"), ("warsaw", "Poland"), ("krakow", "Poland"),
+    ("wroclaw", "Poland"), ("poznan", "Poland"), ("gdansk", "Poland"),
+    ("katowice", "Poland"), ("olsztyn", "Poland"), ("lodz", "Poland"),
+    ("vienna", "Austria"), ("linz", "Austria"), ("salzburg", "Austria"),
+    ("graz", "Austria"), ("brussels", "Belgium"), ("antwerp", "Belgium"),
+    ("ghent", "Belgium"), ("leuven", "Belgium"),
+    ("luxembourg", "Luxembourg"), ("copenhagen", "Denmark"),
+    ("aarhus", "Denmark"), ("odense", "Denmark"),
+    ("oslo", "Norway"), ("bergen", "Norway"), ("trondheim", "Norway"),
+    ("stavanger", "Norway"), ("stockholm", "Sweden"),
+    ("gothenburg", "Sweden"), ("malmo", "Sweden"), ("uppsala", "Sweden"),
+    ("helsinki", "Finland"), ("espoo", "Finland"), ("tampere", "Finland"),
+    ("turku", "Finland"), ("reykjavik", "Iceland"),
+    ("tallinn", "Estonia"), ("tartu", "Estonia"), ("riga", "Latvia"),
+    ("vilnius", "Lithuania"), ("kaunas", "Lithuania"),
+    ("athens", "Greece"), ("thessaloniki", "Greece"),
+    ("nicosia", "Cyprus"), ("limassol", "Cyprus"), ("larnaca", "Cyprus"),
+    ("valletta", "Malta"), ("sliema", "Malta"),
+    ("lisbon", "Portugal"), ("porto", "Portugal"), ("braga", "Portugal"),
+    ("coimbra", "Portugal"),
+    ("madrid", "Spain"), ("barcelona", "Spain"), ("valencia", "Spain"),
+    ("seville", "Spain"), ("malaga", "Spain"), ("bilbao", "Spain"),
+    ("zaragoza", "Spain"),
+    ("rome", "Italy"), ("milan", "Italy"), ("milano", "Italy"),
+    ("turin", "Italy"), ("torino", "Italy"), ("florence", "Italy"),
+    ("bologna", "Italy"), ("naples", "Italy"), ("napoli", "Italy"),
+    ("ascoli piceno", "Italy"), ("ancarano", "Italy"), ("padua", "Italy"),
+    ("verona", "Italy"),
+    ("a coruna", "Spain"),
+    ("aachen", "Germany"),
+    ("aberdeen", "United Kingdom"),
+    ("abstatt", "Germany"),
+    ("abuja", "Nigeria"),
+    ("aichi", "Japan"),
+    ("aix-en-provence", "France"),
+    ("alameda", "United States"),
+    ("alicante", "Spain"),
+    ("almere", "Netherlands"),
+    ("amarillo", "United States"),
+    ("amersfoort", "Netherlands"),
+    ("amman", "Jordan"),
+    ("anaheim", "United States"),
+    ("anchorage", "United States"),
+    ("angers", "France"),
+    ("ansbach", "Germany"),
+    ("asheville", "United States"),
+    ("aubervilliers", "France"),
+    ("augsburg", "Germany"),
+    ("aveiro", "Portugal"),
+    ("avignon", "France"),
+    ("baden-baden", "Germany"),
+    ("bakersfield", "United States"),
+    ("bali", "Indonesia"),
+    ("ballarat", "Australia"),
+    ("bamberg", "Germany"),
+    ("bandung", "Indonesia"),
+    ("bangkok", "Thailand"),
+    ("bari", "Italy"),
+    ("basra", "Iraq"),
+    ("bath", "United Kingdom"),
+    ("bay area", "United States"),
+    ("bedfordshire", "United Kingdom"),
+    ("bekasi", "Indonesia"),
+    ("bellevue", "United States"),
+    ("bend", "United States"),
+    ("berkeley", "United States"),
+    ("berkshire", "United Kingdom"),
+    ("beverly hills", "United States"),
+    ("bhubaneswar", "India"),
+    ("bielefeld", "Germany"),
+    ("blagnac", "France"),
+    ("boblingen", "Germany"),
+    ("bogota", "Colombia"),
+    ("bogotá", "Colombia"),
+    ("bonn", "Germany"),
+    ("boulder", "United States"),
+    ("boulogne-billancourt", "France"),
+    ("bradford", "United Kingdom"),
+    ("brasilia", "Brazil"),
+    ("brasília", "Brazil"),
+    ("bratislava", "Slovakia"),
+    ("braunschweig", "Germany"),
+    ("breda", "Netherlands"),
+    ("bremen", "Germany"),
+    ("brescia", "Italy"),
+    ("brest", "France"),
+    ("bridgeport", "United States"),
+    ("bronx", "United States"),
+    ("brooklyn", "United States"),
+    ("brossard", "Canada"),
+    ("bruxelles", "Belgium"),
+    ("buckinghamshire", "United Kingdom"),
+    ("buhl", "Germany"),
+    ("burnaby", "Canada"),
+    ("bydgoszcz", "Poland"),
+    ("böblingen", "Germany"),
+    ("caen", "France"),
+    ("cambridge", "United Kingdom"),
+    ("cambridgeshire", "United Kingdom"),
+    ("catania", "Italy"),
+    ("cdmx", "Mexico"),
+    ("chandler", "United States"),
+    ("changsha", "China"),
+    ("chemnitz", "Germany"),
+    ("cheshire", "United Kingdom"),
+    ("chester", "United Kingdom"),
+    ("chiang mai", "Thailand"),
+    ("chongqing", "China"),
+    ("clearwater", "United States"),
+    ("clermont-ferrand", "France"),
+    ("cordoba", "Argentina"),
+    ("courbevoie", "France"),
+    ("crawley", "United Kingdom"),
+    ("cumbria", "United Kingdom"),
+    ("córdoba", "Argentina"),
+    ("daegu", "South Korea"),
+    ("dalian", "China"),
+    ("danvers", "United States"),
+    ("darmstadt", "Germany"),
+    ("derby", "United Kingdom"),
+    ("detroit", "United States"),
+    ("deventer", "Netherlands"),
+    ("devon", "United Kingdom"),
+    ("dijon", "France"),
+    ("dlf cybercity", "India"),
+    ("dongguan", "China"),
+    ("dortmund", "Germany"),
+    ("dundee", "United Kingdom"),
+    ("dusseldorf", "Germany"),
+    ("düsseldorf", "Germany"),
+    ("east riding of yorkshire", "United Kingdom"),
+    ("east sussex", "United Kingdom"),
+    ("el segundo", "United States"),
+    ("elchingen", "Germany"),
+    ("elmshorn", "Germany"),
+    ("erfurt", "Germany"),
+    ("erlangen", "Germany"),
+    ("eschborn", "Germany"),
+    ("essen", "Germany"),
+    ("essex", "United Kingdom"),
+    ("essex junction", "United States"),
+    ("eugene", "United States"),
+    ("exeter", "United Kingdom"),
+    ("falls church", "United States"),
+    ("florianopolis", "Brazil"),
+    ("florianópolis", "Brazil"),
+    ("fort collins", "United States"),
+    ("foshan", "China"),
+    ("foster city", "United States"),
+    ("framingham", "United States"),
+    ("fremont", "United States"),
+    ("fresno", "United States"),
+    ("gdansk", "Poland"),
+    ("gdańsk", "Poland"),
+    ("gennep", "Netherlands"),
+    ("genoa", "Italy"),
+    ("gent", "Belgium"),
+    ("gentilly", "France"),
+    ("gerlingen", "Germany"),
+    ("gilbert", "United States"),
+    ("glendale", "United States"),
+    ("gloucestershire", "United Kingdom"),
+    ("granada", "Spain"),
+    ("groningen", "Netherlands"),
+    ("guildford", "United Kingdom"),
+    ("gunzenhausen", "Germany"),
+    ("gutersloh", "Germany"),
+    ("hampshire", "United Kingdom"),
+    ("hampton", "United States"),
+    ("hannover", "Germany"),
+    ("hanoi", "Vietnam"),
+    ("hanover", "Germany"),
+    ("harsewinkel", "Germany"),
+    ("hefei", "China"),
+    ("heidelberg", "Germany"),
+    ("henderson", "United States"),
+    ("herefordshire", "United Kingdom"),
+    ("hertfordshire", "United Kingdom"),
+    ("hialeah", "United States"),
+    ("ho chi minh", "Vietnam"),
+    ("honolulu", "United States"),
+    ("hoofddorp", "Netherlands"),
+    ("hsinchu", "Taiwan"),
+    ("immenstadt", "Germany"),
+    ("ingolstadt", "Germany"),
+    ("innsbruck", "Austria"),
+    ("ipswich", "United Kingdom"),
+    ("irvine", "United States"),
+    ("jakarta", "Indonesia"),
+    ("kassel", "Germany"),
+    ("kempten", "Germany"),
+    ("kent", "United Kingdom"),
+    ("kiel", "Germany"),
+    ("kindsbach", "Germany"),
+    ("king abdullah economic city", "Saudi Arabia"),
+    ("kingston", "Canada"),
+    ("kirkland", "United States"),
+    ("klagenfurt", "Austria"),
+    ("knutsford", "United Kingdom"),
+    ("koblenz", "Germany"),
+    ("koln", "Germany"),
+    ("krakow", "Poland"),
+    ("kraków", "Poland"),
+    ("kronberg", "Germany"),
+    ("kuching", "Malaysia"),
+    ("köln", "Germany"),
+    ("lagos", "Nigeria"),
+    ("lancashire", "United Kingdom"),
+    ("larkspur", "United States"),
+    ("las vegas", "United States"),
+    ("laval", "Canada"),
+    ("le mans", "France"),
+    ("leamington spa", "United Kingdom"),
+    ("lehi", "United States"),
+    ("leicestershire", "United Kingdom"),
+    ("leinfelden", "Germany"),
+    ("leon", "Mexico"),
+    ("lethbridge", "Canada"),
+    ("lewisville", "United States"),
+    ("león", "Mexico"),
+    ("lincoln", "United States"),
+    ("lisboa", "Portugal"),
+    ("lohr am main", "Germany"),
+    ("long beach", "United States"),
+    ("longueuil", "Canada"),
+    ("lorient", "France"),
+    ("lucknow", "India"),
+    ("ludwigsburg", "Germany"),
+    ("ludwigshafen", "Germany"),
+    ("lynn", "United States"),
+    ("maastricht", "Netherlands"),
+    ("magdeburg", "Germany"),
+    ("mainz", "Germany"),
+    ("malaga", "Spain"),
+    ("malmo", "Sweden"),
+    ("malmö", "Sweden"),
+    ("manhattan", "United States"),
+    ("mannheim", "Germany"),
+    ("marcy-l'etoile", "France"),
+    ("medan", "Indonesia"),
+    ("medellin", "Colombia"),
+    ("medellín", "Colombia"),
+    ("merseyside", "United Kingdom"),
+    ("mesa", "United States"),
+    ("metz", "France"),
+    ("midrand", "South Africa"),
+    ("milton park", "United Kingdom"),
+    ("minneapolis", "United States"),
+    ("modesto", "United States"),
+    ("montpellier", "France"),
+    ("monza", "Italy"),
+    ("munchen", "Germany"),
+    ("munster", "Germany"),
+    ("murcia", "Spain"),
+    ("málaga", "Spain"),
+    ("münchen", "Germany"),
+    ("münster", "Germany"),
+    ("nairobi", "Kenya"),
+    ("nancy", "France"),
+    ("nanterre", "France"),
+    ("naperville", "United States"),
+    ("neu-ulm", "Germany"),
+    ("new haven", "United States"),
+    ("newport", "United Kingdom"),
+    ("newport beach", "United States"),
+    ("nijmegen", "Netherlands"),
+    ("ningbo", "China"),
+    ("north york", "Canada"),
+    ("north yorkshire", "United Kingdom"),
+    ("northampton", "United Kingdom"),
+    ("northamptonshire", "United Kingdom"),
+    ("northumberland", "United Kingdom"),
+    ("norwich", "United Kingdom"),
+    ("nurnberg", "Germany"),
+    ("nyc", "United States"),
+    ("nürnberg", "Germany"),
+    ("oakland", "United States"),
+    ("orange county", "United States"),
+    ("orleans", "France"),
+    ("orly", "France"),
+    ("osnabruck", "Germany"),
+    ("osnabrück", "Germany"),
+    ("oulu", "Finland"),
+    ("oxfordshire", "United Kingdom"),
+    ("oxnard", "United States"),
+    ("palermo", "Italy"),
+    ("pamplona", "Spain"),
+    ("paramus", "United States"),
+    ("parma", "Italy"),
+    ("pasadena", "United States"),
+    ("patras", "Greece"),
+    ("pennington", "United States"),
+    ("perpignan", "France"),
+    ("petah tikva", "Israel"),
+    ("plymouth", "United Kingdom"),
+    ("port chester", "United States"),
+    ("portland", "United States"),
+    ("posneck", "Germany"),
+    ("powys", "United Kingdom"),
+    ("poznan", "Poland"),
+    ("poznań", "Poland"),
+    ("praha", "Czechia"),
+    ("provo", "United States"),
+    ("queens", "United States"),
+    ("quezon", "Philippines"),
+    ("redmond", "United States"),
+    ("regensburg", "Germany"),
+    ("reims", "France"),
+    ("rennes", "France"),
+    ("renningen", "Germany"),
+    ("research triangle park", "United States"),
+    ("reutlingen", "Germany"),
+    ("reykjavik", "Iceland"),
+    ("reykjavík", "Iceland"),
+    ("richardson", "United States"),
+    ("rijeka", "Croatia"),
+    ("riverside", "United States"),
+    ("roma", "Italy"),
+    ("rostock", "Germany"),
+    ("rouen", "France"),
+    ("royal leamington spa", "United Kingdom"),
+    ("rye brook", "United States"),
+    ("saarbrucken", "Germany"),
+    ("saarbrücken", "Germany"),
+    ("sacramento", "United States"),
+    ("saint-denis", "France"),
+    ("salem", "United States"),
+    ("san carlos", "United States"),
+    ("san mateo", "United States"),
+    ("sanand", "India"),
+    ("santander", "Spain"),
+    ("scarborough", "Canada"),
+    ("schweinfurt", "Germany"),
+    ("schwieberdingen", "Germany"),
+    ("scotts valley", "United States"),
+    ("sevilla", "Spain"),
+    ("sherbrooke", "Canada"),
+    ("shropshire", "United Kingdom"),
+    ("silicon valley", "United States"),
+    ("solihull", "United Kingdom"),
+    ("somerset", "United Kingdom"),
+    ("south yorkshire", "United Kingdom"),
+    ("spokane", "United States"),
+    ("staffordshire", "United Kingdom"),
+    ("staten island", "United States"),
+    ("stockton", "United States"),
+    ("stoke-on-trent", "United Kingdom"),
+    ("suffolk", "United Kingdom"),
+    ("sunderland", "United Kingdom"),
+    ("surabaya", "Indonesia"),
+    ("suresnes", "France"),
+    ("surprise", "United States"),
+    ("surrey", "Canada"),
+    ("sussex", "United Kingdom"),
+    ("swansea", "United Kingdom"),
+    ("szeged", "Hungary"),
+    ("tacoma", "United States"),
+    ("taichung", "Taiwan"),
+    ("taipei", "Taiwan"),
+    ("tarragona", "Spain"),
+    ("tauranga", "New Zealand"),
+    ("timisoara", "Romania"),
+    ("timișoara", "Romania"),
+    ("toulon", "France"),
+    ("tours", "France"),
+    ("trier", "Germany"),
+    ("trieste", "Italy"),
+    ("tysons", "United States"),
+    ("ulm", "Germany"),
+    ("venice", "Italy"),
+    ("verl", "Germany"),
+    ("victoria", "Canada"),
+    ("vigo", "Spain"),
+    ("vitry-sur-seine", "France"),
+    ("warszawa", "Poland"),
+    ("warwick", "United Kingdom"),
+    ("warwickshire", "United Kingdom"),
+    ("wernau", "Germany"),
+    ("west midlands", "United Kingdom"),
+    ("west sussex", "United Kingdom"),
+    ("west yorkshire", "United Kingdom"),
+    ("white plains", "United States"),
+    ("wichita", "United States"),
+    ("wien", "Austria"),
+    ("wiesbaden", "Germany"),
+    ("wilmington", "United States"),
+    ("wiltshire", "United Kingdom"),
+    ("windsor", "Canada"),
+    ("winnersh", "United Kingdom"),
+    ("woburn", "United States"),
+    ("worcestershire", "United Kingdom"),
+    ("wrocław", "Poland"),
+    ("wuppertal", "Germany"),
+    ("xian", "China"),
+    ("york", "United Kingdom"),
+    ("zadar", "Croatia"),
+    ("zurich", "Switzerland"),
+    ("zwolle", "Netherlands"),
+    ("zürich", "Switzerland"),
+    ("東京都中央区", "Japan"),
+)
+
+
 def infer_country(location: str | None) -> str | None:
+    """Return a canonical country name from a free-form ATS location.
+
+    The previous implementation took the last comma-separated segment, which
+    turned ``Lisle, IL`` into ``country="IL"`` and ``Paris (FR)`` into
+    ``country="Paris (FR)"``.  This version only returns a country when a
+    country, subdivision, or city table gives positive evidence; otherwise it
+    returns ``None`` instead of inventing a country.
+    """
+
     if not location:
         return None
-    last = re.split(r"[,|/;]", location)[-1].strip()
-    return last[:100] if len(last) > 1 else None
+    raw = str(location).replace("\u00a0", " ").replace("–", "-").replace("—", "-")
+    raw = re.sub(r"[|/;]+", ",", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    if not raw:
+        return None
+
+    lowered = raw.casefold()
+    # Keep parenthesised words: ATS feeds write ``Remote (United States)`` and
+    # dropping the segment would lose the only country evidence on the row.
+    # The brackets themselves are noise; ISO codes are resolved separately.
+    flat = re.sub(r"[()]", " ", lowered)
+    flat = re.sub(r"[^\w]+", " ", flat, flags=re.UNICODE)
+    flat = re.sub(r"\s+", " ", flat).strip()
+    if not flat:
+        return None
+    padded = f" {flat} "
+    # The reference tables are ASCII ("montreal", "zurich") while ATS feeds
+    # write "Montréal" / "Zürich". Fold diacritics once per row so both forms
+    # match without duplicating every table entry.
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", flat) if not unicodedata.combining(ch)
+    )
+    padded_folded = f" {folded} "
+
+    def has(phrase: str) -> bool:
+        # flat has only word characters and single spaces, so padding makes a
+        # plain substring test a whole-token test.  This is materially faster
+        # than compiling a regex per table entry on every feed row.
+        return f" {phrase} " in padded or f" {phrase} " in padded_folded
+
+    # These two phrases contain a country/region name as a substring but are
+    # subdivisions of a different country.  Check them before the alias table.
+    if "new mexico" in flat:
+        return "United States"
+    if "new south wales" in flat:
+        return "Australia"
+    if "northern ireland" in flat:
+        return "United Kingdom"
+
+    # Parenthesized ISO codes are common in European ATS feeds, e.g.
+    # ``Paris (FR)``.  Keep them for the code resolver below.
+    codes: set[str] = {
+        code.upper() for code in re.findall(r"\(([A-Za-z]{2,3})\)", raw)
+        if code.upper() in _ISO2_COUNTRY or code.upper() in {"UK", "UAE"}
+    }
+
+    country_matches: list[str] = []
+    for phrase, country in _COUNTRY_NAME_ALIASES:
+        if has(phrase) and country not in country_matches:
+            country_matches.append(country)
+    if len(country_matches) > 1:
+        # A single feed row can list several offices in different countries.
+        # Choosing one would silently mislabel the other; leave country unknown
+        # rather than returning the first or last segment.
+        return None
+    if country_matches:
+        return country_matches[0]
+
+    # Longest matching phrase wins: "EssEX Junction" is the US town, "Essex" is
+    # the English county, and "London, Ontario" is Canadian rather than British.
+    city_hits: list[tuple[int, str]] = [
+        (len(phrase), country) for phrase, country in _CITY_COUNTRY if has(phrase)
+    ]
+    city_matches: list[str] = []
+    if city_hits:
+        longest = max(length for length, _ in city_hits)
+        for length, country in city_hits:
+            if length == longest and country not in city_matches:
+                city_matches.append(country)
+    if len(city_matches) > 1:
+        # One city name can belong to several countries ("Birmingham" is both GB
+        # and US, "Alexandria" is EG/US/RO/...). Bailing out here discarded the
+        # subdivision and ISO evidence resolved below, so keep the ambiguity as
+        # an absent clue and let those passes decide instead.
+        city_country: str | None = None
+    else:
+        city_country = city_matches[0] if city_matches else None
+
+    # European ATS feeds type the country suffix in lower case
+    # ("Gütersloh, Nordrhein-Westfalen, de", "Lelystad, Flevoland, nl"), while
+    # US/CA/AU subdivision codes are upper case by convention. The case
+    # therefore decides: a lower-case two-letter tail is the ISO country, unless
+    # a city in the same string points at a different one ("san jose, ca").
+    tail = raw.split(",")[-1].strip()
+    if re.fullmatch(r"[a-z]{2}", tail):
+        tail_country = _ISO2_COUNTRY.get(tail.upper())
+        if tail_country is None:
+            tail_country = {"uk": "United Kingdom", "uae": "United Arab Emirates"}.get(tail)
+        if tail_country:
+            return tail_country if city_country in (None, tail_country) else city_country
+
+    for token in re.findall(r"(?<![A-Za-z])[A-Z]{2,3}(?![A-Za-z])", raw):
+        code = token.upper()
+        if code in _US_STATE_CODES or code in _CA_PROVINCE_CODES:
+            codes.add(code)
+        elif code in _AU_STATE_CODES or code in _ISO2_COUNTRY or code in {"UK", "UAE"}:
+            codes.add(code)
+
+    has_ca_province = bool(codes & _CA_PROVINCE_CODES)
+
+    def resolve_code(code: str) -> str | None:
+        # Codes that collide with a country code or another country's
+        # subdivision are resolved only by a matching city clue; absent that
+        # clue, the state/province meaning wins for US/CA/AU styles.
+        if code in _US_STATE_CODES:
+            if code == "CA" and (has_ca_province or city_country == "Canada"):
+                return "Canada"
+            if code == "IN" and city_country == "India":
+                return "India"
+            if code == "DE" and city_country == "Germany":
+                return "Germany"
+            if code == "WA" and city_country == "Australia":
+                return "Australia"
+            if code == "AR" and city_country == "Argentina":
+                return "Argentina"
+            if code == "CO" and city_country == "Colombia":
+                return "Colombia"
+            if code == "ID" and city_country == "Indonesia":
+                return "Indonesia"
+            if code == "LA" and city_country == "Laos":
+                return "Laos"
+            if code == "MD" and city_country == "Moldova":
+                return "Moldova"
+            if code == "MO" and city_country == "Macau":
+                return "Macau"
+            if code == "MT" and city_country == "Malta":
+                return "Malta"
+            if code == "NE" and city_country == "Niger":
+                return "Niger"
+            if code == "PA" and city_country == "Panama":
+                return "Panama"
+            if code == "SD" and city_country == "Sudan":
+                return "Sudan"
+            if code == "TN" and city_country == "Tunisia":
+                return "Tunisia"
+            return "United States"
+        if code in _CA_PROVINCE_CODES:
+            if code == "NL" and city_country == "Netherlands":
+                return "Netherlands"
+            if code == "NT" and city_country == "Australia":
+                return "Australia"
+            if code == "PE" and city_country == "Peru":
+                return "Peru"
+            if code == "SK" and city_country == "Slovakia":
+                return "Slovakia"
+            return "Canada"
+        if code in _AU_STATE_CODES:
+            if code == "SA":
+                if city_country == "Australia":
+                    return "Australia"
+                if city_country == "Saudi Arabia":
+                    return "Saudi Arabia"
+                return "Saudi Arabia"
+            if code == "NT" and city_country == "Australia":
+                return "Australia"
+            if code == "WA" and city_country == "Australia":
+                return "Australia"
+            return "Australia"
+        if code == "UK":
+            return "United Kingdom"
+        if code == "UAE":
+            return "United Arab Emirates"
+        return _ISO2_COUNTRY.get(code)
+
+    candidates: list[str] = []
+    for code in sorted(codes):
+        country = resolve_code(code)
+        if country and country not in candidates:
+            candidates.append(country)
+    if candidates:
+        if city_country in candidates:
+            return city_country
+        for preferred in ("United States", "Canada", "Australia", "United Kingdom"):
+            if preferred in candidates:
+                return preferred
+        return candidates[0]
+
+    for name in _US_STATE_NAMES:
+        if has(name):
+            return "United States"
+    for name in _CA_PROVINCE_NAMES:
+        if has(name):
+            return "Canada"
+    for name in _AU_STATE_NAMES:
+        if has(name):
+            return "Australia"
+    for name in _IN_STATE_NAMES:
+        if has(name):
+            return "India"
+    for name in _BR_STATE_NAMES:
+        if has(name):
+            return "Brazil"
+
+    if city_country:
+        return city_country
+    return None
+
+
+_CITY_REJECT_WORDS = frozenset({
+    "remote", "hybrid", "onsite", "on-site", "in-office", "office", "anywhere",
+    "worldwide", "global", "distributed", "virtual", "tbd", "unknown", "various",
+    "multiple", "locations", "location", "cities", "nationwide", "flexible",
+    "home", "field", "all", "any", "blank", "n/a", "na",
+})
+
+_CITY_ADDRESS_WORDS = frozenset({
+    "street", "avenue", "boulevard", "floor", "suite", "building", "bldg",
+    "unit", "road", "highway", "parkway", "plaza", "tower",
+    "avenida", "calle", "rua", "rue", "strasse", "stra\u00dfe", "paseo",
+})
+
+_CITY_NOISE_WORDS = frozenset({
+    "network", "division", "academy", "resort", "headquarter", "headquarters",
+})
+
+# Places where the country name is also the city name.
+_CITY_STATE_CITIES = frozenset({"singapore", "hong kong", "macau", "macao", "monaco", "luxembourg", "gibraltar"})
+
+_CITY_SUBDIVISION_NAMES: frozenset[str] = (
+    _US_STATE_NAMES | _CA_PROVINCE_NAMES | _AU_STATE_NAMES | _IN_STATE_NAMES | _BR_STATE_NAMES
+)
+
+_CITY_KNOWN_PHRASES: frozenset[str] = frozenset(phrase for phrase, _ in _CITY_COUNTRY)
+
+_CITY_COUNTRY_ALIASES: frozenset[str] = frozenset(phrase for phrase, _ in _COUNTRY_NAME_ALIASES)
+
+
+def _fold(value: str) -> str:
+    """Casefold plus diacritic folding, the form the lookup tables use."""
+
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    return re.sub(r"\s+", " ", "".join(ch for ch in decomposed if not unicodedata.combining(ch))).strip()
+
+
+def infer_city(location: str | None) -> tuple[str | None, str]:
+    """Return ``(city, source)`` for a free-form ATS location.
+
+    ``source`` is ``ats_location`` when a segment of the feed location names a
+    place, ``remote`` for remote-only postings, ``multi`` for "2 Locations" /
+    "Multiple Cities" style rows and ``null`` when there is nothing to show.
+
+    The city is always a verbatim segment of the input, only trimmed of office
+    and campus decoration. Nothing is inferred from outside knowledge, so a
+    missing city stays missing instead of becoming a guess.
+    """
+
+    if not location:
+        return None, "null"
+    raw = str(location).replace("\u00a0", " ").replace("\u2013", "-").replace("\u2014", "-")
+    raw = re.sub(r"[|/;]+", ",", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    if not raw:
+        return None, "null"
+
+    country = infer_country(raw)
+    country_folded = _fold(country) if country else None
+
+    parts: list[str] = []
+    for chunk in raw.split(","):
+        for piece in re.split(r"\s+-\s+", chunk):
+            piece = re.sub(r"\s+", " ", piece.strip(" -/|~")).strip()
+            if piece:
+                parts.append(piece)
+    if not parts:
+        return None, "null"
+
+    saw_remote = False
+    saw_multi = False
+    short_fallback: str | None = None
+    state_city: str | None = None
+    for part in parts:
+        folded = _fold(part)
+        if not folded:
+            continue
+        if re.match(r"^\d+ locations?$", folded) or "multiple" in folded:
+            saw_multi = True
+            continue
+        words = [word for word in re.split(r"[^a-z0-9]+", folded) if word]
+        if any(word in _CITY_REJECT_WORDS or word in _CITY_NOISE_WORDS for word in words):
+            saw_remote = True
+            continue
+        if any(word in _CITY_ADDRESS_WORDS for word in words):
+            continue
+        if re.search(r"\d{3,}", folded) or len(folded) < 2 or len(folded) > 60:
+            continue
+        # City-states (Singapore, Hong Kong, Luxembourg) are both the country and
+        # the city, so the country name only disqualifies a part when the same
+        # word is not also a known city.
+        if country_folded and folded == country_folded and folded not in _CITY_KNOWN_PHRASES:
+            if folded in _CITY_STATE_CITIES:
+                state_city = state_city or part
+            continue
+        if folded in _CITY_COUNTRY_ALIASES and folded not in _CITY_STATE_CITIES:
+            continue
+        # "US, WA, Seattle": the two-letter upper-case tokens are subdivision or
+        # country codes, not city names (upper case is the convention for those;
+        # "SF" / "NYC" survive because they are neither).
+        if re.fullmatch(r"[A-Z]{2,3}", part) and (
+            part in _US_STATE_CODES or part in _CA_PROVINCE_CODES or part in _AU_STATE_CODES
+            or part in _ISO2_COUNTRY
+        ):
+            continue
+        # Other two-letter upper-case tokens ("IN, TS, Hyderabad") are usually
+        # subdivision codes too; only use one when nothing better turns up.
+        if re.fullmatch(r"[A-Z]{2}", part) and len(parts) > 1:
+            short_fallback = short_fallback or part
+            continue
+        # A subdivision is only a usable city when the same word is also a
+        # known city ("New York", "Quebec"), never for "California" alone.
+        if folded in _CITY_SUBDIVISION_NAMES and folded not in _CITY_KNOWN_PHRASES:
+            continue
+        cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", part).strip()
+        cleaned = re.sub(
+            r"\s*\b(campus|building|bldg|office|hq|headquarters|facility|site)\b.*$",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip(" ,-")
+        cleaned = re.sub(r"[\s,]+#?\d+$", "", cleaned).strip(" ,-")
+        return _limit_text(cleaned or part, 80), "ats_location"
+    if short_fallback:
+        return short_fallback, "ats_location"
+    if state_city:
+        return state_city, "ats_location"
+    if saw_multi:
+        return None, "multi"
+    return (None, "remote") if saw_remote else (None, "null")
 
 
 def quality_missing_fields(raw: RawJob | Job) -> list[str]:
@@ -917,6 +2091,7 @@ def upsert_job(
         }
     job.external_job_id, job.source_url, job.source_type, job.title = external_job_id, source_url, effective_source_type, title
     job.location, job.country, job.department, job.description = effective_location, infer_country(effective_location), effective_department, effective_description
+    job.city, job.city_source = infer_city(effective_location)
     payload = {**existing_payload, **incoming_payload}
     if incoming_detail:
         # A successful remote/detail refresh supersedes a previous transient
@@ -1814,6 +2989,7 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
         if detail_location and (not job.location or len(str(detail_location)) > len(job.location)):
             job.location = _limit_text(str(detail_location), 500)
             job.country = infer_country(job.location)
+            job.city, job.city_source = infer_city(job.location)
         detail_department = payload.get("detail_department")
         if detail_department and not job.department:
             job.department = _limit_text(str(detail_department), 255)

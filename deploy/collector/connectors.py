@@ -913,6 +913,57 @@ def _greenhouse_metadata_value(metadata: Any, pattern: str) -> str | None:
     return None
 
 
+def _greenhouse_amount(value: Any) -> int | None:
+    """Turn Greenhouse's stringified float (``"320000.0"``) into an int."""
+
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return round(number)
+
+
+def _greenhouse_metadata_currency(metadata: Any) -> str | None:
+    """Read Greenhouse's structured pay range out of ``metadata``.
+
+    Pay-transparency states require the board to publish the band, and Greenhouse
+    exposes it as a ``currency_range`` metadata entry. Live shape (datadog,
+    2026-12-14, 221 of 405 postings):
+
+        {"name": "Pay Transparency Range", "value_type": "currency_range",
+         "value": {"unit": "USD", "min_value": "320000.0", "max_value": "400000.0"}}
+
+    Returns ``"USD 320,000 - 400,000"``; an entry with neither bound, or with a
+    zero/negative bound only, is skipped rather than turned into a fake range.
+    """
+
+    if not isinstance(metadata, list):
+        return None
+    for item in metadata:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("value_type") or "").strip().lower() != "currency_range":
+            continue
+        value = item.get("value")
+        if not isinstance(value, dict):
+            continue
+        low = _greenhouse_amount(value.get("min_value"))
+        high = _greenhouse_amount(value.get("max_value"))
+        if low is not None and high is not None and low > high:
+            low, high = high, low
+        if low is None and high is None:
+            continue
+        if low is not None and high is not None:
+            span = f"{low:,} - {high:,}"
+        else:
+            span = f"{low if low is not None else high:,}"
+        unit = str(value.get("unit") or "").strip().upper()
+        return f"{unit} {span}".strip()
+    return None
+
+
 class GreenhouseConnector(Connector):
     async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
         raw_boards = config.get("board_tokens", config.get("board_token"))
@@ -955,11 +1006,20 @@ class GreenhouseConnector(Connector):
                 if posted not in (None, "") and payload.get("date_posted") in (None, ""):
                     payload["date_posted"] = posted
                 workplace = _greenhouse_metadata_value(j.get("metadata"), r"workplace|remote|location\s*type")
-                employment = _greenhouse_metadata_value(j.get("metadata"), r"employment|job\s*type|commitment|schedule")
+                # "Time Type" is how Greenhouse labels full-time/contract work on
+                # most boards; without it every datadog row had employment null
+                # while the payload said "Full time" 405/405 times.
+                employment = _greenhouse_metadata_value(
+                    j.get("metadata"),
+                    r"employment|job\s*type|commitment|schedule|time\s*type|worker\s*type",
+                )
+                pay = _greenhouse_metadata_currency(j.get("metadata"))
                 if workplace and payload.get("workplace_type") in (None, ""):
                     payload["workplace_type"] = workplace
                 if employment and payload.get("employment_type") in (None, ""):
                     payload["employment_type"] = employment
+                if pay and payload.get("salary_range") in (None, ""):
+                    payload["salary_range"] = pay
                 deadline = j.get("application_deadline") or j.get("valid_through")
                 if deadline not in (None, "") and payload.get("valid_through") in (None, ""):
                     payload["valid_through"] = deadline
@@ -974,6 +1034,8 @@ class GreenhouseConnector(Connector):
                     sources.setdefault("workplace_type", "official_payload")
                 if payload.get("employment_type") not in (None, ""):
                     sources.setdefault("employment_type", "official_payload")
+                if payload.get("salary_range") not in (None, ""):
+                    sources.setdefault("salary_range", "official_payload")
                 if payload.get("valid_through") not in (None, ""):
                     sources.setdefault("valid_through", "official_payload")
                 if description not in (None, ""):

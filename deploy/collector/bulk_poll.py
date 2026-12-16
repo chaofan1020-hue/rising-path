@@ -49,6 +49,17 @@ SIGNATURE_VERSION = "v1"
 # dashboard flags jobs unseen for >24 h) and catches payload-only changes.
 SIGNATURE_MAX_AGE = timedelta(hours=12)
 
+# Greenhouse is the only vendor here that ships the job body separately: without
+# ``?content=true`` its listing payload has titles and locations but no
+# description. The bulk lane polls every vendor list-only, which on 2026-12-14
+# left 211 207 ``ats_greenhouse`` rows with an empty JD (26% of the catalogue,
+# and every AI-matching input built from them). Measured the same day:
+# content=true costs 4.7-18.2 KB per job, so a 5 000-posting board is 24-53 MB
+# and 1-13 s. To keep 12 concurrent polls from fitting several of those in RAM
+# at once on a 4-core host, the body is requested only for boards at or under
+# this size; bigger boards are hydrated by the sequential backfill script.
+BULK_GREENHOUSE_CONTENT_MAX_JOBS = int(os.getenv("BULK_GREENHOUSE_CONTENT_MAX_JOBS", "") or 1000)
+
 
 def _snapshot_signature(jobs: list[Any]) -> str:
     """Cheap content fingerprint of one board snapshot.
@@ -95,6 +106,22 @@ def _board_source(board: AtsBoard, fetch_content: bool = True) -> tuple[str, dic
     return source_url, config
 
 
+def _wants_content(board: AtsBoard) -> bool:
+    """Whether this board's listing request has to carry the job body.
+
+    Only Greenhouse needs it (see ``BULK_GREENHOUSE_CONTENT_MAX_JOBS``).
+    Lever/Ashby already return their bodies in the list payload.
+    """
+
+    if board.vendor != "greenhouse":
+        return False
+    limit = BULK_GREENHOUSE_CONTENT_MAX_JOBS
+    if limit <= 0:
+        return True
+    count = board.posting_count
+    return count is None or count <= limit
+
+
 def _error_status(exc: Exception) -> int | None:
     response = getattr(exc, "response", None)
     return getattr(response, "status_code", None)
@@ -130,6 +157,9 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             company = session.get(Company, board.company_id)
             if not company:
                 raise ValueError("board company missing")
+            # The bulk lane calls this with fetch_content=False for every vendor,
+            # but a list-only Greenhouse poll cannot produce a description at all.
+            fetch_content = fetch_content or _wants_content(board)
             source_url, config = _board_source(board, fetch_content)
             connector = get_connector(board.vendor)
             # Revalidate instead of re-downloading when the vendor supports it.
@@ -229,7 +259,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 job.source_key = f"{board.vendor}:{board.token}"
                 job.last_snapshot_id = snapshot_id
                 job.source_tier = board.tier
-                job.is_list_only = bool(job.is_list_only) or not fetch_content
+                # A list-only poll means "this batch carried no body". Once the
+                # request does carry one, the row is no longer a shell, so the
+                # flag is recomputed rather than only ever set to True.
+                has_body = bool(raw.description and raw.description.strip())
+                job.is_list_only = (not fetch_content) or not has_body
                 if created:
                     new_count += 1
                 elif before != (

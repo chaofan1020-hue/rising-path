@@ -1,0 +1,1033 @@
+# Reference copy of the global-jobs collector app/structured_extract.py.
+# Source: 47.83.172.45:/opt/global-jobs/app/structured_extract.py
+# Baseline SHA256: 44fcf2b4fc2224905029fda494718faa7e4722b557ec99bfae015a094b3aaad6
+# Local patch (2026-12-14): tightened _normalize_compensation only.
+"""Deterministic extraction of job features from public ATS payloads.
+
+The extractor is deliberately conservative. It only copies explicitly labelled
+ATS values or text that appears in a recognisable requirement/responsibility
+section. It is intended as a reproducible baseline for the AI feature store,
+not as a substitute for facts that an employer did not publish.
+"""
+
+from __future__ import annotations
+
+import re
+from html import unescape
+from html.parser import HTMLParser
+from typing import Any, Mapping
+
+
+# Bump when extraction coverage changes so existing open roles are reprocessed
+# once and receive newly available deterministic fields.
+STRUCTURED_EXTRACTION_VERSION = "16"
+
+
+class _TextParser(HTMLParser):
+    block_tags = {
+        "br", "div", "li", "p", "section", "article", "h1", "h2", "h3",
+        "h4", "h5", "h6", "tr", "td", "th", "ul", "ol", "strong", "b",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in self.block_tags:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self.block_tags:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.parts.append(unescape(data))
+
+
+def html_to_text(value: Any) -> str:
+    if value in (None, ""):
+        return ""
+    parser = _TextParser()
+    parser.feed(str(value))
+    parser.close()
+    return _clean_text("".join(parser.parts))
+
+
+def _clean_text(value: str) -> str:
+    value = unescape(str(value or "")).replace("\r\n", "\n").replace("\r", "\n")
+    # ATS pages mix typographic punctuation and non-breaking spaces into
+    # headings. Normalize it before section matching so ``What You'll Do``
+    # and ``What You’ll Do`` follow the same path.
+    value = value.translate(str.maketrans({
+        "\u2018": "'", "\u2019": "'", "\u201b": "'",
+        "\u201c": '"', "\u201d": '"', "\u00a0": " ",
+        "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00ad": "",
+    }))
+    lines: list[str] = []
+    for line in value.split("\n"):
+        line = re.sub(r"[\t ]+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _compact(value: str | None, limit: int = 12000) -> str | None:
+    if not value:
+        return None
+    text = _clean_text(value)
+    if not text:
+        return None
+    return text[:limit]
+
+
+def _same_normalized_text(left: str | None, right: str | None) -> bool:
+    """Compare extracted text after the same whitespace/HTML normalization."""
+
+    if not left or not right:
+        return False
+    return _clean_text(left).casefold() == _clean_text(right).casefold()
+
+
+def _looks_like_full_body(value: str | None, body: str) -> bool:
+    """Detect ATS fields that incorrectly repeat the complete posting body."""
+
+    if not value or not body:
+        return False
+    normalized_value = _clean_text(value)
+    normalized_body = _clean_text(body)
+    if not normalized_value:
+        return False
+    if _same_normalized_text(normalized_value, normalized_body):
+        return True
+    if len(normalized_body) < 400:
+        return False
+    # Some publishers omit a trailing footer or whitespace from one JSON-LD
+    # field. Treat only near-complete long values as body duplicates.
+    return len(normalized_value) >= 0.92 * len(normalized_body)
+
+
+def _payload_value(payload: Mapping[str, Any], *names: str) -> Any:
+    """Read an explicitly labelled value from the listing or detail JSON.
+
+    ATS vendors use a few common nesting shapes (for example Workday's
+    ``detail_payload`` and Oracle's ``requisitionList``).  We inspect only
+    those payload objects and never search arbitrary description text here.
+    """
+
+    sources: list[Mapping[str, Any]] = []
+
+    def add_source(value: Any) -> None:
+        if not isinstance(value, Mapping) or value in sources:
+            return
+        sources.append(value)
+        for nested_name in ("jobPostingInfo", "job", "posting", "requisition", "data"):
+            nested = value.get(nested_name)
+            if isinstance(nested, Mapping):
+                add_source(nested)
+
+    add_source(payload.get("detail_payload"))
+    add_source(payload)
+    for source in sources:
+        for name in names:
+            value = source.get(name)
+            if value not in (None, "", []):
+                return value
+    return None
+
+
+def _stringify_value(value: Any) -> str:
+    """Convert common ATS scalar/object/list values to readable text."""
+
+    if isinstance(value, Mapping):
+        for key in ("displayValue", "display_value", "label", "name", "descriptor", "value", "text", "description"):
+            candidate = value.get(key)
+            if candidate not in (None, "", []):
+                return _stringify_value(candidate)
+        return "; ".join(
+            f"{key}: {_stringify_value(item)}"
+            for key, item in value.items()
+            if item not in (None, "", [])
+        )
+    if isinstance(value, (list, tuple, set)):
+        return "; ".join(_stringify_value(item) for item in value if item not in (None, ""))
+    return str(value)
+
+
+def _payload_text(payload: Mapping[str, Any], *names: str, limit: int = 12000) -> str | None:
+    """Return an explicitly labelled ATS value as normalized readable text."""
+
+    value = _payload_value(payload, *names)
+    if value in (None, "", []):
+        return None
+    return _compact(html_to_text(_stringify_value(value)), limit)
+
+
+def _normalize_compensation(value: Any, limit: int = 1000, *, allow_bare_numeric: bool = False) -> str | None:
+    """Return a usable published pay value, dropping ATS placeholders.
+
+    A few official Workday payloads expose ``$0.00 - $0.00`` when the pay
+    range is not configured for a requisition.  Treating that sentinel as a
+    real salary would poison downstream matching and salary filters.
+    """
+
+    if value in (None, "", []):
+        return None
+    text = _compact(_stringify_value(value), limit)
+    if not text:
+        return None
+    # ATS feeds leak delimiter-only values (``","``), duplicated currency
+    # prefixes (``$$136,600``), and trailing punctuation (``aud,``).  Clean
+    # those before deciding whether the value is usable.
+    text = text.strip(" ,;:|/-")
+    text = re.sub(r"([$£€¥])\1+", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    numbers = re.findall(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", text)
+    if not numbers:
+        return None
+    if numbers and all(float(item.replace(",", "")) == 0 for item in numbers):
+        return None
+    if re.search(
+        r"(?i)\b(?:n/?a|not\s+(?:disclosed|specified|available)|doe|competitive|commensurate)\b",
+        text,
+    ):
+        return None
+
+    # Hourly/monthly strings use both prose and ATS-serialized spellings
+    # (``per hour``, ``per-hour-wage``, ``/hr``).  The marker is also needed
+    # to distinguish a truncated ``$7`` from a genuine short pay value.
+    period_marker = re.search(
+        r"(?i)(?:"
+        r"per[\s_-]*(?:hour|hr)|/\s*hr|hourly|"
+        r"per[\s_-]*(?:year|yr)|/\s*yr|annually|"
+        r"per[\s_-]*(?:month|mo)|/\s*mo|monthly|"
+        r"per[\s_-]*(?:week|wk)|/\s*wk|weekly|"
+        r"per[\s_-]*day|/\s*day|daily"
+        r")",
+        text,
+    )
+
+    # Serialized ATS values sometimes put ``max`` before ``min``.  Reorder
+    # only the two labeled segments (keeping every value attached to its
+    # label), then swap the values if the labeled range is genuinely inverted.
+    min_match = re.search(
+        r"(?i)(\bmin\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+        text,
+    )
+    max_match = re.search(
+        r"(?i)(\bmax\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+        text,
+    )
+    if min_match and max_match:
+        min_value = float(min_match.group(2).replace(",", "").replace("$", "").replace("£", "").replace("€", "").replace("¥", "").strip())
+        max_value = float(max_match.group(2).replace(",", "").replace("$", "").replace("£", "").replace("€", "").replace("¥", "").strip())
+        if min_value > max_value:
+            text = re.sub(
+                r"(?i)(\bmin\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+                lambda match: match.group(1) + "__MIN_VALUE__",
+                text,
+            )
+            text = re.sub(
+                r"(?i)(\bmax\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+                lambda match: match.group(1) + "__MAX_VALUE__",
+                text,
+            )
+            text = (
+                text.replace("__MIN_VALUE__", max_match.group(2).strip())
+                .replace("__MAX_VALUE__", min_match.group(2).strip())
+            )
+            min_match = re.search(
+                r"(?i)(\bmin\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+                text,
+            )
+            max_match = re.search(
+                r"(?i)(\bmax\b\s*[:=]\s*)([$£€¥]?\s*\d[\d,]*(?:\.\d+)?)",
+                text,
+            )
+        if min_match and max_match and max_match.start() < min_match.start() and ";" in text:
+            segments = [segment.strip() for segment in text.split(";")]
+            max_index = next((index for index, segment in enumerate(segments) if re.match(r"(?i)max\b", segment)), None)
+            min_index = next((index for index, segment in enumerate(segments) if re.match(r"(?i)min\b", segment)), None)
+            if max_index is not None and min_index is not None and max_index < min_index:
+                segments[max_index], segments[min_index] = segments[min_index], segments[max_index]
+                text = "; ".join(segments)
+
+    # An unlabeled two-number range may also arrive reversed.  Swap the two
+    # numeric literals only; currency symbols and separators stay in place.
+    labeled = bool(re.search(r"(?i)\b(?:min|max)\b\s*[:=]", text))
+    if not labeled and not period_marker and len(numbers) == 2 and re.search(r"\d\s*(?:-|–|to)\s*[$£€¥]?\s*\d", text):
+        first_value = float(numbers[0].replace(",", ""))
+        second_value = float(numbers[1].replace(",", ""))
+        if first_value > second_value:
+            first_match = re.search(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", text)
+            second_match = re.search(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", text[first_match.end():]) if first_match else None
+            if first_match and second_match:
+                second_start = first_match.end() + second_match.start()
+                second_end = first_match.end() + second_match.end()
+                text = text[:first_match.start()] + second_match.group(0) + text[first_match.end():second_start] + first_match.group(0) + text[second_end:]
+                numbers = re.findall(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?", text)
+                numeric_values = [float(item.replace(",", "")) for item in numbers]
+
+    # Three or more numbers with no pay period are usually a bonus/stipend
+    # sentence or a broken serialization.  Do not guess.
+    numeric_values = [float(item.replace(",", "")) for item in numbers]
+    if len(numbers) >= 3 and not period_marker:
+        return None
+
+    # A bare dollar amount below 1,000 with no period is unusable as a salary
+    # (``$7``, ``$85``, ``$500``).  Keep explicitly labeled ranges intact:
+    # those may be weekly/monthly even when the period was omitted.
+    amount_only = re.fullmatch(
+        r"(?i)(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD|MYR|PHP|INR|JPY|CNY|"
+        r"CHF|SEK|PLN|AED|SAR|BRL|MXN|NZD|KRW|TWD|THB|IDR|VND|TRY|ZAR)\s*)?"
+        r"[$£€¥]?\s*\d[\d,]*(?:\.\d+)?"
+        r"(?:\s*(?:-|–|to)\s*(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD|MYR|PHP|"
+        r"INR|JPY|CNY|CHF|SEK|PLN|AED|SAR|BRL|MXN|NZD|KRW|TWD|THB|IDR|VND|"
+        r"TRY|ZAR)\s*)?[$£€¥]?\s*\d[\d,]*(?:\.\d+)?)?"
+        r"\s*(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD|MYR|PHP|INR|JPY|CNY|CHF|"
+        r"SEK|PLN|AED|SAR|BRL|MXN|NZD|KRW|TWD|THB|IDR|VND|TRY|ZAR)\s*)?",
+        text,
+    )
+    if amount_only and not period_marker and len(numbers) == 1 and max(numeric_values or [0]) < 1000:
+        return None
+
+    currency_or_semantic = re.search(
+        r"(?i)(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD|[$£€¥]|salary|compensation|pay\b|annually|per\s+(?:year|hour))",
+        text,
+    )
+    if not currency_or_semantic and re.fullmatch(
+        r"\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:-|–|to)\s*\d[\d,]*(?:\.\d+)?)?\s*",
+        text,
+    ):
+        numeric_values = [float(item.replace(",", "")) for item in numbers]
+        # Leading-zero five digit values are overwhelmingly postal/ATS codes,
+        # not pay. Bare values below 1,000 are similarly ambiguous without a
+        # currency or an explicit salary label.
+        if any(len(item.split(".", 1)[0].replace(",", "")) >= 4 and item.replace(",", "").startswith("0") for item in numbers):
+            return None
+        if not allow_bare_numeric and not any("," in item or "." in item for item in numbers):
+            return None
+        if max(numeric_values or [0]) < 1000:
+            return None
+    return text
+
+
+def _payload_list(payload: Mapping[str, Any], *names: str, limit: int = 30) -> list[str]:
+    """Normalize an explicitly labelled ATS list without inventing entries."""
+
+    value = _payload_value(payload, *names)
+    if value in (None, "", []):
+        return []
+    if isinstance(value, Mapping):
+        value = value.get("items") or value.get("values") or value.get("skills") or value
+    values = value if isinstance(value, (list, tuple, set)) else re.split(r"[,;|\n•]+", str(value))
+    result: list[str] = []
+    for item in values:
+        text = _clean_text(_stringify_value(item)).strip(" -*\t")
+        if text and text not in result:
+            result.append(text[:255])
+        if len(result) >= limit:
+            break
+    return result
+
+
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "responsibilities": (
+        "key responsibilities", "responsibilities", "what you will do",
+        "what you'll do", "what you will be doing", "what you'll be doing",
+        "work you will do", "work you'll do",
+        "your responsibilities", "duties", "role responsibilities", "the role",
+        "your impact", "job duties", "primary functions and essential responsibilities",
+        "primary functions", "essential responsibilities", "core responsibilities",
+        "key functions", "what you'll be responsible for", "primary responsibilities",
+        "accountabilities", "key accountabilities", "essential functions", "essential duties",
+        "in this role, you will", "in this role you will", "your opportunity", "your role",
+        "your objectives", "what we do / the team", "job responsibilities", "job duties",
+        "key duties", "key tasks", "role overview", "position overview", "job summary",
+        "position summary", "about the role", "about this role", "the position",
+        "the opportunity", "what you will deliver", "your mission",
+        "what you'll be working on", "what you will be working on", "your day-to-day",
+        "your day to day", "day-to-day responsibilities", "role and responsibilities",
+        "key accountabilities and responsibilities", "what you can expect",
+    ),
+    "qualifications": (
+        "minimum qualifications", "basic qualifications", "required qualifications",
+        "qualifications", "requirements", "what we are looking for",
+        "what we're looking for", "what we look for", "what you bring",
+        "skills and experience", "candidate profile", "you have", "general requirements",
+        "minimum requirements", "basic requirements", "your skills & talents",
+        "your skills and talents", "skills & talents", "qualifications & experience",
+        "qualifications and experience", "required skills", "required skills and experience",
+        "key skills and experience required", "qualifications, experience and competencies required",
+        "qualifications experience and competencies required", "qualifications & experience required",
+        "requirements & qualifications", "general requirements", "key requirements",
+        "essential qualifications", "candidate requirements", "candidate qualifications",
+        "what you need", "your profile", "our expectations", "what we expect",
+        "required competencies", "competencies", "experience and skills",
+        "a successful candidate would possess these skills", "successful candidate",
+        "who you are", "about you", "your background", "your profile",
+        "what you bring to the role", "skills, experience and qualifications",
+        "technical qualifications", "core competencies", "candidate profile",
+    ),
+    "preferred": (
+        "preferred qualifications", "preferred skills", "preferred experience",
+        "nice to have", "nice-to-have", "bonus qualifications", "desired qualifications",
+        "desired skills", "additional qualifications", "beneficial / nice to have skills and experience",
+        "bonus points", "additional skills", "preferred experience and skills",
+    ),
+    "education": (
+        "education", "educational requirements", "academic requirements", "academic qualifications",
+        "degree requirements", "education and qualifications", "education background",
+        "education & certifications", "education and certifications", "academic background",
+        "credentials",
+    ),
+    "experience": (
+        "experience", "experience requirements", "professional experience", "required experience",
+        "work experience", "years of experience", "relevant experience", "professional background",
+        "years of relevant experience",
+    ),
+    "employment_type": (
+        "employment type", "employment status", "job type", "time type", "work schedule",
+        "schedule", "contract type", "worker type", "position type", "time commitment",
+    ),
+    "workplace": (
+        "workplace", "work location", "location type", "work arrangement", "working arrangements",
+        "remote work", "work model", "work mode", "location and work arrangement",
+    ),
+    "compensation": (
+        "compensation", "salary", "salary range", "pay range", "base salary", "total rewards",
+    ),
+}
+
+# These headings are not feature sections themselves, but they must terminate
+# a preceding section so company boilerplate is not mistaken for requirements.
+_BOUNDARY_LABELS = (
+    "about us", "about the company", "about the firm", "about citadel", "about the team",
+    "equal opportunity", "benefits", "what we offer", "compensation and benefits",
+    "application process", "how to apply", "privacy policy",
+)
+
+_LABEL_TO_SECTION = {
+    label.casefold(): section
+    for section, labels in _SECTION_ALIASES.items()
+    for label in labels
+}
+_LABEL_TO_SECTION.update({label.casefold(): "boundary" for label in _BOUNDARY_LABELS})
+_ALL_LABELS = sorted(_LABEL_TO_SECTION, key=len, reverse=True)
+_HEADING_RE = re.compile(
+    r"(?im)(?:^|\n)\s*(?P<label>" + "|".join(re.escape(label) for label in _ALL_LABELS) + r")\s*:?\s*(?=\n|$)"
+)
+_INLINE_HEADING_RE = re.compile(
+    r"(?i)(?<!\w)(?P<label>" + "|".join(re.escape(label) for label in _ALL_LABELS) + r")\s*:\s*"
+)
+_NO_COLON_HEADING_RE = re.compile(
+    r"(?im)(?<!\w)(?P<label>job\s+responsibilities|job\s+duties|key\s+responsibilities|"
+    r"key\s+duties|what\s+you\s+will\s+do|what\s+you'll\s+do|primary\s+responsibilities)"
+    r"\s+(?=[A-Z0-9•*-])"
+)
+
+
+def _sections(text: str) -> dict[str, str]:
+    # Some Oracle/Workday bodies render a heading without a colon directly
+    # after the preceding sentence (for example ``Job responsibilities Put``).
+    # Add boundaries only for unambiguous heading phrases.
+    text = _NO_COLON_HEADING_RE.sub(lambda match: f"\n{match.group('label')}\n", text)
+    matches = list(_HEADING_RE.finditer(text))
+    occupied = [(match.start(), match.end()) for match in matches]
+    for match in _INLINE_HEADING_RE.finditer(text):
+        if any(start <= match.start() < end for start, end in occupied):
+            continue
+        matches.append(match)
+    matches.sort(key=lambda match: match.start())
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        label = match.group("label").casefold()
+        section = _LABEL_TO_SECTION.get(label)
+        if not section or section == "boundary":
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        value = _compact(text[match.end():end])
+        if value:
+            current = sections.get(section)
+            if not current or len(value) > len(current):
+                sections[section] = value
+    return sections
+
+
+# Additional role facts are intentionally kept outside the completeness gate:
+# employers publish these sections inconsistently, but preserving them makes
+# the detailed record much more useful for downstream matching and review.
+_EXTENDED_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "team_context": (
+        "about the team", "the team", "team overview", "our team",
+        "who you'll work with", "who you will work with", "who you work with",
+    ),
+    "benefits": (
+        "benefits", "what we offer", "total rewards", "perks", "our benefits",
+    ),
+    "application_process": (
+        "how to apply", "application process", "selection process", "hiring process",
+        "our hiring process", "interview process",
+    ),
+    "work_authorization": (
+        "work authorization", "right to work", "visa sponsorship", "immigration",
+        "employment authorization",
+    ),
+    "travel": (
+        "travel", "travel requirements", "travel expectation", "travel expectations",
+    ),
+    "application_deadline": (
+        "application deadline", "application closing date", "closing date", "apply by",
+    ),
+    "recruiting_program": (
+        "early careers", "early career program", "campus recruiting", "graduate program",
+        "graduate programme", "internship program", "analyst program", "summer analyst program",
+    ),
+}
+_EXTENDED_LABEL_TO_FIELD = {
+    label.casefold(): field
+    for field, labels in _EXTENDED_SECTION_ALIASES.items()
+    for label in labels
+}
+_EXTENDED_LABELS = sorted(_EXTENDED_LABEL_TO_FIELD, key=len, reverse=True)
+_EXTENDED_HEADING_RE = re.compile(
+    r"(?im)(?:^|\n)\s*(?P<label>" + "|".join(re.escape(label) for label in _EXTENDED_LABELS) + r")\s*:?[ \t]*(?=\n|$)"
+)
+_EXTENDED_INLINE_RE = re.compile(
+    r"(?i)(?<!\w)(?P<label>" + "|".join(re.escape(label) for label in _EXTENDED_LABELS) + r")\s*:\s*"
+)
+
+
+def _extended_sections(text: str) -> dict[str, str]:
+    """Extract optional, explicitly headed sections from a posting body."""
+
+    matches = list(_EXTENDED_HEADING_RE.finditer(text))
+    occupied = [(match.start(), match.end()) for match in matches]
+    for match in _EXTENDED_INLINE_RE.finditer(text):
+        if any(start <= match.start() < end for start, end in occupied):
+            continue
+        matches.append(match)
+    matches.sort(key=lambda match: match.start())
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        field = _EXTENDED_LABEL_TO_FIELD.get(match.group("label").casefold())
+        if not field:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        value = _compact(text[match.end():end], 6000)
+        if value and len(value) > len(sections.get(field, "")):
+            sections[field] = value
+    return sections
+
+
+_EXTENDED_PAYLOAD_NAMES: dict[str, tuple[str, ...]] = {
+    "team_context": ("teamDescription", "aboutTheTeam", "teamOverview", "whoYoullWorkWith"),
+    "benefits": ("benefits", "benefitSummary", "totalRewards", "perks"),
+    "application_process": ("applicationProcess", "howToApply", "selectionProcess", "interviewProcess"),
+    "work_authorization": ("workAuthorization", "rightToWork", "visaSponsorship", "sponsorship"),
+    "travel": ("travelRequirements", "travelExpectation", "travelPercentage", "travel"),
+    "application_deadline": ("applicationDeadline", "closingDate", "applyBy", "validThrough", "PostingEndDate"),
+    "recruiting_program": ("programType", "programmeType", "experienceCategory", "careerProgram", "recruitingProgram"),
+}
+
+
+def _sentences(text: str) -> list[str]:
+    return [
+        item.strip(" -\t")
+        for item in re.split(r"\n+|(?<=[.!?])\s+", text)
+        if item.strip(" -\t")
+    ]
+
+
+_RESPONSIBILITY_ACTION_RE = re.compile(
+    r"\b(?:manage|lead|develop|build|support|analy[sz]e|deliver|create|design|drive|own|"
+    r"coordinate|execute|provide|perform|review|monitor|identify|partner|oversee|maintain|"
+    r"prepare|advise|conduct|research|implement|organize|organise|ensure|work with|"
+    r"collaborate|serve|assist|draft|handle|facilitate|improve)\b",
+    re.IGNORECASE,
+)
+_QUALIFICATION_SIGNAL_RE = re.compile(
+    r"\b(?:required|must|minimum|qualif(?:ication|ied)|experience|degree|bachelor|master|"
+    r"skills?|knowledge|ability|proficien(?:t|cy)|looking for|ideal candidate|background)\b",
+    re.IGNORECASE,
+)
+_QUALIFICATION_STRONG_RE = re.compile(
+    r"\b(?:required|must|minimum|qualif(?:ication|ied)|\d+\+?\s*(?:years?|yrs?)|"
+    r"degree|bachelor|master|skills?|ability|proficien(?:t|cy)|looking for|ideal candidate)\b",
+    re.IGNORECASE,
+)
+
+
+def _fallback_sentences(text: str, pattern: re.Pattern[str], *, limit: int = 10) -> str | None:
+    """Capture explicit signal-bearing sentences when a publisher omits headings."""
+
+    matches: list[str] = []
+    for sentence in _sentences(text):
+        sentence = sentence.strip(" -*•\t")
+        if len(sentence) < 30 or not pattern.search(sentence):
+            continue
+        if re.match(r"(?i)^(?:about us|about the company|who we are|founded in|our mission|"
+                    r"equal opportunity|privacy policy|apply now)\b", sentence):
+            continue
+        if sentence not in matches:
+            matches.append(sentence)
+        if len(matches) >= limit:
+            break
+    return _compact("\n".join(matches), 6000)
+
+
+_EDUCATION_RE = re.compile(
+    r"\b(?:bachelor(?:'s)?|master(?:'s)?|mba|ph\.?d\.?|doctorate|undergraduate|graduate degree|"
+    r"college degree|university degree|associate(?:'s)? degree|\b(?:b[as]|m[as]|ms|jd|llm)\b)\b",
+    re.IGNORECASE,
+)
+_EXPERIENCE_RE = re.compile(
+    r"\b\d+\+?\s*(?:years?|yrs?)\b|\b(?:prior experience|relevant experience|experience with|"
+    r"experience in|background in|proven experience)\b",
+    re.IGNORECASE,
+)
+_PREFERRED_RE = re.compile(
+    r"\b(?:preferred|preferably|nice[- ]to[- ]have|bonus|desired|plus|ideal(?:ly)?)\b",
+    re.IGNORECASE,
+)
+_REQUIRED_RE = re.compile(
+    r"\b(?:required|must|required to|essential|minimum|need to|ability to|proficien(?:t|cy)|"
+    r"strong knowledge|demonstrated)\b",
+    re.IGNORECASE,
+)
+
+_SKILL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("Python", r"\bpython\b"),
+    ("SQL", r"\bsql\b"),
+    ("R", r"(?<![A-Za-z])R(?![A-Za-z])"),
+    ("Excel", r"\bexcel\b"),
+    ("VBA", r"\bvba\b"),
+    ("Java", r"\bjava\b"),
+    ("C++", r"c\+\+"),
+    ("JavaScript", r"\bjavascript\b"),
+    ("TypeScript", r"\btypescript\b"),
+    ("AWS", r"\baws\b|amazon web services"),
+    ("Azure", r"\bazure\b"),
+    ("GCP", r"\bgcp\b|google cloud"),
+    ("Tableau", r"\btableau\b"),
+    ("Power BI", r"\bpower\s*bi\b"),
+    ("Bloomberg", r"\bbloomberg\b"),
+    ("FactSet", r"\bfactset\b"),
+    ("Capital IQ", r"capital\s*iq"),
+    ("Financial modeling", r"financial\s+model(?:ing|ling)?"),
+    ("Valuation", r"\bvaluation\b|discounted cash flow|\bDCF\b"),
+    ("M&A", r"\bm\s*&\s*a\b|mergers?\s+and\s+acquisitions?"),
+    ("Accounting", r"\baccount(?:ing|ancy)\b"),
+    ("Audit", r"\baudit(?:ing)?\b"),
+    ("Risk management", r"risk\s+management|\brisk\b"),
+    ("Derivatives", r"\bderivatives?\b"),
+    ("Statistics", r"\bstatistics?\b|statistical"),
+    ("Machine learning", r"machine\s+learning|\bML\b"),
+    ("Data analysis", r"data\s+anal(?:ysis|ytics)"),
+    ("Project management", r"project\s+management"),
+    ("Research", r"\bresearch\b"),
+    ("Presentation", r"presentation\s+skills?|present(?:ing|ation)"),
+    ("Communication", r"communication\s+skills?|written\s+and\s+verbal"),
+    ("PowerPoint", r"\bpower\s*point\b|\bpptx?\b"),
+    ("PitchBook", r"\bpitchbook\b"),
+    ("Refinitiv", r"\brefinitiv\b|\bthomson\s+reuters\b"),
+    ("Power Query", r"power\s+query"),
+    ("SAP", r"\bsap\b"),
+    ("SAS", r"\bsas\b"),
+    ("Oracle", r"\boracle\b"),
+    ("CFA", r"\bcfa\b|chartered\s+financial\s+analyst"),
+    ("CPA", r"\bcpa\b|certified\s+public\s+accountant"),
+    ("ACCA", r"\bacca\b"),
+)
+
+
+def _skills(required_text: str, preferred_text: str) -> tuple[list[str], list[str]]:
+    required: list[str] = []
+    preferred: list[str] = []
+    for label, expression in _SKILL_PATTERNS:
+        if re.search(expression, preferred_text, re.IGNORECASE):
+            preferred.append(label)
+        if re.search(expression, required_text, re.IGNORECASE):
+            required.append(label)
+    # A skill explicitly marked preferred should not also be presented as a
+    # hard requirement when the same posting repeats it in another section.
+    preferred = [item for item in preferred if item not in required]
+    return required, preferred
+
+
+def _first_explicit_sentences(text: str, pattern: re.Pattern[str], limit: int = 8) -> str | None:
+    matches: list[str] = []
+    for sentence in _sentences(text):
+        if pattern.search(sentence) and sentence not in matches:
+            matches.append(sentence)
+        if len(matches) >= limit:
+            break
+    return _compact("\n".join(matches), 4000)
+
+
+_EDUCATION_LEVEL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("High School Diploma / GED", r"\b(?:high\s+school|secondary\s+school|ged)\b"),
+    ("Associate Degree", r"\bassociate(?:'s)?\s+degree\b"),
+    ("Bachelor's Degree", r"\bbachelor(?:'s)?(?:\s+degree)?\b|\bundergraduate\b"),
+    ("Master's Degree / MBA", r"\bmaster(?:'s)?(?:\s+degree)?\b|\bmba\b|\bgraduate\s+degree\b"),
+    ("Doctorate / PhD", r"\bph\.?d\.?\b|\bdoctorate\b"),
+    ("Law Degree", r"\b(?:j\.d\.?|jd|llm)\b"),
+    ("Professional Accounting Qualification", r"\b(?:chartered\s+accountant|cpa|acca|ca\s+qualification)\b"),
+)
+
+
+def _education_level(text: str | None) -> str | None:
+    """Normalize only degree labels explicitly present in a posting."""
+
+    if not text:
+        return None
+    levels = [
+        label for label, expression in _EDUCATION_LEVEL_PATTERNS
+        if re.search(expression, text, re.IGNORECASE)
+    ]
+    return "; ".join(levels) if levels else None
+
+
+def _salary(text: str, payload: Mapping[str, Any]) -> str | None:
+    explicit = _payload_value(
+        payload,
+        "compensation", "salary", "salaryRange", "salary_range", "baseSalary",
+        "basePay", "payRange", "primaryLocationFullTimeSalaryRange",
+    )
+    if explicit not in (None, "", []):
+        return _normalize_compensation(explicit, allow_bare_numeric=True)
+    number = r"(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)?\s*[$£€¥]?\s*[\d,]+(?:\.\d+)?"
+    value = rf"{number}(?:\s*(?:-|–|to)\s*{number})?(?:\s*(?:per\s+year|annually|per\s+hour|hourly|base\s+salary))?"
+    context_pattern = re.compile(
+        rf"(?i)\b(?:salary|compensation|base\s+(?:salary|pay)|pay\s+range|salary\s+range)\b[^.\n:]{{0,80}}[:\-]?\s*({value})"
+    )
+    for match in context_pattern.finditer(text):
+        normalized = _normalize_compensation(match.group(1).strip(), allow_bare_numeric=True)
+        if normalized:
+            return normalized
+    currency_pattern = re.compile(
+        rf"(?i)(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)\s*[$£€¥]?|[$£€¥])\s*[\d,]+(?:\.\d+)?"
+        rf"(?:\s*(?:-|–|to)\s*(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)\s*[$£€¥]?|[$£€¥])?\s*[\d,]+(?:\.\d+)?)?"
+        rf"(?:\s*(?:per\s+year|annually|per\s+hour|hourly))?"
+    )
+    for match in currency_pattern.finditer(text):
+        normalized = _normalize_compensation(match.group(0).strip())
+        if normalized:
+            return normalized
+    return None
+
+
+def extract_structured_fields(title: str, description: str | None,
+                              payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Return only explicit, reproducible structured fields from a job record."""
+
+    raw_payload = payload or {}
+    candidates = [description or ""]
+    detail = raw_payload.get("detail_payload")
+    if isinstance(detail, Mapping):
+        for key in (
+            "jobDescription", "ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+            "ExternalQualificationsStr", "ShortDescriptionStr", "description", "content",
+        ):
+            value = detail.get(key)
+            if value not in (None, ""):
+                candidates.append(str(value))
+    for key in (
+        "description_html", "content", "description", "ExternalResponsibilitiesStr",
+        "ExternalQualificationsStr", "ShortDescriptionStr",
+    ):
+        value = raw_payload.get(key)
+        if value not in (None, ""):
+            candidates.append(str(value))
+    text = max((html_to_text(item) for item in candidates), key=len, default="")
+    sections = _sections(text)
+    qualification_section = sections.get("qualifications", "")
+    preferred_section = sections.get("preferred", "")
+    preferred_sentences = "\n".join(
+        sentence for sentence in _sentences(qualification_section)
+        if _PREFERRED_RE.search(sentence)
+    )
+    preferred_text = "\n".join(item for item in (preferred_section, preferred_sentences) if item)
+    preferred_body_fallback = False
+    if not preferred_text:
+        preferred_text = _fallback_sentences(text, _PREFERRED_RE, limit=8) or ""
+        preferred_body_fallback = bool(preferred_text)
+    required_sentences = "\n".join(
+        sentence for sentence in _sentences(qualification_section)
+        if not _PREFERRED_RE.search(sentence)
+    )
+    if not required_sentences:
+        required_sentences = "\n".join(
+            sentence for sentence in _sentences(text) if _REQUIRED_RE.search(sentence)
+        )
+    required_skill_text = "\n".join(
+        item for item in (required_sentences, sections.get("responsibilities", "")) if item
+    )
+    required_skills, preferred_skills = _skills(required_skill_text, preferred_text)
+    explicit_required_skills = _payload_list(
+        raw_payload, "required_skills", "requiredSkills", "mustHaveSkills", "keySkills",
+        "requiredCompetencies", "requiredCapabilities", "essentialSkills", "skills",
+    )
+    explicit_preferred_skills = _payload_list(
+        raw_payload, "preferred_skills", "preferredSkills", "preferredQualifications",
+        "desiredSkills", "niceToHaveSkills", "preferredCompetencies", "desiredCompetencies",
+    )
+    for skill in explicit_required_skills:
+        if skill not in required_skills:
+            required_skills.append(skill)
+    for skill in explicit_preferred_skills:
+        if skill not in preferred_skills and skill not in required_skills:
+            preferred_skills.append(skill)
+
+    result: dict[str, Any] = {
+        "structured_extraction_version": STRUCTURED_EXTRACTION_VERSION,
+        "structured_extraction_method": "deterministic_rules",
+    }
+    explicit_responsibilities = _payload_text(
+        raw_payload, "responsibilities", "ExternalResponsibilitiesStr", "jobResponsibilities",
+    )
+    explicit_qualifications = _payload_text(
+        raw_payload, "qualifications", "ExternalQualificationsStr", "jobQualifications",
+    )
+    inferred_fields: set[str] = set()
+    if _looks_like_full_body(explicit_responsibilities, text):
+        responsibilities = sections.get("responsibilities")
+        if not responsibilities:
+            responsibilities = _fallback_sentences(text, _RESPONSIBILITY_ACTION_RE)
+            if responsibilities:
+                inferred_fields.add("responsibilities")
+    else:
+        responsibilities = max(
+            (value for value in (sections.get("responsibilities"), explicit_responsibilities) if value),
+            key=len,
+            default=None,
+        )
+    if not responsibilities and not explicit_responsibilities:
+        responsibilities = _fallback_sentences(text, _RESPONSIBILITY_ACTION_RE)
+        if responsibilities:
+            inferred_fields.add("responsibilities")
+    if _looks_like_full_body(explicit_qualifications, text):
+        qualifications = sections.get("qualifications")
+        if not qualifications:
+            qualifications = _fallback_sentences(text, _QUALIFICATION_SIGNAL_RE)
+            if qualifications:
+                inferred_fields.add("qualifications")
+    else:
+        qualifications = max(
+            (value for value in (sections.get("qualifications"), explicit_qualifications) if value),
+            key=len,
+            default=None,
+        )
+    if not qualifications and not explicit_qualifications:
+        qualifications = _fallback_sentences(text, _QUALIFICATION_SIGNAL_RE)
+        if qualifications:
+            inferred_fields.add("qualifications")
+    if qualifications and responsibilities and _same_normalized_text(qualifications, responsibilities):
+        # A generic body sentence can satisfy both heuristics. Prefer a
+        # stronger requirement signal. If an ATS repeated the full body into
+        # both JSON-LD fields, leave qualifications unknown rather than
+        # presenting the same evidence twice.
+        stronger = _fallback_sentences(text, _QUALIFICATION_STRONG_RE)
+        if stronger and not _same_normalized_text(stronger, responsibilities):
+            qualifications = stronger
+        elif (
+            "qualifications" in inferred_fields
+            or _looks_like_full_body(explicit_responsibilities, text)
+            or _looks_like_full_body(explicit_qualifications, text)
+            or len(_clean_text(qualifications)) < 200
+        ):
+            qualifications = None
+    if responsibilities:
+        result["responsibilities"] = responsibilities
+    if qualifications:
+        result["qualifications"] = qualifications
+        # ``qualification`` is the legacy singular key used by older rows and
+        # by the API model. Keep it as an alias of the same published section;
+        # it is not a second, independently missing fact.
+        result["qualification"] = qualifications
+    education = _payload_text(
+        raw_payload, "education", "StudyLevel", "educationRequirements", "EducationLevel",
+        "education_level", "educationLevel", "minimumEducation", "degreeRequirement",
+        limit=4000,
+    ) or sections.get("education") or _first_explicit_sentences(qualifications or text, _EDUCATION_RE)
+    if education:
+        result["education"] = education
+    experience = _payload_text(
+        raw_payload, "experience", "Experience", "experienceRequirements", "YearsOfExperience",
+        "yearsOfExperience", "minimumExperience", "experienceLevel",
+        limit=4000,
+    ) or sections.get("experience") or _first_explicit_sentences(qualifications or text, _EXPERIENCE_RE)
+    if experience:
+        result["experience"] = experience
+    if required_skills:
+        result["required_skills"] = required_skills
+    if preferred_skills:
+        result["preferred_skills"] = preferred_skills
+        if preferred_body_fallback:
+            inferred_fields.add("preferred_skills")
+
+    employment_type = _payload_value(
+        raw_payload, "employment_type", "EmploymentType", "JobSchedule", "WorkerType", "WorkerTypeName",
+        "JobType", "timeType", "ContractType", "employmentType", "employeeType",
+    )
+    if employment_type in (None, "", []):
+        employment_type = sections.get("employment_type")
+    if employment_type in (None, "", []):
+        match = re.search(r"\b(full[- ]time|part[- ]time|internship|temporary|permanent|contract(?:or)?)\b", text, re.IGNORECASE)
+        employment_type = match.group(1) if match else None
+    if employment_type not in (None, "", []):
+        result["employment_type"] = _stringify_value(employment_type)
+
+    workplace_type = _payload_value(
+        raw_payload, "workplace_type", "WorkplaceType", "WorkplaceTypeCode", "workplaceType",
+        "workLocationType", "locationType",
+    )
+    if workplace_type in (None, "", []):
+        workplace_type = _compact(sections.get("workplace"), 500)
+    if workplace_type in (None, "", []):
+        match = re.search(r"\b(remote|hybrid|on[- ]site|onsite|in[- ]office)\b", text, re.IGNORECASE)
+        workplace_type = match.group(1) if match else None
+    if workplace_type not in (None, "", []):
+        result["workplace_type"] = _stringify_value(workplace_type)
+
+    remote_type = _payload_text(
+        raw_payload, "remote_type", "remoteType", "remoteWorkType", "telecommuteType",
+        "workplaceType", "WorkplaceType", "WorkplaceTypeCode", "workLocationType",
+        limit=500,
+    )
+    if not remote_type:
+        remote_type = _compact(sections.get("workplace"), 500)
+    if not remote_type:
+        match = re.search(r"\b(remote|hybrid|on[- ]site|onsite|in[- ]office)\b", text, re.IGNORECASE)
+        remote_type = match.group(1) if match else None
+    if remote_type:
+        result["remote_type"] = remote_type
+
+    work_arrangement = _payload_text(
+        raw_payload, "work_arrangement", "workArrangement", "work_arrangement_type",
+        "workLocationType", "locationType", "workplaceType", "WorkplaceType",
+        limit=500,
+    )
+    if not work_arrangement:
+        work_arrangement = _compact(sections.get("workplace"), 500)
+    if work_arrangement:
+        result["work_arrangement"] = work_arrangement
+
+    salary_value = _payload_value(
+        raw_payload, "salary_range", "salaryRange", "basePay", "baseSalary",
+        "primaryLocationFullTimeSalaryRange", "payRange", "compensation", "salary",
+    )
+    salary_range = _normalize_compensation(salary_value, allow_bare_numeric=True)
+    if salary_range:
+        result["salary_range"] = salary_range
+
+    explicit_education_level = _payload_text(
+        raw_payload, "education_level", "educationLevel", "StudyLevel",
+        "minimumEducation", "degreeRequirement", limit=1000,
+    )
+    education_level = explicit_education_level or _education_level(education)
+    if education_level:
+        result["education_level"] = education_level
+
+    qualification = _payload_text(
+        raw_payload, "qualification", "qualificationSummary", "requiredQualifications",
+        "ExternalQualificationsStr", "jobQualifications", limit=4000,
+    )
+    if result.get("qualifications"):
+        # Keep the legacy singular alias tied to the canonical plural field;
+        # some ATS payloads expose a stale, duplicated singular value.
+        result["qualification"] = result["qualifications"]
+    elif qualification:
+        duplicate_short_alias = (
+            result.get("responsibilities")
+            and _same_normalized_text(qualification, result["responsibilities"])
+            and (
+                len(_clean_text(qualification)) < 200
+                or _looks_like_full_body(qualification, text)
+            )
+        )
+        if not duplicate_short_alias:
+            result["qualification"] = qualification
+            result["qualifications"] = qualification
+
+    compensation = _salary(text, raw_payload)
+    if compensation:
+        result["compensation"] = compensation
+
+    # These pairs describe one public fact under different ATS/API names. Fill
+    # the missing alias so downstream consumers do not mistake a schema alias
+    # for missing evidence.
+    if result.get("workplace_type") and not result.get("work_arrangement"):
+        result["work_arrangement"] = result["workplace_type"]
+    elif result.get("work_arrangement") and not result.get("workplace_type"):
+        result["workplace_type"] = result["work_arrangement"]
+    if result.get("compensation") and not result.get("salary_range"):
+        result["salary_range"] = result["compensation"]
+    elif result.get("salary_range") and not result.get("compensation"):
+        result["compensation"] = result["salary_range"]
+
+    additional_locations = _payload_value(
+        raw_payload, "additional_locations", "additionalLocations", "secondaryLocations", "otherWorkLocations",
+    )
+    if isinstance(additional_locations, list) and additional_locations:
+        result["additional_locations"] = additional_locations
+
+    date_posted = _payload_value(
+        raw_payload, "date_posted", "ExternalPostedStartDate", "PostedDate", "PublicationStartDate",
+        "applicationDate", "postedOn", "first_published",
+    )
+    if date_posted not in (None, "", []):
+        result["date_posted"] = _stringify_value(date_posted)
+    valid_through = _payload_value(raw_payload, "valid_through", "ExternalPostedEndDate", "PostingEndDate", "validThrough")
+    if valid_through not in (None, "", []):
+        result["valid_through"] = _stringify_value(valid_through)
+
+    # Preserve optional facts that are useful to an AI selector without
+    # treating their absence as a failed or incomplete crawl.
+    extended_sections = _extended_sections(text)
+    for field, names in _EXTENDED_PAYLOAD_NAMES.items():
+        value = _payload_text(raw_payload, *names, limit=6000) or extended_sections.get(field)
+        if value:
+            result[field] = value
+
+    if inferred_fields:
+        result["_structured_inferred_fields"] = sorted(inferred_fields)
+        result["structured_extraction_method"] = "deterministic_rules+body_fallback"
+
+    return result
+
+
+def structured_missing_fields(payload: Mapping[str, Any], *, required_skills: list | None = None,
+                              preferred_skills: list | None = None) -> list[str]:
+    missing: list[str] = []
+    if payload.get("responsibilities") in (None, "", []):
+        missing.append("responsibilities")
+    if payload.get("qualifications") in (None, "", []) and payload.get("qualification") in (None, "", []):
+        # Report the canonical plural name only. The singular key is an API
+        # alias for the same qualifications section.
+        missing.append("qualifications")
+    if payload.get("education") in (None, "", []):
+        missing.append("education")
+    if payload.get("education_level") in (None, "", []):
+        # Education text and its normalized level are related but distinct
+        # facts; the latter is required only when the posting exposes a clear
+        # degree level (the extractor derives it when possible).
+        missing.append("education_level")
+    if payload.get("experience") in (None, "", []):
+        missing.append("experience")
+    if payload.get("employment_type") in (None, "", []):
+        missing.append("employment_type")
+    if payload.get("workplace_type") in (None, "", []) and payload.get("work_arrangement") in (None, "", []):
+        missing.append("workplace_type")
+    if payload.get("remote_type") in (None, "", []):
+        missing.append("remote_type")
+    if payload.get("compensation") in (None, "", []) and payload.get("salary_range") in (None, "", []):
+        missing.append("compensation")
+    if not (required_skills or payload.get("required_skills")):
+        missing.append("required_skills")
+    if not (preferred_skills or payload.get("preferred_skills")):
+        missing.append("preferred_skills")
+    return missing
