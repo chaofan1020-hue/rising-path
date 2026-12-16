@@ -217,7 +217,7 @@ function testMatchSummaryExplainsEmptyBatch() {
     suitableCount: 0,
     selectedCount: 0,
     filters: { regions: ['美国'], directions: [], job_types: ['实习'], sponsorship: 'exclude_no' },
-    exclusions: { experience: 8, senior_title: 4, sponsorship: 20, job_type: 8, feedback: 0 },
+    exclusions: { experience: 8, senior_title: 4, sponsorship: 20, job_type: 8, region: 0, internship: 0, feedback: 0 },
   });
   assert.equal(summary.empty_reason, 'no_suitable');
   assert.equal(summary.exclusions.sponsorship, 20);
@@ -252,7 +252,9 @@ function testExplainContextUsesRegionDna() {
     title: 'Software Engineer Intern',
     region: 'United States',
   }, {
+    engine: 'v1',
     score: 78,
+    rankScore: 78,
     breakdown: { ats: 80, keywords: 76, experience: 75, evidence: 72, region: 85, profile_fit: 80 },
     roleFit: 'direct',
     roleScore: 90,

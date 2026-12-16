@@ -1,0 +1,353 @@
+# Liorvix 本地测试栈（可写）—— 生产自托管栈 deploy/supabase/docker-compose.yml 的本机复刻
+#
+# 目的：全真模拟上线后的所有功能（注册 / OTP、上传简历、AI 选岗、ATS、AI Mock、后台写操作），
+# 且绝不触碰生产库。运行手册：docs/test-environment.md；一键引导：scripts/test-env/test-env.mjs。
+#
+# 与生产保持一致的部分（刻意）：
+#   1. 同一组镜像与版本（image 默认值 = 生产 compose 的 pin；国内网络可在 .env 换成同 digest 的 ECR 镜像）
+#   2. GoTrue / PostgREST / storage-api / imgproxy 的环境变量逐条对齐，语义不变
+#   3. 同样由 nginx 按路径把 /auth/v1、/rest/v1、/storage/v1 拼到一个 origin（gateway 容器），
+#      CORS 预检直接挂载生产的 deploy/nginx/supabase-cors-preflight.conf
+#   4. 角色引导复用生产的 deploy/supabase/bootstrap/10-liorvix-roles.sh（由 test-env.mjs 灌入 db 容器执行）
+#   5. 邮件模板复用生产的 deploy/supabase/templates（由 gateway 只读暴露）
+#
+# 与生产刻意的差异（都是本机测试需要的）：
+#   1. project / 容器 / 网络 / 卷全部带 test 字样，与生产彻底隔离
+#   2. 所有端口只绑 127.0.0.1；对外只有网关 5440、数据库 5432、Mailpit 界面 8025
+#   3. 不绑 /data，改用 named volume：`test-env.mjs reset` 即可整库清空重建
+#   4. Postgres 内存参数按开发机缩小
+#   5. 新增 gateway（nginx）与 mailpit（本地收信：验证码邮件全部落在这里，不外发）
+#   6. 不配置真实 SMTP / OAuth 密钥（需要测 OAuth 时在 .env 里填）
+#
+# 改动本文件前先对照 deploy/supabase/docker-compose.yml；生产那边变了，这里要跟着变。
+name: liorvix-dev
+
+x-postgres-tuning: &postgres-tuning
+  - postgres
+  # 与生产同理：数据目录里 postgresql.conf 的 listen_addresses 是注释状态，必须显式给，
+  # 否则同网络的 auth/rest/storage 连 db:5432 会 ECONNREFUSED。
+  - -c
+  - listen_addresses=*
+  - -c
+  - shared_buffers=1GB
+  - -c
+  - effective_cache_size=4GB
+  - -c
+  - work_mem=32MB
+  - -c
+  - maintenance_work_mem=256MB
+  - -c
+  - max_connections=100
+  - -c
+  - random_page_cost=1.1
+  - -c
+  - effective_io_concurrency=200
+  - -c
+  - wal_compression=on
+  - -c
+  - checkpoint_completion_target=0.9
+  - -c
+  - max_wal_size=2GB
+  - -c
+  - log_min_duration_statement=500ms
+  - -c
+  - log_temp_files=0
+  - -c
+  - shared_preload_libraries=pg_stat_statements
+  - -c
+  - autovacuum_naptime=30s
+  - -c
+  - autovacuum_vacuum_scale_factor=0.05
+  - -c
+  - autovacuum_analyze_scale_factor=0.02
+  - -c
+  - statement_timeout=60s
+
+services:
+  db:
+    image: ${IMAGE_DB:-supabase/postgres:17.6.1.136}
+    container_name: liorvix-dev-db
+    restart: unless-stopped
+    shm_size: 1gb
+    command: *postgres-tuning
+    environment:
+      POSTGRES_HOST: 0.0.0.0
+      POSTGRES_PORT: 5432
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:${DB_PORT:-55434}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -h 127.0.0.1 -p 5432']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks:
+      - supabase
+
+  auth:
+    image: ${IMAGE_AUTH:-supabase/gotrue:v2.197.0}
+    container_name: liorvix-dev-auth
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/postgres
+      GOTRUE_DB_NAMESPACE: auth
+      GOTRUE_DB_MAX_POOL_SIZE: ${GOTRUE_DB_MAX_POOL_SIZE:-10}
+      GOTRUE_SITE_URL: ${SITE_URL:?SITE_URL is required}
+      GOTRUE_URI_ALLOW_LIST: ${URI_ALLOW_LIST:-}
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      GOTRUE_JWT_EXP: ${JWT_EXP:-3600}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      # 必须保持 false：否则注册会跳过邮箱验证，测不到 OTP / 确认邮件链路
+      GOTRUE_MAILER_AUTOCONFIRM: 'false'
+      GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: 'true'
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: ${MAILER_URLPATHS_CONFIRMATION:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_INVITE: ${MAILER_URLPATHS_INVITE:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_RECOVERY: ${MAILER_URLPATHS_RECOVERY:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: ${MAILER_URLPATHS_EMAIL_CHANGE:-/auth/v1/verify}
+      # 发信走本地 Mailpit：验证码 / 确认邮件在 http://127.0.0.1:8025 查看，不会发给任何人
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is required}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-1025}
+      # 留空 = 不做 SMTP AUTH。GoTrue 用 net/smtp 的 PlainAuth，而 PlainAuth 只在
+      # TLS 连接或 localhost 上才肯发送口令；测试栈里 Mailpit 在容器名 mailpit:1025 上、
+      # 也不提供 STARTTLS，带上口令就会报 "unencrypted connection" 导致验证码发不出去。
+      # 生产走 Brevo（TLS + 真实账号），所以生产照旧填写。
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-noreply@liorvix.test}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Liorvix (test)}
+      # 同一邮箱发信最小间隔（秒）：GoTrue 默认 60，这里与生产一致放宽到 30
+      GOTRUE_SMTP_MAX_FREQUENCY: ${SMTP_MAX_FREQUENCY:-30s}
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: ${RATE_LIMIT_EMAIL_SENT:-100}
+      # GoTrue v2.197 的 MAILER_TEMPLATES_* 只认 URL。生产由宿主 nginx 暴露模板；这里由 gateway 容器提供，
+      # 内容仍是生产的 deploy/supabase/templates（magic_link 必须保留 {{ .Token }}，/api/auth/otp 依赖它）。
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: ${MAILER_TPL_CONFIRMATION:-http://gateway/auth-templates/confirmation.html}
+      GOTRUE_MAILER_TEMPLATES_RECOVERY: ${MAILER_TPL_RECOVERY:-http://gateway/auth-templates/recovery.html}
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: ${MAILER_TPL_MAGIC_LINK:-http://gateway/auth-templates/magic_link.html}
+      GOTRUE_MAILER_TEMPLATES_EMAIL_CHANGE: ${MAILER_TPL_EMAIL_CHANGE:-http://gateway/auth-templates/email_change.html}
+      GOTRUE_MAILER_TEMPLATES_INVITE: ${MAILER_TPL_INVITE:-http://gateway/auth-templates/invite.html}
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: ${MAILER_SUBJECT_CONFIRMATION:-验证你的 Liorvix 邮箱}
+      GOTRUE_MAILER_SUBJECTS_RECOVERY: ${MAILER_SUBJECT_RECOVERY:-重置你的 Liorvix 密码}
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: ${MAILER_SUBJECT_MAGIC_LINK:-你的 Liorvix 登录验证码}
+      GOTRUE_MAILER_SUBJECTS_EMAIL_CHANGE: ${MAILER_SUBJECT_EMAIL_CHANGE:-确认 Liorvix 邮箱变更}
+      GOTRUE_MAILER_SUBJECTS_INVITE: ${MAILER_SUBJECT_INVITE:-邀请你加入 Liorvix}
+      GOTRUE_MAILER_EXTERNAL_HOSTS: ${MAILER_EXTERNAL_HOSTS:-127.0.0.1,localhost}
+      GOTRUE_EXTERNAL_GITHUB_ENABLED: ${GITHUB_ENABLED:-false}
+      GOTRUE_EXTERNAL_GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GOTRUE_EXTERNAL_GITHUB_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}/auth/v1/callback
+      # 生产 compose 未启用 Google；测试栈预留，方便本地联调（默认关闭）
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: ${GOOGLE_ENABLED:-false}
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}/auth/v1/callback
+      GOTRUE_API_EXTERNAL_URL: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
+      GOTRUE_LOG_LEVEL: ${GOTRUE_LOG_LEVEL:-info}
+    # 镜像本身没有 HEALTHCHECK；compose 的 --wait / depends_on: service_healthy 需要它
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:9999/health || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+    networks:
+      - supabase
+
+  rest:
+    image: ${IMAGE_REST:-postgrest/postgrest:v14.18}
+    container_name: liorvix-dev-rest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/postgres
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS:-public}
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_DB_EXTRA_SEARCH_PATH: public,extensions
+      PGRST_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      PGRST_DB_USE_LEGACY_GUCS: 'false'
+      PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS:-1000}
+      PGRST_DB_POOL: ${PGRST_DB_POOL:-20}
+      PGRST_SERVER_PORT: 3000
+      PGRST_SERVER_HOST: 0.0.0.0
+      PGRST_LOG_LEVEL: ${PGRST_LOG_LEVEL:-error}
+      PGRST_OPENAPI_SERVER_PROXY_URI: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}/rest/v1
+      PGRST_ADMIN_SERVER_PORT: 3001
+      PGRST_ADMIN_SERVER_HOST: 127.0.0.1
+    networks:
+      - supabase
+
+  storage:
+    image: ${IMAGE_STORAGE:-supabase/storage-api:v1.89.12}
+    container_name: liorvix-dev-storage
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+    environment:
+      ANON_KEY: ${ANON_KEY:?ANON_KEY is required}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY:?SERVICE_ROLE_KEY is required}
+      POSTGREST_URL: http://rest:3000
+      AUTH_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      PGRST_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      STORAGE_PUBLIC_URL: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
+      REQUEST_ALLOW_X_FORWARDED_PATH: 'true'
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/postgres
+      FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-52428800}
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: ${STORAGE_TENANT_ID:-liorvix-dev}
+      REGION: ${STORAGE_REGION:-us-west-1}
+      GLOBAL_S3_BUCKET: ${STORAGE_S3_BUCKET:-liorvix-dev-storage}
+      ENABLE_IMAGE_TRANSFORMATION: 'true'
+      IMGPROXY_URL: http://imgproxy:5101
+      IMGPROXY_REQUEST_TIMEOUT: 15
+      DB_INSTALL_ROLES: 'false'
+      LOG_LEVEL: ${STORAGE_LOG_LEVEL:-info}
+    # /status 不需要鉴权，返回 200 即代表 HTTP 层与数据库连接都已就绪
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:5000/status || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+    volumes:
+      - storage-data:/var/lib/storage
+    networks:
+      - supabase
+
+  imgproxy:
+    image: ${IMAGE_IMGPROXY:-darthsim/imgproxy:v4.0.21}
+    container_name: liorvix-dev-imgproxy
+    restart: unless-stopped
+    environment:
+      IMGPROXY_BIND: :5101
+      IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
+      IMGPROXY_USE_ETAG: 'true'
+      IMGPROXY_ENABLE_WEBP_DETECTION: 'true'
+      IMGPROXY_MAX_SRC_RESOLUTION: '50'
+      IMGPROXY_KEY: ${IMGPROXY_KEY:?IMGPROXY_KEY is required}
+      IMGPROXY_SALT: ${IMGPROXY_SALT:?IMGPROXY_SALT is required}
+    volumes:
+      - storage-data:/var/lib/storage:ro
+    networks:
+      - supabase
+
+  # 对外唯一入口：把三个服务拼到同一个 origin（对应生产的 deploy/nginx/supabase.conf）
+  gateway:
+    image: ${IMAGE_NGINX:-nginx:1.29-alpine}
+    container_name: liorvix-dev-gateway
+    restart: unless-stopped
+    # nginx 在启动时解析 proxy_pass 里的主机名，解析不到就整份配置加载失败（host not found in
+    # upstream）。compose 只是「创建」完容器就按顺序启动，此时 auth/rest/storage 可能还没加入
+    # 网络（没有 DNS 记录），所以必须等它们真的起来再启动 gateway。
+    # rest（PostgREST）镜像是 distroless，没有 shell，无法定义 healthcheck，只能等它 started。
+    depends_on:
+      auth:
+        condition: service_healthy
+      rest:
+        condition: service_started
+      storage:
+        condition: service_healthy
+    volumes:
+      - ./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/supabase-cors-preflight.conf:/etc/nginx/snippets/supabase-cors-preflight.conf:ro
+      - ../supabase/templates:/usr/share/nginx/html/auth-templates:ro
+    ports:
+      - '127.0.0.1:${GATEWAY_PORT:-5441}:80'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1/healthz || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - supabase
+
+  # 本地收信箱：GoTrue 的 SMTP 上游 + 网页界面（验证码邮件在这里看）
+  mailpit:
+    image: ${IMAGE_MAILPIT:-axllent/mailpit:v1.33.0}
+    container_name: liorvix-dev-mailpit
+    restart: unless-stopped
+    environment:
+      MP_SMTP_BIND_ADDR: 0.0.0.0:1025
+      MP_UI_BIND_ADDR: 0.0.0.0:8025
+      # 接受任意账号密码的 SMTP 认证（GoTrue 必须带 user/pass 才会发信）
+      MP_SMTP_AUTH_ACCEPT_ANY: 'true'
+      MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
+      MP_MAX_MESSAGES: '5000'
+    ports:
+      - '127.0.0.1:${MAILPIT_UI_PORT:-8026}:8025'
+    networks:
+      - supabase
+
+  # 可选：Supabase Studio 管理台（`docker compose --profile studio up -d`，界面在 127.0.0.1:5102）
+  meta:
+    image: ${IMAGE_META:-supabase/postgres-meta:v0.100.0}
+    container_name: liorvix-dev-meta
+    restart: unless-stopped
+    profiles: ['studio']
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    networks:
+      - supabase
+
+  studio:
+    image: ${IMAGE_STUDIO:-supabase/studio:2026.11.02-sha-a05e7ec}
+    container_name: liorvix-dev-studio
+    restart: unless-stopped
+    profiles: ['studio']
+    depends_on:
+      meta:
+        condition: service_started
+    environment:
+      STUDIO_PG_META_URL: http://meta:8080
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      # 服务端走容器网络；浏览器侧用对外地址
+      SUPABASE_URL: http://gateway
+      SUPABASE_PUBLIC_URL: ${API_EXTERNAL_URL:?API_EXTERNAL_URL is required}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?ANON_KEY is required}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY:?SERVICE_ROLE_KEY is required}
+      SUPABASE_DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      AUTH_JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      DEFAULT_ORGANIZATION_NAME: Liorvix (test)
+      DEFAULT_PROJECT_NAME: liorvix-dev
+    ports:
+      - '127.0.0.1:5102:3000'
+    networks:
+      - supabase
+
+volumes:
+  db-data:
+    name: liorvix-dev-db-data
+  storage-data:
+    name: liorvix-dev-storage-data
+
+networks:
+  supabase:
+    name: liorvix-dev
+    driver: bridge
