@@ -4,6 +4,8 @@ import { sanitizeJobContent } from '@/lib/job-content';
 import { TARGET_REGION_KEYWORDS, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 
 import { jobReadTable } from '@/lib/job-read-source';
+import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
+import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 export const runtime = 'nodejs';
 // The endpoint has two query shapes (company catalog and company jobs), so
 // keep request routing dynamic. Public cache headers and client-side caching
@@ -17,12 +19,25 @@ const PUBLIC_CATALOG_HEADERS = {
   'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
   'CDN-Cache-Control': 'public, max-age=300, stale-while-revalidate=600',
 };
-let companyCache: { expiresAt: number; companies: string[] } | null = null;
-let companyCatalogInFlight: Promise<string[]> | null = null;
+interface CompanyLogoEntry {
+  logo_url: string | null;
+  logo_fallback_url: string | null;
+}
+
+interface CompanyCatalogPayload {
+  companies: string[];
+  companyLogos: Record<string, CompanyLogoEntry>;
+}
+
+let companyCache: { expiresAt: number; payload: CompanyCatalogPayload } | null = null;
+let companyCatalogInFlight: Promise<CompanyCatalogPayload> | null = null;
 interface InterviewPickerJob {
   id: number;
   title: string;
   company: string;
+  region?: string | null;
+  logo_url?: string | null;
+  logo_fallback_url?: string | null;
 }
 
 const jobsCache = new Map<string, { expiresAt: number; jobs: InterviewPickerJob[] }>();
@@ -32,7 +47,43 @@ function interviewRegionPatterns(): string[] {
   return Object.values(TARGET_REGION_KEYWORDS).flat().map((keyword) => `%${keyword}%`);
 }
 
-async function loadCompanyCatalog(): Promise<string[]> {
+async function resolveLogosMap(companies: string[]): Promise<Record<string, CompanyLogoEntry>> {
+  const client = getSupabaseClient();
+  const unique = [...new Set(companies.map((c) => c.trim()).filter(Boolean))];
+  const stored = new Map<string, string>();
+  const domainMap = new Map<string, { domain: string | null; website: string | null }>();
+  const CHUNK = 150;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const slice = unique.slice(i, i + CHUNK);
+    const [storedChunk, mastersRes] = await Promise.all([
+      fetchStoredCompanyLogos(client, slice).catch(() => new Map<string, string>()),
+      client.from('companies').select('name, domain, website').in('name', slice),
+    ]);
+    for (const [k, v] of storedChunk) stored.set(k, v);
+    if (!mastersRes.error && Array.isArray(mastersRes.data)) {
+      for (const row of mastersRes.data as Array<{ name: string | null; domain: string | null; website: string | null }>) {
+        if (row.name) domainMap.set(row.name, { domain: row.domain ?? null, website: row.website ?? null });
+      }
+    }
+  }
+  const out: Record<string, CompanyLogoEntry> = {};
+  for (const name of unique) {
+    const meta = domainMap.get(name);
+    const resolved = resolveDisplayLogoUrls(
+      name,
+      null,
+      stored.get(name) ?? null,
+      meta?.domain ?? null,
+      meta?.website ?? null,
+    );
+    if (resolved.logo_url || resolved.logo_fallback_url) {
+      out[name] = resolved;
+    }
+  }
+  return out;
+}
+
+async function loadCompanyCatalog(): Promise<CompanyCatalogPayload> {
   if (companyCatalogInFlight) return companyCatalogInFlight;
   companyCatalogInFlight = (async () => {
     const client = getSupabaseClient();
@@ -40,9 +91,11 @@ async function loadCompanyCatalog(): Promise<string[]> {
       p_region_patterns: interviewRegionPatterns(),
     });
     if (error) throw error;
-    return (data || [])
+    const companies = (data || [])
       .map((row: { company: string | null }) => row.company?.trim() || '')
       .filter(Boolean);
+    const companyLogos = await resolveLogosMap(companies);
+    return { companies, companyLogos };
   })();
   try {
     return await companyCatalogInFlight;
@@ -59,22 +112,30 @@ async function loadJobsForCompany(company: string): Promise<InterviewPickerJob[]
   if (running) return running;
   const request = (async () => {
     const client = getSupabaseClient();
-    const { data, error } = await client
-      .from(jobReadTable())
-      // The picker only renders an id and title. The full JD is loaded by the
-      // authoritative chat endpoint after the candidate has selected a job.
-      .select('id, title, company')
-      .eq('company', company)
-      .eq('is_active', true)
-      .or(targetRegionPostgrestClauses().join(','))
-      .order('created_at', { ascending: false })
-      .limit(50);
+    const [{ data, error }, logosMap] = await Promise.all([
+      client
+        .from(jobReadTable())
+        .select('id, title, company, region, job_url')
+        .eq('company', company)
+        .eq('is_active', true)
+        .or(targetRegionPostgrestClauses().join(','))
+        .order('created_at', { ascending: false })
+        .limit(50),
+      fetchStoredCompanyLogos(client, [company]).catch(() => new Map<string, string>()),
+    ]);
     if (error) throw error;
-    const jobs = (data || []).map((job) => ({
-      id: job.id,
-      title: sanitizeJobContent(job).title,
-      company: job.company,
-    }));
+    const storedLogo = logosMap.get(company) ?? null;
+    const jobs = (data || []).map((job) => {
+      const logos = resolveDisplayLogoUrls(job.company, job.job_url ?? null, storedLogo);
+      return {
+        id: job.id,
+        title: sanitizeJobContent(job).title,
+        company: job.company,
+        region: job.region ?? null,
+        logo_url: logos.logo_url,
+        logo_fallback_url: logos.logo_fallback_url,
+      };
+    });
     jobsCache.set(key, { expiresAt: Date.now() + JOBS_CACHE_TTL_MS, jobs });
     return jobs;
   })();
@@ -102,21 +163,23 @@ export async function GET(request: NextRequest) {
 
     if (companyCache && companyCache.expiresAt > Date.now()) {
       return NextResponse.json({
-        companies: companyCache.companies,
-        count: companyCache.companies.length,
-        total: companyCache.companies.length,
+        companies: companyCache.payload.companies,
+        companyLogos: companyCache.payload.companyLogos,
+        count: companyCache.payload.companies.length,
+        total: companyCache.payload.companies.length,
         appliedRegionFilter: true,
         hasMore: false,
         cached: true,
       }, { headers: PUBLIC_CATALOG_HEADERS });
     }
 
-    const sortedCompanies = await loadCompanyCatalog();
-    companyCache = { companies: sortedCompanies, expiresAt: Date.now() + COMPANY_CACHE_TTL_MS };
+    const catalog = await loadCompanyCatalog();
+    companyCache = { payload: catalog, expiresAt: Date.now() + COMPANY_CACHE_TTL_MS };
     return NextResponse.json({
-      companies: sortedCompanies,
-      count: sortedCompanies.length,
-      total: sortedCompanies.length,
+      companies: catalog.companies,
+      companyLogos: catalog.companyLogos,
+      count: catalog.companies.length,
+      total: catalog.companies.length,
       appliedRegionFilter: true,
       hasMore: false,
       cached: false,
