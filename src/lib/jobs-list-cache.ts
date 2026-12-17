@@ -42,11 +42,11 @@
  * `freshUntil + staleUntil` on each of them.
  */
 
-export const JOBS_LIST_CACHE_MAX_ENTRIES = 200;
-/** Fresh window: hits younger than this need no database work (default 60 s). */
-export const JOBS_LIST_CACHE_DEFAULT_TTL_MS = 60_000;
-/** Extra window after the fresh window during which the old payload is served. */
-export const JOBS_LIST_CACHE_DEFAULT_STALE_MS = 300_000;
+export const JOBS_LIST_CACHE_MAX_ENTRIES = 400;
+/** Fresh window: hits younger than this need no database work (default 120 s). */
+export const JOBS_LIST_CACHE_DEFAULT_TTL_MS = 120_000;
+/** Extra window after the fresh window during which the old payload is served (default 10 min). */
+export const JOBS_LIST_CACHE_DEFAULT_STALE_MS = 600_000;
 /** Concurrent background refreshes allowed per process. */
 export const JOBS_LIST_CACHE_MAX_BACKGROUND_REFRESHES = 5;
 const KEY_VERSION = 'v1';

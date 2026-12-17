@@ -52,6 +52,65 @@ export const revalidate = 0;
 // entire company_logos table before every cold jobs request added an extra
 // round trip without improving the response for most pages.
 const localLogosCache: Record<string, string> = {};
+type CompanyMetaRow = {
+  short_desc: string | null;
+  industry: string | null;
+  headquarters: string | null;
+  employee_range: string | null;
+  listed_status: string | null;
+  ticker: string | null;
+  exchange: string | null;
+  employees: number | null;
+  website: string | null;
+  domain: string | null;
+};
+const COMPANY_META_CACHE_TTL_MS = 10 * 60 * 1000;
+const COMPANY_META_CACHE_MAX = 2_000;
+const companyMetaCache = new Map<string, { value: CompanyMetaRow | null; expiresAt: number }>();
+type CuratedCompanyRow = {
+  company_name: string;
+  short_desc: string | null;
+  industry: string | null;
+  headquarters: string | null;
+};
+const CURATED_COMPANY_CACHE_TTL_MS = 5 * 60 * 1000;
+let curatedCompanyCache: { map: Map<string, CuratedCompanyRow>; expiresAt: number } | null = null;
+let curatedCompanyInFlight: Promise<Map<string, CuratedCompanyRow>> | null = null;
+
+async function loadCuratedCompanyOverrides(
+  client: ReturnType<typeof getSupabaseClient>,
+): Promise<Map<string, CuratedCompanyRow>> {
+  const now = Date.now();
+  if (curatedCompanyCache && curatedCompanyCache.expiresAt > now) return curatedCompanyCache.map;
+  if (curatedCompanyInFlight) return curatedCompanyInFlight;
+  curatedCompanyInFlight = (async () => {
+    const res = await client
+      .from('company_config')
+      .select('company_name, short_desc, industry, headquarters')
+      .limit(1000);
+    const map = new Map<string, CuratedCompanyRow>();
+    if (!res.error && Array.isArray(res.data)) {
+      for (const row of res.data as CuratedCompanyRow[]) {
+        if (row.company_name) map.set(row.company_name, row);
+      }
+    }
+    curatedCompanyCache = { map, expiresAt: Date.now() + CURATED_COMPANY_CACHE_TTL_MS };
+    return map;
+  })();
+  try {
+    return await curatedCompanyInFlight;
+  } finally {
+    curatedCompanyInFlight = null;
+  }
+}
+
+function setCompanyMetaCached(name: string, value: CompanyMetaRow | null, expiresAt: number): void {
+  if (companyMetaCache.size >= COMPANY_META_CACHE_MAX && !companyMetaCache.has(name)) {
+    const firstKey = companyMetaCache.keys().next().value;
+    if (firstKey !== undefined) companyMetaCache.delete(firstKey);
+  }
+  companyMetaCache.set(name, { value, expiresAt });
+}
 // Rolling deploys can briefly serve this code before/after the matching
 // migration. Remember when an indexed structure is unusable and retry it after
 // a short backoff. A permanent flag would keep the slow fallback forever after
@@ -265,10 +324,30 @@ const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
  * `experience_text` is often a duplicated slice of the JD; the detail endpoint
  * (`/api/jobs/[id]`) still returns both for the drawer.
  */
-function withoutSummaryNoise(job: Record<string, unknown>): Record<string, unknown> {
+function withoutSummaryNoise(job: Record<string, unknown>, lite = false): Record<string, unknown> {
   const rest = { ...job };
   delete rest.field_evidence;
   delete rest.experience_text;
+  if (lite) {
+    // Card grid in lite mode reads card_v2 + a small set of top-level keys
+    // (id, company, title, region, country_code, direction, employment_kind,
+    // sponsorship, experience_min/max_years, salary_range, valid_through,
+    // posted_at, first_seen_at, logo_url, logo_fallback_url). Drop redundant
+    // provenance/lifecycle fields to shrink JSON transfer by ~30%.
+    delete rest.salary_source;
+    delete rest.deadline_source;
+    delete rest.location_source;
+    delete rest.deadline_time_zone;
+    delete rest.employment_type;
+    delete rest.employment_category;
+    delete rest.workplace_type;
+    delete rest.apply_url;
+    delete rest.source_url;
+    delete rest.is_active;
+    delete rest.is_closed;
+    delete rest.created_at;
+    delete rest.updated_at;
+  }
   return rest;
 }
 
@@ -668,8 +747,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const textFiltered = Boolean(search) || Boolean(company) || exactCompanies.length > 0;
     // Subdivision picks are ILIKE predicates over `region` in every case, so the
     // count for them stays a planner estimate.
+    // Wide sponsorship filters (`supported` expands into a multi-country OR of
+    // company IN lists; `exclude_no` is a NOT-EQ predicate across 590k+ rows)
+    // also force heavy buffer scans under COUNT(*), so keep their count planned.
     const regionTextScan = stateFilters.length > 0 || (regions.length > 0 && !regionListingFilter);
-    const exactCountSafe = !textFiltered && !regionTextScan;
+    const wideSponsorScan = sponsors.includes('supported') || sponsors.includes('exclude_no');
+    const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan;
 
     // Keep the public listing usable while a deployment is applying the target
     // region / listing view migration. The indexed path is fast; the fallback
@@ -1027,50 +1110,43 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       : null;
     const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
 
-    // 为每个岗位添加分类信息和 logo
+    // 为每个岗位添加分类信息和 logo，以及企业画像（带 10 分钟内存缓存并并行查询）
     const companies = [...new Set(filteredJobs.map((job) => String((job as { company?: unknown }).company || '')).filter(Boolean))];
-    const missingCompanies = companies.filter((company) => !localLogosCache[company]);
-    if (missingCompanies.length > 0) {
-      // company_logos（人工/迁移）+ companies（抓取管线）一起读，前者优先。
-      const stored = await fetchStoredCompanyLogos(client, missingCompanies);
-      for (const [companyName, logoUrl] of stored) {
-        if (!localLogosCache[companyName]) localLogosCache[companyName] = logoUrl;
+    const missingLogos = companies.filter((company) => !localLogosCache[company]);
+    const nowMs = Date.now();
+    const companyMeta = new Map<string, CompanyMetaRow>();
+    const missingMetaCompanies: string[] = [];
+    for (const name of companies) {
+      const cached = companyMetaCache.get(name);
+      if (cached && cached.expiresAt > nowMs) {
+        if (cached.value) companyMeta.set(name, cached.value);
+      } else {
+        missingMetaCompanies.push(name);
       }
     }
-    // Employer context for the refined card: one extra batched read per page.
-    // A missing row only leaves the company line bare — it never breaks the card.
-    //
-    // Source order matters: `companies` is the canonical master (0178) and holds
-    // the extracted one-liner / industry / size; `company_config` is the legacy
-    // admin table, which stays as an override for hand-curated rows. Reading only
-    // company_config left every card's company line empty (that table has 0 rows),
-    // even though 826 companies already had a description.
-    type CompanyMetaRow = {
-      short_desc: string | null;
-      industry: string | null;
-      headquarters: string | null;
-      employee_range: string | null;
-      // 0183 profile fields: only ever sourced from `companies`, never from the
-      // hand-curated overrides (see the merge below).
-      listed_status: string | null;
-      ticker: string | null;
-      exchange: string | null;
-      employees: number | null;
-      website: string | null;
-      domain: string | null;
-    };
-    const companyMeta = new Map<string, CompanyMetaRow>();
-    if (companies.length > 0) {
-      const [masters, curated] = await Promise.all([
-        fetchCompanyMasters(client, companies),
-        client
-          .from('company_config')
-          .select('company_name, short_desc, industry, headquarters')
-          .in('company_name', companies),
-      ]);
-      for (const row of masters) {
+
+    const [storedLogos, fetchedMasters, curatedMap] = await Promise.all([
+      missingLogos.length > 0
+        ? fetchStoredCompanyLogos(client, missingLogos)
+        : Promise.resolve(new Map<string, string>()),
+      missingMetaCompanies.length > 0
+        ? fetchCompanyMasters(client, missingMetaCompanies)
+        : Promise.resolve([] as CompanyMasterRow[]),
+      missingMetaCompanies.length > 0
+        ? loadCuratedCompanyOverrides(client)
+        : Promise.resolve(null as Map<string, CuratedCompanyRow> | null),
+    ]);
+
+    for (const [companyName, logoUrl] of storedLogos) {
+      if (!localLogosCache[companyName]) localLogosCache[companyName] = logoUrl;
+    }
+
+    if (missingMetaCompanies.length > 0) {
+      const expiresAt = Date.now() + COMPANY_META_CACHE_TTL_MS;
+      const freshByName = new Map<string, CompanyMetaRow>();
+      for (const row of fetchedMasters) {
         if (!row.name) continue;
-        companyMeta.set(row.name, {
+        freshByName.set(row.name, {
           short_desc: row.description?.trim() || null,
           industry: row.industry?.trim() || null,
           headquarters: row.hq_country?.trim() || null,
@@ -1083,30 +1159,25 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           domain: row.domain ?? null,
         });
       }
-      for (const row of (curated.data || []) as Array<{
-        company_name: string;
-        short_desc: string | null;
-        industry: string | null;
-        headquarters: string | null;
-      }>) {
-        if (!row.company_name) continue;
-        const current = companyMeta.get(row.company_name);
-        // Curated values win where they exist; extracted values fill the blanks.
-        // The 0183 profile fields stay sourced from `companies` only: a curated
-        // override table has no ticker/exchange/head count to offer, and keeping
-        // the master value avoids an override wiping a real listing status.
-        companyMeta.set(row.company_name, {
-          short_desc: row.short_desc?.trim() || current?.short_desc || null,
-          industry: row.industry?.trim() || current?.industry || null,
-          headquarters: row.headquarters?.trim() || current?.headquarters || null,
-          employee_range: current?.employee_range ?? null,
-          listed_status: current?.listed_status ?? null,
-          ticker: current?.ticker ?? null,
-          exchange: current?.exchange ?? null,
-          employees: current?.employees ?? null,
-          website: current?.website ?? null,
-          domain: current?.domain ?? null,
-        });
+      for (const name of missingMetaCompanies) {
+        const current = freshByName.get(name);
+        const override = curatedMap?.get(name);
+        const merged: CompanyMetaRow | null = override
+          ? {
+              short_desc: override.short_desc?.trim() || current?.short_desc || null,
+              industry: override.industry?.trim() || current?.industry || null,
+              headquarters: override.headquarters?.trim() || current?.headquarters || null,
+              employee_range: current?.employee_range ?? null,
+              listed_status: current?.listed_status ?? null,
+              ticker: current?.ticker ?? null,
+              exchange: current?.exchange ?? null,
+              employees: current?.employees ?? null,
+              website: current?.website ?? null,
+              domain: current?.domain ?? null,
+            }
+          : (current ?? null);
+        setCompanyMetaCached(name, merged, expiresAt);
+        if (merged) companyMeta.set(name, merged);
       }
     }
 
@@ -1183,7 +1254,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       });
       const { requirements_structured: _rawStructured, ...jobWithoutRawStructure } = sanitizedJob;
       const jobForResponse = summaryOnly
-        ? withoutSummaryNoise(jobWithoutRawStructure)
+        ? withoutSummaryNoise(jobWithoutRawStructure, liteSummary)
         : jobWithoutRawStructure;
       const meta = companyMeta.get(String(job.company ?? ''));
       const logos = resolveDisplayLogoUrls(
@@ -1259,8 +1330,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? cleanedRegion : null,
         region_verified: visibleLocation,
-        ...(summaryOnly ? { description: compactListDescription(sanitizedJob.description) } : {}),
-        region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null,
+        ...(summaryOnly && !liteSummary ? { description: compactListDescription(sanitizedJob.description) } : {}),
+        ...(liteSummary ? {} : { region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null }),
         direction_category: getDirectionCategory(job.direction),
         ...(!liteSummary ? { needs_detail: jobReadinessTier(cardSource) === 0 } : {}),
         ...logos,
