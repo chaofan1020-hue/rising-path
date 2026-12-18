@@ -157,7 +157,7 @@ function hasSpeechEnergy(chunk: Buffer): boolean {
     peak = Math.max(peak, value);
     sum += value;
   }
-  return peak >= 260 && sum / sampleCount >= 24;
+  return peak >= 120 && sum / sampleCount >= 12;
 }
 
 function joinTranscriptParts(parts: string[], language: 'zh' | 'en'): string {
@@ -199,6 +199,8 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
   let turnCommittedSegments: string[] = [];
 
   const creditReservations: CreditReservation[] = [];
+  let reservedCreditBlocks = 0;
+  let creditBlocked = false;
   const releasedStreams = new WeakSet<WebSocket>();
   const suppressedCloses = new WeakSet<WebSocket>();
   const usageRequestId = createAiUsageRequestId();
@@ -427,7 +429,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       });
       flushQueuedAudio();
       if (committing) {
-        flushLastPacket(connection);
+        flushLastPacket(connection, true);
       }
     });
 
@@ -568,13 +570,60 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
     });
   };
 
-  client.on('message', async (raw, isBinary) => {
+  const armCommitFallbackTimer = (timeoutMs: number) => {
+    if (commitFallbackTimer) clearTimeout(commitFallbackTimer);
+    commitFallbackTimer = setTimeout(() => {
+      commitFallbackTimer = null;
+      if (!committing) return;
+      committing = false;
+      if (currentStreamFullText) {
+        turnCommittedSegments.push(currentStreamFullText);
+        textCharacters += countTextCharacters(currentStreamFullText);
+      }
+      const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+      sendJSON(client, {
+        type: 'final',
+        utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
+        text: currentStreamFullText,
+        confirmedText: allConfirmed,
+        language,
+      });
+      turnCommittedSegments = [];
+      closeUpstream(true);
+    }, timeoutMs);
+  };
+
+  const reserveCreditBlockAsync = (blockIndex: number) => {
+    void reserveCredits({
+      userId,
+      metric: 'asr_minutes',
+      units: ASR_CREDIT_BLOCK_MINUTES,
+      idempotencyKey: `${usageRequestId}:${blockIndex}`,
+      metadata: {
+        feature: 'interview_asr_realtime',
+        session_id: ticketSessionId,
+        credit_block: blockIndex,
+      },
+    }).then((reservation) => {
+      if (reservation) creditReservations.push(reservation);
+    }).catch((error) => {
+      creditBlocked = true;
+      const message = error instanceof Error ? error.message : '实时 ASR 积分不足';
+      lastError = message;
+      sendJSON(client, { type: 'error', error: message });
+      closeUpstream(true);
+      client.close(1008, 'Realtime ASR credits unavailable');
+    });
+  };
+
+  client.on('message', (raw, isBinary) => {
     touch();
     if (isBinary) {
       if (!started) {
         sendJSON(client, { type: 'error', error: '请先启动当前面试语音会话' });
         return;
       }
+      if (creditBlocked) return;
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
       audioBytes += chunk.byteLength;
       if (audioBytes > MAX_AUDIO_BYTES_PER_CONNECTION) {
@@ -588,33 +637,15 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       const audioSeconds = estimatePcmDurationSeconds(audioBytes, 16000, 1, 16) || 0;
       const audioMinutes = audioSeconds / 60;
       const requiredCreditBlocks = Math.max(1, Math.ceil(audioMinutes / ASR_CREDIT_BLOCK_MINUTES));
-      while (creditReservations.length < requiredCreditBlocks) {
-        try {
-          const reservation = await reserveCredits({
-            userId,
-            metric: 'asr_minutes',
-            units: ASR_CREDIT_BLOCK_MINUTES,
-            idempotencyKey: `${usageRequestId}:${creditReservations.length + 1}`,
-            metadata: {
-              feature: 'interview_asr_realtime',
-              session_id: ticketSessionId,
-              credit_block: creditReservations.length + 1,
-            },
-          });
-          if (reservation) creditReservations.push(reservation);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : '实时 ASR 积分不足';
-          lastError = message;
-          sendJSON(client, { type: 'error', error: message });
-          client.close(1008, 'Realtime ASR credits unavailable');
-          return;
-        }
+      while (reservedCreditBlocks < requiredCreditBlocks) {
+        reservedCreditBlocks += 1;
+        reserveCreditBlockAsync(reservedCreditBlocks);
       }
       sendPcmToUpstream(chunk);
       return;
     }
 
-    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' };
+    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' } | { type: 'listen' };
     try {
       message = JSON.parse(raw.toString()) as typeof message;
     } catch {
@@ -624,7 +655,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
 
     if (message.type === 'start') {
       const requestedLanguage = message.language?.trim().toLowerCase();
-      if (requestedLanguage && requestedLanguage !== language) {
+      if (requestedLanguage && requestedLanguage !== 'zh' && requestedLanguage !== 'en') {
         sendJSON(client, { type: 'error', error: '不支持的 ASR 语言' });
         return;
       }
@@ -636,8 +667,8 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       }
       interviewSessionId = ticketSessionId;
       started = true;
-      // Open Doubao SAUC lazily on first candidate speech energy so idle
-      // interviewer playback time never incurs upstream ASR duration cost.
+      // Open Doubao SAUC lazily on candidate turn start ('listen') or first speech
+      // energy so idle interviewer playback time never incurs upstream ASR cost.
       sendJSON(client, { type: 'ready', provider: 'doubao', language, deferredUpstream: true });
     } else if (message.type === 'reset') {
       committing = false;
@@ -646,31 +677,44 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       queuedAudioBytes = 0;
       preWakeRing = [];
       closeUpstream(true);
+    } else if (message.type === 'listen') {
+      if (!started || finishing || creditBlocked) return;
+      committing = false;
+      turnCommittedSegments = [];
+      queuedAudio = [];
+      queuedAudioBytes = 0;
+      preWakeRing = [];
+      if (upstream && (upstreamLastPacketSent || upstream.readyState !== WebSocket.OPEN)) {
+        closeUpstream(true);
+      }
+      if (!upstream) {
+        startUpstream();
+      } else {
+        lastAudioAt = Date.now();
+        scheduleUpstreamIdleClose();
+      }
     } else if (message.type === 'commit') {
       committing = true;
       if (upstream && upstreamReady && upstream.readyState === WebSocket.OPEN) {
         const current = upstream;
         flushLastPacket(current, true);
-        if (commitFallbackTimer) clearTimeout(commitFallbackTimer);
-        commitFallbackTimer = setTimeout(() => {
-          commitFallbackTimer = null;
-          if (!committing) return;
-          committing = false;
-          if (currentStreamFullText) {
-            turnCommittedSegments.push(currentStreamFullText);
-            textCharacters += countTextCharacters(currentStreamFullText);
+        armCommitFallbackTimer(3_000);
+      } else if (upstream && upstream.readyState === WebSocket.CONNECTING) {
+        // Upstream handshake is still in progress: keep committing=true so
+        // connection.on('open') flushes queuedAudio + final silence pad.
+        armCommitFallbackTimer(3_500);
+      } else if (queuedAudioBytes > 0 || preWakeRing.length > 0) {
+        if (preWakeRing.length > 0) {
+          for (const frame of preWakeRing) {
+            if (queuedAudioBytes + frame.byteLength <= MAX_QUEUED_AUDIO_BYTES) {
+              queuedAudio.push(frame);
+              queuedAudioBytes += frame.byteLength;
+            }
           }
-          const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
-          sendJSON(client, {
-            type: 'final',
-            utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
-            text: currentStreamFullText,
-            confirmedText: allConfirmed,
-            language,
-          });
-          turnCommittedSegments = [];
-          closeUpstream(true);
-        }, 1_500);
+          preWakeRing = [];
+        }
+        startUpstream();
+        armCommitFallbackTimer(3_500);
       } else {
         committing = false;
         const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
