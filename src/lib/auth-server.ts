@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
@@ -13,6 +14,105 @@ export interface AuthContext {
   user: User;
   accessToken: string;
   client: SupabaseClient;
+}
+
+export type AccessTokenValidationResult =
+  | { status: 'valid'; user: User }
+  | { status: 'invalid' }
+  | { status: 'transient_error'; error: unknown };
+
+// 短 TTL 校验缓存 + 并发合流：同一次页面刷新并发 6–9 个 API 共享同一次 getUser(token)，
+// 并在最多 30 秒内（绝不超过 JWT 自身 exp）复用已通过验证的 User，消除重复跨洋 RTT。
+const AUTH_CACHE_TTL_MS = 30_000;
+const AUTH_CACHE_MAX_ENTRIES = 500;
+const authUserCache = new Map<string, { user: User; expiresAt: number }>();
+const authInFlight = new Map<string, Promise<AccessTokenValidationResult>>();
+
+function tokenCacheKey(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function jwtExpiresAtMs(token: string): number | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    const exp = Number(payload?.exp);
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function isExplicitAuthRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { status?: unknown; code?: unknown; message?: unknown; name?: unknown };
+  const status = Number(err.status);
+  if (status === 400 || status === 401 || status === 403) return true;
+  if (status >= 500) return false;
+  const msg = String(err.message || '').toLowerCase();
+  const code = String(err.code || '').toLowerCase();
+  if (/fetch failed|timeout|econnreset|econnrefused|enotfound|etimedout|socket|network|upstream|502|503|504/.test(msg)) {
+    return false;
+  }
+  return /invalid jwt|expired|bad_jwt|session_not_found|user_not_found|invalid claim|token is expired|unauthorized/.test(msg)
+    || /bad_jwt|session_not_found|user_not_found|invalid_credentials/.test(code);
+}
+
+export async function validateAccessTokenUser(accessToken: string): Promise<AccessTokenValidationResult> {
+  const token = accessToken.trim();
+  if (!token) return { status: 'invalid' };
+
+  const now = Date.now();
+  const expMs = jwtExpiresAtMs(token);
+  if (expMs !== null && expMs <= now) {
+    return { status: 'invalid' };
+  }
+
+  const key = tokenCacheKey(token);
+  const cached = authUserCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return { status: 'valid', user: cached.user };
+    }
+    authUserCache.delete(key);
+  }
+
+  const pending = authInFlight.get(key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<AccessTokenValidationResult> => {
+    try {
+      const client = getSupabaseClient(token);
+      const { data, error } = await client.auth.getUser(token);
+      if (error) {
+        if (isExplicitAuthRejection(error)) return { status: 'invalid' };
+        console.warn('[Auth] Transient Supabase getUser error:', error);
+        return { status: 'transient_error', error };
+      }
+      if (!data?.user) return { status: 'invalid' };
+
+      const cacheUntil = expMs !== null
+        ? Math.min(Date.now() + AUTH_CACHE_TTL_MS, expMs - 1000)
+        : Date.now() + AUTH_CACHE_TTL_MS;
+      if (cacheUntil > Date.now()) {
+        if (authUserCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+          const oldestKey = authUserCache.keys().next().value;
+          if (oldestKey) authUserCache.delete(oldestKey);
+        }
+        authUserCache.set(key, { user: data.user, expiresAt: cacheUntil });
+      }
+      return { status: 'valid', user: data.user };
+    } catch (error) {
+      console.warn('[Auth] Failed to validate access token (transient):', error);
+      return { status: 'transient_error', error };
+    } finally {
+      authInFlight.delete(key);
+    }
+  })();
+
+  authInFlight.set(key, task);
+  return task;
 }
 
 export function getBearerToken(request: Request): string | null {
@@ -40,15 +140,13 @@ export async function getAuthContext(request: NextRequest): Promise<AuthContext 
   }
   if (!accessToken) return null;
 
-  try {
-    const client = getSupabaseClient(accessToken);
-    const { data, error } = await client.auth.getUser(accessToken);
-    if (error || !data.user) return null;
-    return { user: data.user, accessToken, client };
-  } catch (error) {
-    console.error('[Auth] Failed to validate access token:', error);
-    return null;
-  }
+  const validated = await validateAccessTokenUser(accessToken);
+  if (validated.status !== 'valid') return null;
+  return {
+    user: validated.user,
+    accessToken,
+    client: getSupabaseClient(accessToken),
+  };
 }
 
 // 默认文案用英文：未登录访客看到的界面默认就是英文，中文提示会在英文 UI 里非常突兀。

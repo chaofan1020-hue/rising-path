@@ -220,8 +220,9 @@ export async function GET(
       .maybeSingle();
 
     if (seedError) throw seedError;
+    const allowInactive = request.nextUrl.searchParams.get('allowInactive') === '1';
     const current = seed as SeedJobRow | null;
-    if (!current || current.is_active === false) {
+    if (!current || (!allowInactive && current.is_active === false)) {
       return NextResponse.json({ error: '岗位不存在' }, { status: 404 });
     }
 

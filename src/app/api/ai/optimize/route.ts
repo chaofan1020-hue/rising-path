@@ -695,15 +695,44 @@ export async function GET(request: NextRequest) {
     const hasMore = rows.length > limit;
     if (hasMore) rows = rows.slice(0, limit);
 
+    // 批量核对历史记录关联岗位的在招状态：缺失或 is_active !== true 一律标记已下线，
+    // 让前端直接停用「进入诊断」并切换为「相似岗位推荐」。
+    const uniqueJobIds = Array.from(new Set(
+      rows
+        .map((item) => positiveInteger(item.job_id))
+        .filter((id): id is number => id !== null),
+    ));
+    const jobActiveMap = new Map<number, boolean>();
+    let jobStatusChecked = false;
+    if (uniqueJobIds.length > 0) {
+      const { data: jobRows, error: jobStatusError } = await auth.client
+        .from(jobReadTable())
+        .select('id, is_active')
+        .in('id', uniqueJobIds);
+      if (!jobStatusError && Array.isArray(jobRows)) {
+        jobStatusChecked = true;
+        for (const row of jobRows as unknown as Array<{ id: number; is_active: boolean | null }>) {
+          jobActiveMap.set(Number(row.id), row.is_active === true);
+        }
+      }
+    }
+
     const resumeCache = new Map<number, Record<string, unknown>>();
     const optimizations = await Promise.all(rows.map(async (item) => {
+      const itemJobId = positiveInteger(item.job_id);
+      const statusFields = itemJobId !== null && jobStatusChecked
+        ? {
+          job_is_active: jobActiveMap.get(itemJobId) === true,
+          job_is_offline: jobActiveMap.get(itemJobId) !== true,
+        }
+        : { job_is_active: null, job_is_offline: false };
       const originalDataValue = item.original_data;
       const hasOriginalData = Boolean(originalDataValue)
         && typeof originalDataValue === 'object'
         && !Array.isArray(originalDataValue)
         && Object.keys(originalDataValue as Record<string, unknown>).length > 0;
       const itemResumeId = typeof item.resume_id === 'number' ? item.resume_id : null;
-      if (hasOriginalData || !itemResumeId) return item;
+      if (hasOriginalData || !itemResumeId) return { ...item, ...statusFields };
 
       let resume = resumeCache.get(itemResumeId);
       if (!resume) {
@@ -720,8 +749,8 @@ export async function GET(request: NextRequest) {
       }
 
       return resume
-        ? { ...item, original_data: buildOriginalResumeData(resume) }
-        : item;
+        ? { ...item, ...statusFields, original_data: buildOriginalResumeData(resume) }
+        : { ...item, ...statusFields };
     }));
 
     return NextResponse.json({ optimizations, hasMore });

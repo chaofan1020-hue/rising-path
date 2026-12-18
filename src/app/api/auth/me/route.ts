@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBearerToken } from '@/lib/auth-server';
+import { getBearerToken, validateAccessTokenUser } from '@/lib/auth-server';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 export const dynamic = 'force-dynamic';
@@ -40,13 +40,20 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const client = getSupabaseClient(token);
-    const { data: authData, error: authError } = await client.auth.getUser(token);
-    if (authError || !authData.user) {
+    const validated = await validateAccessTokenUser(token);
+    if (validated.status === 'invalid') {
       return NextResponse.json(GUEST_RESPONSE, { headers: NO_STORE });
     }
+    if (validated.status === 'transient_error') {
+      // 上游暂时超时或 5xx 绝不能伪造成 authenticated: false，避免前端误清空本地登录态。
+      return NextResponse.json(
+        { error: 'AUTH_CHECK_UNAVAILABLE', retryable: true },
+        { status: 503, headers: NO_STORE },
+      );
+    }
 
-    const user = authData.user;
+    const client = getSupabaseClient(token);
+    const user = validated.user;
     const [profileRes, resumeRes] = await Promise.all([
       client
         .from('profiles')
@@ -88,6 +95,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(payload, { headers: NO_STORE });
   } catch (error) {
     console.warn('[Auth] /api/auth/me check failed:', error);
-    return NextResponse.json(GUEST_RESPONSE, { headers: NO_STORE });
+    return NextResponse.json(
+      { error: 'AUTH_CHECK_UNAVAILABLE', retryable: true },
+      { status: 503, headers: NO_STORE },
+    );
   }
 }

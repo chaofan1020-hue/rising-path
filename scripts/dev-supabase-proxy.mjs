@@ -37,6 +37,13 @@ const WRITE_ALLOWLIST = [/^\/auth\/v1\/token(\?|$)/];
 const READ_RPC_PATTERN = /^\/rest\/v1\/rpc\/(get|list|search|find)_[a-z0-9_]*$/;
 
 const client = upstream.protocol === 'http:' ? http : https;
+// 复用 TCP/TLS 长连接：避免本地开发每次请求重复跨洋 TLS 握手（单次省 300–600ms）。
+const upstreamAgent = new client.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  maxSockets: 32,
+  maxFreeSockets: 16,
+});
 
 function isAllowed(method, pathWithQuery) {
   if (READ_METHODS.has(method)) return true;
@@ -88,15 +95,20 @@ const server = http.createServer((req, res) => {
       method: req.method,
       path: `${target.pathname}${target.search}`,
       headers,
+      agent: upstreamAgent,
       timeout: 60_000,
     },
     (proxyRes) => {
       const outHeaders = { ...proxyRes.headers };
       delete outHeaders.connection;
+      delete outHeaders['keep-alive'];
       res.writeHead(proxyRes.statusCode || 502, outHeaders);
       proxyRes.pipe(res);
     },
   );
+  proxyReq.on('socket', (socket) => {
+    socket.setNoDelay(true);
+  });
 
   proxyReq.on('timeout', () => {
     proxyReq.destroy(new Error('upstream timeout'));
