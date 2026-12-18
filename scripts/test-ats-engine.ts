@@ -356,6 +356,32 @@ async function formatSuite() {
     assert.equal(report.checks.length, 5);
     assert.ok(report.score > 60, `format score should reflect a clean file, got ${report.score}`);
     assert.deepEqual(warnings, [], `no degradation warnings expected: ${warnings.join('; ')}`);
+    assert.equal(report.file?.sizeBytes, buffer.byteLength, 'PDF buffer must not be detached during parsing');
+  });
+
+  await test('format: PDF parsing succeeds on Node 20 runtimes without global Iterator', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const savedIterator = g.Iterator;
+    const savedGetBuiltin = (process as unknown as Record<string, unknown>).getBuiltinModule;
+    delete g.Iterator;
+    delete (process as unknown as Record<string, unknown>).getBuiltinModule;
+    try {
+      const warnings: string[] = [];
+      const buffer = readFileSync(PDF_PATH);
+      const report = await analyzeFormat({
+        buffer: new Uint8Array(buffer),
+        fileName: 'sample-sde-resume.pdf',
+        parsedText: SAMPLE_RESUME_TEXT,
+        headingCount: 4,
+        careerStage: 'senior',
+        warnings,
+      });
+      assert.equal(report.file?.pages, 1, 'PDF must parse without global Iterator');
+      assert.equal(warnings.length, 0, `unexpected Node 20 degradation warnings: ${warnings.join('; ')}`);
+    } finally {
+      if (savedIterator !== undefined) g.Iterator = savedIterator;
+      if (savedGetBuiltin !== undefined) (process as unknown as Record<string, unknown>).getBuiltinModule = savedGetBuiltin;
+    }
   });
 
   await test('format: unreadable file degrades honestly instead of passing', async () => {

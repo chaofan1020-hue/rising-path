@@ -1,11 +1,15 @@
 // Real format parsing for the ATS check.
 //
 // The point of this module is that "格式兼容性" is measured on the uploaded file, not guessed
-// from prose: text items come from the actual PDF (`unpdf` → modern pdf.js, which also reads
-// files the old `pdf2json` build rejects), DOCX structure comes from `mammoth`. When the stored
-// file cannot be read the report degrades honestly — the checks widen to `warn` and a warning
-// says so, instead of pretending everything passed.
+// from prose: text items come from the actual PDF (`pdfjs-dist/legacy/build/pdf.mjs`, which
+// runs reliably on Node 20+ without ES2025 `Iterator` globals and also reads files the old
+// `pdf2json` build rejects), DOCX structure comes from `mammoth`. When the stored file cannot
+// be read the report degrades honestly — the checks widen to `warn` and a warning says so,
+// instead of pretending everything passed.
 
+import { createRequire } from 'node:module';
+import { dirname, join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { FormatCheck, FormatReport } from './types';
 import { readDocxContent, type DocxContent } from './docx-reader';
 
@@ -98,30 +102,129 @@ function detectMultiColumn(items: Array<{ x: number; y: number; width: number }>
   return false;
 }
 
-async function readPdfGeometry(buffer: Uint8Array, warnings: string[]): Promise<PdfGeometry | null> {
+interface PdfJsAssets {
+  cMapUrl?: string;
+  cMapPacked?: boolean;
+  standardFontDataUrl?: string;
+  workerSrc?: string;
+}
+
+type PdfJsLegacyModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
+
+let pdfJsPromise: Promise<{ pdfjs: PdfJsLegacyModule; assets: PdfJsAssets }> | null = null;
+
+function ensureNodeBuiltinModule(): void {
+  const proc = process as NodeJS.Process & { getBuiltinModule?: (id: string) => unknown };
+  if (typeof proc.getBuiltinModule === 'function') return;
+  const req = createRequire(import.meta.url);
+  proc.getBuiltinModule = (id: string) => {
+    try {
+      return req(id.startsWith('node:') ? id : `node:${id}`);
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function resolvePdfJsAssets(): PdfJsAssets {
   try {
-    const { extractTextItems } = await import('unpdf');
-    const { totalPages, items } = await extractTextItems(buffer);
+    const req = createRequire(import.meta.url);
+    const pkgPath = req.resolve('pdfjs-dist/package.json');
+    const pkgDir = dirname(pkgPath);
+    return {
+      cMapUrl: `${join(pkgDir, 'cmaps')}${sep}`,
+      cMapPacked: true,
+      standardFontDataUrl: `${join(pkgDir, 'standard_fonts')}${sep}`,
+      workerSrc: pathToFileURL(join(pkgDir, 'legacy', 'build', 'pdf.worker.mjs')).href,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function loadPdfJsLegacy(): Promise<{ pdfjs: PdfJsLegacyModule; assets: PdfJsAssets }> {
+  if (!pdfJsPromise) {
+    pdfJsPromise = (async () => {
+      ensureNodeBuiltinModule();
+      const assets = resolvePdfJsAssets();
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      if (assets.workerSrc && pdfjs.GlobalWorkerOptions) {
+        pdfjs.GlobalWorkerOptions.workerSrc = assets.workerSrc;
+      }
+      return { pdfjs, assets };
+    })().catch((error) => {
+      pdfJsPromise = null;
+      throw error;
+    });
+  }
+  return pdfJsPromise;
+}
+
+async function readPdfGeometry(buffer: Uint8Array, warnings: string[]): Promise<PdfGeometry | null> {
+  let loadingTask: ReturnType<PdfJsLegacyModule['getDocument']> | null = null;
+  try {
+    const { pdfjs, assets } = await loadPdfJsLegacy();
+    // Copy the bytes so PDF.js cannot detach the caller's Uint8Array (sizeBytes is read later).
+    const dataCopy = new Uint8Array(buffer.byteLength);
+    dataCopy.set(buffer);
+    loadingTask = pdfjs.getDocument({
+      data: dataCopy,
+      useSystemFonts: false,
+      isEvalSupported: false,
+      disableFontFace: true,
+      verbosity: 0,
+      ...(assets.cMapUrl ? { cMapUrl: assets.cMapUrl, cMapPacked: true } : {}),
+      ...(assets.standardFontDataUrl ? { standardFontDataUrl: assets.standardFontDataUrl } : {}),
+    });
+    const pdf = await loadingTask.promise;
+    const totalPages = pdf.numPages;
     let chars = 0;
     let pagesWithText = 0;
     let multiColumn = false;
     let tableRows = 0;
     let lineCount = 0;
-    items.forEach((pageItems) => {
-      const pageChars = pageItems.reduce((sum, item) => sum + item.str.length, 0);
-      chars += pageChars;
-      if (pageChars > 20) pagesWithText += 1;
-      const geometry = pageItems
-        .filter((item) => item.str.trim())
-        .map((item) => ({ x: item.x, y: item.y, width: item.width }));
-      if (detectMultiColumn(geometry)) multiColumn = true;
-      tableRows += bucketRows(geometry);
-      lineCount += new Set(geometry.map((item) => Math.round(item.y / 3))).size;
-    });
+
+    for (let pageNumber = 1; pageNumber <= totalPages; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      try {
+        const content = await page.getTextContent();
+        let pageChars = 0;
+        const geometry: Array<{ x: number; y: number; width: number }> = [];
+        for (const rawItem of content.items) {
+          if (!rawItem || typeof rawItem !== 'object' || !('str' in rawItem) || typeof rawItem.str !== 'string') {
+            continue;
+          }
+          pageChars += rawItem.str.length;
+          if (!rawItem.str.trim()) continue;
+          const transform = Array.isArray(rawItem.transform) ? rawItem.transform : [];
+          geometry.push({
+            x: Number(transform[4]) || 0,
+            y: Number(transform[5]) || 0,
+            width: Number(rawItem.width) || 0,
+          });
+        }
+        chars += pageChars;
+        if (pageChars > 20) pagesWithText += 1;
+        if (detectMultiColumn(geometry)) multiColumn = true;
+        tableRows += bucketRows(geometry);
+        lineCount += new Set(geometry.map((item) => Math.round(item.y / 3))).size;
+      } finally {
+        page.cleanup();
+      }
+    }
+
     return { pages: totalPages, chars, pagesWithText, multiColumn, tableRows, lineCount };
   } catch (error) {
     warnings.push(`原始 PDF 无法被现代解析器读取（${(error as Error).message.slice(0, 80)}），格式检查按已解析文本降级判定`);
     return null;
+  } finally {
+    if (loadingTask) {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Ignore cleanup errors after a failed parse.
+      }
+    }
   }
 }
 
