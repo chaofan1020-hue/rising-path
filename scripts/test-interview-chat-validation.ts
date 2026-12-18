@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { interviewChatRequestSchema } from '../src/lib/interview-chat-validation';
+import { GAUNTLET_SCRIPTS, selectScriptInterviewers } from '../src/lib/interviewers';
+import { buildPersonalizedOpening } from '../src/lib/interview-voice-catalog';
 
 const valid = interviewChatRequestSchema.parse({
   jobDescription: 'Data analyst role',
@@ -8,13 +10,35 @@ const valid = interviewChatRequestSchema.parse({
   totalRounds: 4,
   targetCompany: 'IBM',
 });
-assert.equal(valid.language, 'zh');
+assert.equal(valid.language, undefined);
+assert.equal(interviewChatRequestSchema.parse({ language: 'zh' }).language, 'zh');
+assert.equal(interviewChatRequestSchema.parse({ language: 'en' }).language, 'en');
 assert.equal(valid.practiceMode, 'fresh');
 assert.equal(valid.totalRounds, 4);
 assert.equal(valid.inputSource, 'system');
 assert.equal(valid.endInterview, false);
+assert.equal(valid.skipQuestion, false);
 assert.equal(interviewChatRequestSchema.parse({ endInterview: true }).endInterview, true);
+assert.equal(interviewChatRequestSchema.parse({ skipQuestion: true }).skipQuestion, true);
 assert.equal(interviewChatRequestSchema.parse({ inputSource: 'typed', answer: 'typed answer' }).inputSource, 'typed');
+
+// 2-round Gauntlet must resolve a 2-role script and pick exactly 2 interviewers
+assert.equal(GAUNTLET_SCRIPTS[2]?.length, 2);
+assert.equal(selectScriptInterviewers(2).length, 2);
+assert.equal(selectScriptInterviewers(3).length, 3);
+assert.equal(selectScriptInterviewers(4).length, 4);
+
+// Explicit language + interviewType openings
+const zhHrOpening = buildPersonalizedOpening({
+  language: 'zh',
+  interviewer: { id: 16, name: 'Max Turner', company: 'Crypto.com', region: 'north-america', industry: 'tech', gender: 'male', personality: '', likes: '', dislikes: '' },
+  jobTitle: 'Product Manager',
+  voiceStyle: 'balanced',
+  interviewType: 'hr',
+  sessionSeed: 'seed-1',
+});
+assert.match(zhHrOpening, /[\u4e00-\u9fff]/);
+assert.match(zhHrOpening, /Crypto\.com/);
 
 assert.equal(interviewChatRequestSchema.safeParse({ totalRounds: 5 }).success, false);
 assert.equal(interviewChatRequestSchema.safeParse({ answer: 'x'.repeat(10_001) }).success, false);

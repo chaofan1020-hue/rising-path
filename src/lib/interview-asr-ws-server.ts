@@ -157,7 +157,7 @@ function hasSpeechEnergy(chunk: Buffer): boolean {
     peak = Math.max(peak, value);
     sum += value;
   }
-  return peak >= 120 && sum / sampleCount >= 12;
+  return peak >= 45 && sum / sampleCount >= 5;
 }
 
 function joinTranscriptParts(parts: string[], language: 'zh' | 'en'): string {
@@ -439,6 +439,31 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
       const frame = parseDoubaoAsrServerFrame(buffer);
       if (frame.kind === 'error') {
+        const isIdlePacketTimeout = frame.code === 45000081
+          || /timed out waiting for the next audio packet/i.test(frame.message || '');
+        if (isIdlePacketTimeout) {
+          if (currentStreamFullText) {
+            turnCommittedSegments.push(currentStreamFullText);
+            textCharacters += countTextCharacters(currentStreamFullText);
+            currentStreamFullText = '';
+          }
+          if (committing) {
+            committing = false;
+            const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+            sendJSON(client, {
+              type: 'final',
+              utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
+              text: allConfirmed,
+              confirmedText: allConfirmed,
+              language,
+            });
+            turnCommittedSegments = [];
+          } else {
+            sendJSON(client, { type: 'reconnecting', provider: 'doubao' });
+          }
+          closeUpstream(true);
+          return;
+        }
         lastError = frame.message;
         console.error('[Interview ASR WS] Doubao frame error:', frame.code, frame.message);
         sendJSON(client, {
@@ -645,7 +670,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       return;
     }
 
-    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' } | { type: 'listen' };
+    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' } | { type: 'pause' } | { type: 'listen' };
     try {
       message = JSON.parse(raw.toString()) as typeof message;
     } catch {
@@ -676,6 +701,17 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       queuedAudio = [];
       queuedAudioBytes = 0;
       preWakeRing = [];
+      closeUpstream(true);
+    } else if (message.type === 'pause') {
+      committing = false;
+      queuedAudio = [];
+      queuedAudioBytes = 0;
+      preWakeRing = [];
+      if (currentStreamFullText) {
+        turnCommittedSegments.push(currentStreamFullText);
+        textCharacters += countTextCharacters(currentStreamFullText);
+        currentStreamFullText = '';
+      }
       closeUpstream(true);
     } else if (message.type === 'listen') {
       if (!started || finishing || creditBlocked) return;

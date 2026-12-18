@@ -564,8 +564,9 @@ export const ROUND_ROLE_INFO: Record<RoundRole, {
 
 // 闯关剧本：不同轮数对应的角色序列
 export const GAUNTLET_SCRIPTS: Record<number, RoundRole[]> = {
-  4: ['screener', 'griller', 'cross', 'executive'],
+  2: ['griller', 'executive'],
   3: ['screener', 'griller', 'executive'],
+  4: ['screener', 'griller', 'cross', 'executive'],
   5: ['screener', 'griller', 'cross', 'griller', 'executive'],
   7: ['screener', 'griller', 'cross', 'griller', 'cross', 'griller', 'executive'],
 };
@@ -706,7 +707,8 @@ export function getInterviewerSpeechRate(it: Interviewer): number {
 
 // 按剧本角色抽取面试官（同一场面试内不重复）
 export function selectScriptInterviewers(totalRounds: number): Interviewer[] {
-  const script = GAUNTLET_SCRIPTS[totalRounds] ?? GAUNTLET_SCRIPTS[3];
+  const count = Math.max(1, totalRounds);
+  const script = (GAUNTLET_SCRIPTS[count] ?? GAUNTLET_SCRIPTS[3]).slice(0, count);
   const used = new Set<number>();
   const picked: Interviewer[] = [];
   for (const role of script) {

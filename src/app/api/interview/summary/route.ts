@@ -196,8 +196,11 @@ export async function POST(request: NextRequest) {
 
     const messages = (session.messages as ChatMessage[]) || [];
 
-    // 用户全程未作答：会话已由服务端结束动作标记完成，不生成 AI 评估。
-    const hasCandidateAnswer = messages.some((m) => m.role === 'candidate' && m.content?.trim());
+    // 用户全程未作答（或仅点过跳过）：会话已由服务端结束动作标记完成，不生成 AI 评估。
+    const SKIP_MARKERS = new Set(['（跳过本题）', '(Skipped this question)']);
+    const hasCandidateAnswer = messages.some(
+      (m) => m.role === 'candidate' && m.content?.trim() && !SKIP_MARKERS.has(m.content.trim()),
+    );
     if (!hasCandidateAnswer) {
       const skipped = new ReadableStream({
         start(controller) {

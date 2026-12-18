@@ -377,19 +377,25 @@ function cleanSpokenAnchor(raw: string, language: VoiceLanguage): string | null 
     .replace(/[|｜/\\]+/g, ' ')
     .trim();
   const cleaned = (language === 'zh'
-    ? withoutPrefix.replace(/\s*[:：]\s*/g, '的')
+    ? withoutPrefix.replace(/\s*[:：]\s*/g, ' · ')
     : withoutPrefix.replace(/\s*[:：]\s*/g, ' - ')
   ).replace(/\s+/g, ' ').trim();
   if (!cleaned || cleaned.length < 3) return null;
   if (/^(internship|work experience|project|education|skills|resume|经历|项目|实习)$/i.test(cleaned)) {
     return null;
   }
-  const maxLen = language === 'en' ? 38 : 20;
+  const hasLatinWords = /[A-Za-z]{3,}/.test(cleaned);
+  const maxLen = language === 'en' ? 38 : (hasLatinWords ? 34 : 22);
   if (cleaned.length <= maxLen) return cleaned;
-  // Prefer the leading entity/title segment before a dash or comma.
-  const firstSegment = cleaned.split(/[,;，；—–-]/)[0]?.trim() || '';
+  // Prefer the leading entity/title segment before a dash, middot, or comma.
+  const firstSegment = cleaned.split(/[,;，；—–·-]/)[0]?.trim() || '';
   if (firstSegment.length >= 3 && firstSegment.length <= maxLen) return firstSegment;
-  return cleaned.slice(0, maxLen).trim();
+  const sliced = cleaned.slice(0, maxLen);
+  if (hasLatinWords && /[A-Za-z]$/.test(sliced) && /[A-Za-z]/.test(cleaned[maxLen] || '')) {
+    const lastSpace = sliced.lastIndexOf(' ');
+    if (lastSpace >= 6) return sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.trim();
 }
 
 export function extractResumeOpeningAnchor(
@@ -422,16 +428,55 @@ export function extractFocusOpeningAnchor(
  * persona-matched opening that varies naturally across sessions and never
  * feels like the same canned template.
  */
+const TYPE_SPECIFIC_OPENINGS: Record<'hr' | 'behavioral' | 'technical', { zh: string[]; en: string[] }> = {
+  hr: {
+    zh: [
+      '你好，我是{company}的{name}。今天是HR面，咱们开诚布公聊——你投{title}最核心的求职动机是什么，最看重下一份工作的哪一点？',
+      '嗨，你好，{company}的{name}。翻完你的简历，我最想先听句实在话：在目前这个阶段，是什么让你决定投我们{company}的{title}？',
+      '你好呀，我是{company}的{name}。咱们不用背标准模板，先聊聊你对未来两年的职业规划，以及你觉得{title}怎么承接这段路？',
+    ],
+    en: [
+      'Hi, I’m {name} from {company}. For our HR conversation today, let’s start candidly — what’s really driving your move toward {title} at {company} right now?',
+      'Hello, {name} here with {company}. Skipping the rehearsed bio, what matters most to you in your next team, and why did {title} stand out?',
+      'Hi there, I’m {name} at {company}. Looking ahead two years, how does this {title} role fit into what you actually want to build in your career?',
+    ],
+  },
+  behavioral: {
+    zh: [
+      '你好，我是{company}的{name}。今天重点聊真实经历——讲一次你在推进项目时遇到严重分歧或阻力，最后靠自己把事推下去的具体过程？',
+      '嗨，{company}的{name}。咱们跳过自我介绍，直接按真实案例聊：你过去经历里压力最大、差点搞砸但最后救回来的一件事是什么？',
+      '你好，{company}的{name}。先聊个具体的协作场景——有没有哪次跨团队或多人配合时目标完全冲突，你当时具体怎么处理的？',
+    ],
+    en: [
+      'Hi, I’m {name} from {company}. Today we’ll focus on real behavioral examples — tell me about a time you hit strong pushback on a project and how you personally moved it forward.',
+      'Hello, {name} here with {company}. Let’s jump straight into a real story: walk me through the highest-pressure setback you’ve faced and the exact actions you took.',
+      'Hi, {name} at {company}. Give me a concrete example of a cross-team disagreement where goals clashed — what did you actually say and do?',
+    ],
+  },
+  technical: {
+    zh: [
+      '你好，{company}的{name}。今天我们纯聊技术与专业深挖——挑一个你亲手做过最硬核的系统或分析方案，当时最难的底层取舍是什么？',
+      '嗨，我是{company}的{name}。省去寒暄直接进技术深水区：针对{title}的核心栈，讲一次你亲手排查解决过最棘手的性能或逻辑瓶颈？',
+    ],
+    en: [
+      'Hi, I’m {name} from {company}. Today is a deep technical dive — pick the hardest system or analytical problem you personally engineered and walk me through the core trade-off.',
+      'Hello, {name} here at {company}. Straight into the technical weeds for {title}: what’s the trickiest bottleneck or production failure you debugged end to end?',
+    ],
+  },
+};
+
 export function buildPersonalizedOpening(input: {
   language: VoiceLanguage;
   interviewer: Interviewer;
   jobTitle: string;
   voiceStyle: InterviewVoiceStyle;
+  interviewType?: string | null;
   digest?: InterviewContextDigest | null;
   sessionSeed?: string | null;
 }): string {
   const { language, interviewer, voiceStyle, digest, sessionSeed } = input;
   const title = input.jobTitle.trim() || (language === 'en' ? 'this role' : '这个岗位');
+  const normalizedType = String(input.interviewType || '').trim().toLowerCase();
   const guide = VOICE_STYLE_FILLER_GUIDES[voiceStyle] ?? VOICE_STYLE_FILLER_GUIDES.balanced;
   const pack = guide[language];
 
@@ -439,19 +484,30 @@ export function buildPersonalizedOpening(input: {
   const focusAnchor = extractFocusOpeningAnchor(digest, language);
 
   const candidates: string[] = [];
-  if (resumeAnchor) {
-    for (const tpl of pack.resumeOpenings) {
-      candidates.push(tpl.replaceAll('{anchor}', resumeAnchor));
+  if (normalizedType === 'hr' || normalizedType === 'behavioral') {
+    candidates.push(...TYPE_SPECIFIC_OPENINGS[normalizedType][language]);
+  } else if (normalizedType === 'technical') {
+    if (resumeAnchor) {
+      for (const tpl of VOICE_STYLE_FILLER_GUIDES.analytical[language].resumeOpenings) {
+        candidates.push(tpl.replaceAll('{anchor}', resumeAnchor));
+      }
     }
-  }
-  if (focusAnchor) {
-    for (const tpl of pack.focusOpenings) {
-      candidates.push(tpl.replaceAll('{focus}', focusAnchor));
+    candidates.push(...TYPE_SPECIFIC_OPENINGS.technical[language]);
+  } else {
+    if (resumeAnchor) {
+      for (const tpl of pack.resumeOpenings) {
+        candidates.push(tpl.replaceAll('{anchor}', resumeAnchor));
+      }
     }
+    if (focusAnchor) {
+      for (const tpl of pack.focusOpenings) {
+        candidates.push(tpl.replaceAll('{focus}', focusAnchor));
+      }
+    }
+    candidates.push(...pack.generalOpenings);
   }
-  candidates.push(...pack.generalOpenings);
 
-  const seed = `${sessionSeed || 'default'}:opening:${interviewer.id}:${voiceStyle}:${language}`;
+  const seed = `${sessionSeed || 'default'}:opening:${interviewer.id}:${voiceStyle}:${normalizedType}:${language}`;
   const chosen = candidates[deterministicIndex(seed, candidates.length)] || pack.generalOpenings[0];
   return chosen
     .replaceAll('{name}', interviewer.name)

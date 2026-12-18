@@ -92,7 +92,7 @@ export function getDoubaoAsrMaxActiveStreams(): number {
 }
 
 export function getDoubaoAsrIdleCloseMs(): number {
-  return readIntegerEnv('DOUBAO_ASR_IDLE_CLOSE_MS', 10_000, 2_000, 60_000);
+  return readIntegerEnv('DOUBAO_ASR_IDLE_CLOSE_MS', 30_000, 2_000, 60_000);
 }
 
 export function getDoubaoAsrEndWindowSizeMs(): number {

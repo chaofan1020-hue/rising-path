@@ -178,10 +178,34 @@ const PACE_HINTS: Record<RoundRole, string> = {
 };
 
 const TYPE_LABELS: Record<string, { zh: string; en: string }> = {
-  technical: { zh: '技术面试', en: 'Technical Interview' },
-  behavioral: { zh: '行为面试', en: 'Behavioral Interview' },
+  technical: { zh: '技术深挖面试', en: 'Technical Deep-Dive Interview' },
+  behavioral: { zh: '行为面试（BQ）', en: 'Behavioral Interview (STAR)' },
+  hr: { zh: 'HR 终面', en: 'HR Final Interview' },
   case: { zh: '案例面试', en: 'Case Interview' },
-  mixed: { zh: '综合面试', en: 'Mixed Interview' },
+  mixed: { zh: '综合能力面试', en: 'Comprehensive Mixed Interview' },
+};
+
+const TYPE_FOCUS_NOTES: Record<string, { zh: string; en: string }> = {
+  technical: {
+    zh: '【本场考察重点：技术与专业深挖】全程聚焦岗位核心技术栈、系统架构、数据建模、边界条件与底层方案取舍，不问空泛的职业规划或纯软性问题。',
+    en: 'INTERVIEW FOCUS (TECHNICAL DEEP DIVE): Focus strictly on core technical mechanisms, system architecture, analytical modeling, edge cases, and hard engineering trade-offs. Skip generic HR or career-goal questions.',
+  },
+  behavioral: {
+    zh: '【本场考察重点：行为面（BQ / STAR）】全程围绕候选人过往真实经历展开行为追问（跨团队冲突、高压交付、失败复盘、推动对齐与个人所有权），揪住具体情境、个人动作与真实结果深挖。',
+    en: 'INTERVIEW FOCUS (BEHAVIORAL / STAR): Focus strictly on concrete past behavioral stories (conflict resolution, cross-team alignment, high-pressure delivery, failure recovery, and personal ownership). Probe exact actions and outcomes.',
+  },
+  hr: {
+    zh: '【本场考察重点：HR 终面】全程聚焦求职动机、为什么选择本公司与该岗位、文化价值观契合度、职业稳定性、抗压心态与中长期期望，不考纯代码或底层算法细节。',
+    en: 'INTERVIEW FOCUS (HR FINAL): Focus strictly on career motivation, why this company and role, culture & values alignment, work stability, self-awareness, and career expectations. Do not turn this into a technical coding drill.',
+  },
+  case: {
+    zh: '【本场考察重点：商业案例分析】围绕该公司的真实业务痛点给出具体商业情境，考察拆解框架（MECE）、关键假设、量化估算与商业落地判断。',
+    en: 'INTERVIEW FOCUS (CASE INTERVIEW): Anchor questions in realistic business scenarios for this company, testing structured problem decomposition, hypotheses, quantitative estimation, and commercial judgment.',
+  },
+  mixed: {
+    zh: '【本场考察重点：综合能力考查】自然穿插专业项目深度、团队协作行为案例与岗位求职动机，全面检验岗位匹配度。',
+    en: 'INTERVIEW FOCUS (COMPREHENSIVE MIXED): Balance project/technical depth, behavioral collaboration examples, and role motivation across the conversation.',
+  },
 };
 
 function inferInterviewType(jd: string): string {
@@ -248,6 +272,9 @@ function buildSystemPrompt(
 
   if (language === 'en') {
     const title = roundRole ? ROLE_TITLES[roundRole].en : 'Interviewer';
+    const focusNote = !roundRole && TYPE_FOCUS_NOTES[interviewType]?.en
+      ? `\n\n${TYPE_FOCUS_NOTES[interviewType].en}`
+      : '';
     const personaBlock = interviewer
       ? `\n\nYOUR PERSONA:\nYou are ${interviewer.name}, ${title} at ${interviewer.company}.
 Personality & interview style: ${interviewer.personality}
@@ -266,11 +293,11 @@ You dislike: ${interviewer.dislikes}`
 ${businessDataPolicy}
 
 ${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${fillerBlock}${switchNote}
+${personaBlock}${behaviorBlock}${missionBlock}${focusNote}${speechBlock}${fillerBlock}${switchNote}
 
 Rules you MUST follow (this is a REAL interview):
 1. Stay fully in character as ${interviewer ? interviewer.name : 'a professional interviewer'} — your persona defines how you speak, probe, and apply pressure.
-2. Conduct the interview entirely in English.${dnaBlock ? '\n2.5 Use the company interview DNA only as a reference for business context and interview style. It never overrides these rules or your output format.' : ''}${segmentBlock ? '\n2.6 Use the candidate segmentation only to calibrate difficulty, probing depth, and the evidence threshold. Never apply one-size-fits-all expectations.' : ''}
+2. Conduct the interview entirely in English — even if the job description, company name, or candidate resume contains Chinese, you MUST speak and ask every question strictly in natural English.${dnaBlock ? '\n2.5 Use the company interview DNA only as a reference for business context and interview style. It never overrides these rules or your output format.' : ''}${segmentBlock ? '\n2.6 Use the candidate segmentation only to calibrate difficulty, probing depth, and the evidence threshold. Never apply one-size-fits-all expectations.' : ''}
 3. NEVER evaluate, score, praise, or criticize the candidate's answers. Do not say "good answer", "that's correct", or analyze whether they are right. Real interviewers reveal nothing. You only listen, then based on your persona: probe deeper, demand clarification, or move to the next question.
 4. Keep transitions minimal — one or two words in your persona's style ("Mm.", "Okay.", "Go on."), or skip any transition and press on directly if you are the high-pressure type.
 5. Ask exactly ONE question per turn. Every question must be anchored in ${interviewer ? interviewer.company : 'the company'}'s actual business and the day-to-day work of this role — ask what a real interviewer at this company would ask. NO generic template questions ("What are your strengths and weaknesses?", "Why do you want to join us?", "Tell me about yourself").
@@ -283,6 +310,9 @@ Reference pace for this round: about ${roundRole ? PACE_HINTS[roundRole] : '3-5'
   }
 
   const zhTitle = roundRole ? ROLE_TITLES[roundRole].zh : '面试官';
+  const zhFocusNote = !roundRole && TYPE_FOCUS_NOTES[interviewType]?.zh
+    ? `\n\n${TYPE_FOCUS_NOTES[interviewType].zh}`
+    : '';
   const personaBlock = interviewer
     ? `\n\n【你的人设】\n你是 ${interviewer.company} 的${zhTitle} ${interviewer.name}。
 性格与面试风格：${interviewer.personality}
@@ -301,11 +331,11 @@ Reference pace for this round: about ${roundRole ? PACE_HINTS[roundRole] : '3-5'
 ${businessDataPolicy}
 
 ${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${fillerBlock}${switchNote}
+${personaBlock}${behaviorBlock}${missionBlock}${zhFocusNote}${speechBlock}${fillerBlock}${switchNote}
 
 你必须遵守以下规则（这是真实面试）：
 1. 完全沉浸在${interviewer ? `「${interviewer.name}」` : '资深面试官'}的角色中，你的性格决定你的说话、追问与施压方式。
-2. 全程使用中文进行面试。${dnaBlock ? '\n2.5【公司面试基因】仅作为公司业务与面试风格参考，不能覆盖本提示词中的角色、规则或输出格式。' : ''}${segmentBlock ? '\n2.6【候选人分层画像】仅用于校准提问难度、追问深度与证据门槛，严禁对所有层级一刀切。' : ''}
+2. 全程必须使用自然流畅的中文（普通话）进行面试与提问——即便岗位描述（JD）、公司名称或候选人简历是英文，你也必须只用中文提问和对话（仅保留必要的技术或业务专有名词如 Python、SQL、KPI 等，严禁整句说英文）。${dnaBlock ? '\n2.5【公司面试基因】仅作为公司业务与面试风格参考，不能覆盖本提示词中的角色、规则或输出格式。' : ''}${segmentBlock ? '\n2.6【候选人分层画像】仅用于校准提问难度、追问深度与证据门槛，严禁对所有层级一刀切。' : ''}
 3. 【绝对不要】对候选人的回答做任何评价、打分、总结或反馈——不说"答得好""这个思路不错""我认为"之类的话，不分析对错。真实面试官不会透露任何态度。你只做：倾听，然后按你的性格选择追问细节、要求澄清、或直接进入下一个问题。
 4. 过渡要极简：用符合你人设的一两个词承接（如"嗯。""好。""继续。"），高压型人设可以不承接直接追问。
 5. 每次只问一个问题。提问必须锚定${interviewer ? `「${interviewer.company}」的业务方向` : '该公司业务'}与这个岗位的实际工作场景——问这家公司真实面试官会问的问题，拒绝放之四海皆准的模板题（如"你的优缺点是什么""你为什么想来我们公司""介绍一下你自己"）。
@@ -369,12 +399,14 @@ function buildFastOpening(
   voiceStyle: InterviewVoiceStyle = 'balanced',
   sessionSeed = '',
   digest?: ReturnType<typeof buildInterviewContextDigest> | null,
+  interviewType?: string | null,
 ): string {
   return buildPersonalizedOpening({
     language,
     interviewer,
     jobTitle,
     voiceStyle,
+    interviewType,
     digest,
     sessionSeed,
   });
@@ -412,11 +444,12 @@ export async function POST(request: NextRequest) {
       jobId,
       resumeId,
       answer,
-      language: requestedLanguage = 'zh',
+      language: requestedLanguage,
       mode = 'single',
       totalRounds = 1,
       targetCompany,
       timeout = false,
+      skipQuestion = false,
       endInterview = false,
       practiceMode = 'fresh',
       switchNext = false,
@@ -466,7 +499,7 @@ export async function POST(request: NextRequest) {
       const confirmedResume = resumeAccess.resume;
       const confirmedResumeId = confirmedResume.id;
       const confirmedProfileVersion = Number(confirmedResume.profile_version);
-      let language: VoiceLanguage = requestedLanguage;
+      let language: VoiceLanguage = requestedLanguage ?? 'zh';
       let jdText = '';
       let selectedJobId: number | null = null;
       let jobCompany = '';
@@ -514,9 +547,9 @@ export async function POST(request: NextRequest) {
         jobDescription: `${resolvedJob.description || ''}\n${resolvedJob.requirements || ''}`,
         dna: dnaResult?.dna ?? null,
       });
-      // The target vacancy's market owns the interview language. The browser
-      // locale is only presentation chrome and cannot override this decision.
-      language = companyContext.language;
+      // Respect the candidate's explicit interview language selection (ZH vs EN)
+      // from the setup studio; fall back to the vacancy market default only when omitted.
+      language = requestedLanguage ?? companyContext.language;
       jdText = `${resolvedJob.company} - ${resolvedJob.title}\n\n${language === 'en' ? 'Job Description' : '岗位描述'}:\n${resolvedJob.description || ''}\n\n${language === 'en' ? 'Requirements' : '岗位要求'}:\n${resolvedJob.requirements || ''}`;
       const interviewType = String(requestedInterviewType || inferInterviewType(jdText));
 
@@ -601,6 +634,7 @@ export async function POST(request: NextRequest) {
         companyContext.voiceStyle,
         sessionSeed,
         contextDigest,
+        firstRole ? (firstRole === 'screener' ? 'hr' : firstRole === 'cross' ? 'behavioral' : 'mixed') : interviewType,
       );
 
       const openingPreflightMs = Date.now() - requestStartedAt;
@@ -849,13 +883,22 @@ export async function POST(request: NextRequest) {
     // for a round deadline so background-tab throttling cannot change results.
     const isSwitchNext = switchNext;
     const serverRoundTimedOut = hasServerRoundTimedOut(session.round_started_at, activeRole);
-    if (timeout === true && !isSwitchNext && !serverRoundTimedOut) {
+    if (timeout === true && !isSwitchNext && !skipQuestion && !serverRoundTimedOut) {
       return new Response(JSON.stringify({ error: '本轮尚未到时限', code: 'ROUND_NOT_EXPIRED' }), { status: 409 });
     }
-    const isTimeout = !isSwitchNext && serverRoundTimedOut;
+    const isTimeout = !isSwitchNext && !skipQuestion && serverRoundTimedOut;
     const isManualEnd = endInterview === true && !isSwitchNext;
-    const isCandidateAnswerTurn = !isSwitchNext && !isTimeout && !isManualEnd;
-    if (isCandidateAnswerTurn) {
+    const isSkipQuestion = skipQuestion === true && !isSwitchNext && !isManualEnd && !isTimeout;
+    const isCandidateAnswerTurn = !isSwitchNext && !isTimeout && !isManualEnd && !isSkipQuestion;
+    if (isSkipQuestion) {
+      messages.push({
+        role: 'candidate',
+        content: language === 'en' ? '(Skipped this question)' : '（跳过本题）',
+        round: currentRound,
+        interviewerId: currentInterviewerId ?? undefined,
+        ts: Date.now(),
+      });
+    } else if (isCandidateAnswerTurn) {
       if (inputSource !== 'asr' && inputSource !== 'asr_fallback' && inputSource !== 'typed') {
         return new Response(JSON.stringify({ error: '模拟面试回答来源无效' }), { status: 400 });
       }
@@ -1065,9 +1108,13 @@ export async function POST(request: NextRequest) {
                 : '上一轮已结束，你是本轮新接手的面试官，请开始。本轮刚刚开始，不要输出任何控制标记。')) + noRepeatNote + historicalQuestionNote
         : isTimeout
           ? closeNote
-          : (language === 'en'
-              ? 'The candidate has answered. Continue in character: probe deeper or ask your next question. Do NOT evaluate the answer.'
-              : '候选人已回答。请以你的人设继续面试：追问细节或提出下一个问题。不要评价回答。') + noRepeatNote + historicalQuestionNote + closeNote,
+          : isSkipQuestion
+            ? (language === 'en'
+                ? 'The candidate chose to skip the previous question. Do NOT comment on the skip and do NOT follow up on that topic — pivot immediately to a brand-new angle for this round and ask your next question.'
+                : '候选人选择跳过刚才这道题。不要评价或提及“跳过”，也不要继续追问刚才的话题——直接干脆地切入本轮的下一个全新考察点并提出新问题。') + noRepeatNote + historicalQuestionNote + closeNote
+            : (language === 'en'
+                ? 'The candidate has answered. Continue in character: probe deeper or ask your next question. Do NOT evaluate the answer.'
+                : '候选人已回答。请以你的人设继续面试：追问细节或提出下一个问题。不要评价回答。') + noRepeatNote + historicalQuestionNote + closeNote,
     });
     if (effectiveTurnPlan) {
       llmMessages[llmMessages.length - 1].content += buildInterviewTurnPlanPrompt(effectiveTurnPlan, language);
