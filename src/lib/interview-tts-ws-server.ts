@@ -1,10 +1,7 @@
 import type { IncomingMessage, Server } from 'node:http';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import WebSocket, { WebSocketServer } from 'ws';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
-import {
-  getCartesiaVoiceId,
-  normalizeSpeechRate,
-} from '@/lib/tts-provider';
 import {
   countTextCharacters,
   estimatePcmDurationSeconds,
@@ -12,29 +9,44 @@ import {
 } from '@/lib/ai-usage';
 import { reserveCredits, settleCreditsActual, type CreditReservation } from '@/lib/credits';
 import {
-  getEffectiveInterviewTTSProvider,
+  getDoubaoTtsModel,
+  getDoubaoTtsSampleRate,
+} from '@/lib/doubao-speech-config';
+import type { InterviewVoiceStyle } from '@/lib/interview-company-context';
+import {
   parseInterviewVoiceRoute,
   resolveInterviewVoiceRoute,
   type InterviewVoiceRoute,
 } from '@/lib/interview-voice-routing';
-import WebSocket, { WebSocketServer } from 'ws';
 import { jobReadTable } from '@/lib/job-read-source';
+import {
+  resolveDoubaoVoiceId,
+  streamDoubaoTTS,
+} from '@/lib/tts-provider';
 
 const TTS_WS_PATH = '/ws/interview/tts';
 const CLIENT_PROTOCOL = 'rising-path-tts-v1';
 const AUTH_PROTOCOL_PREFIX = 'rising-path-auth.';
 const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_MS || 30 * 60 * 1000);
-const IDLE_TIMEOUT_MS = 60 * 1000;
-const UPSTREAM_IDLE_CLOSE_MS = Number(process.env.CARTESIA_TTS_IDLE_CLOSE_MS || 10_000);
+// Keep persistent TTS WebSocket alive across long candidate answers (browser also pings every 25s).
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
+const MAX_QUEUED_SPEAK_REQUESTS = 10;
 let activeConnections = 0;
 
-interface CartesiaEvent {
-  type?: string;
-  data?: string;
-  done?: boolean;
-  message?: string;
-  context_id?: string;
+const VALID_VOICE_STYLES = new Set<InterviewVoiceStyle>([
+  'analytical',
+  'direct',
+  'warm',
+  'executive',
+  'creative',
+  'balanced',
+]);
+
+function parseVoiceStyle(value: unknown): InterviewVoiceStyle | undefined {
+  return typeof value === 'string' && VALID_VOICE_STYLES.has(value as InterviewVoiceStyle)
+    ? (value as InterviewVoiceStyle)
+    : undefined;
 }
 
 function sendJSON(socket: WebSocket, value: Record<string, unknown>): void {
@@ -76,8 +88,8 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedTtsSessi
       .is('used_at', null)
       .gt('expires_at', new Date().toISOString())
       .maybeSingle();
-    if (error || !data) return null;
-    if (!data.session_id) return null;
+    if (error || !data || !data.session_id) return null;
+
     const { data: session } = await client
       .from('interview_sessions')
       .select('id, status, language, voice_route, job_id')
@@ -85,6 +97,7 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedTtsSessi
       .eq('user_id', data.user_id)
       .maybeSingle();
     if (!session || session.status !== 'in_progress') return null;
+
     const { data: claimed } = await client
       .from('interview_realtime_tickets')
       .update({ used_at: new Date().toISOString() })
@@ -93,11 +106,13 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedTtsSessi
       .select('user_id, session_id')
       .maybeSingle();
     if (!claimed?.user_id || !claimed.session_id) return null;
+
     let voiceRoute = parseInterviewVoiceRoute(session.voice_route);
     if (!voiceRoute && session.job_id) {
       const { data: job } = await client.from(jobReadTable()).select('region').eq('id', session.job_id).maybeSingle();
       voiceRoute = resolveInterviewVoiceRoute(job?.region);
     }
+
     return {
       userId: claimed.user_id,
       sessionId: Number(claimed.session_id),
@@ -110,56 +125,28 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedTtsSessi
   }
 }
 
-async function ownsInterviewSession(userId: string, sessionId: unknown): Promise<number | null> {
-  if (sessionId === undefined || sessionId === null || sessionId === '') return null;
-  const parsed = Number(sessionId);
-  if (!Number.isInteger(parsed) || parsed <= 0) return null;
-  try {
-    const { data, error } = await getSupabaseClient()
-      .from('interview_sessions')
-      .select('id, status')
-      .eq('id', parsed)
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (error) {
-      console.error('[Interview TTS WS] Session ownership check failed:', error.message);
-      return null;
-    }
-    return data?.status === 'in_progress' ? parsed : null;
-  } catch (error) {
-    console.error('[Interview TTS WS] Session ownership check failed:', error);
-    return null;
-  }
-}
-
-function getCartesiaEndpoint(): string {
-  const baseUrl = process.env.CARTESIA_BASE_URL?.trim() || 'https://api.cartesia.ai';
-  const version = process.env.CARTESIA_VERSION?.trim() || '2026-03-01';
-  const url = new URL(baseUrl);
-  url.protocol = 'wss:';
-  url.pathname = '/tts/websocket';
-  url.search = '';
-  url.searchParams.set('cartesia_version', version);
-  return url.toString();
-}
-
-function createCartesiaSocket(): WebSocket {
-  const apiKey = process.env.CARTESIA_API_KEY?.trim();
-  if (!apiKey) throw new Error('Cartesia TTS 未配置，请设置 CARTESIA_API_KEY');
-  return new WebSocket(getCartesiaEndpoint(), {
-    handshakeTimeout: 15000,
-    headers: { 'X-API-Key': apiKey },
-  });
+interface QueuedSpeakPayload {
+  requestId: string;
+  text: string;
+  speaker?: string;
+  speechRate?: number;
+  loudnessRate?: number;
+  pitch?: number;
+  voiceStyle?: InterviewVoiceStyle;
 }
 
 interface ActiveTtsRequest {
   requestId: string;
-  contextId: string;
+  voiceId: string;
+  sampleRate: 16000 | 24000 | 44100;
   outputAudioBytes: number;
   textCharacters: number;
+  usageCharacters: number | null;
+  upstreamSessionId: string | null;
   startedAt: number;
   firstAudioAt: number | null;
   settled: boolean;
+  abortController: AbortController;
   creditReservation: CreditReservation | null;
 }
 
@@ -169,12 +156,10 @@ function isClientRequestId(value: unknown): value is string {
 
 function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): void {
   const { userId, sessionId: ticketSessionId, language: sessionLanguage, voiceRoute } = auth;
-  const ttsRoute = getEffectiveInterviewTTSProvider(voiceRoute);
   activeConnections += 1;
   let activeRequest: ActiveTtsRequest | null = null;
-  let cartesia: WebSocket | null = null;
-  let cartesiaOpening: Promise<WebSocket> | null = null;
-  let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let draining = false;
+  const speakQueue: QueuedSpeakPayload[] = [];
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionTimer = setTimeout(() => client.close(1008, 'TTS connection time limit'), MAX_CONNECTION_MS);
   const touch = () => {
@@ -183,128 +168,32 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
   };
   touch();
 
-  const clearUpstream = () => {
-    if (upstreamIdleTimer) {
-      clearTimeout(upstreamIdleTimer);
-      upstreamIdleTimer = null;
-    }
-    cartesia = null;
-    cartesiaOpening = null;
-  };
-
-  const scheduleUpstreamClose = () => {
-    if (upstreamIdleTimer) clearTimeout(upstreamIdleTimer);
-    upstreamIdleTimer = setTimeout(() => {
-      upstreamIdleTimer = null;
-      if (!activeRequest && cartesia) {
-        if (cartesia.readyState === WebSocket.OPEN) cartesia.close(1000, 'TTS upstream idle');
-        else cartesia.terminate();
-        clearUpstream();
-      }
-    }, Number.isFinite(UPSTREAM_IDLE_CLOSE_MS) && UPSTREAM_IDLE_CLOSE_MS >= 2_000 ? UPSTREAM_IDLE_CLOSE_MS : 10_000);
-  };
-
-  const settleRequest = (request: ActiveTtsRequest, status: 'success' | 'error', type: 'done' | 'cancelled' | 'error', error?: string) => {
-    if (request.settled) return;
-    request.settled = true;
-    if (activeRequest === request) activeRequest = null;
-    if (type === 'error') sendJSON(client, { type, requestId: request.requestId, error: error || 'Cartesia TTS 生成失败' });
-    else sendJSON(client, { type, requestId: request.requestId, sampleRate: 44100 });
-    void recordUsage(request, status, error || null);
-    scheduleUpstreamClose();
-  };
-
-  const handleUpstreamMessage = (message: WebSocket.RawData) => {
-    touch();
-    let event: CartesiaEvent;
-    try {
-      event = JSON.parse(message.toString()) as CartesiaEvent;
-    } catch {
-      if (activeRequest) settleRequest(activeRequest, 'error', 'error', 'Cartesia 返回了无法解析的事件');
-      return;
-    }
-    const request = activeRequest;
-    // Cartesia multiplexes contexts. A cancelled context can still flush audio,
-    // so only forward events belonging to the current candidate-visible request.
-    if (!request || event.context_id !== request.contextId || request.settled) return;
-    if (event.type === 'chunk' && typeof event.data === 'string') {
-      const audio = Buffer.from(event.data, 'base64');
-      if (audio.byteLength > 0 && request.firstAudioAt === null) request.firstAudioAt = Date.now();
-      request.outputAudioBytes += audio.byteLength;
-      if (client.readyState === WebSocket.OPEN) client.send(audio);
-    } else if (event.type === 'done' || event.done === true) {
-      settleRequest(request, 'success', 'done');
-    } else if (event.type === 'error') {
-      settleRequest(request, 'error', 'error', event.message || 'Cartesia TTS 生成失败');
-    }
-  };
-
-  const ensureCartesia = (): Promise<WebSocket> => {
-    if (cartesia?.readyState === WebSocket.OPEN) return Promise.resolve(cartesia);
-    if (cartesiaOpening) return cartesiaOpening;
-    const upstream = createCartesiaSocket();
-    cartesiaOpening = new Promise<WebSocket>((resolve, reject) => {
-      let settled = false;
-      const fail = (error: Error) => {
-        if (settled) return;
-        settled = true;
-        clearUpstream();
-        try { upstream.terminate(); } catch { /* socket may already be closed */ }
-        reject(error);
-      };
-      const timer = setTimeout(() => fail(new Error('Cartesia TTS 连接超时')), 15_000);
-      upstream.on('open', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        cartesia = upstream;
-        cartesiaOpening = null;
-        resolve(upstream);
-      });
-      upstream.on('message', handleUpstreamMessage);
-      upstream.on('error', (error) => {
-        console.error('[Interview TTS WS] Cartesia connection failed:', error.message);
-        if (!settled) fail(error);
-        else if (activeRequest) settleRequest(activeRequest, 'error', 'error', 'Cartesia TTS 连接失败');
-      });
-      upstream.on('close', () => {
-        const wasOpening = !settled;
-        clearUpstream();
-        if (wasOpening) fail(new Error('Cartesia TTS 连接已关闭'));
-        else if (activeRequest) settleRequest(activeRequest, 'error', 'error', 'Cartesia TTS 连接已关闭');
-      });
-    });
-    return cartesiaOpening;
-  };
-
   const recordUsage = async (request: ActiveTtsRequest, status: 'success' | 'error', errorMessage: string | null = null) => {
-    const outputAudioSeconds = estimatePcmDurationSeconds(request.outputAudioBytes, 44100, 1, 16);
+    const outputAudioSeconds = estimatePcmDurationSeconds(request.outputAudioBytes, request.sampleRate, 1, 16);
     await recordAiUsageEvent({
       userId,
       feature: 'interview_tts_realtime',
-      provider: ttsRoute.provider === 'cartesia_sonic' ? 'cartesia' : 'alibaba',
+      provider: 'doubao',
       modality: 'audio',
-      model: ttsRoute.provider === 'cartesia_sonic'
-        ? process.env.CARTESIA_MODEL?.trim() || 'sonic-3.5'
-        : process.env.ALIBABA_TTS_MODEL?.trim() || 'unconfigured',
+      model: getDoubaoTtsModel(),
       requestId: request.requestId,
       status,
       usageSource: outputAudioSeconds !== null ? 'actual' : 'unknown',
       outputAudioSeconds,
       outputAudioBytes: request.outputAudioBytes,
-      textCharacters: request.textCharacters,
+      textCharacters: request.usageCharacters ?? request.textCharacters,
       billingUnit: outputAudioSeconds !== null ? 'audio_seconds' : null,
       billingUnits: outputAudioSeconds,
       measurementSource: outputAudioSeconds !== null ? 'pcm_exact' : 'unknown',
       interviewSessionId: ticketSessionId,
       metadata: {
         audio_format: 'pcm_s16le',
-        sample_rate: 44100,
+        sample_rate: request.sampleRate,
         channels: 1,
+        voice_id: request.voiceId,
+        upstream_session_id: request.upstreamSessionId,
         client_request_id: request.requestId,
         voice_route: voiceRoute.id,
-        configured_tts_provider: voiceRoute.ttsProvider,
-        fallback_reason: ttsRoute.fallbackReason,
       },
       durationMs: Date.now() - request.startedAt,
       totalMs: Date.now() - request.startedAt,
@@ -321,15 +210,159 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     request.creditReservation = null;
   };
 
-  client.on('message', async (raw, isBinary) => {
+  const settleRequest = (
+    request: ActiveTtsRequest,
+    status: 'success' | 'error',
+    type: 'done' | 'cancelled' | 'error',
+    error?: string,
+  ) => {
+    if (request.settled) return;
+    request.settled = true;
+    if (activeRequest === request) activeRequest = null;
+    if (type === 'error') {
+      sendJSON(client, { type, requestId: request.requestId, error: error || '豆包 TTS 生成失败' });
+    } else {
+      sendJSON(client, { type, requestId: request.requestId, sampleRate: request.sampleRate, voiceId: request.voiceId });
+    }
+    void recordUsage(request, status, error || null);
+  };
+
+  const runSingleSpeak = async (item: QueuedSpeakPayload) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+
+    let sampleRate: 16000 | 24000 | 44100;
+    try {
+      sampleRate = getDoubaoTtsSampleRate();
+    } catch (error) {
+      sendJSON(client, {
+        type: 'error',
+        requestId: item.requestId,
+        error: error instanceof Error ? error.message : '豆包 TTS 采样率配置错误',
+      });
+      return;
+    }
+
+    let reservation: CreditReservation | null = null;
+    try {
+      reservation = await reserveCredits({
+        userId,
+        metric: 'tts_minutes',
+        units: Math.max(1 / 60, Math.min(5, item.text.length / 12 / 60)),
+        idempotencyKey: item.requestId,
+        metadata: { feature: 'interview_tts_realtime', session_id: ticketSessionId },
+      });
+    } catch (error) {
+      sendJSON(client, {
+        type: 'error',
+        requestId: item.requestId,
+        error: error instanceof Error ? error.message : '实时 TTS 积分不足',
+      });
+      return;
+    }
+
+    if (client.readyState !== WebSocket.OPEN) {
+      await settleCreditsActual(reservation, 0, 'released', 'TTS 连接已关闭');
+      return;
+    }
+
+    const voiceId = resolveDoubaoVoiceId(sessionLanguage, item.speaker);
+    const active: ActiveTtsRequest = {
+      requestId: item.requestId,
+      voiceId,
+      sampleRate,
+      outputAudioBytes: 0,
+      textCharacters: countTextCharacters(item.text.slice(0, 2000)),
+      usageCharacters: null,
+      upstreamSessionId: null,
+      startedAt: Date.now(),
+      firstAudioAt: null,
+      settled: false,
+      abortController: new AbortController(),
+      creditReservation: reservation,
+    };
+    activeRequest = active;
+
+    // Inform the browser of the exact PCM16 sample rate before binary frames arrive.
+    sendJSON(client, {
+      type: 'meta',
+      requestId: active.requestId,
+      sampleRate: active.sampleRate,
+      provider: 'doubao',
+      voiceId: active.voiceId,
+    });
+
+    let oddByte: Buffer | null = null;
+    try {
+      const summary = await streamDoubaoTTS({
+        text: item.text.slice(0, 2000),
+        language: sessionLanguage,
+        speaker: voiceId,
+        speechRate: item.speechRate,
+        loudnessRate: item.loudnessRate,
+        pitch: item.pitch,
+        voiceStyle: item.voiceStyle,
+        format: 'pcm',
+        sampleRate,
+        signal: active.abortController.signal,
+        onAudioChunk: (chunk) => {
+          if (active.settled || client.readyState !== WebSocket.OPEN) return;
+          touch();
+          const combined = oddByte ? Buffer.concat([oddByte, chunk]) : chunk;
+          const evenLength = combined.byteLength - (combined.byteLength % 2);
+          oddByte = combined.byteLength % 2 === 1 ? Buffer.from(combined.subarray(evenLength)) : null;
+          if (evenLength <= 0) return;
+          const aligned = evenLength === combined.byteLength ? combined : combined.subarray(0, evenLength);
+          if (active.firstAudioAt === null) active.firstAudioAt = Date.now();
+          active.outputAudioBytes += aligned.byteLength;
+          client.send(aligned);
+        },
+      });
+      if (active.settled) return;
+      active.upstreamSessionId = summary.sessionId || summary.requestId;
+      active.usageCharacters = summary.usageCharacters;
+      settleRequest(active, 'success', 'done');
+    } catch (error) {
+      if (active.settled) return;
+      console.error('[Interview TTS WS] Doubao stream failed:', error instanceof Error ? error.message : error);
+      settleRequest(
+        active,
+        'error',
+        'error',
+        error instanceof Error ? error.message : '豆包 TTS 生成失败',
+      );
+    }
+  };
+
+  const drainQueue = async () => {
+    if (draining) return;
+    draining = true;
+    try {
+      while (speakQueue.length > 0 && client.readyState === WebSocket.OPEN) {
+        const next = speakQueue.shift();
+        if (!next) break;
+        await runSingleSpeak(next);
+      }
+    } finally {
+      draining = false;
+      if (speakQueue.length > 0 && client.readyState === WebSocket.OPEN) {
+        void drainQueue();
+      }
+    }
+  };
+
+  client.on('message', (raw, isBinary) => {
     touch();
     if (isBinary) return;
+
     let request: {
       type?: string;
       text?: string;
       language?: string;
       speaker?: string;
       speechRate?: number;
+      loudnessRate?: number;
+      pitch?: number;
+      voiceStyle?: string;
       sessionId?: number | string | null;
       requestId?: string;
     };
@@ -339,31 +372,49 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       sendJSON(client, { type: 'error', error: 'TTS 请求格式错误' });
       return;
     }
+
     if (request.type === 'cancel') {
-      if (!activeRequest) return;
-      if (request.requestId && request.requestId !== activeRequest.requestId) return;
-      if (cartesia?.readyState === WebSocket.OPEN) {
-        cartesia.send(JSON.stringify({ context_id: activeRequest.contextId, cancel: true }));
+      const targetId = request.requestId;
+      if (!targetId) {
+        // Global cancel: abort active request and flush all queued sentence segments.
+        const queued = speakQueue.splice(0, speakQueue.length);
+        for (const item of queued) {
+          sendJSON(client, { type: 'cancelled', requestId: item.requestId });
+        }
+        if (activeRequest) {
+          const target = activeRequest;
+          target.abortController.abort(new Error('TTS cancelled by client'));
+          settleRequest(target, 'success', 'cancelled');
+        }
+        return;
       }
-      settleRequest(activeRequest, 'success', 'cancelled');
+
+      const queuedIdx = speakQueue.findIndex((item) => item.requestId === targetId);
+      if (queuedIdx !== -1) {
+        const [removed] = speakQueue.splice(queuedIdx, 1);
+        sendJSON(client, { type: 'cancelled', requestId: removed.requestId });
+      }
+      if (activeRequest && activeRequest.requestId === targetId) {
+        const target = activeRequest;
+        target.abortController.abort(new Error('TTS cancelled by client'));
+        settleRequest(target, 'success', 'cancelled');
+      }
       return;
     }
-    if (request.type === 'ping') return;
+
+    if (request.type === 'ping') {
+      sendJSON(client, { type: 'pong' });
+      return;
+    }
+
     if (request.type !== 'speak' || !request.text?.trim()) return;
-    if (ttsRoute.provider === 'alibaba') {
-      sendJSON(client, {
-        type: 'error',
-        requestId: request.requestId,
-        error: '阿里云实时 TTS 尚未完成服务端配置，已拒绝本次播放以避免使用错误的供应商',
-      });
-      return;
-    }
+
     if (!isClientRequestId(request.requestId)) {
       sendJSON(client, { type: 'error', error: 'TTS requestId 无效' });
       return;
     }
-    if (activeRequest) {
-      sendJSON(client, { type: 'error', requestId: request.requestId, error: '上一段语音仍在生成' });
+    if (speakQueue.length >= MAX_QUEUED_SPEAK_REQUESTS) {
+      sendJSON(client, { type: 'error', requestId: request.requestId, error: '语音合成队列已满' });
       return;
     }
     if (request.text.length > 2_000) {
@@ -377,85 +428,67 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       client.close(1008, 'Realtime TTS session mismatch');
       return;
     }
-    let reservation: CreditReservation | null = null;
-    try {
-      reservation = await reserveCredits({
-        userId,
-        metric: 'tts_minutes',
-        units: Math.max(1 / 60, Math.min(5, request.text.length / 12 / 60)),
-        idempotencyKey: request.requestId,
-        metadata: { feature: 'interview_tts_realtime', session_id: ticketSessionId },
-      });
-    } catch (error) {
-      sendJSON(client, { type: 'error', requestId: request.requestId, error: error instanceof Error ? error.message : '实时 TTS 积分不足' });
-      return;
-    }
-    const active: ActiveTtsRequest = {
-      requestId: request.requestId,
-      contextId: randomUUID(),
-      outputAudioBytes: 0,
-      textCharacters: countTextCharacters(request.text.slice(0, 2000)),
-      startedAt: Date.now(),
-      firstAudioAt: null,
-      settled: false,
-      creditReservation: reservation,
-    };
-    activeRequest = active;
 
     const requestedLanguage = request.language?.trim().toLowerCase();
     if (requestedLanguage && requestedLanguage !== sessionLanguage) {
-      settleRequest(active, 'error', 'error', '实时 TTS 语言与面试会话不一致');
+      sendJSON(client, { type: 'error', requestId: request.requestId, error: '实时 TTS 语言与面试会话不一致' });
       return;
     }
-    try {
-      const upstream = await ensureCartesia();
-      if (active.settled || upstream.readyState !== WebSocket.OPEN) return;
-      upstream.send(JSON.stringify({
-        model_id: process.env.CARTESIA_MODEL?.trim() || 'sonic-3.5',
-        transcript: request.text!.slice(0, 2000),
-        voice: { mode: 'id', id: getCartesiaVoiceId(sessionLanguage, request.speaker) },
-        language: sessionLanguage,
-        context_id: active.contextId,
-        output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 44100 },
-        generation_config: { speed: normalizeSpeechRate(request.speechRate) },
-        continue: false,
-      }));
-    } catch (error) {
-      settleRequest(active, 'error', 'error', error instanceof Error ? error.message : 'Cartesia TTS 配置错误');
-    }
+
+    speakQueue.push({
+      requestId: request.requestId,
+      text: request.text.trim(),
+      speaker: request.speaker,
+      speechRate: request.speechRate,
+      loudnessRate: request.loudnessRate,
+      pitch: request.pitch,
+      voiceStyle: parseVoiceStyle(request.voiceStyle),
+    });
+    void drainQueue();
   });
 
   client.on('close', () => {
     clearTimeout(connectionTimer);
     if (idleTimer) clearTimeout(idleTimer);
     activeConnections = Math.max(0, activeConnections - 1);
-    if (activeRequest) settleRequest(activeRequest, 'error', 'error', 'TTS 客户端连接已关闭');
-    if (cartesia?.readyState === WebSocket.OPEN) cartesia.close(1000);
-    else cartesia?.terminate();
-    clearUpstream();
-  });
-  client.on('error', (error) => {
-    if (activeRequest) settleRequest(activeRequest, 'error', 'error', error instanceof Error ? error.message : 'TTS 客户端连接失败');
+    speakQueue.length = 0;
+    if (activeRequest) {
+      const target = activeRequest;
+      target.abortController.abort(new Error('TTS client disconnected'));
+      settleRequest(target, 'error', 'error', 'TTS 客户端连接已关闭');
+    }
   });
 
+  client.on('error', (error) => {
+    speakQueue.length = 0;
+    if (activeRequest) {
+      const target = activeRequest;
+      target.abortController.abort(error);
+      settleRequest(target, 'error', 'error', error instanceof Error ? error.message : 'TTS 客户端连接失败');
+    }
+  });
 }
 
-export function attachInterviewTTSWebSocket(server: Server): (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void {
+export function attachInterviewTTSWebSocket(
+  server: Server,
+): (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void {
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 64 * 1024,
-    handleProtocols: (protocols) => protocols.has(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : '',
+    handleProtocols: (protocols) => (protocols.has(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : ''),
   });
 
   const handleUpgrade = (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => {
     const requestUrl = new URL(request.url || '/', 'http://localhost');
     if (requestUrl.pathname !== TTS_WS_PATH) return;
+
     const protocols = getProtocols(request);
     const ticket = getTicket(request);
     if (!protocols.includes(CLIENT_PROTOCOL) || !ticket) {
       rejectUpgrade(socket, 401, 'Missing realtime TTS authentication');
       return;
     }
+
     void authenticateTicket(ticket).then((auth) => {
       if (!auth) {
         rejectUpgrade(socket, 401, 'Invalid realtime TTS authentication');
@@ -471,6 +504,7 @@ export function attachInterviewTTSWebSocket(server: Server): (request: IncomingM
       rejectUpgrade(socket, 401, 'Realtime TTS authentication failed');
     });
   };
+
   server.on('upgrade', handleUpgrade);
   return handleUpgrade;
 }

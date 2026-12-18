@@ -43,7 +43,7 @@ const readEnvFile = (file) => (existsSync(file) ? dotenv.parse(readFileSync(file
 const log = (message) => console.log(message);
 
 // 这些前缀的变量是 AI / 岗位 feed 凭据，setup 时从 .env.local 原样带进测试配置（值不打印）
-const PROVIDER_KEY_PREFIXES = ['AI_', 'DASHSCOPE_', 'ALIBABA_', 'CARTESIA_', 'TTS_', 'RESUME_PROFILE_', 'JOBS_FEED_'];
+const PROVIDER_KEY_PREFIXES = ['AI_', 'DASHSCOPE_', 'ALIBABA_', 'DOUBAO_', 'TTS_', 'ASR_', 'RESUME_PROFILE_', 'JOBS_FEED_'];
 const STACK_REQUIRED_KEYS = ['JWT_SECRET', 'POSTGRES_PASSWORD', 'ANON_KEY', 'SERVICE_ROLE_KEY', 'IMGPROXY_KEY', 'IMGPROXY_SALT'];
 const BOOTSTRAP_ROLES = [
   'anon', 'authenticated', 'service_role', 'authenticator',
@@ -66,7 +66,9 @@ function renderAiBlock(localEnv) {
       '# setup 没有在 .env.local 里找到 AI / feed 凭据，请手动填写下面这些变量，否则 AI 功能不可用。',
       'AI_PROVIDER=alibaba',
       'DASHSCOPE_API_KEY=',
-      'CARTESIA_API_KEY=',
+      'TTS_PROVIDER=doubao',
+      'ASR_PROVIDER=doubao',
+      'DOUBAO_SPEECH_API_KEY=',
       'JOBS_FEED_URL=',
       'JOBS_FEED_API_KEY=',
       '',

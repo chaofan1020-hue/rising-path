@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import WebSocket from 'ws';
+import {
+  DoubaoSpeechConfigError,
+  getDoubaoAsrEndWindowSizeMs,
+  getDoubaoAsrRealtimeTimeoutMs,
+  getDoubaoAsrResourceId,
+  getDoubaoSpeechApiKey,
+  getDoubaoSpeechWsBaseUrl,
+} from './doubao-speech-config';
 
 export const INTERVIEW_ASR_WS_PATH = '/ws/interview/asr';
+
+// Volcengine SAUC recommends 200 ms packets for 16 kHz 16-bit mono PCM (6400 bytes).
+export const DOUBAO_ASR_PCM_CHUNK_BYTES = 6_400;
 
 export class RealtimeASRProviderConfigError extends Error {
   constructor(message: string) {
@@ -10,108 +22,270 @@ export class RealtimeASRProviderConfigError extends Error {
   }
 }
 
-function normalizeLanguage(language?: string): string | undefined {
-  const value = language?.trim().toLowerCase();
-  return value && /^[a-z]{2,3}$/.test(value) ? value : undefined;
+export type DoubaoAsrSocketMode = 'async' | 'nostream';
+
+export interface DoubaoAsrAudioConfig {
+  format: 'pcm' | 'wav' | 'ogg' | 'mp3';
+  rate?: number;
+  bits?: number;
+  channel?: number;
 }
 
-function readNumberEnv(name: string, fallback: number, min: number, max: number): number {
-  const value = Number(process.env[name]?.trim());
-  return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+export interface DoubaoAsrUtterance {
+  text?: string;
+  start_time?: number;
+  end_time?: number;
+  definite?: boolean;
 }
 
-function getRealtimeEndpoint(): string {
-  const configured = process.env.ALIBABA_ASR_REALTIME_URL?.trim();
-  const workspaceId = process.env.ALIBABA_ASR_WORKSPACE_ID?.trim();
-  const region = process.env.ALIBABA_ASR_REALTIME_REGION?.trim() || 'cn-beijing';
-  const model = process.env.ALIBABA_ASR_REALTIME_MODEL?.trim() || 'qwen3-asr-flash-realtime';
+export interface DoubaoAsrServerPayload {
+  audio_info?: {
+    duration?: number;
+  };
+  result?: {
+    text?: string;
+    utterances?: DoubaoAsrUtterance[];
+  };
+}
 
-  let rawUrl = configured;
-  if (!rawUrl && workspaceId) {
-    rawUrl = `wss://${workspaceId}.${region}.maas.aliyuncs.com/api-ws/v1/realtime`;
-  }
-  if (!rawUrl) {
-    throw new RealtimeASRProviderConfigError(
-      '实时 ASR 未配置，请设置 ALIBABA_ASR_REALTIME_URL 或 ALIBABA_ASR_WORKSPACE_ID',
-    );
-  }
-
-  try {
-    const url = new URL(rawUrl);
-    if (url.protocol !== 'wss:' && url.protocol !== 'ws:') throw new Error('invalid protocol');
-    if (!url.searchParams.has('model')) url.searchParams.set('model', model);
-    if (process.env.ALIBABA_ASR_REALTIME_HEARTBEAT !== 'false') {
-      url.searchParams.set('heartbeat', 'true');
+export type ParsedDoubaoAsrFrame =
+  | {
+      kind: 'response';
+      isFinal: boolean;
+      sequence: number | null;
+      payload: DoubaoAsrServerPayload;
     }
-    return url.toString();
-  } catch {
-    throw new RealtimeASRProviderConfigError(
-      'ALIBABA_ASR_REALTIME_URL 配置无效，请设置完整的 ws(s) 地址',
-    );
+  | {
+      kind: 'error';
+      code: number;
+      message: string;
+    };
+
+const PROTOCOL_VERSION = 0x01;
+const HEADER_SIZE_WORDS = 0x01; // 4 bytes
+const MSG_TYPE_FULL_CLIENT_REQUEST = 0x01;
+const MSG_TYPE_AUDIO_ONLY_REQUEST = 0x02;
+const MSG_TYPE_SERVER_RESPONSE = 0x09;
+const MSG_TYPE_SERVER_ERROR = 0x0f;
+const FLAG_NONE = 0x00;
+const FLAG_POS_SEQUENCE = 0x01;
+const FLAG_LAST_PACKET = 0x02;
+const FLAG_NEG_SEQUENCE = 0x03;
+const SERIAL_NONE = 0x00;
+const SERIAL_JSON = 0x01;
+const COMP_NONE = 0x00;
+const COMP_GZIP = 0x01;
+
+function wrapConfigError(error: unknown): never {
+  if (error instanceof RealtimeASRProviderConfigError) throw error;
+  if (error instanceof DoubaoSpeechConfigError) {
+    throw new RealtimeASRProviderConfigError(error.message);
+  }
+  throw error;
+}
+
+function buildSaucFrame(
+  msgType: number,
+  flags: number,
+  serialization: number,
+  compression: number,
+  payload: Buffer,
+): Buffer {
+  const header = Buffer.from([
+    (PROTOCOL_VERSION << 4) | HEADER_SIZE_WORDS,
+    (msgType << 4) | (flags & 0x0f),
+    ((serialization & 0x0f) << 4) | (compression & 0x0f),
+    0x00,
+  ]);
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(payload.byteLength, 0);
+  return Buffer.concat([header, size, payload]);
+}
+
+export function getDoubaoAsrEndpoint(mode: DoubaoAsrSocketMode = 'async'): string {
+  try {
+    const wsBase = getDoubaoSpeechWsBaseUrl();
+    const path = mode === 'nostream' ? '/api/v3/sauc/bigmodel_nostream' : '/api/v3/sauc/bigmodel_async';
+    return `${wsBase}${path}`;
+  } catch (error) {
+    wrapConfigError(error);
   }
 }
 
-export function createAlibabaRealtimeASRSocket(): WebSocket {
-  const apiKey = process.env.DASHSCOPE_API_KEY?.trim();
-  if (!apiKey) {
-    throw new RealtimeASRProviderConfigError('实时 ASR 未配置，请设置 DASHSCOPE_API_KEY');
+export function createDoubaoRealtimeASRSocket(
+  mode: DoubaoAsrSocketMode = 'async',
+  options: { connectId?: string; timeoutMs?: number } = {},
+): WebSocket {
+  let apiKey: string;
+  let resourceId: string;
+  let timeoutMs: number;
+  let endpoint: string;
+  try {
+    apiKey = getDoubaoSpeechApiKey();
+    resourceId = getDoubaoAsrResourceId();
+    timeoutMs = options.timeoutMs ?? getDoubaoAsrRealtimeTimeoutMs();
+    endpoint = getDoubaoAsrEndpoint(mode);
+  } catch (error) {
+    wrapConfigError(error);
   }
 
-  const timeoutMs = Number(process.env.ALIBABA_ASR_REALTIME_TIMEOUT_MS?.trim() || '15000');
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 5000 || timeoutMs > 120000) {
-    throw new RealtimeASRProviderConfigError(
-      'ALIBABA_ASR_REALTIME_TIMEOUT_MS 配置无效，请设置为 5000 到 120000 之间的整数（毫秒）',
-    );
-  }
-
-  return new WebSocket(getRealtimeEndpoint(), {
+  return new WebSocket(endpoint, {
     handshakeTimeout: timeoutMs,
     headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'OpenAI-Beta': 'realtime=v1',
+      'X-Api-Key': apiKey,
+      'X-Api-Resource-Id': resourceId,
+      'X-Api-Connect-Id': options.connectId || randomUUID(),
     },
   });
 }
 
-export function createRealtimeEventId(prefix: string): string {
-  return `${prefix}_${randomUUID().replace(/-/g, '')}`;
-}
-
-export function buildRealtimeSessionUpdate(language?: string): string {
-  const normalizedLanguage = normalizeLanguage(language);
-  return JSON.stringify({
-    type: 'session.update',
-    event_id: createRealtimeEventId('event'),
-    session: {
-      input_audio_format: 'pcm',
-      sample_rate: 16000,
-      input_audio_transcription: normalizedLanguage
-        ? { language: normalizedLanguage }
-        : {},
-      turn_detection: {
-        type: 'server_vad',
-        // Silero already filters the local microphone stream before it is
-        // forwarded. Keep provider VAD sensitive so quiet laptop/headset
-        // speech is not clipped a second time. Alibaba recommends 0.0 for
-        // Qwen-ASR Realtime; noisy deployments can override this by env var.
-        threshold: readNumberEnv('ALIBABA_ASR_REALTIME_VAD_THRESHOLD', 0, -1, 1),
-        silence_duration_ms: readNumberEnv('ALIBABA_ASR_REALTIME_SILENCE_MS', 850, 300, 3000),
-      },
+export function buildDoubaoAsrFullClientRequest(options: {
+  uid?: string;
+  audio?: DoubaoAsrAudioConfig;
+  mode?: DoubaoAsrSocketMode;
+  endWindowSizeMs?: number;
+  hotwords?: string[];
+} = {}): Buffer {
+  const mode = options.mode ?? 'async';
+  const audio: DoubaoAsrAudioConfig = options.audio ?? {
+    format: 'pcm',
+    rate: 16000,
+    bits: 16,
+    channel: 1,
+  };
+  const endWindowSize = options.endWindowSizeMs ?? getDoubaoAsrEndWindowSizeMs();
+  const hotwordEntries = (options.hotwords || [])
+    .map((word) => word.trim())
+    .filter((word) => word.length >= 2 && word.length <= 32)
+    .slice(0, 60)
+    .map((word) => ({ word }));
+  const payload = {
+    user: { uid: options.uid || 'liorvix-interview' },
+    audio,
+    request: {
+      model_name: 'bigmodel',
+      enable_itn: true,
+      enable_punc: true,
+      enable_ddc: true,
+      show_utterances: true,
+      result_type: 'full',
+      ...(mode === 'async'
+        ? {
+            enable_nonstream: true,
+            end_window_size: endWindowSize,
+          }
+        : {}),
+      ...(hotwordEntries.length > 0
+        ? {
+            corpus: {
+              context: JSON.stringify({ hotwords: hotwordEntries }),
+            },
+          }
+        : {}),
     },
-  });
+  };
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  return buildSaucFrame(
+    MSG_TYPE_FULL_CLIENT_REQUEST,
+    FLAG_NONE,
+    SERIAL_JSON,
+    COMP_GZIP,
+    compressed,
+  );
 }
 
-export function buildRealtimeAudioAppend(audio: Buffer): string {
-  return JSON.stringify({
-    type: 'input_audio_buffer.append',
-    event_id: createRealtimeEventId('audio'),
-    audio: audio.toString('base64'),
-  });
+export function buildDoubaoAsrAudioFrame(audio: Buffer, isLast = false): Buffer {
+  const compressed = gzipSync(audio);
+  return buildSaucFrame(
+    MSG_TYPE_AUDIO_ONLY_REQUEST,
+    isLast ? FLAG_LAST_PACKET : FLAG_NONE,
+    SERIAL_NONE,
+    COMP_GZIP,
+    compressed,
+  );
 }
 
-export function buildRealtimeSessionFinish(): string {
-  return JSON.stringify({
-    type: 'session.finish',
-    event_id: createRealtimeEventId('event'),
-  });
+export function parseDoubaoAsrServerFrame(raw: Buffer): ParsedDoubaoAsrFrame {
+  if (raw.byteLength < 8) {
+    return { kind: 'error', code: -1, message: '豆包 ASR 返回了过短的数据帧' };
+  }
+  const headerSize = (raw[0] & 0x0f) * 4;
+  const msgType = (raw[1] >> 4) & 0x0f;
+  const flags = raw[1] & 0x0f;
+  const compression = raw[2] & 0x0f;
+  let offset = headerSize;
+
+  if (msgType === MSG_TYPE_SERVER_ERROR) {
+    const code = raw.byteLength >= offset + 4 ? raw.readUInt32BE(offset) : -1;
+    offset += 4;
+    const msgSize = raw.byteLength >= offset + 4 ? raw.readUInt32BE(offset) : 0;
+    offset += 4;
+    const message = msgSize > 0
+      ? raw.subarray(offset, offset + msgSize).toString('utf8')
+      : `豆包 ASR 错误（${code}）`;
+    return { kind: 'error', code, message };
+  }
+
+  if (msgType !== MSG_TYPE_SERVER_RESPONSE) {
+    return { kind: 'response', isFinal: false, sequence: null, payload: {} };
+  }
+
+  let sequence: number | null = null;
+  if (flags === FLAG_POS_SEQUENCE || flags === FLAG_NEG_SEQUENCE) {
+    if (raw.byteLength < offset + 4) {
+      return { kind: 'error', code: -1, message: '豆包 ASR 帧序号字段截断' };
+    }
+    sequence = raw.readInt32BE(offset);
+    offset += 4;
+  }
+
+  if (raw.byteLength < offset + 4) {
+    return { kind: 'error', code: -1, message: '豆包 ASR 帧长度字段截断' };
+  }
+  const payloadSize = raw.readUInt32BE(offset);
+  offset += 4;
+  let payloadBuf = raw.subarray(offset, offset + payloadSize);
+  if (compression === COMP_GZIP && payloadBuf.byteLength > 0) {
+    payloadBuf = gunzipSync(payloadBuf);
+  }
+
+  let payload: DoubaoAsrServerPayload = {};
+  if (payloadBuf.byteLength > 0) {
+    try {
+      payload = JSON.parse(payloadBuf.toString('utf8')) as DoubaoAsrServerPayload;
+    } catch {
+      return { kind: 'error', code: -1, message: '豆包 ASR 返回了无法解析的 JSON 负载' };
+    }
+  }
+
+  const isFinal = flags === FLAG_LAST_PACKET
+    || flags === FLAG_NEG_SEQUENCE
+    || (sequence !== null && sequence < 0);
+
+  return { kind: 'response', isFinal, sequence, payload };
+}
+
+export function splitDoubaoUtterances(result?: DoubaoAsrServerPayload['result']): {
+  fullText: string;
+  confirmedText: string;
+  draftText: string;
+} {
+  const fullText = String(result?.text || '').trim();
+  const utterances = Array.isArray(result?.utterances) ? result.utterances : [];
+  if (utterances.length === 0) {
+    return { fullText, confirmedText: '', draftText: fullText };
+  }
+  const confirmedParts: string[] = [];
+  const draftParts: string[] = [];
+  for (const utterance of utterances) {
+    const text = String(utterance?.text || '').trim();
+    if (!text) continue;
+    if (utterance.definite) confirmedParts.push(text);
+    else draftParts.push(text);
+  }
+  return {
+    fullText: fullText || [...confirmedParts, ...draftParts].join(' ').trim(),
+    confirmedText: confirmedParts.join('').trim(),
+    draftText: draftParts.join('').trim(),
+  };
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTTSProviderClient } from '@/lib/tts-provider';
+import { getDoubaoTtsModel, getDoubaoTtsMp3BitRate } from '@/lib/doubao-speech-config';
 import {
   countTextCharacters,
   createAiUsageRequestId,
@@ -17,7 +18,7 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { text, speaker, speechRate, loudnessRate, sessionId } = body;
+    const { text, speaker, speechRate, loudnessRate, pitch, voiceStyle, sessionId } = body;
 
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
@@ -51,6 +52,7 @@ export async function POST(request: NextRequest) {
       idempotencyKey: requestId,
       metadata: { feature: 'interview_tts', session_id: parsedSessionId },
     });
+
     try {
       const ttsClient = createTTSProviderClient({ requestHeaders: request.headers });
       const result = await ttsClient.synthesize({
@@ -58,10 +60,14 @@ export async function POST(request: NextRequest) {
         language: session.language === 'en' ? 'en' : 'zh',
         speaker,
         speechRate,
+        loudnessRate,
+        pitch,
+        voiceStyle,
         userId: auth.user.id,
       });
       const outputBytes = result.audio.byteLength;
-      const outputAudioSeconds = estimateMp3DurationSeconds(outputBytes);
+      const bitRate = result.bitRate || getDoubaoTtsMp3BitRate();
+      const outputAudioSeconds = estimateMp3DurationSeconds(outputBytes, bitRate);
       await recordAiUsageEvent({
         userId: auth.user.id,
         feature: 'interview_tts',
@@ -69,18 +75,20 @@ export async function POST(request: NextRequest) {
         modality: 'audio',
         model: result.model,
         requestId,
-        usageSource: 'estimated',
+        usageSource: result.usageCharacters !== null ? 'actual' : 'estimated',
         outputAudioSeconds,
         outputAudioBytes: outputBytes,
-        textCharacters: countTextCharacters(text.slice(0, 1000)),
+        textCharacters: result.usageCharacters ?? countTextCharacters(text.slice(0, 1000)),
         billingUnit: 'audio_seconds',
         billingUnits: outputAudioSeconds,
         measurementSource: 'container_estimated',
         interviewSessionId: parsedSessionId,
         metadata: {
           provider_request_id: result.requestId,
+          voice_id: result.voiceId,
+          sample_rate: result.sampleRate,
           content_type: result.contentType,
-          bitrate: 128000,
+          bitrate: bitRate,
         },
         durationMs: Date.now() - startedAt,
         totalMs: Date.now() - startedAt,
@@ -90,19 +98,19 @@ export async function POST(request: NextRequest) {
       await settleCredits(reservation, 'committed');
 
       return new NextResponse(result.audio, {
-      headers: {
-        'Content-Type': result.contentType,
-        'Cache-Control': 'no-store',
-      },
+        headers: {
+          'Content-Type': result.contentType,
+          'Cache-Control': 'no-store',
+        },
       });
     } catch (error) {
       await settleCredits(reservation, 'released');
       await recordAiUsageError({
         userId: auth.user.id,
         feature: 'interview_tts',
-        provider: 'cartesia',
+        provider: 'doubao',
         modality: 'audio',
-        model: process.env.CARTESIA_MODEL?.trim() || 'sonic-3.5',
+        model: getDoubaoTtsModel(),
         requestId,
         usageSource: 'unknown',
         textCharacters: countTextCharacters(text.slice(0, 1000)),
@@ -122,7 +130,7 @@ export async function POST(request: NextRequest) {
     if (betaResponse) return betaResponse;
     return NextResponse.json(
       { error: error instanceof Error ? error.message : '语音合成失败' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

@@ -72,7 +72,7 @@ function getTimeoutMs(): number {
 export function getAIProvider(): AIProvider {
   const provider = process.env.AI_PROVIDER?.trim().toLowerCase() || 'alibaba';
   if (provider === 'alibaba') return provider;
-  throw new AIProviderConfigError('AI_PROVIDER 只支持 alibaba；TTS 请单独使用 Cartesia');
+  throw new AIProviderConfigError('AI_PROVIDER 只支持 alibaba；TTS/ASR 语音能力请单独使用豆包语音（Doubao Speech）');
 }
 
 function createAlibabaClient(timeoutMs: number, requestedModel?: string): TextProviderClient {

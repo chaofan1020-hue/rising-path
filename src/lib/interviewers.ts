@@ -604,55 +604,57 @@ export function getPersona(id: number): PersonaInfo {
   return PERSONA_MAP[id] ?? { archetype: 'pressure_finance', role: 'griller' };
 }
 
-// ===== 语音人性化：音色与语速按人格原型匹配 =====
-// saturn 系列为配音/角色演绎音色，语气和起伏更贴近真人；uranus 通用音色作为补充
+// ===== 语音人性化：音色与语速按人格原型匹配（豆包 Seed TTS 3.0 实测音色） =====
 // 每个原型的【首选音色】在六个原型间互不重复，保证不同性格一开口就有辨识度；
 // 同一场面试内再通过 assignSessionVoices 做场次级去重，确保任意两位面试官音色不同
 const VOICE_MAP: Record<InterviewerArchetype, { female: string[]; male: string[] }> = {
   ice_tech: {
-    female: ['zh_female_mizai_saturn_bigtts', 'zh_female_vv_uranus_bigtts', 'zh_female_xiaohe_uranus_bigtts'],
-    male: ['zh_male_m191_uranus_bigtts', 'saturn_zh_male_tiancaitongzhuo_tob', 'zh_male_dayi_saturn_bigtts'],
+    female: ['multi_female_mizai_v3_uranus_bigtts', 'multi_female_vv_v3_uranus_bigtts', 'multi_female_xinwenjieshuonv_v3_uranus_bigtts'],
+    male: ['multi_male_m191_v3_uranus_bigtts', 'multi_male_alex_v3_uranus_bigtts', 'multi_male_dayi_v3_uranus_bigtts'],
   },
   pressure_finance: {
-    female: ['zh_female_jitangnv_saturn_bigtts', 'zh_female_vv_uranus_bigtts', 'zh_female_mizai_saturn_bigtts'],
-    male: ['zh_male_dayi_saturn_bigtts', 'zh_male_taocheng_uranus_bigtts', 'zh_male_m191_uranus_bigtts'],
+    female: ['multi_female_jitangnv_v3_uranus_bigtts', 'multi_female_shuangkuaisisi_v3_uranus_bigtts', 'multi_female_mizai_v3_uranus_bigtts'],
+    male: ['multi_male_dayi_v3_uranus_bigtts', 'multi_male_taocheng_v3_uranus_bigtts', 'multi_male_m191_v3_uranus_bigtts'],
   },
   warm_mentor: {
-    female: ['zh_female_santongyongns_saturn_bigtts', 'zh_female_xueayi_saturn_bigtts', 'saturn_zh_female_cancan_tob'],
-    male: ['zh_male_ruyayichen_saturn_bigtts', 'zh_male_taocheng_uranus_bigtts', 'zh_male_m191_uranus_bigtts'],
+    female: ['multi_female_xiaohe_v3_uranus_bigtts', 'multi_female_meilinvyou_v3_uranus_bigtts', 'multi_female_tuanzi_v3_uranus_bigtts'],
+    male: ['multi_male_ruyayichen_v3_uranus_bigtts', 'multi_male_taocheng_v3_uranus_bigtts', 'multi_male_kevin_v3_uranus_bigtts'],
   },
   creative_eclectic: {
-    female: ['saturn_zh_female_cancan_tob', 'zh_female_jitangnv_saturn_bigtts', 'zh_female_xiaohe_uranus_bigtts'],
-    male: ['saturn_zh_male_shuanglangshaonian_tob', 'saturn_zh_male_tiancaitongzhuo_tob', 'zh_male_ruyayichen_saturn_bigtts'],
+    female: ['multi_female_cancan_v3_uranus_bigtts', 'multi_female_tuanzi_v3_uranus_bigtts', 'multi_female_shuangkuaisisi_v3_uranus_bigtts'],
+    male: ['multi_male_livesteve_v3_uranus_bigtts', 'multi_male_kevin_v3_uranus_bigtts', 'multi_male_ruyayichen_v3_uranus_bigtts'],
   },
   culture_guardian: {
-    female: ['zh_female_xiaohe_uranus_bigtts', 'saturn_zh_female_cancan_tob', 'zh_female_xueayi_saturn_bigtts'],
-    male: ['zh_male_taocheng_uranus_bigtts', 'zh_male_ruyayichen_saturn_bigtts', 'zh_male_dayi_saturn_bigtts'],
+    female: ['multi_female_vv_v3_uranus_bigtts', 'multi_female_xiaohe_v3_uranus_bigtts', 'multi_female_sarah_v3_uranus_bigtts'],
+    male: ['multi_male_taocheng_v3_uranus_bigtts', 'multi_male_ruyayichen_v3_uranus_bigtts', 'multi_male_dayi_v3_uranus_bigtts'],
   },
   silent_executive: {
-    female: ['zh_female_vv_uranus_bigtts', 'zh_female_xueayi_saturn_bigtts', 'zh_female_mizai_saturn_bigtts'],
-    male: ['saturn_zh_male_tiancaitongzhuo_tob', 'zh_male_m191_uranus_bigtts', 'zh_male_ruyayichen_saturn_bigtts'],
+    female: ['multi_female_xinwenjieshuonv_v3_uranus_bigtts', 'multi_female_mizai_v3_uranus_bigtts', 'multi_female_vv_v3_uranus_bigtts'],
+    male: ['multi_male_m191_v3_uranus_bigtts', 'multi_male_ruyayichen_v3_uranus_bigtts', 'multi_male_david_v3_uranus_bigtts'],
   },
 };
 
-// 全量性别音色池（职业场景可用）：原型偏好都被占用时从这里兜底，保证场次内不重复
+// 全量性别音色池（豆包 Seed TTS 3.0）：原型偏好都被占用时从这里兜底，保证场次内不重复
 const GENDER_VOICE_POOLS: Record<'female' | 'male', string[]> = {
   female: [
-    'zh_female_vv_uranus_bigtts',
-    'zh_female_xiaohe_uranus_bigtts',
-    'zh_female_mizai_saturn_bigtts',
-    'zh_female_jitangnv_saturn_bigtts',
-    'zh_female_santongyongns_saturn_bigtts',
-    'saturn_zh_female_cancan_tob',
-    'zh_female_xueayi_saturn_bigtts',
+    'multi_female_vv_v3_uranus_bigtts',
+    'multi_female_xiaohe_v3_uranus_bigtts',
+    'multi_female_mizai_v3_uranus_bigtts',
+    'multi_female_jitangnv_v3_uranus_bigtts',
+    'multi_female_shuangkuaisisi_v3_uranus_bigtts',
+    'multi_female_xinwenjieshuonv_v3_uranus_bigtts',
+    'multi_female_cancan_v3_uranus_bigtts',
+    'multi_female_tuanzi_v3_uranus_bigtts',
+    'multi_female_meilinvyou_v3_uranus_bigtts',
   ],
   male: [
-    'zh_male_m191_uranus_bigtts',
-    'zh_male_taocheng_uranus_bigtts',
-    'zh_male_dayi_saturn_bigtts',
-    'zh_male_ruyayichen_saturn_bigtts',
-    'saturn_zh_male_shuanglangshaonian_tob',
-    'saturn_zh_male_tiancaitongzhuo_tob',
+    'multi_male_m191_v3_uranus_bigtts',
+    'multi_male_dayi_v3_uranus_bigtts',
+    'multi_male_taocheng_v3_uranus_bigtts',
+    'multi_male_ruyayichen_v3_uranus_bigtts',
+    'multi_male_livesteve_v3_uranus_bigtts',
+    'multi_male_alex_v3_uranus_bigtts',
+    'multi_male_kevin_v3_uranus_bigtts',
   ],
 };
 

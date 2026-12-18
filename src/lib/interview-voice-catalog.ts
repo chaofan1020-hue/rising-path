@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import type { InterviewVoiceStyle } from './interview-company-context';
-import type { InterviewerArchetype } from './interviewers';
+import type { InterviewContextDigest } from './interview-context-memory';
+import type { Interviewer, InterviewerArchetype } from './interviewers';
 
 export type VoiceLanguage = 'zh' | 'en';
 export type VoiceGender = 'female' | 'male';
@@ -8,37 +10,83 @@ export interface CatalogVoice {
   id: string;
   gender: VoiceGender;
   styles: InterviewVoiceStyle[];
+  label: string;
 }
 
-// These are Cartesia voice IDs, not provider-specific aliases. Keeping the
-// catalog here prevents a semantic interviewer voice from silently falling
-// back to CARTESIA_VOICE_ZH / CARTESIA_VOICE_EN for every response.
+export interface VoiceStyleFillerGuide {
+  zh: {
+    cadence: string;
+    fillers: string[];
+    resumeOpenings: string[];
+    focusOpenings: string[];
+    generalOpenings: string[];
+  };
+  en: {
+    cadence: string;
+    fillers: string[];
+    resumeOpenings: string[];
+    focusOpenings: string[];
+    generalOpenings: string[];
+  };
+}
+
+// All 29 IDs below were live-verified HTTP 200 OK against ByteDance Doubao Seed TTS 3.0
+// (`POST /api/v3/text-to-speech/{voice_id}/streaming`). Every `multi_*_v3_uranus_bigtts`
+// speaker is natively cross-lingual (ZH + EN); we curate Chinese-first and English-first
+// pools by job style so interviews sound authentic to the target role and market.
 const CATALOG: Record<VoiceLanguage, CatalogVoice[]> = {
   zh: [
-    { id: '6eb8965c-e295-47bd-a9e4-3eeebb3abcff', gender: 'female', styles: ['balanced', 'warm', 'analytical'] },
-    { id: '7a5d4663-88ae-47b7-808e-8f9b9ee4127b', gender: 'female', styles: ['warm', 'creative', 'balanced'] },
-    { id: 'bf32f849-7bc9-4b91-8c62-954588efcc30', gender: 'female', styles: ['analytical', 'executive', 'balanced'] },
-    { id: 'f9a4b3a6-b44b-469f-90e3-c8e19bd30e99', gender: 'female', styles: ['analytical', 'direct'] },
-    { id: 'a53c3509-ec3f-425c-a223-977f5f7424dd', gender: 'female', styles: ['creative', 'warm'] },
-    { id: '51afbb31-bc56-468d-b122-4f388b7c25d9', gender: 'male', styles: ['warm', 'balanced'] },
-    { id: 'eda5bbff-1ff1-4886-8ef1-4e69a77640a0', gender: 'male', styles: ['direct', 'executive'] },
-    { id: 'c59c247b-6aa9-4ab6-91f9-9eabea7dc69e', gender: 'male', styles: ['analytical', 'executive'] },
-    { id: '653b9445-ae0c-4312-a3ce-375504cff31e', gender: 'male', styles: ['balanced', 'direct'] },
-    { id: '7e2a44d1-76b8-42b8-9507-fedfe3a803c8', gender: 'male', styles: ['direct', 'analytical'] },
-    { id: '16212f18-4955-4be9-a6cd-2196ce2c11d1', gender: 'male', styles: ['warm', 'creative'] },
+    // Female (10)
+    { id: 'multi_female_vv_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'VV（自然知性）' },
+    { id: 'multi_female_xiaohe_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: '小禾（亲切温和）' },
+    { id: 'multi_female_mizai_v3_uranus_bigtts', gender: 'female', styles: ['analytical', 'executive', 'balanced'], label: '米仔（冷静理性）' },
+    { id: 'multi_female_jitangnv_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'analytical', 'executive'], label: '干练女声（明快犀利）' },
+    { id: 'multi_female_shuangkuaisisi_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'creative', 'balanced'], label: '爽快思思（干脆利落）' },
+    { id: 'multi_female_xinwenjieshuonv_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'analytical', 'direct'], label: '专业解说女（沉稳标准）' },
+    { id: 'multi_female_cancan_v3_uranus_bigtts', gender: 'female', styles: ['creative', 'warm'], label: '灿灿（灵动有活力）' },
+    { id: 'multi_female_tuanzi_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'creative'], label: '团子（轻松亲和）' },
+    { id: 'multi_female_meilinvyou_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced'], label: '温和女声（细腻自然）' },
+    { id: 'multi_female_sarah_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'executive'], label: 'Sarah（双语职场）' },
+    // Male (7)
+    { id: 'multi_male_m191_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'executive', 'direct'], label: 'M191（冷静硬核）' },
+    { id: 'multi_male_dayi_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'analytical', 'balanced'], label: '大义（干脆直接）' },
+    { id: 'multi_male_taocheng_v3_uranus_bigtts', gender: 'male', styles: ['balanced', 'direct', 'warm'], label: '涛城（稳健务实）' },
+    { id: 'multi_male_ruyayichen_v3_uranus_bigtts', gender: 'male', styles: ['warm', 'executive', 'balanced'], label: '儒雅逸尘（沉稳温和）' },
+    { id: 'multi_male_livesteve_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'direct'], label: 'Steve（节奏明快）' },
+    { id: 'multi_male_alex_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'balanced'], label: 'Alex（双语技术）' },
+    { id: 'multi_male_kevin_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'warm'], label: 'Kevin（随性自然）' },
   ],
   en: [
-    { id: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4', gender: 'female', styles: ['warm', 'balanced', 'creative'] },
-    { id: '62ae83ad-4f6a-430b-af41-a9bede9286ca', gender: 'female', styles: ['direct', 'analytical'] },
-    { id: '829ccd10-f8b3-43cd-b8a0-4aeaa81f3b30', gender: 'female', styles: ['warm', 'balanced', 'executive'] },
-    { id: '47c38ca4-5f35-497b-b1a3-415245fb35e1', gender: 'male', styles: ['analytical', 'balanced'] },
-    { id: 'b24f41fd-00a3-4cd8-992a-a0c9f13f3ef1', gender: 'male', styles: ['executive', 'analytical'] },
-    { id: 'aa2cafe9-97ba-4052-ac3c-875000f95212', gender: 'male', styles: ['executive', 'balanced'] },
-    { id: '5568a7df-e5ab-4442-9fae-2e9ba1b15ad8', gender: 'male', styles: ['creative', 'warm'] },
-    { id: '5ee9feff-1265-424a-9d7f-8e4d431a12c7', gender: 'male', styles: ['analytical', 'direct'] },
-    { id: '79f8b5fb-2cc8-479a-80df-29f7a7cf1a3e', gender: 'male', styles: ['balanced', 'creative'] },
+    // Female (8)
+    { id: 'multi_female_sarah_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'Sarah (Clear Professional)' },
+    { id: 'multi_female_authoritative-british_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'analytical', 'direct'], label: 'British Executive' },
+    { id: 'multi_female_kate_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'analytical', 'balanced'], label: 'Kate (Crisp & Direct)' },
+    { id: 'multi_female_lisa_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: 'Lisa (Warm Conversational)' },
+    { id: 'multi_female_sophie_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'creative', 'balanced'], label: 'Sophie (Friendly & Natural)' },
+    { id: 'multi_female_sharron_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'executive', 'analytical'], label: 'Sharron (Sharp & Focused)' },
+    { id: 'multi_female_zendaya_p1_v3_uranus_bigtts', gender: 'female', styles: ['creative', 'warm', 'direct'], label: 'Zendaya (Expressive Creative)' },
+    { id: 'multi_female_myra_cmb_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'balanced', 'warm'], label: 'Myra (Composed Leader)' },
+    // Male (8)
+    { id: 'multi_male_alex_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'balanced', 'direct'], label: 'Alex (Analytical Tech)' },
+    { id: 'multi_male_david_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'analytical', 'balanced'], label: 'David (Senior Lead)' },
+    { id: 'multi_male_marcus_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'executive', 'balanced'], label: 'Marcus (High-Tempo Finance)' },
+    { id: 'multi_male_michael_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'warm', 'balanced'], label: 'Michael (Steady Mentor)' },
+    { id: 'multi_male_ryan_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'analytical', 'creative'], label: 'Ryan (Fast-Paced Product)' },
+    { id: 'multi_male_kevin_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'warm', 'balanced'], label: 'Kevin (Casual Collaborative)' },
+    { id: 'multi_male_mpho_v3_uranus_bigtts', gender: 'male', styles: ['warm', 'creative', 'executive'], label: 'Mpho (Thoughtful Global)' },
+    { id: 'multi_male_livesteve_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'direct', 'warm'], label: 'Steve (Dynamic Presenter)' },
   ],
 };
+
+export const DEFAULT_DOUBAO_VOICES: Record<VoiceLanguage, string> = {
+  zh: 'multi_female_vv_v3_uranus_bigtts',
+  en: 'multi_female_sarah_v3_uranus_bigtts',
+};
+
+export const VERIFIED_DOUBAO_V3_VOICES: ReadonlySet<string> = new Set([
+  ...CATALOG.zh.map((voice) => voice.id),
+  ...CATALOG.en.map((voice) => voice.id),
+]);
 
 const ARCHETYPE_STYLE: Record<InterviewerArchetype, InterviewVoiceStyle> = {
   ice_tech: 'analytical',
@@ -49,11 +97,451 @@ const ARCHETYPE_STYLE: Record<InterviewerArchetype, InterviewVoiceStyle> = {
   silent_executive: 'executive',
 };
 
-function configuredVoice(language: VoiceLanguage, style: InterviewVoiceStyle, gender: VoiceGender, slot: number): string | null {
-  const prefix = `CARTESIA_VOICE_${language.toUpperCase()}_${style.toUpperCase()}_${gender.toUpperCase()}`;
+export const VOICE_STYLE_FILLER_GUIDES: Record<InterviewVoiceStyle, VoiceStyleFillerGuide> = {
+  analytical: {
+    zh: {
+      cadence: '冷静理性、短句利落、逻辑紧凑；少情绪客套，善于揪住一个数据、瓶颈或设计取舍直接深挖。',
+      fillers: ['嗯，大概懂了。', '等等，先确认一点——', '行，那往深里问一句，', '停一下，', '好，这块听明白了，'],
+      resumeOpenings: [
+        '你好，{company}的{name}。刚看你简历上写了「{anchor}」，挺贴近我们{title}的活儿——当时最卡脖子的技术或数据难点是什么？',
+        '嗨，我是{company}的{name}。省去套话，我看你做过「{anchor}」，先直接讲讲里面你最满意的一个底层方案取舍？',
+        '你好，我是{company}的{name}。翻简历的时候注意到你「{anchor}」这段——如果重做一次，最想推翻当时哪个设计决定？',
+      ],
+      focusOpenings: [
+        '你好，{company}的{name}。我们{title}日常绕不开「{focus}」，先聊个真问题——你过去解过最硬核的一次性能或逻辑故障是什么？',
+        '嗨，{company}的{name}。今天重点聊「{focus}」——挑一件你亲手把模糊问题拆成可执行方案的经历，直接说过程。',
+      ],
+      generalOpenings: [
+        '你好，{company}的{name}。咱们不用背自我介绍——直接挑一个你踩过最深的坑、后来靠自己定位解决的项目讲讲？',
+        '嗨，我是{company}的{name}。时间宝贵直接进正题：针对{title}，你最近做过技术或分析含金量最高的一件事是什么？',
+        '你好，我是{company}的{name}。先随便热个身——你做过的项目里，哪一次权衡取舍最让你纠结，最后怎么拍板的？',
+      ],
+    },
+    en: {
+      cadence: 'Calm, sharp, and precise. Short breath clauses, zero fluff, zero empty praise — lock onto mechanisms, bottlenecks, and trade-offs.',
+      fillers: ['Right, got the picture.', 'Hold on — quick check,', 'Okay, zooming in on that,', 'Wait a second —', 'Fair enough, let’s dig into'],
+      resumeOpenings: [
+        'Hi, I’m {name} from {company}. I just glanced at your work on {anchor} — skipping the standard intro, what was the toughest bottleneck you actually had to untangle there?',
+        'Hello, {name} here with {company}. Your {anchor} piece caught my eye for this {title} role. If you had to redesign one core trade-off in it today, what would you change?',
+        'Hi, {name} at {company}. Let’s jump straight into {anchor} — walk me through the trickiest call you personally owned.',
+      ],
+      focusOpenings: [
+        'Hi, I’m {name} from {company}. For our {title} team, {focus} comes up every single week. Give me a real example where you had to solve a messy problem from scratch.',
+        'Hello, {name} here from {company}. Rather than a rehearsed pitch, let’s talk {focus} — tell me about a tough failure you debugged end to end.',
+      ],
+      generalOpenings: [
+        'Hi, I’m {name} with {company}. Let’s skip the canned intro — tell me about the hardest technical or analytical trade-off you’ve had to make recently.',
+        'Hello, {name} from {company}. Straight into it: what’s one problem you solved where the textbook approach completely fell short?',
+        'Hi, I’m {name} at {company}. To kick off for {title}, pick one project you genuinely built yourself and tell me where it almost broke.',
+      ],
+    },
+  },
+  direct: {
+    zh: {
+      cadence: '节奏偏快、短促锋利、直奔数字与结果；对含糊词零容忍，像投行或高压业务主管一样干净利落。',
+      fillers: ['行，先停一下——', '直接给数字。', '打断一句，', '等等，口径是什么？', '好，下个问题，'],
+      resumeOpenings: [
+        '你好，{company}的{name}。节奏快一点——我看到你简历里有「{anchor}」，别铺垫背景，直接说你个人交付的最硬结果是什么？',
+        '{company}，{name}。刚扫了眼你的「{anchor}」——如果只看投入产出比，那件事到底值不值，拿数据说话。',
+        '你好，我是{company}的{name}。直接切「{anchor}」这段吧：当时最难搞定的阻力是谁，你怎么硬扛下来的？',
+      ],
+      focusOpenings: [
+        '你好，{company}的{name}。我们{title}最看「{focus}」——讲一个你在资源不够、时间又紧的情况下把指标拉起来的事。',
+        '{company}的{name}。不寒暄了，围绕「{focus}」，说一件你真正在高压下拍过板、而且结果能复盘的经历。',
+      ],
+      generalOpenings: [
+        '你好，{company}的{name}。时间紧咱们直奔主题：别念简历，三十秒告诉我，为什么{title}这个坑位应该留给你？',
+        '你好，我是{company}的{name}。先考个临场的——回顾你过去一年，产出比最高的一件事是什么，具体量化收益是多少？',
+        '{company}的{name}，你好。咱们直接聊实战：哪次经历让你在所有人都不看好时硬拿下了结果？',
+      ],
+    },
+    en: {
+      cadence: 'Brisk, pointed, and high-tempo. Cut background padding, push immediately on exact numbers, ownership, and bottom-line impact.',
+      fillers: ['Okay, bottom line?', 'Hold on — exact number?', 'Quick interruption —', 'Got it, moving fast,', 'Wait — who actually owned that?'],
+      resumeOpenings: [
+        'Hi, {name} from {company}. We’ll move fast — looking at {anchor} on your resume, skip the setup and give me the hardest measurable outcome you drove.',
+        'Hello, {name} at {company}. Straight into {anchor}: if I ask your former manager what actually moved the needle because of you, what number do they cite?',
+        'Hi, {name} with {company}. Let’s start sharp on {anchor} — what was the single riskiest call you made there?',
+      ],
+      focusOpenings: [
+        'Hi, {name} from {company}. This {title} seat lives and dies on {focus}. Give me one tight example where you delivered under real time pressure.',
+        'Hello, {name} here at {company}. No warm-up needed — around {focus}, tell me a time your judgment beat the consensus.',
+      ],
+      generalOpenings: [
+        'Hi, {name} from {company}. Skip the elevator pitch — in thirty seconds, what’s the strongest proof you can handle the pace of {title}?',
+        'Hello, {name} with {company}. Let’s keep it tight: tell me about a high-stakes target you missed or nearly missed, and what you changed fast.',
+        'Hi, {name} at {company}. Straight to impact — what’s the single toughest metric you’ve moved with your own hands?',
+      ],
+    },
+  },
+  warm: {
+    zh: {
+      cadence: '温和自然、松弛有呼吸感、像真人面对面聊天；先拉近距离再顺着细节温柔却精准地切入真问题。',
+      fillers: ['嗯嗯，听懂了。', '哦，原来是这样——', '有意思，那我顺着问一句，', '哈哈，先别急，', '明白，那后来呢？'],
+      resumeOpenings: [
+        '你好呀，我是{company}的{name}，听得清我说话吧？放松聊就行——我看你做过「{anchor}」，当时是怎么一脚踏进这个项目的？',
+        '嗨，你好，我是{company}的{name}。不用端着，就当同行聊聊天——你简历里「{anchor}」那段挺有意思的，最让你有触动的是哪件事？',
+        '你好，{company}的{name}，很高兴认识你。刚看你的经历里有「{anchor}」，先聊聊看，那段时间里你觉得自己踩过最值的一个坑是什么？',
+      ],
+      focusOpenings: [
+        '你好呀，我是{company}的{name}。今天主要轻松聊聊「{focus}」——你过往经历里，有没有哪次合作一开始特别别扭，最后却磨合得挺好的？',
+        '嗨，我是{company}的{name}，信号挺稳的吧？咱们先聊个实在的：围绕「{focus}」，哪段经历让你觉得自己突然开窍了？',
+      ],
+      generalOpenings: [
+        '你好呀，我是{company}的{name}，别紧张，咱们就像平时聊天一样。先说说看，最近半年你做过最有成就感、或者最想复盘的一件事是什么？',
+        '嗨，你好，{company}的{name}。开场先不问那些标准题——你自己选吧，今天最想让我记住你的哪一个故事？',
+        '你好，我是{company}的{name}，欢迎来聊{title}。先从轻松的开始：是什么契机让你决定往这个方向走的？',
+      ],
+    },
+    en: {
+      cadence: 'Warm, relaxed, and genuinely curious like a real colleague. Natural conversational flow, yet quietly incisive when probing reflection.',
+      fillers: ['Mm-hmm, I follow.', 'Oh, gotcha —', 'Interesting, so building on that,', 'Haha, fair enough —', 'Right, and what happened next?'],
+      resumeOpenings: [
+        'Hi there, I’m {name} from {company} — audio sounds clear on my end. Take a breath, no need for a stiff intro; I noticed {anchor} on your resume, how did you end up jumping into that?',
+        'Hello! {name} here with {company}, really glad we could chat. Looking at {anchor}, what’s one moment from that stretch that genuinely surprised you?',
+        'Hi, I’m {name} at {company}. Let’s keep this conversational — around {anchor}, what was the messiest lesson you walked away with?',
+      ],
+      focusOpenings: [
+        'Hi there, I’m {name} from {company}. Today we’ll chat a bit around {focus} — tell me about a time a tough collaboration taught you something unexpected.',
+        'Hello, {name} here from {company}. To ease us into {title}, what’s a story around {focus} that you’re actually proud to unpack?',
+      ],
+      generalOpenings: [
+        'Hi! I’m {name} from {company}, nice to meet you. Skip the textbook intro — if I only remember one real story from our chat today, which one do you want to start with?',
+        'Hello, {name} here at {company}. Let’s start somewhere human: what pulled you toward {title} in the first place?',
+        'Hi there, I’m {name} with {company}. Glad to connect — tell me about a recent setback that ended up changing how you work.',
+      ],
+    },
+  },
+  executive: {
+    zh: {
+      cadence: '沉稳低频、语速偏慢、留白克制（善用……）；话少但字字直指判断力、格局、动机与底层取舍。',
+      fillers: ['嗯……', '听明白了。', '先不谈执行细节，', '换个维度看——', '慢一点，我想听真话，'],
+      resumeOpenings: [
+        '你好，{company}的{name}。嗯……简历我翻过了，「{anchor}」那段信息量挺大。先不聊过程，站在今天回头看，你当时做对的最关键一个判断是什么？',
+        '你好，我是{company}的{name}。看到你经历里有「{anchor}」——如果当时没人给你定目标，你自己会怎么定义那件事的成败？',
+        '你好，{company}的{name}。聊「{anchor}」之前，我更好奇一件事：那段经历之后，你对行业或自己最本质的认知有什么变化？',
+      ],
+      focusOpenings: [
+        '你好，{company}的{name}。嗯……针对我们{title}最核心的「{focus}」，不讲方法论，聊聊你亲历过一次真正两难的决策。',
+        '你好，我是{company}的{name}。今天我们少谈琐碎细节，围绕「{focus}」，你怎么看我们这类业务未来两年的最大变数？',
+      ],
+      generalOpenings: [
+        '你好，{company}的{name}。嗯……在聊简历之前，我挺好奇的：这么多机会里，你为什么偏偏瞄准{title}这条线？',
+        '你好，我是{company}的{name}。咱们开诚布公一点——抛开光环和头衔，你觉得自己眼下最大的短板是什么，打算怎么补？',
+        '你好，{company}的{name}。先聊个大的：过去两三年里，哪一个主动选择真正改变了你的轨迹？',
+      ],
+    },
+    en: {
+      cadence: 'Measured, unhurried, and sparse. Use deliberate beats ("...") and pull up from tactical minutiae to judgment, motives, and long-term thinking.',
+      fillers: ['Hmm...', 'I hear you.', 'Stepping back from the weeds —', 'Let me test that from another angle,', 'Pause there for a second —'],
+      resumeOpenings: [
+        'Hello, I’m {name} from {company}. Hmm... I looked over {anchor}. Before we get into mechanics, looking back now, what was the single judgment call that mattered most?',
+        'Hi, {name} here from {company}. Looking at {anchor}, if nobody had handed you a roadmap there, how would you have decided what actually mattered?',
+        'Good to meet you, {name} at {company}. Stepping back from the bullets on {anchor} — what did that chapter change about how you make decisions?',
+      ],
+      focusOpenings: [
+        'Hello, {name} from {company}. Hmm... around {focus} for {title}, skip the frameworks — walk me through a genuine no-win trade-off you had to own.',
+        'Hi, I’m {name} with {company}. Let’s stay at altitude: when you think about {focus} in our space, what do most people get wrong?',
+      ],
+      generalOpenings: [
+        'Hello, I’m {name} from {company}. Hmm... before we touch the resume, why this exact {title} path instead of a safer lane?',
+        'Hi, {name} here at {company}. Let’s be candid from minute one — what’s a blind spot you’ve had to confront in yourself recently?',
+        'Good to meet you, {name} with {company}. Tell me about one deliberate bet you made in the last two years that didn’t go as planned.',
+      ],
+    },
+  },
+  creative: {
+    zh: {
+      cadence: '灵动跳跃、口语感鲜活、极度反感模板腔；爱用反常识追问、灵感碰撞和用户共情切入。',
+      fillers: ['哎，等等——', '哈哈，有意思，', '先别背标准答案，', '如果反过来想呢？', '哦，这个角度挺巧的，'],
+      resumeOpenings: [
+        '嗨，{company}的{name}！咱别照着简历念稿——我瞄到你做过「{anchor}」，挑一个当时让团队都意外、或者你灵机一动的瞬间聊聊？',
+        '你好呀，我是{company}的{name}。哎，刚看到「{anchor}」挺戳我的——如果让你用一句大白话向完全不懂行的朋友安利它，你怎么说？',
+        '嗨，{company}的{name}。先从「{anchor}」切个好玩的：当时最让你觉得「这不行，必须换个玩法」的那个点是什么？',
+      ],
+      focusOpenings: [
+        '嗨，我是{company}的{name}！我们{title}特别看重「{focus}」——先别讲理论，最近有没有哪个产品或营销案例让你拍案叫绝，或者想吐槽的？',
+        '你好呀，{company}的{name}。围绕「{focus}」，聊一个你打破常规、没有按旧套路出牌却意外奏效的例子？',
+      ],
+      generalOpenings: [
+        '嗨，我是{company}的{name}。咱今天跳过「自我介绍」这关——直接抛个真实的：最近有什么事让你觉得「哇，原来用户真正要的是这个」？',
+        '你好呀，{company}的{name}。先来点不按常理的：如果明天入职做{title}，你第一周最想推翻或尝试的一件事是什么？',
+        '嗨，{company}的{name}。聊聊直觉吧——你做过最不按套路、但事后证明特别灵的一次尝试是什么？',
+      ],
+    },
+    en: {
+      cadence: 'Lively, candid, and allergic to canned interview jargon. Use unexpected angles, quick riffs, and real user-empathy hooks.',
+      fillers: ['Oh, wait —', 'Haha, okay, interesting —', 'Skip the textbook take,', 'Flip it for a second —', 'Ooh, let’s riff on that:'],
+      resumeOpenings: [
+        'Hey, I’m {name} from {company}. Let’s ditch the rehearsed script — I spotted {anchor} on your resume. What’s one counterintuitive moment from it that surprised even you?',
+        'Hi, {name} here with {company}! Looking at {anchor} — if you had to pitch what made it special to a skeptical friend in one breath, what’s the hook?',
+        'Hey there, {name} at {company}. Jump into {anchor} with me: when did you realize the obvious playbook wasn’t going to work?',
+      ],
+      focusOpenings: [
+        'Hey, I’m {name} from {company}. For {title}, {focus} is huge for us — forget theory, what’s a real product or campaign lately that made you think, I would’ve done that totally differently?',
+        'Hi! {name} with {company}. Around {focus}, tell me about a scrappy idea you pushed that broke the usual mold.',
+      ],
+      generalOpenings: [
+        'Hey, I’m {name} from {company}. Let’s skip "tell me about yourself" — what’s a real user insight you stumbled onto recently that most people miss?',
+        'Hi, {name} here at {company}. Curveball opener for {title}: if you joined Monday and could fix or reinvent one thing fast, where does your instinct go?',
+        'Hey there, {name} with {company}. Give me an unvarnished story of an unconventional bet you made — whether it won or flopped.',
+      ],
+    },
+  },
+  balanced: {
+    zh: {
+      cadence: '自然平实、张弛有度、像一线资深同事真实对话；不端架子也不流于客套，顺着回答核心精准追问。',
+      fillers: ['嗯，大概清楚了。', '明白，那我追问一句，', '好，先说到这儿——', '了解，换个角度看看，', '行，这块听着挺实诚的，'],
+      resumeOpenings: [
+        '你好，我是{company}的{name}。刚看你简历里「{anchor}」这段跟我们{title}挺契合的——先聊聊当时你真正主导推进的一件事吧？',
+        '嗨，{company}的{name}，很高兴聊一聊。我看你做过「{anchor}」，如果只挑里面最棘手的一次推进卡点，当时怎么破局的？',
+        '你好，{company}的{name}。咱们直接从你简历里的「{anchor}」切入吧：那段经历里，哪次决定现在回看最有含金量？',
+      ],
+      focusOpenings: [
+        '你好，我是{company}的{name}。我们{title}这边日常很看重「{focus}」，先挑一段你真刀真枪干过的相关经历聊聊？',
+        '嗨，{company}的{name}。今天围绕「{focus}」来聊——讲一次你在多方意见不一致时，怎么把事情往前推的？',
+      ],
+      generalOpenings: [
+        '你好，我是{company}的{name}。不用背标准自我介绍，直接聊聊你最近一年最投入的一件事——遇到了什么难处，怎么解决的？',
+        '嗨，我是{company}的{name}，欢迎来聊{title}。先挑一段你最有掌控感、最能代表你做事方式的实战经历说说？',
+        '你好，{company}的{name}。咱们轻松又直接一点：过往经历里，哪次项目让你第一次意识到「原来把事做成关键在这里」？',
+      ],
+    },
+    en: {
+      cadence: 'Natural, steady, and grounded like an experienced hiring manager. Keep phrasing conversational, concise, and tightly anchored in what the candidate just said.',
+      fillers: ['Mm, makes sense.', 'Got it — let me follow up,', 'Okay, fair enough —', 'Alright, shifting slightly,', 'Right, let’s unpack that a bit,'],
+      resumeOpenings: [
+        'Hi, I’m {name} from {company}. Looking over your background, {anchor} connects closely to {title} — tell me about the toughest stretch you personally drove there.',
+        'Hello, {name} here with {company}. Let’s skip the formal overview and dive right into {anchor} — what’s one call you made there that really mattered?',
+        'Hi there, {name} at {company}. Glad we’re chatting — walk me through a moment in {anchor} where things didn’t go to plan and you had to adapt.',
+      ],
+      focusOpenings: [
+        'Hi, I’m {name} from {company}. On our {title} team, {focus} is front and center. Walk me through a real situation where you had to earn alignment from scratch.',
+        'Hello, {name} with {company}. Let’s anchor around {focus} — give me an example where you turned ambiguity into a concrete outcome.',
+      ],
+      generalOpenings: [
+        'Hi, I’m {name} from {company}. No need for a rehearsed bio — tell me about the most demanding piece of work you’ve owned over the past year.',
+        'Hello, {name} here with {company}. Good to meet you — pick one experience that really shows how you operate when the stakes are real.',
+        'Hi there, {name} at {company}. To get us rolling for {title}, tell me about a time you had to push a tough decision across the finish line.',
+      ],
+    },
+  },
+};
+
+const QUESTIONING_TACTICS: Array<{
+  id: string;
+  zh: string;
+  en: string;
+}> = [
+  {
+    id: 'detail_hook',
+    zh: '【抓词深挖】揪住候选人刚才回答里最具体的一个词、动作或数字，顺着追问背后的真实机制或个人动作。',
+    en: 'DETAIL HOOK: Latch onto one concrete word, action, or number the candidate just dropped and probe the real mechanism or personal ownership behind it.',
+  },
+  {
+    id: 'counterfactual',
+    zh: '【反设压力测试】改变一个关键约束条件（比如流量翻十倍、预算砍半、只给两天时间或上游挂了），看候选人如何临场重做取舍。',
+    en: 'COUNTERFACTUAL STRESS TEST: Flip one key constraint (10x load, half the budget, 48-hour deadline, or upstream outage) and test how they re-decide on the spot.',
+  },
+  {
+    id: 'stakeholder',
+    zh: '【换位视角】切到当时协作者、老板、客户或反对者的视角发问，检验候选人的真实同理心与跨方博弈能力。',
+    en: 'STAKEHOLDER LENS: Ask from the viewpoint of a skeptical peer, manager, or customer involved in their story to test real collaboration and trade-off awareness.',
+  },
+  {
+    id: 'retrospect',
+    zh: '【真实复盘】跳出成功叙事，追问当时犹豫过的备选方案、最险的坑或重来一次会推翻的决定，过滤背稿答案。',
+    en: 'HONEST RETROSPECT: Cut past polished success framing — ask about the runner-up option they rejected, the closest call, or what they would overturn today.',
+  },
+  {
+    id: 'mini_scenario',
+    zh: '【一句轻场景】结合目标公司的真实业务日常，用一句话抛一个具体微场景，直接问候选人第一步怎么下手。',
+    en: 'MINI REAL-WORLD SCENARIO: Drop a crisp one-sentence scenario grounded in this company’s actual day-to-day work and ask what their very first move would be.',
+  },
+  {
+    id: 'sharp_pivot',
+    zh: '【干净切题】用极短的一句自然承接收住上个话题，干脆利落地切进一个新的考察维度，不要拖泥带水。',
+    en: 'CRISP PIVOT: Close out the current thread with one brief natural cue and pivot cleanly into a fresh angle without awkward transitions.',
+  },
+];
+
+export function deterministicIndex(seed: string, length: number): number {
+  if (length <= 1) return 0;
+  const digest = createHash('sha256').update(seed).digest();
+  return digest.readUInt32BE(0) % length;
+}
+
+function cleanSpokenAnchor(raw: string, language: VoiceLanguage): string | null {
+  const withoutPrefix = raw
+    .replace(/^(Internship|Work experience|Project|Education|Skills|Resume evidence)\s*:\s*/i, '')
+    .replace(/[|｜/\\]+/g, ' ')
+    .trim();
+  const cleaned = (language === 'zh'
+    ? withoutPrefix.replace(/\s*[:：]\s*/g, '的')
+    : withoutPrefix.replace(/\s*[:：]\s*/g, ' - ')
+  ).replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length < 3) return null;
+  if (/^(internship|work experience|project|education|skills|resume|经历|项目|实习)$/i.test(cleaned)) {
+    return null;
+  }
+  const maxLen = language === 'en' ? 38 : 20;
+  if (cleaned.length <= maxLen) return cleaned;
+  // Prefer the leading entity/title segment before a dash or comma.
+  const firstSegment = cleaned.split(/[,;，；—–-]/)[0]?.trim() || '';
+  if (firstSegment.length >= 3 && firstSegment.length <= maxLen) return firstSegment;
+  return cleaned.slice(0, maxLen).trim();
+}
+
+export function extractResumeOpeningAnchor(
+  digest: InterviewContextDigest | null | undefined,
+  language: VoiceLanguage,
+): string | null {
+  if (!digest?.candidate?.evidence?.length) return null;
+  const prioritized = [
+    ...digest.candidate.evidence.filter((e) => e.source === 'experience' || e.source === 'project'),
+    ...digest.candidate.evidence.filter((e) => e.source === 'skills'),
+  ];
+  for (const item of prioritized) {
+    const anchor = cleanSpokenAnchor(item.label, language);
+    if (anchor) return anchor;
+  }
+  return null;
+}
+
+export function extractFocusOpeningAnchor(
+  digest: InterviewContextDigest | null | undefined,
+  language: VoiceLanguage,
+): string | null {
+  const raw = digest?.company?.focusAreas?.[0]?.dimension;
+  if (!raw) return null;
+  return cleanSpokenAnchor(raw, language);
+}
+
+/**
+ * Generates an instant (0 ms LLM wait), resume-aware, company-aware,
+ * persona-matched opening that varies naturally across sessions and never
+ * feels like the same canned template.
+ */
+export function buildPersonalizedOpening(input: {
+  language: VoiceLanguage;
+  interviewer: Interviewer;
+  jobTitle: string;
+  voiceStyle: InterviewVoiceStyle;
+  digest?: InterviewContextDigest | null;
+  sessionSeed?: string | null;
+}): string {
+  const { language, interviewer, voiceStyle, digest, sessionSeed } = input;
+  const title = input.jobTitle.trim() || (language === 'en' ? 'this role' : '这个岗位');
+  const guide = VOICE_STYLE_FILLER_GUIDES[voiceStyle] ?? VOICE_STYLE_FILLER_GUIDES.balanced;
+  const pack = guide[language];
+
+  const resumeAnchor = extractResumeOpeningAnchor(digest, language);
+  const focusAnchor = extractFocusOpeningAnchor(digest, language);
+
+  const candidates: string[] = [];
+  if (resumeAnchor) {
+    for (const tpl of pack.resumeOpenings) {
+      candidates.push(tpl.replaceAll('{anchor}', resumeAnchor));
+    }
+  }
+  if (focusAnchor) {
+    for (const tpl of pack.focusOpenings) {
+      candidates.push(tpl.replaceAll('{focus}', focusAnchor));
+    }
+  }
+  candidates.push(...pack.generalOpenings);
+
+  const seed = `${sessionSeed || 'default'}:opening:${interviewer.id}:${voiceStyle}:${language}`;
+  const chosen = candidates[deterministicIndex(seed, candidates.length)] || pack.generalOpenings[0];
+  return chosen
+    .replaceAll('{name}', interviewer.name)
+    .replaceAll('{company}', interviewer.company)
+    .replaceAll('{title}', title);
+}
+
+/**
+ * Extracts short leading openers from the interviewer's previous turns so the
+ * LLM can be explicitly instructed not to repeat the same opening filler twice.
+ */
+export function extractRecentInterviewerOpeners(
+  messages: Array<{ role: string; content: string }>,
+  language: VoiceLanguage,
+): string[] {
+  const recent = messages
+    .filter((m) => m.role === 'interviewer' && typeof m.content === 'string' && m.content.trim())
+    .slice(-3);
+  const openers: string[] = [];
+  for (const msg of recent) {
+    const text = msg.content.trim();
+    if (language === 'en') {
+      const firstClause = text.split(/[.!?—\n]/)[0]?.trim() || text;
+      const snippet = firstClause.split(/\s+/).slice(0, 4).join(' ');
+      if (snippet) openers.push(snippet);
+    } else {
+      const firstClause = text.split(/[。！？!?，,—\n]/)[0]?.trim() || text;
+      const snippet = firstClause.slice(0, 8);
+      if (snippet) openers.push(snippet);
+    }
+  }
+  return [...new Set(openers)];
+}
+
+export function buildVoiceStyleFillerBlock(
+  style: InterviewVoiceStyle,
+  language: VoiceLanguage,
+  options: {
+    turnNumber?: number;
+    sessionSeed?: string | null;
+    recentOpeners?: string[];
+    planAction?: 'probe' | 'advance' | null;
+  } = {},
+): string {
+  const guide = VOICE_STYLE_FILLER_GUIDES[style] ?? VOICE_STYLE_FILLER_GUIDES.balanced;
+  const turn = Math.max(1, options.turnNumber ?? 1);
+  const seed = `${options.sessionSeed || 'session'}:tactic:${turn}:${style}`;
+  const preferredPool = options.planAction === 'advance'
+    ? QUESTIONING_TACTICS.filter((t) => t.id === 'mini_scenario' || t.id === 'sharp_pivot' || t.id === 'stakeholder')
+    : QUESTIONING_TACTICS.filter((t) => t.id !== 'sharp_pivot');
+  const tactic = preferredPool[deterministicIndex(seed, preferredPool.length)] || QUESTIONING_TACTICS[0];
+  const recentOpeners = (options.recentOpeners || []).filter(Boolean);
+
+  if (language === 'en') {
+    const antiRepeat = recentOpeners.length > 0
+      ? `\nANTI-REPETITION: Your previous turns opened with ${recentOpeners.map((o) => `"${o}"`).join(', ')} — do NOT reuse any of those opening words or sentence rhythms this turn.`
+      : '';
+    return `\n\nVOICE-FIRST DELIVERY & QUESTIONING CRAFT (${style} — synthesized directly by Doubao Seed TTS 3.0):
+- Vocal cadence: ${guide.en.cadence}
+- Natural spoken cues you may weave in sparingly (skip fillers on at least half your turns and open straight on a concrete word the candidate just said): ${guide.en.fillers.map((item) => `"${item}"`).join(', ')}.
+- Write for the EAR, not the page: short natural breath clauses (6–14 words each), use commas, em-dashes ("—"), or brief ellipses ("...") for human pauses; NEVER use slashes (A/B), parentheses, markdown, or textbook openers ("Based on what you mentioned...", "Could you elaborate on...").
+- Show you are actually listening WITHOUT praising: briefly mirror ONE specific noun, number, or choice from the candidate's last sentence, then ask your question.
+- This turn's questioning tactic: ${tactic.en}${antiRepeat}`;
+  }
+
+  const antiRepeat = recentOpeners.length > 0
+    ? `\n- 【禁止复读开头】你前几轮已经用过这些开头：${recentOpeners.map((o) => `「${o}」`).join('、')}——本轮严禁再以相同语气词或句式起手，必须换一种更自然的切入方式！`
+    : '';
+  return `\n\n【豆包 3.0 真人语音表达与提问策略（${style}）】
+- 说话质感：${guide.zh.cadence}
+- 可自然穿插的口语承接词（至少一半轮次可以完全不加语气词、直接抓候选人刚说的一个词起手，切忌每轮都用固定承接词）：${guide.zh.fillers.map((item) => `「${item}」`).join('、')}。
+- 写给耳朵听，不写书面稿：每句 10–22 字短呼吸切分，善用逗号、破折号（——）或短停顿（……）制造真人停顿与重音；严禁斜杠（如 A/B、高可用/高性能）、括号补充、Markdown 符号，严禁「基于你刚才提到的……」「能否进一步阐述一下……」这类 AI 腔书面开头。
+- 体现真实倾听但不做评价：先自然带出候选人刚说完的一个具体词、数字或做法（不要夸奖也不要评判），顺势抛出问题。
+- 本轮推荐提问切法：${tactic.zh}${antiRepeat}`;
+}
+
+export function getCatalogVoices(language: VoiceLanguage): CatalogVoice[] {
+  return CATALOG[language];
+}
+
+function configuredVoice(
+  language: VoiceLanguage,
+  style: InterviewVoiceStyle,
+  gender: VoiceGender,
+  slot: number,
+): string | null {
+  const prefix = `DOUBAO_VOICE_${language.toUpperCase()}_${style.toUpperCase()}_${gender.toUpperCase()}`;
   return process.env[`${prefix}_${slot + 1}`]?.trim()
     || process.env[prefix]?.trim()
-    || process.env[`CARTESIA_VOICE_${language.toUpperCase()}_${style.toUpperCase()}`]?.trim()
+    || process.env[`DOUBAO_VOICE_${language.toUpperCase()}_${style.toUpperCase()}`]?.trim()
     || null;
 }
 
@@ -65,20 +553,29 @@ export function selectInterviewVoice(input: {
   interviewerId: number;
   slot: number;
   taken: Set<string>;
+  sessionSeed?: string | null;
 }): string {
-  const { language, style, archetype, gender, interviewerId, slot, taken } = input;
+  const { language, style, archetype, gender, interviewerId, slot, taken, sessionSeed } = input;
   const configured = configuredVoice(language, style, gender, slot);
   if (configured && !taken.has(configured)) return configured;
 
   const preferredStyle = style === 'balanced' ? ARCHETYPE_STYLE[archetype] : style;
   const voices = CATALOG[language];
-  const ranked = [
-    ...voices.filter((voice) => voice.gender === gender && voice.styles.includes(preferredStyle)),
-    ...voices.filter((voice) => voice.gender === gender),
-    ...voices.filter((voice) => voice.styles.includes(preferredStyle)),
-    ...voices,
+  const tiers: CatalogVoice[][] = [
+    voices.filter((voice) => voice.gender === gender && voice.styles.includes(preferredStyle)),
+    voices.filter((voice) => voice.gender === gender),
+    voices.filter((voice) => voice.styles.includes(preferredStyle)),
+    voices,
   ];
-  const unique = [...new Map(ranked.map((voice) => [voice.id, voice])).values()];
-  const available = unique.filter((voice) => !taken.has(voice.id));
-  return (available[slot % available.length] || unique[interviewerId % unique.length]).id;
+
+  const seedKey = `${sessionSeed?.trim() || `interviewer:${interviewerId}`}:${language}:${preferredStyle}:${gender}:${slot}`;
+
+  for (const tier of tiers) {
+    const available = tier.filter((voice) => !taken.has(voice.id));
+    if (available.length > 0) {
+      return available[deterministicIndex(seedKey, available.length)].id;
+    }
+  }
+
+  return voices[deterministicIndex(seedKey, voices.length)].id;
 }

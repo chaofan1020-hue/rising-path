@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
-import { recognizeWithAlibaba } from '@/lib/asr-provider';
+import { recognizeWithDoubao } from '@/lib/asr-provider';
+import { getDoubaoAsrModel } from '@/lib/doubao-speech-config';
 import {
   countTextCharacters,
   createAiUsageRequestId,
@@ -9,9 +10,11 @@ import {
 } from '@/lib/ai-usage';
 import { betaEntitlementResponse } from '@/lib/beta-entitlements';
 import { reserveCredits, settleCredits } from '@/lib/credits';
+import { extractSessionAsrHotwords } from '@/lib/interview-asr-hotwords';
+import { parseInterviewContextDigest } from '@/lib/interview-context-memory';
 import { parseInterviewVoiceRoute, resolveInterviewVoiceRoute } from '@/lib/interview-voice-routing';
-
 import { jobReadTable } from '@/lib/job-read-source';
+
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +22,6 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { audioBase64, audioMimeType, sessionId, fallback } = body;
-    const fallbackRequested = fallback === true;
 
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
@@ -33,7 +35,7 @@ export async function POST(request: NextRequest) {
     }
     const { data: session, error: sessionError } = await auth.client
       .from('interview_sessions')
-      .select('id, status, language, voice_route, job_id')
+      .select('id, status, language, voice_route, job_id, target_company, context_digest')
       .eq('id', parsedSessionId)
       .eq('user_id', auth.user.id)
       .maybeSingle();
@@ -47,18 +49,6 @@ export async function POST(request: NextRequest) {
       voiceRoute = resolveInterviewVoiceRoute(job?.region);
     }
     voiceRoute ||= resolveInterviewVoiceRoute(null);
-    if (voiceRoute.asrProvider === 'cartesia_ink' && !fallbackRequested) {
-      return NextResponse.json({
-        error: '海外岗位的语音识别仅使用 Cartesia Ink-2。',
-        code: 'OVERSEAS_REALTIME_ASR_REQUIRED',
-      }, { status: 503 });
-    }
-
-    // This endpoint is the bounded recorder fallback for a realtime outage.
-    // Overseas sessions normally use Cartesia Ink, but a recorded WAV can be
-    // recognized by Alibaba when the browser proxy is temporarily unavailable.
-    // Keeping the fallback provider-independent prevents a transient Cartesia
-    // reconnect from leaving the user with an unusable 503 path.
 
     const requestId = createAiUsageRequestId();
     const startedAt = Date.now();
@@ -72,18 +62,26 @@ export async function POST(request: NextRequest) {
       metadata: { feature: 'interview_asr', session_id: parsedSessionId },
     });
 
+    const sessionLanguage: 'zh' | 'en' = session.language === 'en' ? 'en' : 'zh';
+    const hotwords = extractSessionAsrHotwords({
+      targetCompany: session.target_company,
+      digest: parseInterviewContextDigest(session.context_digest),
+      language: sessionLanguage,
+    });
+
     try {
-      const result = await recognizeWithAlibaba({
+      const result = await recognizeWithDoubao({
         audioBase64,
         audioMimeType,
-        language: session.language === 'en' ? 'en' : undefined,
+        language: sessionLanguage,
+        hotwords,
       });
       await recordAiUsageEvent({
         userId: auth.user.id,
         feature: 'interview_asr',
-        provider: 'alibaba',
+        provider: 'doubao',
         modality: 'audio',
-        model: result.usage.model,
+        model: result.usage.model || getDoubaoAsrModel(),
         requestId,
         usageSource: result.usage.usageSource,
         inputTokens: result.usage.inputTokens,
@@ -101,21 +99,21 @@ export async function POST(request: NextRequest) {
           provider_request_id: result.usage.requestId,
           audio_mime_type: audioMimeType || null,
           realtime_route: voiceRoute.id,
-          fallback: true,
+          fallback: fallback === true,
         },
         durationMs: Date.now() - startedAt,
       });
       await settleCredits(reservation, 'committed');
 
-      return NextResponse.json({ text: result.text, silence: false });
+      return NextResponse.json({ text: result.text, silence: !result.text.trim() });
     } catch (error) {
       await settleCredits(reservation, 'released');
       await recordAiUsageError({
         userId: auth.user.id,
         feature: 'interview_asr',
-        provider: 'alibaba',
+        provider: 'doubao',
         modality: 'audio',
-        model: process.env.ALIBABA_ASR_MODEL?.trim() || 'qwen3-asr-flash',
+        model: getDoubaoAsrModel(),
         requestId,
         usageSource: 'unknown',
         measurementSource: 'request',
@@ -124,7 +122,7 @@ export async function POST(request: NextRequest) {
           audio_base64_length: audioBase64.length,
           audio_mime_type: audioMimeType || null,
           realtime_route: voiceRoute.id,
-          fallback: true,
+          fallback: fallback === true,
         },
         durationMs: Date.now() - startedAt,
         error,
@@ -136,11 +134,11 @@ export async function POST(request: NextRequest) {
     if (betaResponse) return betaResponse;
     const message = error instanceof Error ? error.message : '语音识别失败';
     const isSilence =
-      message.includes('no valid speech') ||
-      message.includes('silence') ||
-      message.includes('20000003') ||
-      message.includes('empty audio') ||
-      message.includes('invalid argument');
+      message.includes('no valid speech')
+      || message.includes('silence')
+      || message.includes('20000003')
+      || message.includes('empty audio')
+      || message.includes('invalid argument');
     if (isSilence) return NextResponse.json({ text: '', silence: true });
     console.error('ASR error:', error);
     return NextResponse.json({ error: message }, { status: 500 });

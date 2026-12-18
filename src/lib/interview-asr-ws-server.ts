@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server } from 'node:http';
-import { createHash } from 'node:crypto';
-import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { createHash, randomUUID } from 'node:crypto';
 import WebSocket, { WebSocketServer } from 'ws';
+import { getSupabaseClient } from '@/storage/database/supabase-client';
 import {
   countTextCharacters,
   createAiUsageRequestId,
@@ -11,26 +11,25 @@ import {
 import { reserveCredits, settleCreditsActual, type CreditReservation } from '@/lib/credits';
 import {
   INTERVIEW_ASR_WS_PATH,
-  buildRealtimeAudioAppend,
-  buildRealtimeSessionFinish,
-  buildRealtimeSessionUpdate,
-  createAlibabaRealtimeASRSocket,
-  createRealtimeEventId,
+  buildDoubaoAsrAudioFrame,
+  buildDoubaoAsrFullClientRequest,
+  createDoubaoRealtimeASRSocket,
+  parseDoubaoAsrServerFrame,
+  splitDoubaoUtterances,
 } from '@/lib/asr-realtime-provider';
-import { jobReadTable } from '@/lib/job-read-source';
 import {
-  buildCartesiaInkClose,
-  buildCartesiaInkConfig,
-  createCartesiaInkSocket,
-  getCartesiaInkIdleCloseMs,
-  getCartesiaInkModel,
-} from '@/lib/cartesia-realtime-asr-provider';
+  getDoubaoAsrIdleCloseMs,
+  getDoubaoAsrMaxActiveStreams,
+  getDoubaoAsrModel,
+} from '@/lib/doubao-speech-config';
+import { extractSessionAsrHotwords } from '@/lib/interview-asr-hotwords';
+import { parseInterviewContextDigest } from '@/lib/interview-context-memory';
 import {
   parseInterviewVoiceRoute,
   resolveInterviewVoiceRoute,
-  type InterviewASRProvider,
   type InterviewVoiceRoute,
 } from '@/lib/interview-voice-routing';
+import { jobReadTable } from '@/lib/job-read-source';
 
 const CLIENT_PROTOCOL = 'rising-path-asr-v1';
 const AUTH_PROTOCOL_PREFIX = 'rising-path-auth.';
@@ -38,27 +37,17 @@ const MAX_QUEUED_AUDIO_BYTES = 1024 * 1024;
 const MAX_AUDIO_BYTES_PER_CONNECTION = 64 * 1024 * 1024;
 const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_MS || 30 * 60 * 1000);
 const ASR_CREDIT_BLOCK_MINUTES = 0.25;
-const IDLE_TIMEOUT_MS = 60 * 1000;
+// Keep the authenticated proxy alive during long pauses or multi-minute interviewer turns.
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
-// Cartesia recommends approximately 100 ms PCM messages. Smaller chunks also
-// prevent the initial VAD prebuffer from arriving as one large burst.
-const CARTESIA_PCM_CHUNK_BYTES = 3_200;
+// 100 ms of 16 kHz 16-bit mono PCM balances low subtitle latency with SAUC packet efficiency.
+const SAUC_PCM_PACKET_BYTES = 3_200;
+// 240 ms trailing zero-PCM pad sent on commit so SAUC cleanly finalizes the last syllable.
+const COMMIT_TRAILING_SILENCE_BYTES = 7_680;
+// Keep ~250 ms of pre-wake audio so soft-spoken opening syllables are never clipped.
+const PRE_WAKE_BUFFER_MAX_FRAMES = 6;
 let activeConnections = 0;
-let activeCartesiaInkStreams = 0;
-
-interface AlibabaASREvent {
-  type?: string;
-  event_id?: string;
-  item_id?: string;
-  language?: string;
-  emotion?: string;
-  text?: string;
-  stash?: string;
-  transcript?: string;
-  session?: { id?: string; [key: string]: unknown };
-  usage?: { duration?: number };
-  error?: { message?: string };
-}
+let activeDoubaoStreams = 0;
 
 interface ClientStartMessage {
   type: 'start';
@@ -66,26 +55,12 @@ interface ClientStartMessage {
   sessionId?: number | string | null;
 }
 
-interface UpstreamUtteranceState {
-  sequence: number;
-  activeId: string | null;
-  itemIds: Map<string, string>;
-}
-
 interface AuthenticatedRealtimeSession {
   userId: string;
   sessionId: number;
   language: 'zh' | 'en';
   voiceRoute: InterviewVoiceRoute;
-}
-
-interface CartesiaInkEvent {
-  type?: string;
-  transcript?: string;
-  request_id?: string;
-  title?: string;
-  message?: string;
-  error_code?: string;
+  hotwords: string[];
 }
 
 function sendJSON(socket: WebSocket, value: Record<string, unknown>): void {
@@ -122,15 +97,16 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedRealtime
       .is('used_at', null)
       .gt('expires_at', new Date().toISOString())
       .maybeSingle();
-    if (error || !data) return null;
-    if (!data.session_id) return null;
+    if (error || !data || !data.session_id) return null;
+
     const { data: session } = await client
       .from('interview_sessions')
-      .select('id, status, language, voice_route, job_id')
+      .select('id, status, language, voice_route, job_id, target_company, context_digest')
       .eq('id', data.session_id)
       .eq('user_id', data.user_id)
       .maybeSingle();
     if (!session || session.status !== 'in_progress') return null;
+
     const { data: claimed } = await client
       .from('interview_realtime_tickets')
       .update({ used_at: new Date().toISOString() })
@@ -139,6 +115,7 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedRealtime
       .select('user_id, session_id')
       .maybeSingle();
     if (!claimed?.user_id || !claimed.session_id) return null;
+
     let voiceRoute = parseInterviewVoiceRoute(session.voice_route);
     if (!voiceRoute && session.job_id) {
       const { data: job } = await client
@@ -148,11 +125,21 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedRealtime
         .maybeSingle();
       voiceRoute = resolveInterviewVoiceRoute(job?.region);
     }
+
+    const sessionLanguage: 'zh' | 'en' = session.language === 'en' ? 'en' : 'zh';
+    const digest = parseInterviewContextDigest(session.context_digest);
+    const hotwords = extractSessionAsrHotwords({
+      targetCompany: session.target_company,
+      digest,
+      language: sessionLanguage,
+    });
+
     return {
       userId: claimed.user_id,
       sessionId: Number(claimed.session_id),
-      language: session.language === 'en' ? 'en' : 'zh',
+      language: sessionLanguage,
       voiceRoute: voiceRoute || resolveInterviewVoiceRoute(null),
+      hotwords,
     };
   } catch (error) {
     console.error('[Interview ASR WS] Supabase authentication failed:', error);
@@ -160,123 +147,7 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedRealtime
   }
 }
 
-async function ownsInterviewSession(userId: string, sessionId: unknown): Promise<number | null> {
-  if (sessionId === undefined || sessionId === null || sessionId === '') return null;
-  const parsed = Number(sessionId);
-  if (!Number.isInteger(parsed) || parsed <= 0) return null;
-  try {
-    const { data, error } = await getSupabaseClient()
-      .from('interview_sessions')
-      .select('id, status')
-      .eq('id', parsed)
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (error) {
-      console.error('[Interview ASR WS] Session ownership check failed:', error.message);
-      return null;
-    }
-    return data?.status === 'in_progress' ? parsed : null;
-  } catch (error) {
-    console.error('[Interview ASR WS] Session ownership check failed:', error);
-    return null;
-  }
-}
-
-function forwardAlibabaEvent(
-  client: WebSocket,
-  raw: WebSocket.RawData,
-  utteranceState: UpstreamUtteranceState,
-): void {
-  let event: AlibabaASREvent;
-  try {
-    event = JSON.parse(raw.toString()) as AlibabaASREvent;
-  } catch {
-    sendJSON(client, { type: 'error', error: '实时 ASR 返回了无法解析的事件' });
-    return;
-  }
-
-  switch (event.type) {
-    case 'session.created':
-      sendJSON(client, { type: 'session_created', sessionId: event.session?.id });
-      return;
-    case 'session.updated':
-      sendJSON(client, { type: 'ready', session: event.session });
-      return;
-    case 'input_audio_buffer.speech_started': {
-      const utteranceId = `utterance_${++utteranceState.sequence}`;
-      utteranceState.activeId = utteranceId;
-      sendJSON(client, { type: 'speech_started', eventId: event.event_id, utteranceId });
-      return;
-    }
-    case 'input_audio_buffer.speech_stopped':
-      sendJSON(client, {
-        type: 'speech_stopped',
-        eventId: event.event_id,
-        utteranceId: utteranceState.activeId,
-      });
-      return;
-    case 'conversation.item.input_audio_transcription.text': {
-      const utteranceId = event.item_id
-        ? utteranceState.itemIds.get(event.item_id) || utteranceState.activeId
-        : utteranceState.activeId;
-      if (event.item_id && utteranceId) utteranceState.itemIds.set(event.item_id, utteranceId);
-      sendJSON(client, {
-        type: 'partial',
-        itemId: event.item_id,
-        utteranceId,
-        // `stash` is an unstable hypothesis. The browser receives it as a
-        // separate field and only renders the confirmed prefix.
-        text: String(event.text || '').trim(),
-        confirmedText: String(event.text || '').trim(),
-        draftText: event.stash || '',
-        language: event.language,
-        emotion: event.emotion,
-      });
-      return;
-    }
-    case 'conversation.item.input_audio_transcription.completed': {
-      const utteranceId = event.item_id
-        ? utteranceState.itemIds.get(event.item_id) || null
-        : utteranceState.activeId;
-      sendJSON(client, {
-        type: 'final',
-        itemId: event.item_id,
-        utteranceId,
-        text: String(event.transcript || '').trim(),
-        language: event.language,
-        emotion: event.emotion,
-      });
-      if (event.item_id) utteranceState.itemIds.delete(event.item_id);
-      return;
-    }
-    case 'conversation.item.input_audio_transcription.failed':
-      sendJSON(client, {
-        type: 'error',
-        itemId: event.item_id,
-        error: event.error?.message || '实时语音识别失败',
-      });
-      return;
-    case 'error':
-      sendJSON(client, { type: 'error', error: event.error?.message || '实时 ASR 请求失败' });
-      return;
-    case 'session.finished':
-      sendJSON(client, { type: 'finished' });
-      return;
-    default:
-      return;
-  }
-}
-
-function readCartesiaInkMaxStreams(): number {
-  const value = Number(process.env.CARTESIA_INK_MAX_ACTIVE_STREAMS?.trim());
-  return Number.isInteger(value) && value >= 1 && value <= 1_000 ? value : 10;
-}
-
-function hasCartesiaSpeechEnergy(chunk: Buffer): boolean {
-  // Do not reopen an Ink stream for the zeroed trailing frames and room-noise
-  // prebuffer that the browser keeps locally between answers. These thresholds
-  // are deliberately lower than speech VAD; Silero already confirmed speech
-  // before meaningful audio reaches this server path.
+function hasSpeechEnergy(chunk: Buffer): boolean {
   if (chunk.byteLength < 4) return false;
   let peak = 0;
   let sum = 0;
@@ -286,39 +157,53 @@ function hasCartesiaSpeechEnergy(chunk: Buffer): boolean {
     peak = Math.max(peak, value);
     sum += value;
   }
-  return peak >= 480 && sum / sampleCount >= 45;
+  return peak >= 260 && sum / sampleCount >= 24;
+}
+
+function joinTranscriptParts(parts: string[], language: 'zh' | 'en'): string {
+  const cleaned = parts.map((part) => part.trim()).filter(Boolean);
+  if (cleaned.length === 0) return '';
+  if (language === 'en') return cleaned.join(' ').replace(/\s+/g, ' ').trim();
+  return cleaned.join('').trim();
 }
 
 function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession): void {
-  const { userId, sessionId: ticketSessionId, language: ticketLanguage, voiceRoute } = auth;
+  const { userId, sessionId: ticketSessionId, language, voiceRoute, hotwords } = auth;
   activeConnections += 1;
+
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
+  let upstreamLastPacketSent = false;
   let finishing = false;
-  const language = ticketLanguage;
+  let committing = false;
+  let started = false;
   let queuedAudio: Buffer[] = [];
   let queuedAudioBytes = 0;
+  let preWakeRing: Buffer[] = [];
+  let pcmRemainder: Buffer = Buffer.alloc(0);
   let audioBytes = 0;
-  let started = false;
   let textCharacters = 0;
-  let providerAudioSeconds: number | null = null;
+  let completedProviderAudioSeconds = 0;
+  let currentStreamAudioSeconds = 0;
   let upstreamSessionId: string | null = null;
   let interviewSessionId: number | null = null;
   let usageRecorded = false;
-  const creditReservations: CreditReservation[] = [];
   let lastError: string | null = null;
-  let cartesiaLastAudioAt = 0;
-  let cartesiaAudioBytes = 0;
-  let cartesiaIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  const releasedCartesiaStreams = new WeakSet<WebSocket>();
-  const suppressedUpstreamCloses = new WeakSet<WebSocket>();
-  const utteranceState: UpstreamUtteranceState = {
-    sequence: 0,
-    activeId: null,
-    itemIds: new Map(),
-  };
+  let lastAudioAt = 0;
+  let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let commitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let utteranceSeq = 0;
+  let activeUtteranceId: string | null = null;
+  let lastEmittedSignature = '';
+  let currentStreamFullText = '';
+  let turnCommittedSegments: string[] = [];
+
+  const creditReservations: CreditReservation[] = [];
+  const releasedStreams = new WeakSet<WebSocket>();
+  const suppressedCloses = new WeakSet<WebSocket>();
   const usageRequestId = createAiUsageRequestId();
   const startedAt = Date.now();
+
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionTimer = setTimeout(() => client.close(1008, 'ASR connection time limit'), MAX_CONNECTION_MS);
   const touch = () => {
@@ -327,56 +212,84 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
   };
   touch();
 
-  const releaseCartesiaSlot = (connection: WebSocket) => {
-    if (voiceRoute.asrProvider !== 'cartesia_ink' || releasedCartesiaStreams.has(connection)) return;
-    releasedCartesiaStreams.add(connection);
-    activeCartesiaInkStreams = Math.max(0, activeCartesiaInkStreams - 1);
+  const clearTimers = () => {
+    if (upstreamIdleTimer) {
+      clearTimeout(upstreamIdleTimer);
+      upstreamIdleTimer = null;
+    }
+    if (commitFallbackTimer) {
+      clearTimeout(commitFallbackTimer);
+      commitFallbackTimer = null;
+    }
   };
 
-  const closeUpstream = (suppressBrowserNotice = false) => {
-    if (cartesiaIdleTimer) {
-      clearTimeout(cartesiaIdleTimer);
-      cartesiaIdleTimer = null;
+  const releaseStreamSlot = (connection: WebSocket) => {
+    if (releasedStreams.has(connection)) return;
+    releasedStreams.add(connection);
+    activeDoubaoStreams = Math.max(0, activeDoubaoStreams - 1);
+  };
+
+  const finalizeCurrentStreamAudio = () => {
+    if (currentStreamAudioSeconds > 0) {
+      completedProviderAudioSeconds += currentStreamAudioSeconds;
+      currentStreamAudioSeconds = 0;
     }
+  };
+
+  const closeUpstream = (suppressNotice = false) => {
+    clearTimers();
     const connection = upstream;
     if (!connection) return;
-    if (suppressBrowserNotice) suppressedUpstreamCloses.add(connection);
-    if (connection.readyState === WebSocket.OPEN) connection.close(1000);
-    else if (connection.readyState === WebSocket.CONNECTING) connection.terminate();
+    if (suppressNotice) suppressedCloses.add(connection);
     upstream = null;
     upstreamReady = false;
-    // An Ink socket is intentionally short lived per candidate answer. Do not
-    // carry its utterance id into the next socket: Cartesia can send a new
-    // turn.update before turn.start, and a stale id would map that update to
-    // the previous candidate epoch in the browser.
-    if (voiceRoute.asrProvider === 'cartesia_ink') {
-      utteranceState.activeId = null;
-      utteranceState.itemIds.clear();
+    upstreamLastPacketSent = false;
+    pcmRemainder = Buffer.alloc(0);
+    activeUtteranceId = null;
+    lastEmittedSignature = '';
+    currentStreamFullText = '';
+    finalizeCurrentStreamAudio();
+    if (connection.readyState === WebSocket.OPEN) connection.close(1000);
+    else if (connection.readyState === WebSocket.CONNECTING) connection.terminate();
+    releaseStreamSlot(connection);
+  };
+
+  const flushLastPacket = (connection: WebSocket, padSilence = false) => {
+    if (upstreamLastPacketSent || connection.readyState !== WebSocket.OPEN) return;
+    upstreamLastPacketSent = true;
+    const tail = pcmRemainder;
+    pcmRemainder = Buffer.alloc(0);
+    const finalPayload = padSilence
+      ? Buffer.concat([tail, Buffer.alloc(COMMIT_TRAILING_SILENCE_BYTES)])
+      : tail;
+    try {
+      connection.send(buildDoubaoAsrAudioFrame(finalPayload, true));
+    } catch {
+      // Upstream may already be closing.
     }
-    releaseCartesiaSlot(connection);
   };
 
   const recordUsage = async (status: 'success' | 'error') => {
     if (usageRecorded || !started) return;
     usageRecorded = true;
-    const inputAudioSeconds = providerAudioSeconds ?? estimatePcmDurationSeconds(audioBytes, 16000, 1, 16);
+    finalizeCurrentStreamAudio();
+    const totalProviderSeconds = completedProviderAudioSeconds > 0 ? completedProviderAudioSeconds : null;
+    const inputAudioSeconds = totalProviderSeconds ?? estimatePcmDurationSeconds(audioBytes, 16000, 1, 16);
     await recordAiUsageEvent({
       userId,
       feature: 'interview_asr_realtime',
-      provider: voiceRoute.asrProvider === 'cartesia_ink' ? 'cartesia' : 'alibaba',
+      provider: 'doubao',
       modality: 'audio',
-      model: voiceRoute.asrProvider === 'cartesia_ink'
-        ? getCartesiaInkModel()
-        : process.env.ALIBABA_ASR_REALTIME_MODEL?.trim() || 'qwen3-asr-flash-realtime',
+      model: getDoubaoAsrModel(),
       requestId: usageRequestId,
       status,
-      usageSource: providerAudioSeconds !== null ? 'actual' : inputAudioSeconds !== null ? 'estimated' : 'unknown',
+      usageSource: totalProviderSeconds !== null ? 'actual' : inputAudioSeconds !== null ? 'estimated' : 'unknown',
       inputAudioSeconds,
       inputAudioBytes: audioBytes,
       textCharacters,
       billingUnit: inputAudioSeconds !== null ? 'audio_seconds' : null,
       billingUnits: inputAudioSeconds,
-      measurementSource: providerAudioSeconds !== null ? 'provider' : inputAudioSeconds !== null ? 'pcm_exact' : 'unknown',
+      measurementSource: totalProviderSeconds !== null ? 'provider' : inputAudioSeconds !== null ? 'pcm_exact' : 'unknown',
       interviewSessionId,
       metadata: {
         upstream_session_id: upstreamSessionId,
@@ -384,7 +297,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         sample_rate: 16000,
         channels: 1,
         voice_route: voiceRoute.id,
-        active_stream_count_at_close: activeCartesiaInkStreams,
+        active_stream_count_at_close: activeDoubaoStreams,
         closed_reason: lastError ? 'error' : 'turn_complete_or_client_closed',
       },
       durationMs: Date.now() - startedAt,
@@ -400,190 +313,256 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
     creditReservations.length = 0;
   };
 
-  const sendAudio = (chunk: Buffer) => {
-    if (!upstream || !upstreamReady || upstream.readyState !== WebSocket.OPEN) {
-      if (voiceRoute.asrProvider === 'cartesia_ink' && !hasCartesiaSpeechEnergy(chunk)) {
+  const scheduleUpstreamIdleClose = () => {
+    if (upstreamIdleTimer) clearTimeout(upstreamIdleTimer);
+    const idleCloseMs = getDoubaoAsrIdleCloseMs();
+    upstreamIdleTimer = setTimeout(() => {
+      upstreamIdleTimer = null;
+      if (!upstream || committing || finishing) return;
+      if (Date.now() - lastAudioAt >= idleCloseMs) {
+        const current = upstream;
+        flushLastPacket(current);
+        // Close after giving SAUC a brief window to emit its final punctuation pass.
+        setTimeout(() => {
+          if (upstream === current) closeUpstream(true);
+        }, 1_200);
+      }
+    }, idleCloseMs);
+  };
+
+  const sendPcmToUpstream = (chunk: Buffer) => {
+    if (!upstream || !upstreamReady || upstream.readyState !== WebSocket.OPEN || upstreamLastPacketSent) {
+      if (!upstream && !hasSpeechEnergy(chunk)) {
+        preWakeRing.push(chunk);
+        if (preWakeRing.length > PRE_WAKE_BUFFER_MAX_FRAMES) preWakeRing.shift();
         return;
+      }
+      if (!upstream && preWakeRing.length > 0) {
+        for (const frame of preWakeRing) {
+          if (queuedAudioBytes + frame.byteLength <= MAX_QUEUED_AUDIO_BYTES) {
+            queuedAudio.push(frame);
+            queuedAudioBytes += frame.byteLength;
+          }
+        }
+        preWakeRing = [];
       }
       if (queuedAudioBytes + chunk.byteLength <= MAX_QUEUED_AUDIO_BYTES) {
         queuedAudio.push(chunk);
         queuedAudioBytes += chunk.byteLength;
       }
-      startUpstream();
-      return;
-    }
-    if (voiceRoute.asrProvider === 'cartesia_ink') {
-      cartesiaLastAudioAt = Date.now();
-      cartesiaAudioBytes += chunk.byteLength;
-      for (let offset = 0; offset < chunk.byteLength; offset += CARTESIA_PCM_CHUNK_BYTES) {
-        upstream.send(chunk.subarray(offset, offset + CARTESIA_PCM_CHUNK_BYTES));
+      if (!upstream && !committing && !finishing) {
+        startUpstream();
       }
-      if (cartesiaIdleTimer) clearTimeout(cartesiaIdleTimer);
-      cartesiaIdleTimer = setTimeout(() => {
-        if (Date.now() - cartesiaLastAudioAt >= getCartesiaInkIdleCloseMs()) {
-          lastError = 'Cartesia Ink stream idle timeout';
-          closeUpstream(true);
-        }
-      }, getCartesiaInkIdleCloseMs());
       return;
     }
-    upstream.send(buildRealtimeAudioAppend(chunk));
+
+    lastAudioAt = Date.now();
+    const combined = pcmRemainder.byteLength > 0 ? Buffer.concat([pcmRemainder, chunk]) : chunk;
+    let offset = 0;
+    while (offset + SAUC_PCM_PACKET_BYTES <= combined.byteLength) {
+      const slice = combined.subarray(offset, offset + SAUC_PCM_PACKET_BYTES);
+      upstream.send(buildDoubaoAsrAudioFrame(slice, false));
+      offset += SAUC_PCM_PACKET_BYTES;
+    }
+    pcmRemainder = offset < combined.byteLength ? Buffer.from(combined.subarray(offset)) : Buffer.alloc(0);
+    scheduleUpstreamIdleClose();
   };
 
-  const flushAudio = () => {
+  const flushQueuedAudio = () => {
     const pending = queuedAudio;
     queuedAudio = [];
     queuedAudioBytes = 0;
-    pending.forEach(sendAudio);
+    pending.forEach(sendPcmToUpstream);
   };
 
   const startUpstream = () => {
     if (upstream) return;
-    if (voiceRoute.asrProvider === 'cartesia_ink') {
-      if (language !== 'en') {
-        lastError = 'Cartesia Ink-2 only supports English';
-        sendJSON(client, { type: 'error', code: 'CARTESIA_INK_LANGUAGE_UNSUPPORTED', error: '海外岗位的 Ink-2 目前仅支持英文面试' });
-        return;
-      }
-      if (activeCartesiaInkStreams >= readCartesiaInkMaxStreams()) {
-        lastError = 'Cartesia Ink concurrency capacity reached';
-        sendJSON(client, {
-          type: 'error',
-          code: 'CARTESIA_INK_CAPACITY',
-          error: '海外语音识别当前繁忙，请稍后重新开始回答',
-        });
-        return;
-      }
+    if (activeDoubaoStreams >= getDoubaoAsrMaxActiveStreams()) {
+      lastError = 'Doubao ASR concurrency capacity reached';
+      sendJSON(client, {
+        type: 'error',
+        code: 'DOUBAO_ASR_CAPACITY',
+        error: '实时语音识别当前繁忙，请稍后重新开始回答',
+      });
+      return;
     }
+
+    const connectId = randomUUID();
+    let connection: WebSocket;
     try {
-      upstream = voiceRoute.asrProvider === 'cartesia_ink'
-        ? createCartesiaInkSocket()
-        : createAlibabaRealtimeASRSocket();
-      if (voiceRoute.asrProvider === 'cartesia_ink') {
-        activeCartesiaInkStreams += 1;
-      }
+      connection = createDoubaoRealtimeASRSocket('async', { connectId });
+      upstream = connection;
+      upstreamSessionId = connectId;
+      upstreamLastPacketSent = false;
+      activeDoubaoStreams += 1;
     } catch (error) {
-      sendJSON(client, { type: 'error', error: error instanceof Error ? error.message : '实时 ASR 配置错误' });
+      const message = error instanceof Error ? error.message : '豆包实时 ASR 配置错误';
+      lastError = message;
+      sendJSON(client, { type: 'error', error: message });
       client.close(1011, 'Realtime ASR configuration error');
       return;
     }
 
-    const connection = upstream;
     connection.on('open', () => {
       if (upstream !== connection) return;
-      if (voiceRoute.asrProvider === 'cartesia_ink') {
-        upstreamReady = true;
-        lastError = null;
-        upstream.send(buildCartesiaInkConfig());
-        console.info('[Interview ASR WS] upstream ready', {
-          sessionId: ticketSessionId,
-          provider: 'cartesia_ink',
-          model: getCartesiaInkModel(),
-          activeStreams: activeCartesiaInkStreams,
-        });
-        flushAudio();
+      try {
+        connection.send(buildDoubaoAsrFullClientRequest({
+          uid: userId,
+          mode: 'async',
+          hotwords,
+        }));
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : '豆包 ASR 初始化失败';
+        closeUpstream(false);
         return;
       }
-      upstream.send(buildRealtimeSessionUpdate(language));
+      upstreamReady = true;
+      lastError = null;
+      lastAudioAt = Date.now();
+      console.info('[Interview ASR WS] upstream ready', {
+        sessionId: ticketSessionId,
+        provider: 'doubao',
+        model: getDoubaoAsrModel(),
+        activeStreams: activeDoubaoStreams,
+      });
+      flushQueuedAudio();
+      if (committing) {
+        flushLastPacket(connection);
+      }
     });
+
     connection.on('message', (raw) => {
+      if (upstream !== connection) return;
       touch();
-      if (voiceRoute.asrProvider === 'cartesia_ink') {
-        const result = forwardCartesiaInkEvent(client, raw, utteranceState);
-        if (result.requestId) upstreamSessionId = result.requestId;
-        console.info('[Interview ASR WS] Cartesia event', {
-          sessionId: ticketSessionId,
-          type: result.type,
-          transcriptChars: result.transcriptChars,
-          audioBytes: cartesiaAudioBytes,
+      const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+      const frame = parseDoubaoAsrServerFrame(buffer);
+      if (frame.kind === 'error') {
+        lastError = frame.message;
+        console.error('[Interview ASR WS] Doubao frame error:', frame.code, frame.message);
+        sendJSON(client, {
+          type: 'error',
+          code: `DOUBAO_ASR_${frame.code}`,
+          error: frame.message || '豆包实时语音识别失败',
         });
-        if (result.ended) {
-          // Ink counts idle sockets as concurrent STT. The current candidate
-          // turn is complete, so release it immediately instead of keeping it
-          // until the next answer or Cartesia's three-minute timeout. This is
-          // an expected lifecycle event, not an ASR failure: notifying the
-          // browser as `upstream_closed` made it fall back to the disabled
-          // HTTP provider and stopped subsequent answers from reaching Ink.
-          closeUpstream(true);
+        closeUpstream(true);
+        return;
+      }
+
+      const durationMs = frame.payload.audio_info?.duration;
+      if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
+        currentStreamAudioSeconds = durationMs / 1000;
+      }
+
+      const { fullText, confirmedText: streamConfirmed, draftText: streamDraft } = splitDoubaoUtterances(
+        frame.payload.result,
+      );
+      if (fullText) {
+        currentStreamFullText = fullText;
+      }
+
+      const ensureUtteranceId = (): string => {
+        if (activeUtteranceId) return activeUtteranceId;
+        activeUtteranceId = `doubao_${++utteranceSeq}`;
+        sendJSON(client, { type: 'speech_started', utteranceId: activeUtteranceId, requestId: upstreamSessionId });
+        return activeUtteranceId;
+      };
+
+      if (frame.isFinal) {
+        const utteranceId = activeUtteranceId || ensureUtteranceId();
+        const finalStreamText = fullText || currentStreamFullText;
+        if (finalStreamText) {
+          turnCommittedSegments.push(finalStreamText);
+          textCharacters += countTextCharacters(finalStreamText);
+        }
+        const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+        sendJSON(client, { type: 'speech_stopped', utteranceId, requestId: upstreamSessionId });
+        sendJSON(client, {
+          type: 'final',
+          itemId: upstreamSessionId || `doubao-final-${utteranceSeq}`,
+          utteranceId,
+          text: finalStreamText,
+          confirmedText: allConfirmed,
+          language,
+        });
+        const wasCommitting = committing;
+        if (wasCommitting) {
+          committing = false;
+          turnCommittedSegments = [];
+        }
+        closeUpstream(true);
+        if (finishing) {
+          sendJSON(client, { type: 'finished' });
+          void recordUsage('success');
         }
         return;
       }
-      let event: AlibabaASREvent | null = null;
-      try {
-        event = JSON.parse(raw.toString()) as AlibabaASREvent;
-      } catch {
-        // forwardAlibabaEvent will send a stable error to the browser if needed.
-      }
-      if (event?.type === 'session.updated') {
-        upstreamReady = true;
-        console.info('[Interview ASR WS] upstream ready', {
-          sessionId: ticketSessionId,
-          provider: 'alibaba',
-          model: process.env.ALIBABA_ASR_REALTIME_MODEL?.trim() || 'qwen3-asr-flash-realtime',
-        });
-        // Echo the server-authorized language so test diagnostics can prove
-        // which recognition language reached the provider for this ticket.
-        sendJSON(client, { type: 'ready', session: event.session, language });
-        flushAudio();
-      } else {
-        forwardAlibabaEvent(client, raw, utteranceState);
-      }
-      if (event?.type === 'session.created') upstreamSessionId = event.session?.id || null;
-      if (typeof event?.usage?.duration === 'number' && Number.isFinite(event.usage.duration) && event.usage.duration >= 0) {
-        providerAudioSeconds = event.usage.duration;
-      }
-      if (event?.type === 'conversation.item.input_audio_transcription.completed') {
-        textCharacters += countTextCharacters(String(event.transcript || '').trim());
-      }
-      if (event?.type === 'session.finished') {
-        finishing = false;
-        void recordUsage('success');
-        closeUpstream();
-      }
+
+      if (!fullText && !streamConfirmed && !streamDraft) return;
+      const utteranceId = ensureUtteranceId();
+      const combinedConfirmed = joinTranscriptParts([...turnCommittedSegments, streamConfirmed], language);
+      const signature = `${combinedConfirmed}\u0000${streamDraft}`;
+      if (signature === lastEmittedSignature) return;
+      lastEmittedSignature = signature;
+
+      sendJSON(client, {
+        type: 'partial',
+        itemId: upstreamSessionId || undefined,
+        utteranceId,
+        text: streamDraft || fullText,
+        confirmedText: combinedConfirmed,
+        draftText: streamDraft,
+        language,
+      });
     });
+
     connection.on('error', (error) => {
       if (upstream !== connection) return;
-      console.error(`[Interview ASR WS] ${voiceRoute.asrProvider} connection failed:`, error.message);
+      console.error('[Interview ASR WS] Doubao connection failed:', error.message);
       lastError = error.message;
       if (!finishing) {
-        if (voiceRoute.asrProvider === 'cartesia_ink') {
-          // The browser proxy stays alive and the next PCM frame will open a
-          // fresh Ink stream. Do not force the client into HTTP fallback: the
-          // overseas HTTP endpoint cannot use the Cartesia route directly.
-          sendJSON(client, { type: 'reconnecting', provider: 'cartesia' });
-        } else {
-          sendJSON(client, { type: 'error', error: '实时 ASR 连接失败' });
-        }
+        sendJSON(client, { type: 'reconnecting', provider: 'doubao' });
       }
     });
+
     connection.on('close', () => {
       const isCurrent = upstream === connection;
       if (isCurrent) {
+        clearTimers();
         upstream = null;
         upstreamReady = false;
+        upstreamLastPacketSent = false;
+        pcmRemainder = Buffer.alloc(0);
+        finalizeCurrentStreamAudio();
       }
-      releaseCartesiaSlot(connection);
-      const suppressNotice = suppressedUpstreamCloses.has(connection);
-      if (!finishing && !suppressNotice) {
-        if (voiceRoute.asrProvider === 'cartesia_ink') {
-          // A provider socket can be recycled between candidate turns or by a
-          // transient network blip. Keep the authenticated browser proxy and
-          // let sendAudio() reconnect it on the next non-silent frame.
-          sendJSON(client, { type: 'reconnecting', provider: 'cartesia' });
-        } else {
-          sendJSON(client, { type: 'upstream_closed' });
+      releaseStreamSlot(connection);
+
+      const suppressNotice = suppressedCloses.has(connection);
+      if (committing) {
+        committing = false;
+        if (currentStreamFullText) {
+          turnCommittedSegments.push(currentStreamFullText);
+          textCharacters += countTextCharacters(currentStreamFullText);
         }
+        const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+        sendJSON(client, {
+          type: 'final',
+          utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
+          text: currentStreamFullText,
+          confirmedText: allConfirmed,
+          language,
+        });
+        turnCommittedSegments = [];
+        currentStreamFullText = '';
+        activeUtteranceId = null;
+      } else if (!finishing && !suppressNotice) {
+        sendJSON(client, { type: 'reconnecting', provider: 'doubao' });
       }
-      // A provider close can race with the last PCM frames. Re-open the Ink
-      // stream and flush those frames instead of waiting for another speech
-      // chunk, which would otherwise make a short answer disappear.
-      if (
-        voiceRoute.asrProvider === 'cartesia_ink'
-        && !finishing
-        && queuedAudioBytes > 0
-      ) {
+
+      if (!finishing && !committing && queuedAudioBytes > 0) {
         setTimeout(() => {
-          if (!upstream && !finishing && queuedAudioBytes > 0) startUpstream();
+          if (!upstream && !finishing && !committing && queuedAudioBytes > 0) {
+            startUpstream();
+          }
         }, 80);
       }
     });
@@ -605,18 +584,22 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         client.close(1008, 'ASR audio limit exceeded');
         return;
       }
-      const audioMinutes = estimatePcmDurationSeconds(audioBytes, 16000, 1, 16) || 0;
+
+      const audioSeconds = estimatePcmDurationSeconds(audioBytes, 16000, 1, 16) || 0;
+      const audioMinutes = audioSeconds / 60;
       const requiredCreditBlocks = Math.max(1, Math.ceil(audioMinutes / ASR_CREDIT_BLOCK_MINUTES));
       while (creditReservations.length < requiredCreditBlocks) {
         try {
-          // Reserve each actual minute as audio crosses it. This keeps a live
-          // socket from becoming a free, unbounded ASR path.
           const reservation = await reserveCredits({
             userId,
             metric: 'asr_minutes',
             units: ASR_CREDIT_BLOCK_MINUTES,
             idempotencyKey: `${usageRequestId}:${creditReservations.length + 1}`,
-            metadata: { feature: 'interview_asr_realtime', session_id: ticketSessionId, credit_block: creditReservations.length + 1 },
+            metadata: {
+              feature: 'interview_asr_realtime',
+              session_id: ticketSessionId,
+              credit_block: creditReservations.length + 1,
+            },
           });
           if (reservation) creditReservations.push(reservation);
         } catch (error) {
@@ -627,11 +610,11 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           return;
         }
       }
-      sendAudio(chunk);
+      sendPcmToUpstream(chunk);
       return;
     }
 
-    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' };
+    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' };
     try {
       message = JSON.parse(raw.toString()) as typeof message;
     } catch {
@@ -653,27 +636,68 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       }
       interviewSessionId = ticketSessionId;
       started = true;
-      if (voiceRoute.asrProvider === 'alibaba') {
-        startUpstream();
+      // Open Doubao SAUC lazily on first candidate speech energy so idle
+      // interviewer playback time never incurs upstream ASR duration cost.
+      sendJSON(client, { type: 'ready', provider: 'doubao', language, deferredUpstream: true });
+    } else if (message.type === 'reset') {
+      committing = false;
+      turnCommittedSegments = [];
+      queuedAudio = [];
+      queuedAudioBytes = 0;
+      preWakeRing = [];
+      closeUpstream(true);
+    } else if (message.type === 'commit') {
+      committing = true;
+      if (upstream && upstreamReady && upstream.readyState === WebSocket.OPEN) {
+        const current = upstream;
+        flushLastPacket(current, true);
+        if (commitFallbackTimer) clearTimeout(commitFallbackTimer);
+        commitFallbackTimer = setTimeout(() => {
+          commitFallbackTimer = null;
+          if (!committing) return;
+          committing = false;
+          if (currentStreamFullText) {
+            turnCommittedSegments.push(currentStreamFullText);
+            textCharacters += countTextCharacters(currentStreamFullText);
+          }
+          const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+          sendJSON(client, {
+            type: 'final',
+            utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
+            text: currentStreamFullText,
+            confirmedText: allConfirmed,
+            language,
+          });
+          turnCommittedSegments = [];
+          closeUpstream(true);
+        }, 1_500);
       } else {
-        // This is deliberately the proxy readiness, not the Ink-2 upstream
-        // readiness. The browser starts microphone capture only after a
-        // `ready` event, while Ink-2 must not be opened until real speech is
-        // available because even an idle Ink WebSocket occupies concurrency.
-        // Waiting for Ink here made both sides wait forever: no capture meant
-        // no PCM, and no PCM meant no Ink connection or browser readiness.
-        sendJSON(client, { type: 'ready', provider: 'cartesia', language, deferredUpstream: true });
+        committing = false;
+        const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+        sendJSON(client, {
+          type: 'final',
+          utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
+          text: '',
+          confirmedText: allConfirmed,
+          language,
+        });
+        turnCommittedSegments = [];
+        closeUpstream(true);
       }
     } else if (message.type === 'stop') {
       finishing = true;
-      if (upstream?.readyState === WebSocket.OPEN && voiceRoute.asrProvider === 'cartesia_ink') {
-        upstream.send(buildCartesiaInkClose());
-        setTimeout(() => closeUpstream(true), 1_500);
-      } else if (upstream?.readyState === WebSocket.OPEN) upstream.send(buildRealtimeSessionFinish());
-      else closeUpstream();
-    } else if (message.type === 'commit') {
-      if (upstream?.readyState === WebSocket.OPEN && voiceRoute.asrProvider === 'alibaba') {
-        upstream.send(JSON.stringify({ type: 'input_audio_buffer.commit', event_id: createRealtimeEventId('event') }));
+      if (upstream && upstreamReady && upstream.readyState === WebSocket.OPEN) {
+        const current = upstream;
+        flushLastPacket(current);
+        setTimeout(() => {
+          if (upstream === current) {
+            closeUpstream(true);
+            void recordUsage('success');
+          }
+        }, 1_500);
+      } else {
+        closeUpstream(true);
+        void recordUsage('success');
       }
     } else if (message.type === 'ping') {
       sendJSON(client, { type: 'pong' });
@@ -683,126 +707,29 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
   client.on('close', () => {
     clearTimeout(connectionTimer);
     if (idleTimer) clearTimeout(idleTimer);
-    if (cartesiaIdleTimer) clearTimeout(cartesiaIdleTimer);
+    clearTimers();
     activeConnections = Math.max(0, activeConnections - 1);
     finishing = true;
     queuedAudio = [];
     queuedAudioBytes = 0;
-    closeUpstream();
+    closeUpstream(true);
     void recordUsage(lastError ? 'error' : 'success');
   });
+
   client.on('error', (error) => {
     lastError = error instanceof Error ? error.message : 'ASR client connection failed';
-    closeUpstream();
+    closeUpstream(true);
     void recordUsage('error');
   });
 }
 
-function forwardCartesiaInkEvent(
-  client: WebSocket,
-  raw: WebSocket.RawData,
-  utteranceState: UpstreamUtteranceState,
-): { ended: boolean; requestId: string | null; type: string; transcriptChars: number } {
-  let event: CartesiaInkEvent;
-  try {
-    event = JSON.parse(raw.toString()) as CartesiaInkEvent;
-  } catch {
-    sendJSON(client, { type: 'error', error: 'Cartesia Ink-2 返回了无法解析的事件' });
-    return { ended: false, requestId: null, type: 'parse_error', transcriptChars: 0 };
-  }
-  const transcript = String(event.transcript || '').trim();
-  const requestId = event.request_id || null;
-  const ensureUtterance = (): string => {
-    if (utteranceState.activeId) return utteranceState.activeId;
-    const utteranceId = `ink_${++utteranceState.sequence}`;
-    utteranceState.activeId = utteranceId;
-    // Ink may deliver an update before its explicit turn.start frame. The
-    // browser needs an id immediately so that this transcript belongs to the
-    // candidate's active VAD epoch instead of being discarded as unscoped.
-    sendJSON(client, { type: 'speech_started', utteranceId, requestId });
-    return utteranceId;
-  };
-  switch (event.type) {
-    case 'connected':
-      // Browser proxy readiness was emitted before capture started. Do not
-      // emit it again here, otherwise one upstream connection restarts client
-      // handshake state in the middle of an answer.
-      return { ended: false, requestId, type: event.type, transcriptChars: 0 };
-    case 'turn.start': {
-      const utteranceId = ensureUtterance();
-      return { ended: false, requestId, type: event.type, transcriptChars: 0 };
-    }
-    case 'turn.update': {
-      const utteranceId = ensureUtterance();
-      sendJSON(client, {
-        type: 'partial',
-        itemId: requestId || undefined,
-        utteranceId,
-        text: transcript,
-        confirmedText: transcript,
-        language: 'en',
-      });
-      return { ended: false, requestId, type: event.type, transcriptChars: transcript.length };
-    }
-    case 'turn.eager_end': {
-      const utteranceId = ensureUtterance();
-      sendJSON(client, {
-        type: 'partial',
-        itemId: requestId || undefined,
-        utteranceId,
-        text: transcript,
-        confirmedText: transcript,
-        language: 'en',
-      });
-      // Ink-2 may emit eager_end without a subsequent turn.end when the
-      // upstream socket is recycled during a quiet period. Expose the last
-      // substantive hypothesis as a stable final as well; the browser
-      // de-duplicates it if the provider later sends turn.end.
-      if (transcript.length >= 4) {
-        sendJSON(client, {
-          type: 'final',
-          itemId: requestId || `ink-final-${utteranceState.sequence}`,
-          utteranceId,
-          text: transcript,
-          language: 'en',
-        });
-      }
-      return { ended: false, requestId, type: event.type, transcriptChars: transcript.length };
-    }
-    case 'turn.resume':
-      return { ended: false, requestId, type: event.type, transcriptChars: 0 };
-    case 'turn.end': {
-      const utteranceId = ensureUtterance();
-      sendJSON(client, { type: 'speech_stopped', utteranceId, requestId });
-      if (transcript) {
-        sendJSON(client, {
-          type: 'final',
-          itemId: requestId || `ink-final-${utteranceState.sequence}`,
-          utteranceId,
-          text: transcript,
-          language: 'en',
-        });
-      }
-      utteranceState.activeId = null;
-      return { ended: true, requestId, type: event.type, transcriptChars: transcript.length };
-    }
-    case 'error':
-      sendJSON(client, {
-        type: 'error',
-        code: event.error_code || 'CARTESIA_INK_ERROR',
-        error: event.message || event.title || 'Cartesia Ink-2 识别失败',
-      });
-      return { ended: false, requestId, type: event.type, transcriptChars: transcript.length };
-    default:
-      return { ended: false, requestId, type: event.type || 'unknown', transcriptChars: transcript.length };
-  }
-}
-
-export function attachInterviewASRWebSocket(server: Server): (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void {
+export function attachInterviewASRWebSocket(
+  server: Server,
+): (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void {
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_QUEUED_AUDIO_BYTES,
-    handleProtocols: (protocols) => protocols.has(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : '',
+    handleProtocols: (protocols) => (protocols.has(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : ''),
   });
 
   const handleUpgrade = (request: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => {
@@ -839,6 +766,7 @@ export function attachInterviewASRWebSocket(server: Server): (request: IncomingM
       rejectUpgrade(socket, 401, 'Realtime ASR authentication failed');
     });
   };
+
   server.on('upgrade', handleUpgrade);
   return handleUpgrade;
 }

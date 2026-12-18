@@ -1,7 +1,25 @@
+import { randomUUID } from 'node:crypto';
+import type WebSocket from 'ws';
+import {
+  DoubaoSpeechConfigError,
+  getDoubaoAsrModel,
+  getDoubaoAsrTimeoutMs,
+  getDoubaoSpeechApiKey,
+} from './doubao-speech-config';
+import {
+  buildDoubaoAsrAudioFrame,
+  buildDoubaoAsrFullClientRequest,
+  createDoubaoRealtimeASRSocket,
+  parseDoubaoAsrServerFrame,
+  RealtimeASRProviderConfigError,
+  type DoubaoAsrAudioConfig,
+} from './asr-realtime-provider';
+
 export interface ASRRequest {
   audioBase64: string;
   audioMimeType?: string;
   language?: string;
+  hotwords?: string[];
 }
 
 export interface ASRUsage {
@@ -30,151 +48,195 @@ export class ASRProviderConfigError extends Error {
   }
 }
 
-function getTimeoutMs(): number {
-  const raw = process.env.ALIBABA_ASR_TIMEOUT_MS?.trim() || process.env.AI_LLM_TIMEOUT_MS?.trim() || '30000';
-  const timeoutMs = Number(raw);
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 5000 || timeoutMs > 120000) {
-    throw new ASRProviderConfigError(
-      'ALIBABA_ASR_TIMEOUT_MS 配置无效，请设置为 5000 到 120000 之间的整数（毫秒）',
-    );
-  }
-  return timeoutMs;
+export interface RecognizeWithDoubaoOptions {
+  createSocket?: (connectId: string, timeoutMs: number) => WebSocket;
 }
 
-function getEndpoint(): string {
-  const baseUrl = process.env.ALIBABA_ASR_BASE_URL?.trim()
-    || process.env.ALIBABA_BASE_URL?.trim()
-    || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('invalid protocol');
-  } catch {
-    throw new ASRProviderConfigError('ALIBABA_ASR_BASE_URL 配置无效，请设置完整的 http(s) 地址');
-  }
-  return `${baseUrl.replace(/\/$/, '')}/chat/completions`;
-}
+const ONESHOT_CHUNK_BYTES = 16_000;
 
-function toDataUrl(audioBase64: string, audioMimeType?: string): string {
-  if (audioBase64.startsWith('data:')) return audioBase64;
-  const mimeType = /^audio\/[a-z0-9.+-]+$/i.test(audioMimeType || '')
-    ? audioMimeType
-    : 'audio/webm';
-  return `data:${mimeType};base64,${audioBase64}`;
-}
-
-function extractText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (!Array.isArray(value)) return '';
-  return value
-    .flatMap((item) => {
-      if (typeof item === 'string') return [item];
-      if (item && typeof item === 'object' && 'text' in item && typeof item.text === 'string') return [item.text];
-      return [];
-    })
-    .join('');
-}
-
-function toNonNegativeInteger(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
-}
-
-function toNonNegativeNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function decodeAudioByteLength(audioBase64: string): number | null {
+function decodeAudioBase64(audioBase64: string): Buffer {
   const encoded = audioBase64.replace(/^data:[^,]+,/, '').replace(/\s/g, '');
-  if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return null;
-  try {
-    return Buffer.from(encoded, 'base64').byteLength;
-  } catch {
-    return null;
+  if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+    throw new Error('empty audio: 无效的音频编码数据');
   }
+  const buffer = Buffer.from(encoded, 'base64');
+  if (buffer.byteLength === 0) {
+    throw new Error('empty audio: 音频内容为空');
+  }
+  return buffer;
 }
 
-export async function recognizeWithAlibaba(request: ASRRequest): Promise<ASRResult> {
-  const apiKey = process.env.DASHSCOPE_API_KEY?.trim();
-  if (!apiKey) throw new ASRProviderConfigError('阿里云 ASR 未配置，请设置 DASHSCOPE_API_KEY');
+function detectAudioConfig(audioBuffer: Buffer, audioMimeType?: string): DoubaoAsrAudioConfig {
+  const mime = (audioMimeType || '').toLowerCase();
+  const isWavHeader = audioBuffer.byteLength >= 12
+    && audioBuffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && audioBuffer.subarray(8, 12).toString('ascii') === 'WAVE';
+  if (isWavHeader || mime.includes('wav')) {
+    return { format: 'wav' };
+  }
+  if (mime.includes('ogg') || mime.includes('opus')) {
+    return { format: 'ogg' };
+  }
+  if (mime.includes('mp3') || mime.includes('mpeg')) {
+    return { format: 'mp3' };
+  }
+  return { format: 'pcm', rate: 16000, bits: 16, channel: 1 };
+}
 
-  const model = process.env.ALIBABA_ASR_MODEL?.trim() || 'qwen3-asr-flash';
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), getTimeoutMs());
+function wrapConfigError(error: unknown): never {
+  if (error instanceof ASRProviderConfigError) throw error;
+  if (error instanceof DoubaoSpeechConfigError || error instanceof RealtimeASRProviderConfigError) {
+    throw new ASRProviderConfigError(error.message);
+  }
+  throw error;
+}
+
+export async function recognizeWithDoubao(
+  request: ASRRequest,
+  options: RecognizeWithDoubaoOptions = {},
+): Promise<ASRResult> {
+  let timeoutMs: number;
+  let model: string;
   try {
-    const response = await fetch(getEndpoint(), {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{
-          role: 'user',
-          content: [{
-            type: 'input_audio',
-            input_audio: { data: toDataUrl(request.audioBase64, request.audioMimeType) },
-          }],
-        }],
-        stream: false,
-        asr_options: {
-          ...(request.language ? { language: request.language } : {}),
-          enable_itn: false,
-        },
-      }),
-      signal: controller.signal,
+    getDoubaoSpeechApiKey();
+    timeoutMs = getDoubaoAsrTimeoutMs();
+    model = getDoubaoAsrModel();
+  } catch (error) {
+    wrapConfigError(error);
+  }
+
+  const audioBuffer = decodeAudioBase64(request.audioBase64);
+  const audioConfig = detectAudioConfig(audioBuffer, request.audioMimeType);
+  const connectId = randomUUID();
+
+  let socket: WebSocket;
+  try {
+    socket = options.createSocket
+      ? options.createSocket(connectId, timeoutMs)
+      : createDoubaoRealtimeASRSocket('nostream', { connectId, timeoutMs });
+  } catch (error) {
+    wrapConfigError(error);
+  }
+
+  return await new Promise<ASRResult>((resolve, reject) => {
+    let settled = false;
+    let latestText = '';
+    let durationMs: number | null = null;
+
+    const finish = (outcome: { ok: true; value: ASRResult } | { ok: false; error: Error }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        if (socket.readyState === 1 /* OPEN */) socket.close(1000);
+        else if (socket.readyState === 0 /* CONNECTING */) socket.terminate();
+      } catch {
+        // Socket may already be closed.
+      }
+      if (outcome.ok) resolve(outcome.value);
+      else reject(outcome.error);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: new Error(`豆包 ASR 请求超时（>${timeoutMs}ms）`) });
+    }, timeoutMs);
+
+    socket.on('open', () => {
+      try {
+        socket.send(buildDoubaoAsrFullClientRequest({
+          uid: 'liorvix-http-asr',
+          audio: audioConfig,
+          mode: 'nostream',
+          hotwords: request.hotwords,
+        }));
+
+        for (let offset = 0; offset < audioBuffer.byteLength; offset += ONESHOT_CHUNK_BYTES) {
+          const end = Math.min(offset + ONESHOT_CHUNK_BYTES, audioBuffer.byteLength);
+          const slice = audioBuffer.subarray(offset, end);
+          const isLast = end >= audioBuffer.byteLength;
+          socket.send(buildDoubaoAsrAudioFrame(slice, isLast));
+        }
+      } catch (error) {
+        finish({
+          ok: false,
+          error: error instanceof Error ? error : new Error('豆包 ASR 发送音频失败'),
+        });
+      }
     });
 
-    const payload = await response.json() as {
-      id?: string;
-      model?: string;
-      choices?: Array<{ message?: { content?: unknown; annotations?: Array<{ language?: string; emotion?: string }> } }>;
-      output?: { choices?: Array<{ message?: { content?: unknown; annotations?: Array<{ language?: string; emotion?: string }> } }> };
-      usage?: {
-        seconds?: number;
-        prompt_tokens?: number;
-        completion_tokens?: number;
-        total_tokens?: number;
-        input_tokens?: number;
-        output_tokens?: number;
-        prompt_tokens_details?: { audio_tokens?: number; text_tokens?: number };
-        input_tokens_details?: { audio_tokens?: number; text_tokens?: number };
-      };
-      message?: string;
-    };
-    if (!response.ok) {
-      throw new Error(`阿里云 ASR 请求失败（${response.status}）：${payload.message || '未知错误'}`);
-    }
+    socket.on('message', (raw) => {
+      const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+      const frame = parseDoubaoAsrServerFrame(buffer);
+      if (frame.kind === 'error') {
+        finish({
+          ok: false,
+          error: new Error(`豆包 ASR 请求失败（${frame.code}）：${frame.message}`),
+        });
+        return;
+      }
 
-    const message = payload.choices?.[0]?.message || payload.output?.choices?.[0]?.message;
-    const annotation = message?.annotations?.[0];
-    const usage = payload.usage;
-    const tokenDetails = usage?.prompt_tokens_details || usage?.input_tokens_details;
-    const inputTokens = toNonNegativeInteger(usage?.prompt_tokens ?? usage?.input_tokens);
-    const outputTokens = toNonNegativeInteger(usage?.completion_tokens ?? usage?.output_tokens);
-    const totalTokens = toNonNegativeInteger(
-      usage?.total_tokens ?? (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null),
-    );
-    const inputAudioSeconds = toNonNegativeNumber(usage?.seconds);
-    const audioTokens = toNonNegativeInteger(tokenDetails?.audio_tokens);
-    return {
-      text: extractText(message?.content).trim(),
-      language: annotation?.language,
-      emotion: annotation?.emotion,
-      audioBytes: decodeAudioByteLength(request.audioBase64),
-      usage: {
-        inputAudioSeconds,
-        audioTokens,
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        requestId: typeof payload.id === 'string' ? payload.id : null,
-        model: typeof payload.model === 'string' ? payload.model : model,
-        usageSource: inputAudioSeconds !== null || inputTokens !== null || outputTokens !== null || totalTokens !== null
-          ? 'actual'
-          : 'unknown',
-      },
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
+      if (typeof frame.payload.result?.text === 'string' && frame.payload.result.text.trim()) {
+        latestText = frame.payload.result.text.trim();
+      }
+      if (typeof frame.payload.audio_info?.duration === 'number' && Number.isFinite(frame.payload.audio_info.duration) && frame.payload.audio_info.duration >= 0) {
+        durationMs = frame.payload.audio_info.duration;
+      }
+
+      if (frame.isFinal) {
+        const inputAudioSeconds = durationMs !== null ? Number((durationMs / 1000).toFixed(3)) : null;
+        finish({
+          ok: true,
+          value: {
+            text: latestText,
+            language: request.language,
+            audioBytes: audioBuffer.byteLength,
+            usage: {
+              inputAudioSeconds,
+              audioTokens: null,
+              inputTokens: null,
+              outputTokens: null,
+              totalTokens: null,
+              requestId: connectId,
+              model,
+              usageSource: inputAudioSeconds !== null ? 'actual' : 'unknown',
+            },
+          },
+        });
+      }
+    });
+
+    socket.on('error', (error) => {
+      finish({
+        ok: false,
+        error: new Error(`豆包 ASR 连接失败：${error instanceof Error ? error.message : String(error)}`),
+      });
+    });
+
+    socket.on('close', () => {
+      if (settled) return;
+      const inputAudioSeconds = durationMs !== null ? Number((durationMs / 1000).toFixed(3)) : null;
+      if (latestText || durationMs !== null) {
+        finish({
+          ok: true,
+          value: {
+            text: latestText,
+            language: request.language,
+            audioBytes: audioBuffer.byteLength,
+            usage: {
+              inputAudioSeconds,
+              audioTokens: null,
+              inputTokens: null,
+              outputTokens: null,
+              totalTokens: null,
+              requestId: connectId,
+              model,
+              usageSource: inputAudioSeconds !== null ? 'actual' : 'unknown',
+            },
+          },
+        });
+      } else {
+        finish({ ok: false, error: new Error('豆包 ASR 连接意外关闭') });
+      }
+    });
+  });
 }

@@ -44,7 +44,15 @@ import {
   type RoundRole,
 } from '@/lib/interviewers';
 import { getInterviewerVoiceConfig, type VoiceLanguage } from '@/lib/voice-config';
-import { resolveInterviewCompanyContext } from '@/lib/interview-company-context';
+import {
+  resolveInterviewCompanyContext,
+  type InterviewVoiceStyle,
+} from '@/lib/interview-company-context';
+import {
+  buildPersonalizedOpening,
+  buildVoiceStyleFillerBlock,
+  extractRecentInterviewerOpeners,
+} from '@/lib/interview-voice-catalog';
 import {
   advanceInterviewFactLedger,
   buildInterviewContextDigest,
@@ -57,14 +65,17 @@ import { interviewChatRequestSchema } from '@/lib/interview-chat-validation';
 import { createSseEvent } from '@/lib/interview-contracts';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { targetRegionPostgrestClauses } from '@/lib/job-region-scope';
-import { buildInterviewTurnPlanPrompt, verifyInterviewTurnPlan } from '@/lib/interview-turn-plan';
+import {
+  buildInterviewTurnPlanPrompt,
+  createInterviewTurnPlan,
+  verifyInterviewTurnPlan,
+} from '@/lib/interview-turn-plan';
 import { getAppendedInterviewTurns } from '@/lib/interview-turn-commit';
 import {
   buildInterviewRoundClosing,
   decideInterviewTurnAction,
 } from '@/lib/interview-round-flow';
 import { shouldEndInterviewEarly } from '@/lib/interview-answer-quality';
-import { resolveInterviewVoiceRoute } from '@/lib/interview-voice-routing';
 
 import { jobReadTable } from '@/lib/job-read-source';
 interface ChatMessage {
@@ -198,12 +209,20 @@ function buildSystemPrompt(
   dnaBlock = '',
   segmentBlock = '',
   memoryBlock = '',
+  voiceStyle: InterviewVoiceStyle = 'balanced',
+  voiceCraftOptions: {
+    turnNumber?: number;
+    sessionSeed?: string | null;
+    recentOpeners?: string[];
+    planAction?: 'probe' | 'advance' | null;
+  } = {},
 ) {
   const typeLabel = TYPE_LABELS[interviewType]?.[language === 'en' ? 'en' : 'zh'] || interviewType;
   const promptLanguage = language === 'en' ? 'en' : 'zh';
   const persona = interviewer ? getPersona(interviewer.id) : null;
   const archetype = persona ? ARCHETYPE_PARAMS[persona.archetype] : null;
   const roleInfo = roundRole ? ROUND_ROLE_INFO[roundRole] : null;
+  const fillerBlock = buildVoiceStyleFillerBlock(voiceStyle, promptLanguage, voiceCraftOptions);
   const businessDataPolicy = untrustedBusinessDataPolicy(promptLanguage);
   // Sessions created after context-memory v1 use this compact, structured
   // record instead of resending the complete JD, DNA and resume every turn.
@@ -247,7 +266,7 @@ You dislike: ${interviewer.dislikes}`
 ${businessDataPolicy}
 
 ${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${switchNote}
+${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${fillerBlock}${switchNote}
 
 Rules you MUST follow (this is a REAL interview):
 1. Stay fully in character as ${interviewer ? interviewer.name : 'a professional interviewer'} — your persona defines how you speak, probe, and apply pressure.
@@ -282,7 +301,7 @@ Reference pace for this round: about ${roundRole ? PACE_HINTS[roundRole] : '3-5'
 ${businessDataPolicy}
 
 ${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${switchNote}
+${personaBlock}${behaviorBlock}${missionBlock}${speechBlock}${fillerBlock}${switchNote}
 
 你必须遵守以下规则（这是真实面试）：
 1. 完全沉浸在${interviewer ? `「${interviewer.name}」` : '资深面试官'}的角色中，你的性格决定你的说话、追问与施压方式。
@@ -306,10 +325,11 @@ function interviewerPayload(
   language: VoiceLanguage,
   sessionInterviewers?: Interviewer[],
   companyVoice?: Parameters<typeof getInterviewerVoiceConfig>[3],
+  sessionSeed?: string | null,
 ) {
   const persona = getPersona(interviewer.id);
   const archetype = ARCHETYPE_PARAMS[persona.archetype];
-  const voiceConfig = getInterviewerVoiceConfig(interviewer, language, sessionInterviewers, companyVoice);
+  const voiceConfig = getInterviewerVoiceConfig(interviewer, language, sessionInterviewers, companyVoice, sessionSeed);
   return {
     language,
     round,
@@ -326,8 +346,10 @@ function interviewerPayload(
       personality: interviewer.personality,
       gender: interviewer.gender,
       voice: voiceConfig.voice,
+      voiceSpeaker: voiceConfig.voice,
       speechRate: voiceConfig.speechRate,
       loudnessRate: voiceConfig.loudnessRate,
+      pitch: voiceConfig.pitch,
       pauseMs: voiceConfig.pauseMs,
       voiceStyle: voiceConfig.voiceStyle,
       voiceSource: voiceConfig.voiceSource,
@@ -338,18 +360,24 @@ function interviewerPayload(
 }
 
 // The first spoken turn should never wait on a text model. It establishes the
-// room and asks a role-specific baseline question; subsequent questions still
-// use the full company, resume and interview-memory prompt.
+// room with a resume-grounded, company-aware, persona-matched spoken opening;
+// subsequent questions use the full company, resume and interview-memory prompt.
 function buildFastOpening(
   language: VoiceLanguage,
   interviewer: Interviewer,
   jobTitle: string,
+  voiceStyle: InterviewVoiceStyle = 'balanced',
+  sessionSeed = '',
+  digest?: ReturnType<typeof buildInterviewContextDigest> | null,
 ): string {
-  const title = jobTitle.trim() || (language === 'en' ? 'this role' : '这个岗位');
-  if (language === 'en') {
-    return `Hi, I’m ${interviewer.name} from ${interviewer.company}. To start, which experience best prepares you for the ${title} role?`;
-  }
-  return `你好，我是${interviewer.company}的${interviewer.name}。先说说，哪段经历最能说明你适合${title}这个岗位？`;
+  return buildPersonalizedOpening({
+    language,
+    interviewer,
+    jobTitle,
+    voiceStyle,
+    digest,
+    sessionSeed,
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -489,7 +517,6 @@ export async function POST(request: NextRequest) {
       // The target vacancy's market owns the interview language. The browser
       // locale is only presentation chrome and cannot override this decision.
       language = companyContext.language;
-      const voiceRoute = resolveInterviewVoiceRoute(resolvedJob.region);
       jdText = `${resolvedJob.company} - ${resolvedJob.title}\n\n${language === 'en' ? 'Job Description' : '岗位描述'}:\n${resolvedJob.description || ''}\n\n${language === 'en' ? 'Requirements' : '岗位要求'}:\n${resolvedJob.requirements || ''}`;
       const interviewType = String(requestedInterviewType || inferInterviewType(jdText));
 
@@ -521,6 +548,7 @@ export async function POST(request: NextRequest) {
       });
       const openingLedger = emptyInterviewFactLedger();
       const dnaSnapshot = dnaResult?.dna ?? null;
+      const sessionSeed = createInterviewSessionSeed();
 
       const { data: session, error: insertError } = await client
         .from('interview_sessions')
@@ -543,17 +571,19 @@ export async function POST(request: NextRequest) {
           dna_version: dnaResult?.version ?? null,
           dna_hash: dnaSnapshot ? hashInterviewSnapshot(dnaSnapshot) : null,
           question_strategy_version: 1,
-          session_seed: createInterviewSessionSeed(),
-           practice_mode: resolvedPracticeMode,
-           language,
-           evaluation_mode: evaluationMode,
-           revision: 0,
-           state_version: 1,
-           context_digest: contextDigest,
-           facts_ledger: openingLedger,
-            context_memory_version: 1,
-            voice_route: voiceRoute.id,
-         })
+          session_seed: sessionSeed,
+          practice_mode: resolvedPracticeMode,
+          language,
+          evaluation_mode: evaluationMode,
+          revision: 0,
+          state_version: 1,
+          context_digest: contextDigest,
+          facts_ledger: openingLedger,
+          context_memory_version: 1,
+          // All sessions route to ByteDance Doubao Speech; keep legacy
+          // check-constrained voice_route null for DB compatibility.
+          voice_route: null,
+        })
         .select('id')
         .single();
 
@@ -564,7 +594,14 @@ export async function POST(request: NextRequest) {
       const currentSessionId = session.id;
       const encoder = new TextEncoder();
       let fullContent = '';
-      const openingContent = buildFastOpening(language, firstInterviewer, resolvedJob.title || '');
+      const openingContent = buildFastOpening(
+        language,
+        firstInterviewer,
+        resolvedJob.title || '',
+        companyContext.voiceStyle,
+        sessionSeed,
+        contextDigest,
+      );
 
       const openingPreflightMs = Date.now() - requestStartedAt;
       const readableStream = new ReadableStream({
@@ -585,6 +622,7 @@ export async function POST(request: NextRequest) {
                   language,
                   interviewers,
                   { style: companyContext.voiceStyle, source: companyContext.voiceSource },
+                  sessionSeed,
                 ),
               },
               { revision: 0 },
@@ -915,6 +953,19 @@ export async function POST(request: NextRequest) {
           String(answer),
         )
       : null;
+    // If the client skipped waiting on /api/interview/turn-plan for latency,
+    // compute the deterministic turn plan in-memory right here (< 1 ms).
+    const effectiveTurnPlan = verifiedTurnPlan
+      || (isCandidateAnswerTurn && answer
+        ? createInterviewTurnPlan({
+            digest: contextDigest,
+            ledger: currentLedger,
+            previousQuestion: latestQuestionBeforeAnswer,
+            answer: String(answer),
+          })
+        : null);
+    const interviewerTurnNumber = messages.filter((m) => m.role === 'interviewer').length + 1;
+    const recentOpeners = extractRecentInterviewerOpeners(messages, language);
     const segmentBlock = persistedDigest ? '' : buildSegmentationBlock(resumeSegmentation, language);
     const memoryBlock = buildInterviewMemoryPrompt({
       digest: contextDigest,
@@ -934,6 +985,13 @@ export async function POST(request: NextRequest) {
       dnaBlock,
       segmentBlock,
       memoryBlock,
+      companyVoice.style,
+      {
+        turnNumber: interviewerTurnNumber,
+        sessionSeed: session.session_seed,
+        recentOpeners,
+        planAction: effectiveTurnPlan?.action ?? null,
+      },
     );
 
     // 构建 LLM 消息历史（保留最近 30 条，控制上下文）
@@ -1011,8 +1069,8 @@ export async function POST(request: NextRequest) {
               ? 'The candidate has answered. Continue in character: probe deeper or ask your next question. Do NOT evaluate the answer.'
               : '候选人已回答。请以你的人设继续面试：追问细节或提出下一个问题。不要评价回答。') + noRepeatNote + historicalQuestionNote + closeNote,
     });
-    if (verifiedTurnPlan) {
-      llmMessages[llmMessages.length - 1].content += buildInterviewTurnPlanPrompt(verifiedTurnPlan, language);
+    if (effectiveTurnPlan) {
+      llmMessages[llmMessages.length - 1].content += buildInterviewTurnPlanPrompt(effectiveTurnPlan, language);
     }
 
     const encoder = new TextEncoder();
@@ -1036,6 +1094,7 @@ export async function POST(request: NextRequest) {
               language,
               sessionInterviewers,
               companyVoice,
+              session.session_seed,
             );
             if (isSwitchNext) {
               // 下一位面试官开场帧（round > 1 时前端触发轮间等待，开场内容后台累积）
@@ -1056,6 +1115,8 @@ export async function POST(request: NextRequest) {
               action: turnAction,
               timedOut: isTimeout,
               earlyExit,
+              voiceStyle: companyVoice.style,
+              sessionSeed: session.session_seed,
             });
             sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { requestId: clientRequestId, revision: currentRevision });
           } else {
@@ -1068,7 +1129,7 @@ export async function POST(request: NextRequest) {
               revision: currentRevision,
               round: currentRound,
             }));
-            const generation = await consumeTrackedTextStream(llmClient, llmMessages, { temperature: 0.6, thinking: 'disabled' }, {
+            const generation = await consumeTrackedTextStream(llmClient, llmMessages, { temperature: 0.78, thinking: 'disabled' }, {
               userId: auth.user.id,
               feature: 'interview_chat',
               resumeId: session.resume_id,
@@ -1079,10 +1140,10 @@ export async function POST(request: NextRequest) {
                 round: currentRound,
                 switch_next: isSwitchNext,
                 timeout: isTimeout,
-                turn_plan: verifiedTurnPlan ? {
-                  action: verifiedTurnPlan.action,
-                  intent_key: verifiedTurnPlan.intentKey,
-                  dimension: verifiedTurnPlan.dimension,
+                turn_plan: effectiveTurnPlan ? {
+                  action: effectiveTurnPlan.action,
+                  intent_key: effectiveTurnPlan.intentKey,
+                  dimension: effectiveTurnPlan.dimension,
                 } : null,
                 strategy_fallback: !verifiedTurnPlan,
               },

@@ -21,7 +21,7 @@
 - **UI 组件**: shadcn/ui (基于 Radix UI)
 - **Styling**: Tailwind CSS 4
 - **数据库**: Supabase (PostgreSQL)
-- **AI能力**: Alibaba Model Studio（文本/ASR）+ Cartesia（TTS）
+- **AI能力**: Alibaba Model Studio（文本）+ ByteDance 豆包语音（Seed TTS 3.0 / Seed-ASR 2.0）
 - **存储**: S3 兼容对象存储
 
 ## 目录结构
