@@ -253,6 +253,9 @@ function computePatch(row: Row): Patch | null {
       const resolved = resolveJobDeadline({
         description: desc,
         date_posted: row.posted_at ?? undefined,
+        source_evidence: {
+          structured_field_sources: { description: 'official_description' },
+        },
       });
       if (resolved?.value) {
         patch.valid_through = resolved.value;
