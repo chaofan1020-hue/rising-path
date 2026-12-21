@@ -24,6 +24,17 @@ export const realtimeTicketRequestSchema = z.object({
 }).strict();
 
 export type InterviewInputSource = z.infer<typeof interviewInputSourceSchema>;
+export type CandidateTurnInputSource = 'asr' | 'asr_fallback' | 'typed';
+
+// PostgreSQL `commit_interview_turn` requires every `role = 'candidate'` turn to carry
+// a non-system input_source (`asr` | `asr_fallback` | `typed`). Candidate-initiated
+// UI control turns such as `skipQuestion` may arrive with `inputSource: 'system'` and
+// must normalize to `'typed'` before DB commit.
+export function resolveCandidateTurnInputSource(inputSource: InterviewInputSource): CandidateTurnInputSource {
+  return inputSource === 'asr' || inputSource === 'asr_fallback' || inputSource === 'typed'
+    ? inputSource
+    : 'typed';
+}
 
 export function createSseEvent<T extends Record<string, unknown>>(
   type: string,

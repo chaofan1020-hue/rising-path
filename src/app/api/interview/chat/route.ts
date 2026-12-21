@@ -63,7 +63,7 @@ import {
   parseInterviewFactLedger,
 } from '@/lib/interview-context-memory';
 import { interviewChatRequestSchema } from '@/lib/interview-chat-validation';
-import { createSseEvent } from '@/lib/interview-contracts';
+import { createSseEvent, resolveCandidateTurnInputSource } from '@/lib/interview-contracts';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import {
@@ -1238,6 +1238,7 @@ export async function POST(request: NextRequest) {
             });
           }
           // The compatibility transcript and normalized rows are committed together.
+          const candidateInputSource = resolveCandidateTurnInputSource(inputSource);
           const turnRows = getAppendedInterviewTurns(newMessages, persistedMessageCount)
             .map(({ message, turnIndex }) => ({
               user_id: auth.user.id,
@@ -1247,7 +1248,7 @@ export async function POST(request: NextRequest) {
               role: message.role,
               content: message.content,
               client_request_id: message.role === 'candidate' ? clientRequestId ?? null : null,
-              input_source: message.role === 'candidate' ? inputSource : 'system',
+              input_source: message.role === 'candidate' ? candidateInputSource : 'system',
               interviewer_id: message.interviewerId ?? null,
               question_hash: message.role === 'interviewer' ? message.questionHash ?? null : null,
             }));

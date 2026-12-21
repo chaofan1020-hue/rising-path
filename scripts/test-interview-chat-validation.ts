@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { interviewChatRequestSchema } from '../src/lib/interview-chat-validation';
+import { resolveCandidateTurnInputSource } from '../src/lib/interview-contracts';
 import { GAUNTLET_SCRIPTS, selectScriptInterviewers } from '../src/lib/interviewers';
 import { buildPersonalizedOpening } from '../src/lib/interview-voice-catalog';
 
@@ -21,6 +22,10 @@ assert.equal(valid.skipQuestion, false);
 assert.equal(interviewChatRequestSchema.parse({ endInterview: true }).endInterview, true);
 assert.equal(interviewChatRequestSchema.parse({ skipQuestion: true }).skipQuestion, true);
 assert.equal(interviewChatRequestSchema.parse({ inputSource: 'typed', answer: 'typed answer' }).inputSource, 'typed');
+assert.equal(resolveCandidateTurnInputSource('system'), 'typed');
+assert.equal(resolveCandidateTurnInputSource('asr'), 'asr');
+assert.equal(resolveCandidateTurnInputSource('asr_fallback'), 'asr_fallback');
+assert.equal(resolveCandidateTurnInputSource('typed'), 'typed');
 
 // 2-round Gauntlet must resolve a 2-role script and pick exactly 2 interviewers
 assert.equal(GAUNTLET_SCRIPTS[2]?.length, 2);
