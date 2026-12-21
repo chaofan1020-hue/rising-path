@@ -36,6 +36,41 @@ export function jobStatsDayWindow(now: Date = new Date()): JobStatsDayWindow {
   };
 }
 
+export type JobStatsRecentDay = JobStatsDayWindow & {
+  label: string;
+  isToday: boolean;
+};
+
+export function jobStatsRecentDayWindows(
+  days: number,
+  now: Date = new Date(),
+): JobStatsRecentDay[] {
+  const safeDays = Math.min(30, Math.max(1, Math.floor(days)));
+  const today = jobStatsDayWindow(now);
+  const [year, month, day] = today.date.split('-').map(Number);
+  const todayLocalMidnight = Date.UTC(year, month - 1, day);
+  const out: JobStatsRecentDay[] = [];
+
+  for (let offset = safeDays - 1; offset >= 0; offset--) {
+    const localMidnight = todayLocalMidnight - offset * DAY_MS;
+    const d = new Date(localMidnight);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const startMs = localMidnight - SHANGHAI_OFFSET_MS;
+    out.push({
+      date: `${y}-${m}-${dd}`,
+      label: `${m}/${dd}`,
+      timeZone: JOB_STATS_TIME_ZONE,
+      startUtc: new Date(startMs).toISOString(),
+      endUtc: new Date(startMs + DAY_MS).toISOString(),
+      isToday: offset === 0,
+    });
+  }
+
+  return out;
+}
+
 export function jobStatsPeriodStarts(now: Date = new Date()): JobStatsPeriodStarts {
   const today = jobStatsDayWindow(now);
   const [year, month, day] = today.date.split('-').map(Number);
