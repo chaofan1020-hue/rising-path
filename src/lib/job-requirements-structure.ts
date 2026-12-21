@@ -29,6 +29,7 @@ export interface RequirementFacets {
   work_authorization?: string[];
   language_requirement?: string;
   has_physical_requirements?: boolean;
+  workplace_mode?: 'Remote' | 'Hybrid' | 'On-site';
 }
 
 export interface StructuredRequirements {
@@ -36,6 +37,12 @@ export interface StructuredRequirements {
   facets?: RequirementFacets;
   item_count?: number;
   section_count?: number;
+  engine?: string;
+  quality?: {
+    gate?: string;
+    dropped?: string[];
+    reason?: string;
+  };
 }
 
 /** Render order: what you do, what you need, what helps, conditions, perks. */

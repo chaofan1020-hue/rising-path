@@ -1,6 +1,8 @@
 import { jobHtmlToPlainText, isDisplayableJobDescription } from '@/lib/job-content';
 import { detectPollutedDescription } from '@/lib/job-description-quality';
 import { extractFieldsFromDescription } from '@/lib/job-text-extractor';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 
 /**
  * Official-ATS description enrichment.
@@ -185,22 +187,22 @@ export function mergeDescriptionEvidence(
 
 export interface ExistingJobFieldsForPatch {
   title?: string | null;
+  company?: string | null;
   salary_range?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
   experience_text?: string | null;
   workplace_type?: string | null;
+  sponsorship?: string | null;
 }
 
 /**
  * The patch a completed description implies.
  *
- * `requirements_structured` is nulled on purpose. The store-side parser selects
- * only rows whose structure is NULL, and it writes `item_count: 0` when the text
- * it saw was empty. A row that keeps that empty object is never re-selected —
- * which is exactly how 3,321 rows ended up permanently unstructured on
- * 2026-12-08. Nulling puts the row back in the parser's selection; the
- * `repair_structured_remote.py` pass does the same job in one bounded run.
+ * Immediately runs the zero-AI native structuring engine (`native-v2`) so
+ * enriched rows gain structured sections and facets on the spot without
+ * waiting for an offline script. If the body yields no structured content
+ * (e.g. a very short string), the three columns are nulled together.
  */
 export function descriptionPatch(input: {
   text: string;
@@ -210,12 +212,20 @@ export function descriptionPatch(input: {
   existingRow?: ExistingJobFieldsForPatch;
 }): Record<string, unknown> {
   const evidence = mergeDescriptionEvidence(input.existingEvidence, input.evidenceUrl, input.verifiedAt);
+  const structured = structureJobNative({
+    title: input.existingRow?.title,
+    company: input.existingRow?.company,
+    description: input.text,
+  });
+  const hasNativeContent = Boolean(
+    structured && (structured.item_count > 0 || Object.keys(structured.facets).length > 0),
+  );
   const patch: Record<string, unknown> = {
     description: input.text,
     field_evidence: evidence,
-    requirements_structured: null,
-    requirements_structured_at: null,
-    requirements_parser_version: null,
+    requirements_structured: hasNativeContent ? (structured as unknown as Record<string, unknown>) : null,
+    requirements_structured_at: hasNativeContent ? input.verifiedAt : null,
+    requirements_parser_version: hasNativeContent ? NATIVE_STRUCTURER_VERSION : null,
     updated_at: input.verifiedAt,
   };
 
@@ -260,6 +270,19 @@ export function descriptionPatch(input: {
     if (!text(input.existingRow.workplace_type) && extracted.workplaceType) {
       patch.workplace_type = extracted.workplaceType;
       fields.workplace_type = descEvidenceEntry;
+    }
+
+    const currentSponsor = text(input.existingRow.sponsorship).toLowerCase();
+    if (!currentSponsor || currentSponsor === 'unknown') {
+      const parsedSponsor = parseSponsorshipFromText(input.text);
+      if (parsedSponsor.state !== 'unknown') {
+        patch.sponsorship = parsedSponsor.state;
+        fields.sponsorship = {
+          ...descEvidenceEntry,
+          reason: parsedSponsor.reason,
+          ...(parsedSponsor.quote ? { quote: parsedSponsor.quote } : {}),
+        };
+      }
     }
   }
 

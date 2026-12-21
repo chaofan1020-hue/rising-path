@@ -70,6 +70,7 @@ const AGGREGATOR_NAMES = new Set([
   'bullpen talent',
   'fitt talent partners',
   'wing assistant',
+  'multiplymii',
   'bairesdev',
   'turing',
   'crossover',
@@ -130,6 +131,7 @@ const BLOCKED_SOURCE_KEYS = new Set([
   'ashby:lavendo',
   'ashby:bullpen-talent',
   'ashby:fitt',
+  'ashby:multiplymii',
 ]);
 
 /**
@@ -168,6 +170,7 @@ const BLOCKED_AGGREGATOR_HOSTS = new Set([
   'designworkstalent.com',
   'fuseglobal.com',
   'signalandstrand.com',
+  'multiplymii.com',
 ]);
 
 /**

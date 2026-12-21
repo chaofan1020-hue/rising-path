@@ -42,6 +42,9 @@ export interface JobSyncRecord {
   responsibilities: string | null;
   requirements: string | null;
   nice_to_have: string | null;
+  requirements_structured?: Record<string, unknown> | null;
+  requirements_structured_at?: string | null;
+  requirements_parser_version?: string | null;
   salary_range: string | null;
   employment_type?: string | null;
   employment_category?: string | null;
@@ -542,6 +545,14 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
     && deadlineEvidence?.status === 'verified') {
     payload.valid_through = existing.valid_through;
     payload.deadline_source = existingDeadlineSource;
+  }
+
+  if (existing && isDisplayableJobDescription(existing.description) && payload.description === existing.description) {
+    // Routine sync where description did not change: keep existing stored
+    // requirements_structured (including any historical llm or native-v2 data).
+    delete (payload as Record<string, unknown>).requirements_structured;
+    delete (payload as Record<string, unknown>).requirements_structured_at;
+    delete (payload as Record<string, unknown>).requirements_parser_version;
   }
 
   // Derived columns (0175). Off by default: until the migration is applied, a

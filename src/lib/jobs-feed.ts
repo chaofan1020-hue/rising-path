@@ -24,6 +24,7 @@ import { normalizeCompanyName } from '@/lib/job-company-name';
 import { extractSalaryFromDescription, extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
+import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -765,9 +766,25 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     }
     : {};
 
+  const nativeStructured = structureJobNative({
+    title,
+    company,
+    description: description || null,
+    requirements: requirements || null,
+    nice_to_have: niceToHave || null,
+  });
+  const structuredFields = nativeStructured
+    ? {
+      requirements_structured: nativeStructured as unknown as Record<string, unknown>,
+      requirements_structured_at: now,
+      requirements_parser_version: NATIVE_STRUCTURER_VERSION,
+    }
+    : {};
+
   return {
     ...v2Fields,
     ...directionFields,
+    ...structuredFields,
     title: title.substring(0, 255),
     company: company.substring(0, 255),
     region: location.substring(0, 100),
