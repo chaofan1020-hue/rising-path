@@ -1,6 +1,7 @@
 'use client';
 
-import { HeartPulse, Radio } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, HeartPulse, Radio } from 'lucide-react';
 import { AdminSectionCard, AdminStatusPill, type StatusTone } from '@/components/admin/ui-primitives';
 
 export type ServiceHealthData = {
@@ -33,11 +34,19 @@ const fmt = (n: number | null | undefined) => new Intl.NumberFormat('zh-CN').for
 
 function healthTone(status: string): StatusTone {
   if (status === 'healthy') return 'emerald';
-  if (status === 'running') return 'blue';
+  if (status === 'running') return 'lime';
   if (status === 'warning' || status === 'stale') return 'amber';
   if (status === 'degraded') return 'rose';
   return 'slate';
 }
+
+const SYNC_STATUS_RANK: Record<string, number> = {
+  degraded: 0,
+  stale: 1,
+  running: 2,
+  healthy: 3,
+  unknown: 4,
+};
 
 function healthLabel(status: string): string {
   return (
@@ -61,6 +70,9 @@ export function OverviewHealthPulse({
   loading: boolean;
   onOpenSync?: () => void;
 }) {
+  const [syncExpanded, setSyncExpanded] = useState(false);
+  const [syncFilter, setSyncFilter] = useState<'all' | 'issues' | 'healthy'>('all');
+
   const degradedProviders =
     health?.providers.filter((p) => p.status === 'degraded' || p.status === 'warning').length ?? 0;
   const staleSyncs =
@@ -69,6 +81,34 @@ export function OverviewHealthPulse({
     health && health.overview.callCount > 0
       ? ((health.overview.successfulCalls / health.overview.callCount) * 100).toFixed(1)
       : '100.0';
+
+  const syncStats = useMemo(() => {
+    const list = [...(health?.jobSync ?? [])].sort(
+      (a, b) =>
+        (SYNC_STATUS_RANK[a.status] ?? 9) - (SYNC_STATUS_RANK[b.status] ?? 9) ||
+        a.sourceSystem.localeCompare(b.sourceSystem),
+    );
+    let healthy = 0;
+    let stale = 0;
+    let degraded = 0;
+    let running = 0;
+    let unknown = 0;
+    for (const s of list) {
+      if (s.status === 'healthy') healthy += 1;
+      else if (s.status === 'stale') stale += 1;
+      else if (s.status === 'degraded') degraded += 1;
+      else if (s.status === 'running') running += 1;
+      else unknown += 1;
+    }
+    const issues = list.filter((s) => s.status === 'degraded' || s.status === 'stale');
+    return { list, issues, healthy, stale, degraded, running, unknown };
+  }, [health?.jobSync]);
+
+  const visibleSyncs = useMemo(() => {
+    if (syncFilter === 'issues') return syncStats.issues;
+    if (syncFilter === 'healthy') return syncStats.list.filter((s) => s.status === 'healthy');
+    return syncStats.list;
+  }, [syncFilter, syncStats]);
 
   return (
     <AdminSectionCard
@@ -132,24 +172,110 @@ export function OverviewHealthPulse({
           </div>
 
           <div className="ops-inset p-4">
-            <div className="mb-2.5 text-xs font-semibold" style={{ color: 'var(--ops-muted)' }}>
-              采集器通道状态
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold" style={{ color: 'var(--ops-muted)' }}>
+                采集器通道状态（{syncStats.list.length}）
+              </span>
+              {syncStats.list.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setSyncExpanded((prev) => !prev)}
+                  className="ops-btn ops-btn-sm"
+                  aria-expanded={syncExpanded}
+                >
+                  {syncExpanded ? (
+                    <>收起 <ChevronUp className="h-3.5 w-3.5" /></>
+                  ) : (
+                    <>展开全部 <ChevronDown className="h-3.5 w-3.5" /></>
+                  )}
+                </button>
+              ) : null}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {health.jobSync.length === 0 ? (
-                <span className="text-[11px]" style={{ color: 'var(--ops-muted-2)' }}>暂无心跳</span>
+            {syncStats.list.length === 0 ? (
+              <p className="mt-2.5 text-xs" style={{ color: 'var(--ops-muted-2)' }}>暂无心跳</p>
+            ) : (
+              <div className="mt-2.5 space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {syncStats.healthy > 0 ? <AdminStatusPill label={`正常 ${syncStats.healthy}`} tone="emerald" /> : null}
+                  {syncStats.running > 0 ? <AdminStatusPill label={`运行中 ${syncStats.running}`} tone="lime" pulse /> : null}
+                  {syncStats.stale > 0 ? <AdminStatusPill label={`滞后 ${syncStats.stale}`} tone="amber" /> : null}
+                  {syncStats.degraded > 0 ? <AdminStatusPill label={`异常 ${syncStats.degraded}`} tone="rose" /> : null}
+                  {syncStats.unknown > 0 ? <AdminStatusPill label={`未知 ${syncStats.unknown}`} tone="slate" /> : null}
+                </div>
+                {!syncExpanded && syncStats.issues.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {syncStats.issues.slice(0, 2).map((s) => (
+                      <AdminStatusPill
+                        key={s.sourceSystem}
+                        label={`${s.sourceSystem} · ${healthLabel(s.status)}`}
+                        tone={healthTone(s.status)}
+                      />
+                    ))}
+                    {syncStats.issues.length > 2 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSyncFilter('issues');
+                          setSyncExpanded(true);
+                        }}
+                        className="text-xs font-medium underline underline-offset-2"
+                        style={{ color: 'var(--ops-muted)' }}
+                      >
+                        +{syncStats.issues.length - 2} 项异常
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </div>
+
+          {syncExpanded && syncStats.list.length > 0 ? (
+            <div className="ops-inset space-y-3 p-4 lg:col-span-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSyncFilter('all')}
+                    className={`ops-btn ops-btn-sm ${syncFilter === 'all' ? 'ops-btn-primary' : ''}`}
+                  >
+                    全部 ({syncStats.list.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncFilter('issues')}
+                    className={`ops-btn ops-btn-sm ${syncFilter === 'issues' ? 'ops-btn-primary' : ''}`}
+                  >
+                    异常 / 滞后 ({syncStats.issues.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncFilter('healthy')}
+                    className={`ops-btn ops-btn-sm ${syncFilter === 'healthy' ? 'ops-btn-primary' : ''}`}
+                  >
+                    正常 ({syncStats.healthy})
+                  </button>
+                </div>
+                <button type="button" onClick={() => setSyncExpanded(false)} className="ops-btn ops-btn-sm">
+                  收起通道列表 <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {visibleSyncs.length === 0 ? (
+                <p className="py-3 text-center text-xs" style={{ color: 'var(--ops-muted)' }}>该筛选下无通道记录</p>
               ) : (
-                health.jobSync.map((s) => (
-                  <AdminStatusPill
-                    key={s.sourceSystem}
-                    label={`${s.sourceSystem} · ${healthLabel(s.status)}`}
-                    tone={healthTone(s.status)}
-                    pulse={s.status === 'running'}
-                  />
-                ))
+                <div className="flex max-h-64 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                  {visibleSyncs.map((s) => (
+                    <AdminStatusPill
+                      key={s.sourceSystem}
+                      label={`${s.sourceSystem} · ${healthLabel(s.status)}`}
+                      tone={healthTone(s.status)}
+                      pulse={s.status === 'running'}
+                    />
+                  ))}
+                </div>
               )}
             </div>
-          </div>
+          ) : null}
         </div>
       ) : (
         <p className="text-xs" style={{ color: 'var(--ops-muted)' }}>未读取到健康遥测数据</p>
