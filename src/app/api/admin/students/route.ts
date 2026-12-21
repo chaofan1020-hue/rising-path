@@ -5,6 +5,7 @@ import { adminMigrationUnavailable } from '@/lib/admin-dependency-status';
 import { isValidEmail } from '@/lib/auth-shared';
 import { normalizeEmail } from '@/lib/auth-security';
 import { studentPublicCode } from '@/lib/admin-student-identity';
+import { computeStudentTelemetryMap } from '@/lib/admin-student-telemetry';
 
 const MAX_PAGE_SIZE = 100;
 const SORT_OPTIONS = ['recent_activity', 'ai_usage', 'resumes', 'interviews'] as const;
@@ -95,11 +96,34 @@ export async function GET(request: NextRequest) {
       throw new Error(directoryResult.error?.message || countResult.error?.message);
     }
 
-    const rows = (directoryResult.data || []).map((row: Record<string, unknown>) => ({
-      ...row,
-      public_code: row.public_code || (typeof row.user_id === 'string' ? studentPublicCode(row.user_id) : null),
-      display_name: row.display_name === '未命名用户' ? '未设置姓名' : row.display_name,
-    }));
+    const rawRows = (directoryResult.data || []) as Array<Record<string, unknown>>;
+    const pageUserIds = rawRows
+      .map((r) => (typeof r.user_id === 'string' ? r.user_id : ''))
+      .filter(Boolean);
+    const telemetryMap = await computeStudentTelemetryMap(pageUserIds);
+
+    const rows = rawRows.map((row) => {
+      const uid = typeof row.user_id === 'string' ? row.user_id : '';
+      const t = uid ? telemetryMap.get(uid) : undefined;
+      return {
+        ...row,
+        public_code: row.public_code || (uid ? studentPublicCode(uid) : null),
+        display_name: row.display_name === '未命名用户' ? '未设置姓名' : row.display_name,
+        telemetry: t
+          ? {
+              estimated_minutes: t.estimatedMinutes,
+              active_days: t.activeDays,
+              session_count: t.sessionCount,
+              voice_minutes: t.voiceMinutes,
+              favorites_count: t.favoritesCount,
+              ats_opt_count: t.atsOptCount,
+              paid_amount_minor: t.paidAmountMinor,
+              funnel_stage: t.funnelStage,
+              top_feature: t.topFeatures[0]?.feature ?? null,
+            }
+          : null,
+      };
+    });
 
     return NextResponse.json({
       data: rows,

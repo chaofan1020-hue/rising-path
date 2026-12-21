@@ -1,4 +1,3 @@
-'use client';
-
-export { default } from '../dna-review/page';
-
+export default function AdminDnaRoute() {
+  return null;
+}

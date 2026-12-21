@@ -1,5 +1,3 @@
-import { AdminFinanceWorkspace } from '@/components/admin/finance-workspace';
-
-export default function AdminCreditsPage() {
-  return <AdminFinanceWorkspace />;
+export default function AdminCreditsRoute() {
+  return null;
 }

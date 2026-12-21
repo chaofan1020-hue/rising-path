@@ -61,6 +61,16 @@ export async function getAdminSessionRole(request: Request): Promise<AdminRole> 
  * Split out so one request can parse the cookie once and reuse the result,
  * instead of hitting `admin_sessions` three times per call site.
  */
+const SESSION_MEMORY_TTL_MS = 20_000;
+const activeSessionCache = new Map<
+  string,
+  { resolved: AdminSessionPayload; adminUserId: string; expiresAt: number }
+>();
+
+export function clearAdminSessionMemoryCache(): void {
+  activeSessionCache.clear();
+}
+
 export async function resolveAdminSessionFromPayload(
   payload: AdminSessionPayload | null,
 ): Promise<AdminSessionPayload | null> {
@@ -74,6 +84,13 @@ export async function resolveAdminSessionFromPayload(
     return null;
   }
 
+  const cacheKey = `${payload.sessionId}:${payload.adminUserId}`;
+  const now = Date.now();
+  const cached = activeSessionCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.resolved;
+  }
+
   try {
     const { data, error } = await getSupabaseClient()
       .from('admin_sessions')
@@ -81,12 +98,28 @@ export async function resolveAdminSessionFromPayload(
       .eq('id', payload.sessionId)
       .eq('admin_user_id', payload.adminUserId)
       .maybeSingle();
-    if (error || !data || data.revoked_at) return null;
-    if (new Date(data.expires_at).getTime() <= Date.now()) return null;
+    if (error || !data || data.revoked_at) {
+      activeSessionCache.delete(cacheKey);
+      return null;
+    }
+    const dbExpiresAt = new Date(data.expires_at).getTime();
+    if (dbExpiresAt <= now) {
+      activeSessionCache.delete(cacheKey);
+      return null;
+    }
     const adminUser = Array.isArray(data.admin_users) ? data.admin_users[0] : data.admin_users;
-    if (!adminUser || adminUser.status !== 'active') return null;
+    if (!adminUser || adminUser.status !== 'active') {
+      activeSessionCache.delete(cacheKey);
+      return null;
+    }
     const role = isAdminRole(adminUser.role_key) ? adminUser.role_key : payload.role;
-    return { ...payload, role: role || payload.role };
+    const resolved: AdminSessionPayload = { ...payload, role: role || payload.role };
+    activeSessionCache.set(cacheKey, {
+      resolved,
+      adminUserId: payload.adminUserId,
+      expiresAt: Math.min(dbExpiresAt, now + SESSION_MEMORY_TTL_MS),
+    });
+    return resolved;
   } catch (error) {
     console.error('[Admin Auth] session lookup failed:', error);
     return null;
@@ -129,6 +162,9 @@ export async function issueAdminSession(options: {
 }
 
 export async function revokeAdminSession(sessionId: string): Promise<void> {
+  for (const key of activeSessionCache.keys()) {
+    if (key.startsWith(`${sessionId}:`)) activeSessionCache.delete(key);
+  }
   await getSupabaseClient()
     .from('admin_sessions')
     .update({ revoked_at: new Date().toISOString() })
@@ -137,6 +173,9 @@ export async function revokeAdminSession(sessionId: string): Promise<void> {
 }
 
 export async function revokeAdminSessionsForUser(adminUserId: string): Promise<void> {
+  for (const [key, entry] of activeSessionCache.entries()) {
+    if (entry.adminUserId === adminUserId) activeSessionCache.delete(key);
+  }
   await getSupabaseClient()
     .from('admin_sessions')
     .update({ revoked_at: new Date().toISOString() })

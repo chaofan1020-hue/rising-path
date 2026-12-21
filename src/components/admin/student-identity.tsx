@@ -24,8 +24,11 @@ export function StudentIdentity({
   const unnamed = student.nameSource === 'email' || student.nameSource === 'code' || student.nameSource === 'unknown';
 
   const content = (
-    <div className="flex min-w-0 items-start gap-3">
-      <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-900 text-xs font-medium text-white dark:bg-white dark:text-zinc-900">
+    <div className="flex min-w-0 items-center gap-3">
+      <span
+        className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl text-xs font-bold"
+        style={{ backgroundColor: '#0c1416', color: '#e6fc5c' }}
+      >
         {student.avatarUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={student.avatarUrl} alt="" className="h-full w-full object-cover" />
@@ -35,27 +38,30 @@ export function StudentIdentity({
       </span>
       <span className="min-w-0">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">{student.displayName}</span>
-          {unnamed && student.nameSource === 'email' && (
-            <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">邮箱名</span>
-          )}
-        </span>
-        {!compact && (
-          <span className="mt-1 block space-y-0.5">
-            {showEmail && (
-              <span className="block truncate text-xs text-zinc-600 dark:text-zinc-400">{student.emailHandle}</span>
-            )}
-            {meta ? <span className="block truncate text-xs text-zinc-500">{meta}</span> : null}
-            <span className="block font-mono text-[11px] tracking-wide text-zinc-400">{student.publicCode}</span>
+          <span className="truncate text-[13.5px] font-semibold" style={{ color: 'var(--ops-ink)' }}>
+            {student.displayName}
           </span>
-        )}
+          {unnamed && student.nameSource === 'email' ? (
+            <span
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+              style={{ backgroundColor: 'var(--ops-subtle)', color: 'var(--ops-muted)' }}
+            >
+              邮箱名
+            </span>
+          ) : null}
+        </span>
+        <span className="mt-0.5 block truncate font-mono text-xs" style={{ color: 'var(--ops-muted)' }}>
+          {showEmail ? `${student.emailHandle} · ` : ''}
+          {student.publicCode}
+          {!compact && meta ? ` · ${meta}` : ''}
+        </span>
       </span>
     </div>
   );
 
   if (!href) return content;
   return (
-    <Link href={href} className="block min-w-0 rounded-md hover:bg-zinc-50 dark:hover:bg-zinc-900">
+    <Link href={href} className="block min-w-0 rounded-lg">
       {content}
     </Link>
   );

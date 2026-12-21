@@ -1,17 +1,23 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
-import { Activity, ArrowUpRight, BriefcaseBusiness, FileText, Globe, RefreshCw, Send, Users } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useState } from 'react';
+import {
+  ArrowUpRight,
+  BriefcaseBusiness,
+  Dna,
+  FileText,
+  Inbox,
+  Mic2,
+  RefreshCw,
+  Send,
+  Users,
+} from 'lucide-react';
 import { AdminPageShell } from '@/components/admin/page-shell';
 import {
   AdminBanner,
-  AdminEmptyState,
   AdminKpiCard,
   AdminSectionCard,
   AdminSegmentedTabs,
-  AdminTableSkeleton,
 } from '@/components/admin/ui-primitives';
 import {
   CompactBarList,
@@ -19,8 +25,11 @@ import {
   TrendBars,
   type ServiceHealthData,
 } from '@/components/admin/overview-widgets';
+import { OpsUpgradeInsights } from '@/components/admin/ops-upgrade-insights';
+import { useOpsRouter } from '@/components/admin-shell';
+import { useAdminQuery, writeAdminCache } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
-import { studentDisplayName } from '@/lib/admin-student-identity';
+import { studentDisplayName, studentPublicCode } from '@/lib/admin-student-identity';
 import type { AdminAnalyticsData as AnalyticsData } from '@/lib/admin-analytics';
 
 type RangeKey = '7d' | '30d' | '90d' | 'all';
@@ -29,225 +38,274 @@ const RANGE_TABS: Array<{ id: RangeKey; label: string }> = [
   { id: '7d', label: '近 7 天' },
   { id: '30d', label: '近 30 天' },
   { id: '90d', label: '近 90 天' },
-  { id: 'all', label: '全部' },
+  { id: 'all', label: '全部累计' },
 ];
 
 const fmt = (n: number | null | undefined) => new Intl.NumberFormat('zh-CN').format(Number(n || 0));
 
 export function AdminOverviewPanel({ initialAnalytics }: { initialAnalytics: AnalyticsData | null }) {
-  const [analytics, setAnalytics] = useState<AnalyticsData | null>(initialAnalytics);
-  const [loading, setLoading] = useState(initialAnalytics === null);
-  const [error, setError] = useState('');
+  const { navigate, openStudent } = useOpsRouter();
   const [range, setRange] = useState<RangeKey>('7d');
-  const [health, setHealth] = useState<ServiceHealthData | null>(null);
-  const [healthLoading, setHealthLoading] = useState(true);
-  const skipInitialFetch = useRef(initialAnalytics !== null);
-
-  const fetchAnalytics = useCallback(async (targetRange: RangeKey) => {
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch(`/api/admin/analytics?range=${targetRange}`, { cache: 'no-store' });
-      const json = await response.json();
-      if (!response.ok) throw new Error(json.error?.message || '分析数据加载失败');
-      setAnalytics(json.data || null);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '分析数据加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchHealth = useCallback(async (force = false) => {
-    setHealthLoading(true);
-    try {
-      const response = await fetch(`/api/admin/service-health?range=24h${force ? '&refresh=1' : ''}`, {
-        cache: 'no-store',
-      });
-      const json = await response.json();
-      if (response.ok) setHealth(json.data || null);
-    } catch {
-      // Non-fatal
-    } finally {
-      setHealthLoading(false);
-    }
-  }, []);
+  const [insightsRefresh, setInsightsRefresh] = useState(0);
 
   useEffect(() => {
-    if (skipInitialFetch.current && range === '7d') {
-      skipInitialFetch.current = false;
-      return;
+    if (initialAnalytics) {
+      writeAdminCache('/api/admin/analytics?range=7d', { data: initialAnalytics });
     }
-    void fetchAnalytics(range);
-  }, [fetchAnalytics, range]);
+  }, [initialAnalytics]);
 
-  useEffect(() => {
-    void fetchHealth(false);
-  }, [fetchHealth]);
+  const analyticsQuery = useAdminQuery<{ data: AnalyticsData | null }>(
+    `/api/admin/analytics?range=${range}`,
+    { staleMs: 60_000 },
+  );
+  const healthQuery = useAdminQuery<{ data: ServiceHealthData | null }>(
+    '/api/admin/service-health?range=24h',
+    { staleMs: 45_000 },
+  );
+  const pendingSubQuery = useAdminQuery<{ meta?: { total?: number } }>(
+    '/api/admin/job-submissions?page=1&pageSize=1&status=pending',
+    { staleMs: 45_000 },
+  );
+  const pendingDnaQuery = useAdminQuery<{ items?: unknown[] }>(
+    '/api/admin/dna-feedback?status=pending_review',
+    { staleMs: 45_000 },
+  );
+
+  const analytics = analyticsQuery.data?.data ?? (range === '7d' ? initialAnalytics : null);
+  const pendingSubmissions = Number(pendingSubQuery.data?.meta?.total || 0);
+  const pendingDnaCount = Array.isArray(pendingDnaQuery.data?.items)
+    ? pendingDnaQuery.data.items.length
+    : 0;
+
+  const topRegions = Object.entries(analytics?.charts.jobsByRegion || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6);
+  const topDirections = Object.entries(analytics?.charts.jobsByDirection || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6);
 
   return (
     <AdminPageShell
-      title="运营总览"
-      description="核心业务脉搏、7 日增长趋势与底层服务运行状态"
+      title="全局监控"
       permission={ADMIN_PERMISSIONS.dashboardRead}
+      refreshing={analyticsQuery.refreshing || healthQuery.refreshing}
       tabs={<AdminSegmentedTabs items={RANGE_TABS} value={range} onChange={setRange} />}
       actions={
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-xs"
-          disabled={loading && healthLoading}
-          onClick={() => {
-            void fetchAnalytics(range);
-            void fetchHealth(true);
-          }}
-        >
-          <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          刷新数据
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className="ops-btn"
+            onClick={() => navigate({ view: 'voices' })}
+          >
+            <Mic2 className="h-3.5 w-3.5" />豆包音色台
+          </button>
+          <button
+            type="button"
+            className="ops-btn"
+            onClick={() => {
+              void analyticsQuery.reload(true);
+              void healthQuery.reload(true);
+              void pendingSubQuery.reload(true);
+              void pendingDnaQuery.reload(true);
+              setInsightsRefresh((n) => n + 1);
+            }}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${analyticsQuery.refreshing ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+        </div>
       }
     >
-      <div className="space-y-5">
-        {error && <AdminBanner tone="error" message={error} onDismiss={() => setError('')} />}
+      <div className="mx-auto max-w-[1480px] space-y-6">
+        {analyticsQuery.error ? (
+          <AdminBanner tone="error" message={analyticsQuery.error} />
+        ) : null}
 
-        {loading && !analytics ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {/* 待办与快捷行动条 */}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'sync', sub: 'submissions' })}
+            className="ops-panel flex items-center justify-between px-5 py-4 text-left hover:border-[var(--ops-border-strong)]"
+          >
+            <div className="flex items-center gap-3.5">
+              <span
+                className="flex h-10 w-10 items-center justify-center rounded-xl"
+                style={{ backgroundColor: 'var(--ops-subtle)' }}
+              >
+                <Inbox className="h-5 w-5" style={{ color: pendingSubmissions > 0 ? 'var(--ops-warn)' : 'var(--ops-ink-2)' }} />
+              </span>
+              <div>
+                <div className="text-sm font-semibold">待审岗位投稿</div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--ops-muted)' }}>点击一键审批入库</div>
+              </div>
+            </div>
+            <span className="font-display text-2xl font-bold tabular-nums" style={{ color: pendingSubmissions > 0 ? 'var(--ops-warn)' : 'var(--ops-ink)' }}>
+              {fmt(pendingSubmissions)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'dna' })}
+            className="ops-panel flex items-center justify-between px-5 py-4 text-left hover:border-[var(--ops-border-strong)]"
+          >
+            <div className="flex items-center gap-3.5">
+              <span
+                className="flex h-10 w-10 items-center justify-center rounded-xl"
+                style={{ backgroundColor: 'var(--ops-subtle)' }}
+              >
+                <Dna className="h-5 w-5" style={{ color: pendingDnaCount > 0 ? 'var(--ops-danger)' : 'var(--ops-ink-2)' }} />
+              </span>
+              <div>
+                <div className="text-sm font-semibold">低分面试反馈待审查</div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--ops-muted)' }}>回放对话并校准企业 DNA</div>
+              </div>
+            </div>
+            <span className="font-display text-2xl font-bold tabular-nums" style={{ color: pendingDnaCount > 0 ? 'var(--ops-danger)' : 'var(--ops-ink)' }}>
+              {fmt(pendingDnaCount)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'credits' })}
+            className="ops-panel flex items-center justify-between px-5 py-4 text-left hover:border-[var(--ops-border-strong)]"
+          >
+            <div className="flex items-center gap-3.5">
+              <span
+                className="flex h-10 w-10 items-center justify-center rounded-xl"
+                style={{ backgroundColor: 'var(--ops-lime)', color: '#0b1315' }}
+              >
+                <Users className="h-5 w-5" />
+              </span>
+              <div>
+                <div className="text-sm font-semibold">快捷发放学员积分</div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--ops-muted)' }}>按姓名或邮箱 3 秒直发</div>
+              </div>
+            </div>
+            <ArrowUpRight className="h-5 w-5" style={{ color: 'var(--ops-muted)' }} />
+          </button>
+        </div>
+
+        {/* 核心业务 KPI（支持点击直达对应工作区） */}
+        {!analytics && analyticsQuery.initialLoading ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="admin-surface p-5">
-                <div className="admin-skeleton h-3.5 w-24" />
-                <div className="admin-skeleton mt-4 h-7 w-28" />
-                <div className="admin-skeleton mt-3 h-3 w-36" />
+              <div key={i} className="ops-panel p-6">
+                <div className="ops-skeleton h-4 w-24" />
+                <div className="ops-skeleton mt-4 h-8 w-28" />
+                <div className="ops-skeleton mt-3 h-3.5 w-36" />
               </div>
             ))}
           </div>
         ) : analytics ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <AdminKpiCard
-              label="注册学员"
+              label="注册学员总数"
               value={fmt(analytics.overview.totalUsers)}
-              sub={`当前窗口新增 +${fmt(analytics.overview.recentUsers)} · 活跃 ${fmt(analytics.overview.activeUsers)}`}
-              icon={<Users className="h-3.5 w-3.5" />}
+              sub={`周期新增 +${fmt(analytics.overview.recentUsers)} · 活跃 ${fmt(analytics.overview.activeUsers)}`}
+              icon={<Users className="h-4 w-4" />}
               tone="lime"
+              onClick={() => navigate({ view: 'students' })}
             />
             <AdminKpiCard
-              label="在招岗位库"
+              label="在招有效岗位"
               value={fmt(analytics.overview.totalJobs)}
-              sub={`当前窗口新增 +${fmt(analytics.overview.recentJobs)}`}
-              icon={<BriefcaseBusiness className="h-3.5 w-3.5" />}
+              sub={`周期新入库 +${fmt(analytics.overview.recentJobs)}`}
+              icon={<BriefcaseBusiness className="h-4 w-4" />}
               tone="emerald"
+              onClick={() => navigate({ view: 'jobs' })}
             />
             <AdminKpiCard
-              label="累计简历解析"
+              label="累计解析简历"
               value={fmt(analytics.overview.totalResumes)}
-              sub={`当前窗口新增 +${fmt(analytics.overview.recentResumes)}`}
-              icon={<FileText className="h-3.5 w-3.5" />}
+              sub={`周期新增 +${fmt(analytics.overview.recentResumes)}`}
+              icon={<FileText className="h-4 w-4" />}
+              onClick={() => navigate({ view: 'students' })}
             />
             <AdminKpiCard
-              label="投递追踪记录"
+              label="投递与互动行为"
               value={fmt(analytics.overview.totalApplications)}
-              sub={`当前窗口新增 +${fmt(analytics.overview.recentApplications)}`}
-              icon={<Send className="h-3.5 w-3.5" />}
+              sub={`周期新增 +${fmt(analytics.overview.recentApplications)} · 人均 ${analytics.overview.averageActivityPerActiveUser}`}
+              icon={<Send className="h-4 w-4" />}
             />
           </div>
         ) : null}
 
-        <OverviewHealthPulse health={health} loading={healthLoading} />
+        <OverviewHealthPulse
+          health={healthQuery.data?.data ?? null}
+          loading={healthQuery.initialLoading}
+          onOpenSync={() => navigate({ view: 'sync', sub: 'channels' })}
+        />
 
-        <div className="grid gap-4 lg:grid-cols-5">
+        <OpsUpgradeInsights refreshSignal={insightsRefresh} />
+
+        {analytics ? (
+          <div className="grid gap-5 lg:grid-cols-12">
+            <AdminSectionCard title="近 7 日业务活跃量（简历 + 投递 + AI）" className="lg:col-span-5">
+              <TrendBars days={analytics.charts.dailyStats || []} />
+            </AdminSectionCard>
+
+            <AdminSectionCard title="在招岗位地区 Top 6" className="lg:col-span-3">
+              <CompactBarList items={topRegions} />
+            </AdminSectionCard>
+
+            <AdminSectionCard title="岗位职能分布 Top 6" className="lg:col-span-4">
+              <CompactBarList items={topDirections} />
+            </AdminSectionCard>
+          </div>
+        ) : null}
+
+        {analytics && analytics.userActivity.length > 0 ? (
           <AdminSectionCard
-            className="lg:col-span-3"
-            title="近 7 天核心行为趋势"
-            description="简历上传与岗位投递日度分布"
-            actions={<Activity className="h-4 w-4" style={{ color: 'var(--admin-muted-2)' }} />}
+            noPadding
+            title="周期内高活跃学员（点击行直接打开 360° 档案抽屉）"
+            actions={
+              <button type="button" onClick={() => navigate({ view: 'students' })} className="ops-btn ops-btn-sm">
+                全部学员 <ArrowUpRight className="h-3 w-3" />
+              </button>
+            }
           >
-            {loading && !analytics ? (
-              <div className="admin-skeleton h-44 w-full" />
-            ) : (
-              <TrendBars days={analytics?.charts.dailyStats || []} />
-            )}
-          </AdminSectionCard>
-
-          <AdminSectionCard
-            className="lg:col-span-2"
-            title="热门地区分布"
-            description="按在招岗位数排序（Top 6）"
-            actions={<Globe className="h-4 w-4" style={{ color: 'var(--admin-muted-2)' }} />}
-          >
-            {loading && !analytics ? (
-              <div className="space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="admin-skeleton h-6 w-full" />
-                ))}
-              </div>
-            ) : (
-              <CompactBarList
-                items={Object.entries(analytics?.charts.jobsByRegion || {})
-                  .sort(([, a], [, b]) => b - a)
-                  .slice(0, 6)}
-              />
-            )}
-          </AdminSectionCard>
-        </div>
-
-        <AdminSectionCard
-          title="近期活跃学员"
-          description="点击学员姓名进入个人工作台查看简历、面试与积分明细"
-          noPadding
-          actions={
-            <Button variant="ghost" size="sm" className="h-7 text-xs" asChild>
-              <Link href="/admin/students">
-                全部学员
-                <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
-              </Link>
-            </Button>
-          }
-        >
-          {loading && !analytics ? (
-            <AdminTableSkeleton rows={5} cols={4} />
-          ) : !analytics || analytics.userActivity.length === 0 ? (
-            <AdminEmptyState icon={<Users className="h-5 w-5" />} title="当前时间窗口暂无活跃学员" />
-          ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="ops-table">
                 <thead>
-                  <tr className="text-left">
-                    <th className="px-5 py-2.5">学员</th>
-                    <th className="px-5 py-2.5 text-right">简历</th>
-                    <th className="px-5 py-2.5 text-right">投递</th>
-                    <th className="px-5 py-2.5 text-right">操作</th>
+                  <tr>
+                    <th>学员标识</th>
+                    <th className="text-right">简历数</th>
+                    <th className="text-right">投递数</th>
+                    <th className="text-right">AI 调用</th>
+                    <th className="text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {analytics.userActivity.slice(0, 8).map((user) => (
-                    <tr key={user.userId}>
-                      <td className="px-5 py-3 font-medium">
-                        <Link
-                          href={`/admin/students/${encodeURIComponent(user.userId)}`}
-                          className="hover:underline"
-                          style={{ color: 'var(--admin-ink)' }}
-                        >
-                          {studentDisplayName(user.userName)}
-                        </Link>
+                  {analytics.userActivity.slice(0, 8).map((u) => (
+                    <tr
+                      key={u.userId}
+                      onClick={() => openStudent(u.userId)}
+                      className="cursor-pointer"
+                    >
+                      <td className="font-medium">
+                        {studentDisplayName(u.userName)}
+                        <span className="ml-2 font-mono text-[11px]" style={{ color: 'var(--ops-muted)' }}>
+                          {studentPublicCode(u.userId)}
+                        </span>
                       </td>
-                      <td className="px-5 py-3 text-right tabular-nums">{fmt(user.resumes)}</td>
-                      <td className="px-5 py-3 text-right tabular-nums">{fmt(user.applications)}</td>
-                      <td className="px-5 py-3 text-right">
-                        <Link
-                          href={`/admin/students/${encodeURIComponent(user.userId)}`}
-                          className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
-                          style={{ color: 'var(--admin-muted)' }}
-                        >
-                          查看详情
-                          <ArrowUpRight className="h-3 w-3" />
-                        </Link>
+                      <td className="text-right">{fmt(u.resumes)}</td>
+                      <td className="text-right">{fmt(u.applications)}</td>
+                      <td className="text-right">{fmt(u.aiMatches)}</td>
+                      <td className="text-right">
+                        <span className="text-[13px] font-semibold" style={{ color: 'var(--ops-ink)' }}>
+                          查看档案 →
+                        </span>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </AdminSectionCard>
+          </AdminSectionCard>
+        ) : null}
       </div>
     </AdminPageShell>
   );

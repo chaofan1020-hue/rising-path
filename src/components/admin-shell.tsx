@@ -1,27 +1,40 @@
 'use client';
 
-import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import {
-  ChevronRight,
-  Command,
-  ExternalLink,
-  LogOut,
-  Menu,
-  Moon,
-  Search,
-  Sun,
-  X,
-} from 'lucide-react';
+import { Menu, Search, X } from 'lucide-react';
 import { LiorvixMark } from '@/components/liorvix-mark';
-import { createContext, Suspense, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  adminNavGroups,
-  findAdminNavMeta,
-  isAdminNavActive,
-} from '@/lib/admin-nav';
-import { type AdminPermission } from '@/lib/admin-permission-constants';
+  createContext,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { AdminCommandPalette } from '@/components/admin/command-palette';
+import { OpsLeftRailContent } from '@/components/admin/ops-left-rail';
+import { AdminOverviewPanel } from '@/components/admin/overview-panel';
+import { OpsStudentsView } from '@/components/admin/ops-students-view';
+import { OpsStudentDrawer } from '@/components/admin/ops-student-drawer';
+import { OpsJobsView } from '@/components/admin/ops-jobs-view';
+import { OpsSyncView } from '@/components/admin/ops-sync-view';
+import { OpsDnaView } from '@/components/admin/ops-dna-view';
+import { OpsVoicesView } from '@/components/admin/ops-voices-view';
+import { OpsCreditsView } from '@/components/admin/ops-credits-view';
+import { OpsBillingView } from '@/components/admin/ops-billing-view';
+import { OpsSystemView } from '@/components/admin/ops-system-view';
+import {
+  OPS_NAV_ITEMS,
+  OPS_NAV_SECTIONS,
+  buildOpsUrl,
+  parseOpsLocation,
+  type OpsRouteState,
+  type OpsViewId,
+} from '@/lib/admin-nav';
+import type { AdminPermission } from '@/lib/admin-permission-constants';
+import type { AdminAnalyticsData } from '@/lib/admin-analytics';
 
 interface AdminPermissionContextValue {
   role: string | null;
@@ -33,7 +46,7 @@ interface AdminPermissionContextValue {
 const AdminPermissionContext = createContext<AdminPermissionContextValue>({
   role: null,
   permissions: new Set(),
-  loading: true,
+  loading: false,
   hasPermission: () => false,
 });
 
@@ -41,25 +54,36 @@ export function useAdminPermissions() {
   return useContext(AdminPermissionContext);
 }
 
-function roleLabel(role: string | null): string {
-  if (role === 'super_admin' || role === 'legacy_super_admin') return '超级管理员';
-  if (role === 'content_admin') return '内容管理员';
-  if (role === 'support_admin') return '支持管理员';
-  return '管理员';
+interface OpsRouterContextValue {
+  route: OpsRouteState;
+  navigate: (next: OpsRouteState, replace?: boolean) => void;
+  openStudent: (userId: string, sub?: string) => void;
+}
+
+const OpsRouterContext = createContext<OpsRouterContextValue>({
+  route: { view: 'overview' },
+  navigate: () => {},
+  openStudent: () => {},
+});
+
+export function useOpsRouter() {
+  return useContext(OpsRouterContext);
 }
 
 export function AdminShell({
   role,
   permissions,
+  initialAnalytics = null,
   children,
 }: {
   role: string | null;
   permissions: AdminPermission[];
-  children: React.ReactNode;
+  initialAnalytics?: AdminAnalyticsData | null;
+  children: ReactNode;
 }) {
   return (
-    <Suspense fallback={<div className="min-h-screen" style={{ background: '#f6f8f7' }} />}>
-      <AdminShellInner role={role} permissions={permissions}>
+    <Suspense fallback={<div className="min-h-screen bg-[#f4f5f2]" />}>
+      <AdminShellInner role={role} permissions={permissions} initialAnalytics={initialAnalytics}>
         {children}
       </AdminShellInner>
     </Suspense>
@@ -69,83 +93,113 @@ export function AdminShell({
 function AdminShellInner({
   role,
   permissions: permissionKeys,
+  initialAnalytics,
   children,
 }: {
   role: string | null;
   permissions: AdminPermission[];
-  children: React.ReactNode;
+  initialAnalytics: AdminAnalyticsData | null;
+  children: ReactNode;
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const isLogin = pathname === '/admin/login';
+
+  const initialRoute = useMemo(
+    () => parseOpsLocation(pathname || '/admin', searchParams?.toString() || ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isLogin],
+  );
+
+  const [route, setRoute] = useState<OpsRouteState>(initialRoute);
+  const [visited, setVisited] = useState<Set<OpsViewId>>(() => new Set([initialRoute.view]));
+  const [drawerStudent, setDrawerStudent] = useState<{ id: string; tab: string } | null>(() =>
+    initialRoute.studentId ? { id: initialRoute.studentId, tab: initialRoute.sub || 'overview' } : null,
+  );
+  const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [cmdQuery, setCmdQuery] = useState('');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem('lrx_theme');
-      if (saved === 'dark' || saved === 'light') {
-        setTheme(saved);
-        return;
-      }
+      const saved = window.localStorage.getItem('lrx_ops_theme') || window.localStorage.getItem('lrx_theme');
+      if (saved === 'dark' || saved === 'light') setTheme(saved);
+      if (window.localStorage.getItem('lrx_ops_rail') === '1') setCollapsed(true);
     } catch {}
-    if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      setTheme('dark');
-    }
   }, []);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setCmdOpen((prev) => !prev);
-        setCmdQuery('');
-      } else if (event.key === 'Escape') {
-        setCmdOpen(false);
-      }
+    if (isLogin) return undefined;
+    const onPopState = () => {
+      const next = parseOpsLocation(window.location.pathname, window.location.search);
+      setRoute(next);
+      setVisited((prev) => (prev.has(next.view) ? prev : new Set(prev).add(next.view)));
+      setDrawerStudent(next.studentId ? { id: next.studentId, tab: next.sub || 'overview' } : null);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isLogin]);
+
+  const navigate = useCallback((next: OpsRouteState, replace = false) => {
+    setRoute(next);
+    setVisited((prev) => (prev.has(next.view) ? prev : new Set(prev).add(next.view)));
+    setDrawerStudent(next.studentId ? { id: next.studentId, tab: next.sub || 'overview' } : null);
+    setMobileOpen(false);
+    if (typeof window !== 'undefined') {
+      const url = buildOpsUrl(next);
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (url !== current) {
+        if (replace) window.history.replaceState(null, '', url);
+        else window.history.pushState(null, '', url);
+      }
+    }
   }, []);
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    try {
-      window.localStorage.setItem('lrx_theme', next);
-    } catch {}
-  };
+  const openStudent = useCallback((userId: string, sub = 'overview') => {
+    setDrawerStudent({ id: userId, tab: sub });
+  }, []);
 
   const permissions = useMemo(() => new Set(permissionKeys), [permissionKeys]);
   const permissionContext = useMemo<AdminPermissionContextValue>(
-    () => ({
-      role,
-      permissions,
-      loading: false,
-      hasPermission: (permission) => permissions.has(permission),
-    }),
+    () => ({ role, permissions, loading: false, hasPermission: (p) => permissions.has(p) }),
     [permissions, role],
   );
+  const routerContext = useMemo<OpsRouterContextValue>(
+    () => ({ route, navigate, openStudent }),
+    [navigate, openStudent, route],
+  );
 
-  const visibleGroups = useMemo(
+  const visibleSections = useMemo(
     () =>
-      adminNavGroups
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => permissions.has(item.permission)),
-        }))
-        .filter((group) => group.items.length > 0),
+      OPS_NAV_SECTIONS.map((sec) => ({
+        ...sec,
+        items: sec.items.filter((item) => item.permissions.some((p) => permissions.has(p))),
+      })).filter((sec) => sec.items.length > 0),
     [permissions],
   );
 
-  const breadcrumb = findAdminNavMeta(pathname, searchParams);
-
-  const signOut = async () => {
-    await fetch('/api/admin/password', { method: 'DELETE' });
-    window.location.href = '/admin/login';
-  };
+  useEffect(() => {
+    if (isLogin) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+        return;
+      }
+      if (e.altKey && /^[1-9]$/.test(e.key)) {
+        const hit = OPS_NAV_ITEMS.find(
+          (item) => item.shortcut === e.key && item.permissions.some((p) => permissions.has(p)),
+        );
+        if (hit) {
+          e.preventDefault();
+          navigate({ view: hit.id });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isLogin, navigate, permissions]);
 
   if (isLogin) {
     return (
@@ -155,215 +209,160 @@ function AdminShellInner({
     );
   }
 
-  const renderNavGroups = (onNavigate?: () => void) => (
-    <div className="space-y-5">
-      {visibleGroups.map((group) => (
-        <div key={group.id}>
-          <div
-            className="px-3 pb-1.5 text-[10px] font-semibold tracking-[0.08em] uppercase"
-            style={{ color: 'var(--admin-muted-2)' }}
-          >
-            {group.label}
-          </div>
-          <div className="space-y-0.5">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const active = isAdminNavActive(pathname, searchParams, item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  onClick={onNavigate}
-                  data-active={active ? 'true' : 'false'}
-                  className="admin-nav-link flex min-w-0 items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium"
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    try { window.localStorage.setItem('lrx_ops_theme', next); } catch {}
+  };
+
+  const toggleRail = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem('lrx_ops_rail', next ? '1' : '0'); } catch {}
+      return next;
+    });
+  };
+
+  const signOut = () => {
+    void fetch('/api/admin/password', { method: 'DELETE' }).finally(() => {
+      window.location.href = '/admin/login';
+    });
+  };
 
   return (
-    <div data-admin-shell data-admin-theme={theme} className="min-h-screen">
-      <header
-        className="fixed inset-x-0 top-0 z-50 h-13 border-b backdrop-blur-md"
-        style={{
-          backgroundColor: theme === 'dark' ? 'rgba(12, 27, 30, 0.88)' : 'rgba(255, 255, 255, 0.88)',
-          borderColor: 'var(--admin-line)',
-        }}
-      >
-        <div className="flex h-full min-w-0 items-center justify-between gap-3 px-4 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border md:hidden"
-              style={{ borderColor: 'var(--admin-line)', backgroundColor: 'var(--admin-sur-2)' }}
-              onClick={() => setMobileOpen((open) => !open)}
-              aria-label={mobileOpen ? '关闭导航' : '打开导航'}
-              aria-expanded={mobileOpen}
-            >
-              {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+    <AdminPermissionContext.Provider value={permissionContext}>
+      <OpsRouterContext.Provider value={routerContext}>
+        <div
+          data-admin-shell
+          data-ops-console
+          data-admin-theme={theme}
+          data-ops-theme={theme}
+          className={theme === 'dark' ? 'dark min-h-screen' : 'min-h-screen'}
+        >
+          <div
+            className="flex h-14 items-center justify-between border-b px-4 md:hidden"
+            style={{ backgroundColor: 'var(--ops-rail-bg)', borderColor: 'var(--ops-rail-border)', color: 'var(--ops-rail-ink)' }}
+          >
+            <button type="button" onClick={() => setMobileOpen((p) => !p)} className="ops-rail-btn">
+              {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}菜单
             </button>
-
-            <Link href="/admin" className="flex shrink-0 items-center gap-2.5">
+            <span className="inline-flex items-center gap-2 font-display text-sm font-bold">
               <span
                 className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{
-                  backgroundColor: theme === 'dark' ? '#FFFFFF' : '#111111',
-                  color: theme === 'dark' ? '#111111' : '#FFFFFF',
-                }}
+                style={{ backgroundColor: '#FFFFFF', color: '#111111' }}
               >
-                <LiorvixMark className="h-2.5 w-5" />
+                <LiorvixMark className="h-2.5 w-4" />
               </span>
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-sm font-bold tracking-tight" style={{ color: 'var(--admin-ink)' }}>
-                  Liorvix
-                </span>
-                <span
-                  className="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider uppercase sm:inline"
-                  style={{ backgroundColor: 'var(--admin-sur-2)', color: 'var(--admin-muted)' }}
-                >
-                  Console
-                </span>
-              </div>
-            </Link>
+              Liorvix
+            </span>
+            <button type="button" onClick={() => setCmdOpen(true)} className="ops-rail-icon-btn" aria-label="搜索">
+              <Search className="h-4 w-4" />
+            </button>
+          </div>
 
-            <div className="hidden items-center gap-1.5 pl-2 text-xs md:flex" style={{ color: 'var(--admin-muted)' }}>
-              <span className="opacity-35">/</span>
-              <span>{breadcrumb.groupLabel}</span>
-              <ChevronRight className="h-3.5 w-3.5 opacity-50" />
-              <span className="font-semibold" style={{ color: 'var(--admin-ink)' }}>
-                {breadcrumb.itemLabel}
-              </span>
+          <aside
+            className={`fixed inset-y-0 left-0 z-30 hidden flex-col overflow-hidden border-r md:flex ${collapsed ? 'w-[72px]' : 'w-64'}`}
+            style={{ backgroundColor: 'var(--ops-rail-bg)', borderColor: 'var(--ops-rail-border)' }}
+          >
+            <OpsLeftRailContent
+              compact={collapsed}
+              role={role}
+              theme={theme}
+              activeView={route.view}
+              sections={visibleSections}
+              onNavigate={navigate}
+              onToggleRail={toggleRail}
+              onOpenCommand={() => setCmdOpen(true)}
+              onToggleTheme={toggleTheme}
+              onSignOut={signOut}
+            />
+          </aside>
+
+          {mobileOpen ? (
+            <div
+              className="fixed inset-0 top-14 z-40 flex flex-col border-t md:hidden"
+              style={{ backgroundColor: 'var(--ops-rail-bg)', borderColor: 'var(--ops-rail-border)' }}
+            >
+              <OpsLeftRailContent
+                compact={false}
+                role={role}
+                theme={theme}
+                activeView={route.view}
+                sections={visibleSections}
+                onNavigate={navigate}
+                onToggleRail={toggleRail}
+                onOpenCommand={() => setCmdOpen(true)}
+                onToggleTheme={toggleTheme}
+                onSignOut={signOut}
+              />
             </div>
-          </div>
+          ) : null}
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCmdQuery('');
-                setCmdOpen(true);
-              }}
-              className="hidden h-8 items-center gap-2 rounded-lg border px-2.5 text-xs transition-colors sm:inline-flex"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur-2)',
-                color: 'var(--admin-muted)',
-              }}
-              title="快速跳转 (Ctrl/⌘ + K)"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">快速跳转…</span>
-              <kbd
-                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px]"
-                style={{ backgroundColor: 'var(--admin-sur)', color: 'var(--admin-muted-2)' }}
-              >
-                <Command className="h-2.5 w-2.5" />K
-              </kbd>
-            </button>
+          <main className={collapsed ? 'md:pl-[72px]' : 'md:pl-64'}>
+            {visited.has('overview') && (
+              <div className={route.view === 'overview' ? 'block' : 'hidden'}>
+                <AdminOverviewPanel initialAnalytics={initialAnalytics} />
+              </div>
+            )}
+            {visited.has('students') && (
+              <div className={route.view === 'students' ? 'block' : 'hidden'}>
+                <OpsStudentsView />
+              </div>
+            )}
+            {visited.has('jobs') && (
+              <div className={route.view === 'jobs' ? 'block' : 'hidden'}>
+                <OpsJobsView />
+              </div>
+            )}
+            {visited.has('sync') && (
+              <div className={route.view === 'sync' ? 'block' : 'hidden'}>
+                <OpsSyncView />
+              </div>
+            )}
+            {visited.has('dna') && (
+              <div className={route.view === 'dna' ? 'block' : 'hidden'}>
+                <OpsDnaView />
+              </div>
+            )}
+            {visited.has('voices') && (
+              <div className={route.view === 'voices' ? 'block' : 'hidden'}>
+                <OpsVoicesView isActive={route.view === 'voices'} />
+              </div>
+            )}
+            {visited.has('credits') && (
+              <div className={route.view === 'credits' ? 'block' : 'hidden'}>
+                <OpsCreditsView />
+              </div>
+            )}
+            {visited.has('billing') && (
+              <div className={route.view === 'billing' ? 'block' : 'hidden'}>
+                <OpsBillingView />
+              </div>
+            )}
+            {visited.has('system') && (
+              <div className={route.view === 'system' ? 'block' : 'hidden'}>
+                <OpsSystemView />
+              </div>
+            )}
+          </main>
 
-            <span
-              className="hidden rounded-full border px-2.5 py-1 text-[11px] font-medium lg:inline-flex"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur-2)',
-                color: 'var(--admin-muted)',
-              }}
-            >
-              {roleLabel(role)}
-            </span>
+          <OpsStudentDrawer
+            userId={drawerStudent?.id ?? null}
+            initialTab={drawerStudent?.tab ?? 'overview'}
+            onClose={() => {
+              setDrawerStudent(null);
+              if (route.studentId) navigate({ view: 'students' }, true);
+            }}
+          />
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur-2)',
-                color: 'var(--admin-ink)',
-              }}
-              aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
-            >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
-
-            <Link
-              href="/app"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur-2)',
-                color: 'var(--admin-ink)',
-              }}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">产品端</span>
-            </Link>
-
-            <button
-              type="button"
-              onClick={() => void signOut()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors hover:opacity-80"
-              style={{ borderColor: 'var(--admin-line)', color: 'var(--admin-muted)' }}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">退出</span>
-            </button>
-          </div>
+          <AdminCommandPalette
+            open={cmdOpen}
+            onClose={() => setCmdOpen(false)}
+            onNavigate={navigate}
+            permissions={permissions}
+          />
         </div>
-      </header>
-
-      <aside
-        className="fixed inset-y-13 left-0 z-40 hidden w-56 flex-col justify-between border-r md:flex"
-        style={{ backgroundColor: 'var(--admin-sur)', borderColor: 'var(--admin-line)' }}
-      >
-        <nav className="flex-1 overflow-y-auto px-3 py-4" aria-label="管理员导航">
-          {renderNavGroups()}
-        </nav>
-        <div
-          className="border-t px-4 py-3 text-[11px]"
-          style={{ borderColor: 'var(--admin-line-soft)', color: 'var(--admin-muted-2)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span>Liorvix Ops</span>
-            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              在线
-            </span>
-          </div>
-        </div>
-      </aside>
-
-      {mobileOpen && (
-        <div
-          className="fixed inset-x-0 bottom-0 top-13 z-40 border-t md:hidden"
-          style={{ backgroundColor: 'var(--admin-sur)', borderColor: 'var(--admin-line)' }}
-        >
-          <nav className="h-full overflow-y-auto p-4" aria-label="管理员导航">
-            {renderNavGroups(() => setMobileOpen(false))}
-          </nav>
-        </div>
-      )}
-
-      <AdminCommandPalette
-        open={cmdOpen}
-        query={cmdQuery}
-        onQueryChange={setCmdQuery}
-        onClose={() => setCmdOpen(false)}
-        permissions={permissions}
-      />
-
-      <AdminPermissionContext.Provider value={permissionContext}>
-        <main className="min-h-[calc(100vh-3.25rem)] pt-13 md:pl-56">{children}</main>
-      </AdminPermissionContext.Provider>
-    </div>
+      </OpsRouterContext.Provider>
+    </AdminPermissionContext.Provider>
   );
 }

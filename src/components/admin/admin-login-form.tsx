@@ -180,26 +180,18 @@ export function AdminLoginForm({
       data-admin-theme={theme}
       className="admin-login-canvas relative flex min-h-screen w-full flex-col justify-between overflow-x-hidden"
     >
-      {/* Subtle architectural background grid */}
       <div aria-hidden="true" className="admin-login-grid pointer-events-none absolute inset-0" />
-
-      {/* Quiet vertical architectural framing rails on desktop */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-y-0 left-1/2 hidden w-[460px] -translate-x-1/2 border-x sm:block"
-        style={{
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(7, 30, 34, 0.045)',
-        }}
+        style={{ borderColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(7, 30, 34, 0.045)' }}
       />
 
-      {/* Minimal top chrome */}
       <header className="relative z-10 flex items-center justify-between px-6 py-5 sm:px-10 sm:py-7">
         <Link
           href="/"
           className="group inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors"
-          style={{
-            color: isDark ? 'rgba(237, 244, 242, 0.56)' : 'rgba(7, 30, 34, 0.55)',
-          }}
+          style={{ color: isDark ? 'rgba(237, 244, 242, 0.56)' : 'rgba(7, 30, 34, 0.55)' }}
         >
           <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-200 group-hover:-translate-x-0.5" />
           <span className="transition-colors group-hover:text-[var(--admin-ink)]">返回工作台</span>
@@ -215,26 +207,12 @@ export function AdminLoginForm({
         </button>
       </header>
 
-      {/* Centered sculptural login stage */}
       <main className="relative z-10 mx-auto my-auto flex w-full max-w-[460px] flex-col items-center px-5 py-6 sm:px-6">
         <div className="admin-login-enter relative w-full max-w-[412px]">
-          {/* Subtle architectural corner ticks */}
-          <span
-            aria-hidden="true"
-            className="admin-login-tick -top-2.5 -left-2.5 hidden sm:block"
-          />
-          <span
-            aria-hidden="true"
-            className="admin-login-tick -top-2.5 -right-2.5 hidden sm:block"
-          />
-          <span
-            aria-hidden="true"
-            className="admin-login-tick -bottom-2.5 -left-2.5 hidden sm:block"
-          />
-          <span
-            aria-hidden="true"
-            className="admin-login-tick -right-2.5 -bottom-2.5 hidden sm:block"
-          />
+          <span aria-hidden="true" className="admin-login-tick -top-2.5 -left-2.5 hidden sm:block" />
+          <span aria-hidden="true" className="admin-login-tick -top-2.5 -right-2.5 hidden sm:block" />
+          <span aria-hidden="true" className="admin-login-tick -bottom-2.5 -left-2.5 hidden sm:block" />
+          <span aria-hidden="true" className="admin-login-tick -right-2.5 -bottom-2.5 hidden sm:block" />
 
           <div className="admin-login-card relative rounded-[22px] px-7 py-8 sm:px-9 sm:py-10">
             {/* Centered brand lockup & editorial heading */}
@@ -244,18 +222,16 @@ export function AdminLoginForm({
                 style={
                   isDark
                     ? {
-                        background: 'linear-gradient(180deg, #162B30 0%, #0D1C20 100%)',
-                        color: '#E8FE64',
-                        border: '1px solid rgba(232, 254, 100, 0.22)',
-                        boxShadow:
-                          'inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 26px -12px rgba(0, 0, 0, 0.75)',
+                        backgroundColor: '#FFFFFF',
+                        color: '#111111',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        boxShadow: '0 12px 26px -12px rgba(0, 0, 0, 0.75)',
                       }
                     : {
-                        background: 'linear-gradient(180deg, #132A30 0%, #071619 100%)',
+                        backgroundColor: '#111111',
                         color: '#FFFFFF',
-                        border: '1px solid rgba(7, 30, 34, 0.9)',
-                        boxShadow:
-                          'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 24px -12px rgba(7, 30, 34, 0.45)',
+                        border: '1px solid #111111',
+                        boxShadow: '0 12px 24px -12px rgba(0, 0, 0, 0.35)',
                       }
                 }
               >

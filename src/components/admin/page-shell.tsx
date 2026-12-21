@@ -11,24 +11,20 @@ export function AdminPageShell({
   permission,
   tabs,
   actions,
+  refreshing = false,
+  fullHeight = false,
   children,
 }: {
   title: string;
-  description: string;
+  description?: string;
   permission?: AdminPermission | AdminPermission[];
   tabs?: ReactNode;
   actions?: ReactNode;
+  refreshing?: boolean;
+  fullHeight?: boolean;
   children: ReactNode;
 }) {
-  const { loading, hasPermission } = useAdminPermissions();
-
-  if (loading) {
-    return (
-      <div className="flex min-h-80 items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--admin-muted)' }} />
-      </div>
-    );
-  }
+  const { hasPermission } = useAdminPermissions();
 
   const permitted =
     !permission
@@ -39,16 +35,14 @@ export function AdminPageShell({
 
   if (!permitted) {
     return (
-      <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-        <div
-          className="admin-surface flex flex-col items-center justify-center px-6 py-16 text-center"
-        >
-          <ShieldAlert className="mb-3 h-7 w-7" style={{ color: 'var(--admin-muted-2)' }} />
-          <p className="text-sm font-semibold" style={{ color: 'var(--admin-ink)' }}>
-            当前账号无权访问此工作区
+      <div className="p-8">
+        <div className="ops-panel flex flex-col items-center justify-center px-8 py-20 text-center">
+          <ShieldAlert className="mb-3 h-8 w-8" style={{ color: 'var(--ops-muted)' }} />
+          <p className="text-base font-semibold" style={{ color: 'var(--ops-ink)' }}>
+            当前管理员角色无此模块访问权限
           </p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--admin-muted)' }}>
-            如需开通权限，请联系超级管理员调整角色配置。
+          <p className="mt-1.5 text-[13.5px]" style={{ color: 'var(--ops-muted)' }}>
+            如需开通权限，请联系超级管理员在「系统与安全」中调整角色。
           </p>
         </div>
       </div>
@@ -56,33 +50,49 @@ export function AdminPageShell({
   }
 
   return (
-    <div className="min-h-[calc(100vh-3.25rem)]">
-      <div
-        className="border-b"
+    <div className={`flex flex-col ${fullHeight ? 'h-screen overflow-hidden' : 'min-h-screen'}`}>
+      <header
+        className="sticky top-0 z-20 shrink-0 border-b px-6 py-4 sm:px-8 sm:py-5"
         style={{
-          borderColor: 'var(--admin-line)',
-          backgroundColor: 'var(--admin-sur)',
+          backgroundColor: 'var(--ops-panel)',
+          borderColor: 'var(--ops-border)',
         }}
       >
-        <div className="mx-auto flex max-w-[1360px] flex-col gap-3 px-4 py-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[1480px] flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-4">
             <div className="min-w-0">
-              <h1
-                className="truncate text-lg font-semibold tracking-tight sm:text-xl"
-                style={{ color: 'var(--admin-ink)' }}
-              >
-                {title}
-              </h1>
-              <p className="mt-0.5 truncate text-xs" style={{ color: 'var(--admin-muted)' }}>
-                {description}
-              </p>
+              <div className="flex items-center gap-2.5">
+                <h1
+                  className="font-display truncate text-xl font-semibold tracking-tight sm:text-[23px]"
+                  style={{ color: 'var(--ops-ink)' }}
+                >
+                  {title}
+                </h1>
+                {refreshing ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
+                    style={{ backgroundColor: 'var(--ops-subtle)', color: 'var(--ops-muted)' }}
+                  >
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    同步中
+                  </span>
+                ) : null}
+              </div>
+              {description ? (
+                <p className="mt-1 truncate text-[13px]" style={{ color: 'var(--ops-muted)' }}>
+                  {description}
+                </p>
+              ) : null}
             </div>
-            {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+            {tabs ? <div className="shrink-0">{tabs}</div> : null}
           </div>
-          {tabs ? <div className="pt-0.5">{tabs}</div> : null}
+          {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2.5">{actions}</div> : null}
         </div>
+      </header>
+
+      <div className={fullHeight ? 'flex-1 overflow-hidden' : 'flex-1 px-6 py-6 sm:px-8 sm:py-7'}>
+        {children}
       </div>
-      <div className="mx-auto max-w-[1360px] px-4 py-5 sm:px-6 sm:py-6">{children}</div>
     </div>
   );
 }

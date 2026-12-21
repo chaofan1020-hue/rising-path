@@ -4,6 +4,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { adminMigrationUnavailable } from '@/lib/admin-dependency-status';
 import { resolveStudentDisplayName, studentEmailHandle, studentPublicCode } from '@/lib/admin-student-identity';
+import { computeStudentTelemetryMap } from '@/lib/admin-student-telemetry';
 import { deleteResumeFile } from '@/lib/resume-storage';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
   try {
     const client = getSupabaseClient();
-    const [profileResult, resumeIdentityResult, emailResult, usageResult, featureResult, eventsResult, resumesResult, applicationsResult, interviewsResult, matchesResult] = await Promise.all([
+    const [profileResult, resumeIdentityResult, emailResult, usageResult, featureResult, eventsResult, resumesResult, applicationsResult, interviewsResult, matchesResult, telemetryMap, authUserRes] = await Promise.all([
       client.from('profiles').select('id,display_name,avatar_url,preferred_region,created_at,updated_at').eq('id', userId).maybeSingle(),
       client.from('resumes').select('profile,segmentation,user_info,updated_at').eq('user_id', userId).order('updated_at', { ascending: false }).limit(1),
       client.rpc('get_auth_user_email_parts', { p_user_id: userId }),
@@ -36,6 +37,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       countRows('applications', userId),
       countRows('interview_sessions', userId),
       countRows('ai_matches', userId),
+      computeStudentTelemetryMap([userId]),
+      client.auth.admin.getUserById(userId).catch(() => ({ data: { user: null }, error: null })),
     ]);
     if (profileResult.error || resumeIdentityResult.error || usageResult.error || featureResult.error || eventsResult.error || resumesResult.error || applicationsResult.error || interviewsResult.error || matchesResult.error) {
       throw new Error(profileResult.error?.message || resumeIdentityResult.error?.message || usageResult.error?.message || featureResult.error?.message || eventsResult.error?.message || resumesResult.error?.message || applicationsResult.error?.message || interviewsResult.error?.message || matchesResult.error?.message);
@@ -71,6 +74,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           careerStage: segmentationJson?.careerStage || null,
           createdAt: profileResult.data?.created_at || null,
           updatedAt: profileResult.data?.updated_at || null,
+          lastSignInAt: authUserRes.data?.user?.last_sign_in_at || null,
         },
         business: {
           resumes: resumesResult.count || 0,
@@ -78,6 +82,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           interviews: interviewsResult.count || 0,
           aiMatches: matchesResult.count || 0,
         },
+        telemetry: telemetryMap.get(userId) || null,
         usage: usageResult.data?.[0] || null,
         features: featureResult.data || [],
         recentEvents: eventsResult.data || [],

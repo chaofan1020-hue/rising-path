@@ -1,0 +1,387 @@
+/* ==========================================================================
+ * Liorvix Ops Studio — Authentic Brand Palette & Generous Executive Scale
+ * Brand Identity: Matte Obsidian (#0B1315) + Warm Alabaster (#F4F5F2) +
+ *                 Signature Electric Lime (#E6FC5C)
+ * Performance: 0ms click transitions, zero backdrop-blur compositing stutter.
+ * ========================================================================== */
+
+[data-ops-console],
+[data-ops-login] {
+  --ops-canvas: #f4f5f2;
+  --ops-panel: #ffffff;
+  --ops-subtle: #eff1ec;
+  --ops-hover: #f3f5f0;
+  --ops-active: #e7eae2;
+  --ops-border: rgba(12, 24, 26, 0.09);
+  --ops-border-strong: rgba(12, 24, 26, 0.18);
+  --ops-ink: #0c181a;
+  --ops-ink-2: #344447;
+  --ops-muted: #5d6e71;
+  --ops-muted-2: #879699;
+
+  /* Signature Liorvix brand tokens (zero generic blue!) */
+  --ops-lime: #e6fc5c;
+  --ops-lime-deep: #d2ea3a;
+  --ops-lime-soft: rgba(230, 252, 92, 0.28);
+  --ops-lime-ink: #273300;
+  --ops-accent: #0d181b;
+  --ops-accent-hover: #18292e;
+  --ops-accent-fg: #ffffff;
+  --ops-accent-soft: #eef2e3;
+  --ops-accent-ink: #0c181a;
+
+  /* Matte Obsidian Left Rail (iconic Liorvix contrast in both themes) */
+  --ops-rail-bg: #0c1416;
+  --ops-rail-surface: #142023;
+  --ops-rail-hover: #1a282c;
+  --ops-rail-border: rgba(255, 255, 255, 0.08);
+  --ops-rail-ink: #f3f6f4;
+  --ops-rail-muted: #93a6a3;
+  --ops-rail-muted-2: #627673;
+
+  --ops-danger: #dc2626;
+  --ops-danger-soft: rgba(220, 38, 38, 0.09);
+  --ops-ok: #059669;
+  --ops-ok-soft: rgba(5, 150, 105, 0.1);
+  --ops-warn: #d97706;
+  --ops-warn-soft: rgba(217, 119, 6, 0.11);
+
+  --ops-shadow: 0 1px 2px rgba(12, 24, 26, 0.04), 0 8px 24px -14px rgba(12, 24, 26, 0.09);
+  --ops-shadow-lg: 0 20px 50px -16px rgba(12, 24, 26, 0.22);
+
+  /* Legacy bridge */
+  --admin-bg: var(--ops-canvas);
+  --admin-sur: var(--ops-panel);
+  --admin-sur-2: var(--ops-subtle);
+  --admin-sur-hover: var(--ops-hover);
+  --admin-ink: var(--ops-ink);
+  --admin-muted: var(--ops-muted);
+  --admin-muted-2: var(--ops-muted-2);
+  --admin-line: var(--ops-border);
+  --admin-line-soft: var(--ops-border);
+
+  background-color: var(--ops-canvas);
+  color: var(--ops-ink);
+  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-ops-console][data-ops-theme='dark'],
+[data-ops-login][data-ops-theme='dark'] {
+  --ops-canvas: #080d0e;
+  --ops-panel: #101719;
+  --ops-subtle: #162023;
+  --ops-hover: #1b272a;
+  --ops-active: #223135;
+  --ops-border: rgba(240, 246, 244, 0.09);
+  --ops-border-strong: rgba(240, 246, 244, 0.18);
+  --ops-ink: #f2f6f4;
+  --ops-ink-2: #c9d5d2;
+  --ops-muted: #8fa29e;
+  --ops-muted-2: #607370;
+
+  --ops-lime: #e6fc5c;
+  --ops-lime-deep: #d6ef3c;
+  --ops-lime-soft: rgba(230, 252, 92, 0.14);
+  --ops-lime-ink: #e6fc5c;
+  --ops-accent: #e6fc5c;
+  --ops-accent-hover: #d6ef3c;
+  --ops-accent-fg: #080d0e;
+  --ops-accent-soft: rgba(230, 252, 92, 0.14);
+  --ops-accent-ink: #e6fc5c;
+
+  --ops-rail-bg: #070b0c;
+  --ops-rail-surface: #111a1c;
+  --ops-rail-hover: #172326;
+  --ops-rail-border: rgba(255, 255, 255, 0.08);
+  --ops-rail-ink: #f2f6f4;
+  --ops-rail-muted: #8fa29e;
+  --ops-rail-muted-2: #5d706d;
+
+  --ops-danger: #f87171;
+  --ops-danger-soft: rgba(239, 68, 68, 0.15);
+  --ops-ok: #34d399;
+  --ops-ok-soft: rgba(16, 185, 129, 0.15);
+  --ops-warn: #fbbf24;
+  --ops-warn-soft: rgba(245, 158, 11, 0.15);
+
+  --ops-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 30px -16px rgba(0, 0, 0, 0.55);
+  --ops-shadow-lg: 0 24px 60px -14px rgba(0, 0, 0, 0.72);
+  color-scheme: dark;
+}
+
+/* Instant zero-lag pointer ergonomics */
+[data-ops-console] button,
+[data-ops-console] a,
+[data-ops-console] select,
+[data-ops-console] [role='button'],
+[data-ops-login] button {
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-ops-console] button:disabled,
+[data-ops-console] select:disabled,
+[data-ops-login] button:disabled {
+  cursor: not-allowed;
+  opacity: 0.46;
+}
+
+/* Elevated Sculpted Surfaces */
+.ops-panel {
+  background-color: var(--ops-panel);
+  border: 1px solid var(--ops-border);
+  border-radius: 16px;
+  box-shadow: var(--ops-shadow);
+}
+
+.ops-inset {
+  background-color: var(--ops-subtle);
+  border: 1px solid var(--ops-border);
+  border-radius: 12px;
+}
+
+/* Generous, Tactile Buttons (instant 60ms press response) */
+.ops-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 15px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 10px;
+  border: 1px solid var(--ops-border);
+  background-color: var(--ops-panel);
+  color: var(--ops-ink);
+  white-space: nowrap;
+  transition: background-color 60ms linear, border-color 60ms linear;
+}
+
+.ops-btn:hover:not(:disabled) {
+  background-color: var(--ops-hover);
+  border-color: var(--ops-border-strong);
+}
+
+.ops-btn:active:not(:disabled) {
+  background-color: var(--ops-active);
+  transform: translateY(0.5px);
+}
+
+.ops-btn-primary {
+  background-color: var(--ops-accent);
+  border-color: var(--ops-accent);
+  color: var(--ops-accent-fg);
+  font-weight: 600;
+}
+
+.ops-btn-primary:hover:not(:disabled) {
+  background-color: var(--ops-accent-hover);
+  border-color: var(--ops-accent-hover);
+}
+
+.ops-btn-lime {
+  background-color: var(--ops-lime);
+  border-color: var(--ops-lime-deep);
+  color: #0b1315;
+  font-weight: 600;
+}
+
+.ops-btn-lime:hover:not(:disabled) {
+  background-color: var(--ops-lime-deep);
+}
+
+.ops-btn-danger {
+  background-color: var(--ops-danger-soft);
+  border-color: rgba(220, 38, 38, 0.25);
+  color: var(--ops-danger);
+}
+
+.ops-btn-danger:hover:not(:disabled) {
+  background-color: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.ops-btn-ghost {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--ops-ink-2);
+}
+
+.ops-btn-ghost:hover:not(:disabled) {
+  background-color: var(--ops-hover);
+  border-color: transparent;
+  color: var(--ops-ink);
+}
+
+.ops-btn-sm {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+
+/* Generous Inputs & Native-Fast Select */
+.ops-input,
+.ops-select,
+.ops-textarea {
+  background-color: var(--ops-panel);
+  border: 1px solid var(--ops-border);
+  border-radius: 10px;
+  color: var(--ops-ink);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 80ms linear;
+}
+
+.ops-input {
+  height: 38px;
+  padding: 0 13px;
+}
+
+.ops-select {
+  height: 38px;
+  padding: 0 32px 0 13px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%235d6e71' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+.ops-textarea {
+  padding: 11px 13px;
+  line-height: 1.55;
+}
+
+.ops-input:focus,
+.ops-select:focus,
+.ops-textarea:focus {
+  border-color: var(--ops-ink);
+  box-shadow: 0 0 0 3px var(--ops-lime-soft);
+}
+
+/* Obsidian Left Rail Nav Item — generous 40px height, iconic Liorvix Lime active */
+.ops-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ops-rail-muted);
+  text-align: left;
+}
+
+.ops-rail-item[data-compact='true'] {
+  width: 42px;
+  height: 42px;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.ops-rail-item:hover {
+  background-color: var(--ops-rail-hover);
+  color: var(--ops-rail-ink);
+}
+
+.ops-rail-item[data-active='true'] {
+  background-color: var(--ops-lime);
+  color: #0b1315;
+  font-weight: 600;
+}
+
+.ops-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ops-rail-muted);
+  background-color: var(--ops-rail-surface);
+  border: 1px solid var(--ops-rail-border);
+}
+
+.ops-rail-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 10px;
+  color: var(--ops-rail-muted);
+  background-color: var(--ops-rail-surface);
+  border: 1px solid var(--ops-rail-border);
+}
+
+.ops-rail-btn:hover,
+.ops-rail-icon-btn:hover {
+  background-color: var(--ops-rail-hover);
+  color: var(--ops-rail-ink);
+}
+
+/* Spacious Executive Data Tables */
+.ops-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-table thead th {
+  height: 44px;
+  padding: 0 18px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ops-muted);
+  background-color: var(--ops-subtle);
+  border-bottom: 1px solid var(--ops-border);
+  white-space: nowrap;
+}
+
+.ops-table tbody tr {
+  border-bottom: 1px solid var(--ops-border);
+}
+
+.ops-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.ops-table tbody tr:hover {
+  background-color: var(--ops-hover);
+}
+
+.ops-table tbody td {
+  padding: 13px 18px;
+  vertical-align: middle;
+  color: var(--ops-ink);
+}
+
+@keyframes opsPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+.ops-skeleton {
+  background-color: var(--ops-subtle);
+  border-radius: 8px;
+  animation: opsPulse 1.2s ease-in-out infinite;
+}

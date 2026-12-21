@@ -1,100 +1,152 @@
 'use client';
 
-import { useMemo } from 'react';
-import { useRouter } from 'next/navigation';
-import { Search } from 'lucide-react';
-import { adminQuickActions } from '@/lib/admin-nav';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Search, X } from 'lucide-react';
+import { OPS_QUICK_ACTIONS, type OpsRouteState } from '@/lib/admin-nav';
 import type { AdminPermission } from '@/lib/admin-permission-constants';
 
 export function AdminCommandPalette({
   open,
-  query,
-  onQueryChange,
   onClose,
+  onNavigate,
   permissions,
 }: {
   open: boolean;
-  query: string;
-  onQueryChange: (next: string) => void;
   onClose: () => void;
+  onNavigate: (route: OpsRouteState) => void;
   permissions: Set<AdminPermission>;
 }) {
-  const router = useRouter();
+  const [query, setQuery] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const items = useMemo(() => {
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setCursor(0);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [open]);
+
+  const results = useMemo(() => {
+    const allowed = OPS_QUICK_ACTIONS.filter((a) =>
+      a.permissions.some((p) => permissions.has(p)),
+    );
     const q = query.trim().toLowerCase();
-    return adminQuickActions
-      .filter((item) => permissions.has(item.permission))
-      .filter(
-        (item) =>
-          !q
-          || item.label.toLowerCase().includes(q)
-          || item.hint.toLowerCase().includes(q)
-          || item.keywords.some((kw) => kw.toLowerCase().includes(q)),
-      );
+    if (!q) return allowed;
+    return allowed.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.hint.toLowerCase().includes(q) ||
+        item.keywords.some((kw) => kw.toLowerCase().includes(q)),
+    );
   }, [permissions, query]);
+
+  useEffect(() => {
+    setCursor(0);
+  }, [query]);
 
   if (!open) return null;
 
+  const pick = (route: OpsRouteState) => {
+    onNavigate(route);
+    onClose();
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[14vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[12vh]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border"
-        style={{
-          backgroundColor: 'var(--admin-sur)',
-          borderColor: 'var(--admin-line)',
-          boxShadow: 'var(--admin-shadow-lg)',
-        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局快捷命令"
+        className="ops-panel w-full max-w-xl overflow-hidden"
+        style={{ boxShadow: 'var(--ops-shadow-lg)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center gap-2.5 border-b px-4 py-3"
-          style={{ borderColor: 'var(--admin-line-soft)' }}
+          className="flex items-center gap-3 border-b px-5 py-4"
+          style={{ borderColor: 'var(--ops-border)' }}
         >
-          <Search className="h-4 w-4 shrink-0" style={{ color: 'var(--admin-muted)' }} />
+          <Search className="h-5 w-5 shrink-0" style={{ color: 'var(--ops-muted)' }} />
           <input
-            autoFocus
+            ref={inputRef}
+            type="text"
             value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="输入模块名快速跳转（如：采集、积分、基因、日志）…"
-            className="w-full !border-0 !bg-transparent text-sm outline-none"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setCursor((c) => (results.length > 0 ? (c + 1) % results.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setCursor((c) => (results.length > 0 ? (c - 1 + results.length) % results.length : 0));
+              } else if (e.key === 'Enter' && results[cursor]) {
+                e.preventDefault();
+                pick(results[cursor].route);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                onClose();
+              }
+            }}
+            placeholder="输入模块名称或关键字瞬时跳转（如：音色、积分、基因、采集、Logo）…"
+            className="w-full bg-transparent text-sm outline-none"
+            style={{ color: 'var(--ops-ink)' }}
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded px-1.5 py-0.5 text-[11px]"
-            style={{ backgroundColor: 'var(--admin-sur-2)', color: 'var(--admin-muted)' }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-[var(--ops-hover)]"
+            style={{ color: 'var(--ops-muted)' }}
           >
-            ESC
+            <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-72 overflow-y-auto p-2">
-          {items.map((item) => (
-            <button
-              key={item.href}
-              type="button"
-              onClick={() => {
-                onClose();
-                router.push(item.href);
-              }}
-              className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs transition-colors hover:bg-[var(--admin-sur-2)]"
-            >
-              <span className="font-medium" style={{ color: 'var(--admin-ink)' }}>
-                {item.label}
-              </span>
-              <span className="font-mono text-[11px]" style={{ color: 'var(--admin-muted-2)' }}>
-                {item.hint}
-              </span>
-            </button>
-          ))}
-          {items.length === 0 && (
-            <p className="py-8 text-center text-xs" style={{ color: 'var(--admin-muted)' }}>
-              没有匹配的快捷入口
+
+        <div className="max-h-96 overflow-y-auto p-2.5">
+          {results.length === 0 ? (
+            <p className="px-4 py-10 text-center text-sm" style={{ color: 'var(--ops-muted)' }}>
+              未匹配到对应功能
             </p>
+          ) : (
+            results.map((item, idx) => {
+              const active = idx === cursor;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseEnter={() => setCursor(idx)}
+                  onClick={() => pick(item.route)}
+                  className="flex w-full items-center justify-between gap-4 rounded-xl px-4 py-3 text-left"
+                  style={{
+                    backgroundColor: active ? 'var(--ops-lime)' : 'transparent',
+                    color: active ? '#0b1315' : 'var(--ops-ink)',
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold">{item.label}</div>
+                    <div
+                      className="mt-0.5 truncate text-xs"
+                      style={{ color: active ? 'rgba(11,19,21,0.72)' : 'var(--ops-muted)' }}
+                    >
+                      {item.hint}
+                    </div>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 opacity-65" />
+                </button>
+              );
+            })
           )}
+        </div>
+
+        <div
+          className="flex items-center justify-between border-t px-5 py-3 text-xs"
+          style={{ borderColor: 'var(--ops-border)', color: 'var(--ops-muted)' }}
+        >
+          <span>↑↓ 选择 · Enter 直达 · Esc 关闭</span>
+          <span>快捷键 Alt + 1~9 切换模块</span>
         </div>
       </div>
     </div>
