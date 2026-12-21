@@ -23,6 +23,7 @@ import {
   resolveDoubaoVoiceId,
   streamDoubaoTTS,
 } from '@/lib/tts-provider';
+import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
 
 const TTS_WS_PATH = '/ws/interview/tts';
 const CLIENT_PROTOCOL = 'rising-path-tts-v1';
@@ -265,6 +266,7 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       return;
     }
 
+    await ensureRuntimeVoiceCatalogLoaded();
     const voiceId = resolveDoubaoVoiceId(sessionLanguage, item.speaker);
     const active: ActiveTtsRequest = {
       requestId: item.requestId,

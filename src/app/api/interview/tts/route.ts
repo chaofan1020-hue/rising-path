@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTTSProviderClient } from '@/lib/tts-provider';
+import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
 import { getDoubaoTtsModel, getDoubaoTtsMp3BitRate } from '@/lib/doubao-speech-config';
 import {
   countTextCharacters,
@@ -54,6 +55,7 @@ export async function POST(request: NextRequest) {
     });
 
     try {
+      await ensureRuntimeVoiceCatalogLoaded();
       const ttsClient = createTTSProviderClient({ requestHeaders: request.headers });
       const result = await ttsClient.synthesize({
         text,

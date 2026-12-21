@@ -7,18 +7,20 @@ import { AdminSegmentedTabs } from '@/components/admin/ui-primitives';
 import { SystemAccountsTab } from '@/components/admin/system-accounts-tab';
 import { SystemAuditTab } from '@/components/admin/system-audit-tab';
 import { SystemLogosTab } from '@/components/admin/system-logos-tab';
+import { SystemVoicesTab } from '@/components/admin/system-voices-tab';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 
-type SystemTab = 'accounts' | 'audit' | 'logos';
+type SystemTab = 'accounts' | 'audit' | 'logos' | 'voices';
 
 const TABS: Array<{ id: SystemTab; label: string }> = [
   { id: 'accounts', label: '管理员账号' },
   { id: 'audit', label: '审计日志' },
   { id: 'logos', label: '企业 Logo 资产' },
+  { id: 'voices', label: '豆包音色控制台' },
 ];
 
 function parseTab(raw: string | null): SystemTab {
-  if (raw === 'audit' || raw === 'logos') return raw;
+  if (raw === 'audit' || raw === 'logos' || raw === 'voices') return raw;
   return 'accounts';
 }
 
@@ -38,13 +40,14 @@ function SystemWorkspaceInner() {
   return (
     <AdminPageShell
       title="系统管理"
-      description="管理员邮箱授权与角色控制、后台安全审计记录及企业 Logo 资产库"
+      description="管理员邮箱授权与角色控制、后台安全审计记录、企业 Logo 资产库及 AI Mock 豆包音色控制台"
       permission={[ADMIN_PERMISSIONS.rolesWrite, ADMIN_PERMISSIONS.auditRead, ADMIN_PERMISSIONS.configWrite]}
       tabs={<AdminSegmentedTabs items={TABS} value={tab} onChange={setTab} />}
     >
       {tab === 'accounts' && <SystemAccountsTab />}
       {tab === 'audit' && <SystemAuditTab />}
       {tab === 'logos' && <SystemLogosTab />}
+      {tab === 'voices' && <SystemVoicesTab />}
     </AdminPageShell>
   );
 }

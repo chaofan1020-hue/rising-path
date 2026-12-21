@@ -15,8 +15,17 @@ import {
   buildPersonalizedOpening,
   buildVoiceStyleFillerBlock,
   extractRecentInterviewerOpeners,
+  getCatalogVoices,
+  getDefaultManagedVoices,
+  setRuntimeVoiceCatalogOverride,
   VERIFIED_DOUBAO_V3_VOICES,
 } from '../src/lib/interview-voice-catalog';
+import {
+  applyAddVoice,
+  applyDeleteVoice,
+  applyUpdateVoice,
+  VoiceStoreValidationError,
+} from '../src/lib/interview-voice-store';
 import { buildInterviewContextDigest } from '../src/lib/interview-context-memory';
 import { INTERVIEWERS } from '../src/lib/interviewers';
 
@@ -79,9 +88,34 @@ async function runTests() {
     assert.ok(normalizeSpeechRate(-25) < 1);
     assert.equal(normalizeVolume(0), 1);
     assert.equal(normalizePitch(undefined, 'balanced'), 0);
-    assert.equal(normalizePitch(undefined, 'executive'), -1);
-    assert.equal(normalizePitch(undefined, 'creative'), 1);
+    assert.equal(normalizePitch(undefined, 'executive'), 0);
+    assert.equal(normalizePitch(undefined, 'creative'), 0);
     assert.equal(Number.isInteger(normalizePitch(2.7)), true);
+
+    // Curated default voice pools exclude novelty/entertainment/mismatched-accent voices
+    const zhIds = new Set(getCatalogVoices('zh').map((v) => v.id));
+    const enIds = new Set(getCatalogVoices('en').map((v) => v.id));
+    for (const badZh of [
+      'multi_female_meilinvyou_v3_uranus_bigtts',
+      'multi_female_tuanzi_v3_uranus_bigtts',
+      'multi_female_jitangnv_v3_uranus_bigtts',
+      'multi_female_cancan_v3_uranus_bigtts',
+      'multi_female_xinwenjieshuonv_v3_uranus_bigtts',
+      'multi_male_dayi_v3_uranus_bigtts',
+      'multi_male_livesteve_v3_uranus_bigtts',
+      'multi_female_sarah_v3_uranus_bigtts',
+      'multi_male_alex_v3_uranus_bigtts',
+      'multi_male_kevin_v3_uranus_bigtts',
+    ]) {
+      assert.equal(zhIds.has(badZh), false, `Unsuitable voice should not be in default zh pool: ${badZh}`);
+    }
+    for (const badEn of [
+      'multi_male_livesteve_v3_uranus_bigtts',
+      'multi_female_zendaya_p1_v3_uranus_bigtts',
+      'multi_male_mpho_v3_uranus_bigtts',
+    ]) {
+      assert.equal(enIds.has(badEn), false, `Unsuitable voice should not be in default en pool: ${badEn}`);
+    }
 
     // Spoken text optimization for Seed TTS 3.0
     assert.equal(
@@ -234,7 +268,76 @@ async function runTests() {
     }
     assert.ok(openings.size >= 4, `Expected varied openings across sessions, got ${openings.size}`);
     assert.ok([...openings].some((text) => text.includes('ByteDance')), 'Expected resume-anchored opening');
+
+    // Runtime voice catalog management (add / toggle / delete / last-voice guard / runtime override)
+    const baseManaged = getDefaultManagedVoices();
+    const withCustom = applyAddVoice(baseManaged, {
+      id: 'zh_male_custom_interview_v3',
+      language: 'zh',
+      gender: 'male',
+      label: '自定义沉稳面试官',
+      styles: ['analytical', 'executive'],
+      note: '后台手动添加',
+      enabled: true,
+      isDefault: true,
+    });
+    assert.equal(
+      withCustom.find((v) => v.language === 'zh' && v.id === 'zh_male_custom_interview_v3')?.isDefault,
+      true,
+    );
+    assert.throws(
+      () => applyAddVoice(withCustom, {
+        id: 'zh_male_custom_interview_v3',
+        language: 'zh',
+        gender: 'male',
+        label: '重复音色',
+        styles: ['balanced'],
+      }),
+      VoiceStoreValidationError,
+    );
+
+    const toggledOff = applyUpdateVoice(withCustom, {
+      id: 'zh_male_custom_interview_v3',
+      language: 'zh',
+      enabled: false,
+    });
+    assert.equal(
+      toggledOff.find((v) => v.language === 'zh' && v.id === 'zh_male_custom_interview_v3')?.isDefault,
+      false,
+    );
+    assert.ok(
+      toggledOff.some((v) => v.language === 'zh' && v.enabled && v.isDefault),
+      'Disabling default voice should promote another enabled voice',
+    );
+
+    const afterDelete = applyDeleteVoice(toggledOff, 'zh_male_custom_interview_v3', 'zh');
+    assert.equal(afterDelete.some((v) => v.id === 'zh_male_custom_interview_v3'), false);
+
+    // Guard against deleting or disabling the last enabled voice in a language
+    const singleZhPool = [
+      { id: 'multi_female_vv_v3_uranus_bigtts', language: 'zh' as const, gender: 'female' as const, label: 'VV', styles: ['balanced' as const], enabled: true, isDefault: true },
+      { id: 'multi_female_sarah_v3_uranus_bigtts', language: 'en' as const, gender: 'female' as const, label: 'Sarah', styles: ['balanced' as const], enabled: true, isDefault: true },
+    ];
+    assert.throws(
+      () => applyDeleteVoice(singleZhPool, 'multi_female_vv_v3_uranus_bigtts', 'zh'),
+      VoiceStoreValidationError,
+    );
+    assert.throws(
+      () => applyUpdateVoice(singleZhPool, { id: 'multi_female_vv_v3_uranus_bigtts', language: 'zh', enabled: false }),
+      VoiceStoreValidationError,
+    );
+
+    // Verify runtime override takes immediate effect in voice selection & TTS voice resolution
+    setRuntimeVoiceCatalogOverride([
+      { id: 'zh_male_custom_interview_v3', language: 'zh', gender: 'male', label: '自定义男声', styles: ['analytical'], enabled: true, isDefault: true },
+      { id: 'multi_female_sarah_v3_uranus_bigtts', language: 'en', gender: 'female', label: 'Sarah', styles: ['balanced'], enabled: true, isDefault: true },
+    ]);
+    assert.equal(resolveDoubaoVoiceId('zh'), 'zh_male_custom_interview_v3');
+    assert.equal(resolveDoubaoVoiceId('zh', 'zh_male_custom_interview_v3'), 'zh_male_custom_interview_v3');
+    const customAssigned = assignSessionVoiceConfigs([samplePanel[0]], 'zh', { style: 'analytical', source: 'job_fallback' }, 'custom-seed');
+    assert.equal(customAssigned.get(samplePanel[0].id)?.voice, 'zh_male_custom_interview_v3');
   } finally {
+    setRuntimeVoiceCatalogOverride(null);
     globalThis.fetch = originalFetch;
     restoreEnv();
   }

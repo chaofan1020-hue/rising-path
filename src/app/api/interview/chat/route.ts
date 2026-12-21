@@ -53,6 +53,7 @@ import {
   buildVoiceStyleFillerBlock,
   extractRecentInterviewerOpeners,
 } from '@/lib/interview-voice-catalog';
+import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
 import {
   advanceInterviewFactLedger,
   buildInterviewContextDigest,
@@ -437,6 +438,7 @@ export async function POST(request: NextRequest) {
       return new Response(JSON.stringify({ error: '面试请求参数无效' }), { status: 400 });
     }
     const body = parsedBody.data;
+    await ensureRuntimeVoiceCatalogLoaded();
     const {
       sessionId,
       interviewType: requestedInterviewType,

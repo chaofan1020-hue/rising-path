@@ -83,11 +83,11 @@ export const adminNavGroups: AdminNavGroup[] = [
       },
       {
         label: '系统管理',
-        shortDesc: '管理员账号权限、安全审计日志与企业 Logo',
+        shortDesc: '管理员权限、审计日志、企业 Logo 与豆包音色',
         href: '/admin/settings',
         icon: Settings,
         permission: ADMIN_PERMISSIONS.auditRead,
-        keywords: ['系统', '设置', '账号', '权限', '审计', 'logo', 'settings', 'accounts', 'audit'],
+        keywords: ['系统', '设置', '账号', '权限', '审计', 'logo', '音色', '豆包', 'tts', 'voice', 'settings', 'accounts', 'audit'],
       },
     ],
   },
@@ -116,6 +116,7 @@ export const adminQuickActions: AdminQuickAction[] = [
   { label: '管理员账号管理', hint: '/admin/settings?tab=accounts', href: '/admin/settings?tab=accounts', permission: ADMIN_PERMISSIONS.rolesWrite, keywords: ['账号', '管理员', 'accounts'] },
   { label: '安全审计日志', hint: '/admin/settings?tab=audit', href: '/admin/settings?tab=audit', permission: ADMIN_PERMISSIONS.auditRead, keywords: ['审计', '日志', 'audit'] },
   { label: '企业 Logo 资产', hint: '/admin/settings?tab=logos', href: '/admin/settings?tab=logos', permission: ADMIN_PERMISSIONS.configWrite, keywords: ['logo', '企业', '商标'] },
+  { label: '豆包音色控制台', hint: '/admin/settings?tab=voices', href: '/admin/settings?tab=voices', permission: ADMIN_PERMISSIONS.configWrite, keywords: ['豆包', '音色', '语音', '面试', 'tts', 'voices'] },
 ];
 
 const LEGACY_MAP: Record<string, string> = {

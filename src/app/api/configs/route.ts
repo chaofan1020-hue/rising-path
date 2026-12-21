@@ -4,7 +4,7 @@ import { hasValidAdminSession } from '@/lib/admin-auth';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 
-const RESERVED_CONFIG_TYPE = 'admin_password_hash';
+const RESERVED_CONFIG_TYPES = new Set(['admin_password_hash', 'doubao_interview_voices']);
 const PUBLIC_CONFIG_TYPES = ['region', 'direction', 'audience', 'job_type'] as const;
 
 function fallbackConfigs(configType: 'region' | 'direction', values: string[], idOffset: number) {
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
       .from('job_configs')
       .select('id, config_type, config_value, sort_order, is_active')
       .eq('is_active', true)
-      .neq('config_type', RESERVED_CONFIG_TYPE)
+      .not('config_type', 'in', `(${[...RESERVED_CONFIG_TYPES].join(',')})`)
       .order('sort_order', { ascending: true });
 
     if (!isAdmin && configType && !PUBLIC_CONFIG_TYPES.includes(configType as typeof PUBLIC_CONFIG_TYPES[number])) {
@@ -115,7 +115,7 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    if (config_type === RESERVED_CONFIG_TYPE) {
+    if (RESERVED_CONFIG_TYPES.has(config_type)) {
       return NextResponse.json({ error: '该配置类型由专用接口管理' }, { status: 400 });
     }
 
@@ -188,7 +188,7 @@ export async function PUT(request: NextRequest) {
     if (existingError) {
       return NextResponse.json({ error: '配置不存在' }, { status: 404 });
     }
-    if (existingConfig.config_type === RESERVED_CONFIG_TYPE) {
+    if (RESERVED_CONFIG_TYPES.has(existingConfig.config_type)) {
       return NextResponse.json({ error: '该配置类型由专用接口管理' }, { status: 400 });
     }
 
@@ -253,7 +253,7 @@ export async function DELETE(request: NextRequest) {
     if (existingError) {
       return NextResponse.json({ error: '配置不存在' }, { status: 404 });
     }
-    if (existingConfig.config_type === RESERVED_CONFIG_TYPE) {
+    if (RESERVED_CONFIG_TYPES.has(existingConfig.config_type)) {
       return NextResponse.json({ error: '该配置类型由专用接口管理' }, { status: 400 });
     }
 

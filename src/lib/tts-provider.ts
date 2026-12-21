@@ -11,7 +11,11 @@ import {
 import {
   DEFAULT_DOUBAO_VOICES,
   VERIFIED_DOUBAO_V3_VOICES,
+  getActiveDefaultVoiceId,
   getCatalogVoices,
+  isRuntimeManagedVoiceId,
+  isValidDoubaoVoiceIdFormat,
+  normalizeDoubaoVoiceIdInput,
   type VoiceGender,
   type VoiceLanguage,
 } from './interview-voice-catalog';
@@ -23,6 +27,7 @@ export interface TTSRequest {
   text: string;
   language?: string;
   speaker?: string;
+  allowDirectSpeaker?: boolean;
   speechRate?: number;
   loudnessRate?: number;
   pitch?: number;
@@ -57,6 +62,7 @@ export interface DoubaoTtsStreamOptions {
   text: string;
   language?: string;
   speaker?: string;
+  allowDirectSpeaker?: boolean;
   speechRate?: number;
   loudnessRate?: number;
   pitch?: number;
@@ -126,12 +132,11 @@ export function normalizeVolume(loudnessRate?: number): number {
 }
 
 // Seed TTS 3.0 expects an integer semitone offset (`pitch: 0` = neutral).
-export function normalizePitch(pitch?: number, voiceStyle?: InterviewVoiceStyle): number {
+// Keep neutral pitch (0) by default so neural voices never sound distorted or unnatural.
+export function normalizePitch(pitch?: number, _voiceStyle?: InterviewVoiceStyle): number {
   if (typeof pitch === 'number' && Number.isFinite(pitch)) {
     return Math.max(-6, Math.min(6, Math.round(pitch)));
   }
-  if (voiceStyle === 'executive') return -1;
-  if (voiceStyle === 'creative') return 1;
   return 0;
 }
 
@@ -174,8 +179,19 @@ export function prepareTextForDoubaoTts(
 }
 
 function isDoubaoV3VoiceId(value: string): boolean {
-  const cleaned = value.startsWith('doubao:') ? value.slice('doubao:'.length) : value;
-  return VERIFIED_DOUBAO_V3_VOICES.has(cleaned) || /^multi_[a-z0-9_-]+_v3_[a-z0-9_]+$/i.test(cleaned);
+  const cleaned = normalizeDoubaoVoiceIdInput(value);
+  if (!cleaned || /^interview_(zh|en)_/i.test(cleaned)) return false;
+  if (VERIFIED_DOUBAO_V3_VOICES.has(cleaned) || isRuntimeManagedVoiceId(cleaned)) {
+    return true;
+  }
+  if (/^multi_[a-z0-9_-]+_v3_[a-z0-9_]+$/i.test(cleaned)) {
+    return true;
+  }
+  // Allow standard Doubao Seed TTS / Volcengine speaker IDs configured by admins
+  if (/^(zh|en|ja|ko|es|pt|fr|de|ICL|S|BV)[_-][A-Za-z0-9_.-]{3,110}$/i.test(cleaned)) {
+    return isValidDoubaoVoiceIdFormat(cleaned);
+  }
+  return false;
 }
 
 function configuredSemanticVoice(language: VoiceLanguage, speaker?: string): string | null {
@@ -195,22 +211,22 @@ function configuredSemanticVoice(language: VoiceLanguage, speaker?: string): str
 export function resolveDoubaoVoiceId(language: VoiceLanguage, speaker?: string): string {
   const requested = speaker?.trim();
   if (requested && isDoubaoV3VoiceId(requested)) {
-    return requested.startsWith('doubao:') ? requested.slice('doubao:'.length) : requested;
+    return normalizeDoubaoVoiceIdInput(requested);
   }
 
   const semanticVoice = configuredSemanticVoice(language, requested);
   if (semanticVoice) {
-    return semanticVoice.startsWith('doubao:') ? semanticVoice.slice('doubao:'.length) : semanticVoice;
+    return normalizeDoubaoVoiceIdInput(semanticVoice);
   }
 
   const envDefault = language === 'en'
     ? process.env.DOUBAO_VOICE_EN?.trim()
     : process.env.DOUBAO_VOICE_ZH?.trim();
   if (envDefault) {
-    return envDefault.startsWith('doubao:') ? envDefault.slice('doubao:'.length) : envDefault;
+    return normalizeDoubaoVoiceIdInput(envDefault);
   }
 
-  return DEFAULT_DOUBAO_VOICES[language];
+  return getActiveDefaultVoiceId(language) || DEFAULT_DOUBAO_VOICES[language];
 }
 
 function buildCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): {
@@ -261,7 +277,12 @@ export async function streamDoubaoTTS(options: DoubaoTtsStreamOptions): Promise<
   }
 
   const language = normalizeLanguage(options.language);
-  const voiceId = resolveDoubaoVoiceId(language, options.speaker);
+  const directCandidate = options.allowDirectSpeaker && options.speaker
+    ? normalizeDoubaoVoiceIdInput(options.speaker)
+    : null;
+  const voiceId = directCandidate && isValidDoubaoVoiceIdFormat(directCandidate)
+    ? directCandidate
+    : resolveDoubaoVoiceId(language, options.speaker);
   const spokenText = prepareTextForDoubaoTts(options.text, {
     language,
     voiceStyle: options.voiceStyle,
@@ -400,6 +421,7 @@ export function createTTSProviderClient(options: { requestHeaders?: Headers } = 
         text: request.text.slice(0, 1000),
         language: request.language,
         speaker: request.speaker,
+        allowDirectSpeaker: request.allowDirectSpeaker,
         speechRate: request.speechRate,
         loudnessRate: request.loudnessRate,
         pitch: request.pitch,

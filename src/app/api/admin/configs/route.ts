@@ -3,7 +3,7 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 const MAX_PAGE_SIZE = 100;
-const RESERVED_CONFIG_TYPE = 'admin_password_hash';
+const RESERVED_CONFIG_TYPES = ['admin_password_hash', 'doubao_interview_voices'] as const;
 
 function positiveInteger(value: string | null, fallback: number): number {
   const parsed = Number(value);
@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
     let query = client
       .from('job_configs')
       .select('id, config_type, config_value, sort_order, is_active, created_at, updated_at', { count: 'exact' })
-      .neq('config_type', RESERVED_CONFIG_TYPE)
+      .not('config_type', 'in', `(${RESERVED_CONFIG_TYPES.join(',')})`)
       .order('config_type', { ascending: true })
       .order('sort_order', { ascending: true })
       .range((page - 1) * pageSize, page * pageSize - 1);
@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
     const summaryQuery = client
       .from('job_configs')
       .select('config_type, is_active')
-      .neq('config_type', RESERVED_CONFIG_TYPE);
+      .not('config_type', 'in', `(${RESERVED_CONFIG_TYPES.join(',')})`);
     const [{ data, error, count }, { data: summaryRows, error: summaryError }] = await Promise.all([
       query,
       summaryQuery,

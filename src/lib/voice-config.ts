@@ -15,12 +15,12 @@ export interface InterviewerVoiceConfig {
 export type { VoiceLanguage } from './interview-voice-catalog';
 
 const SPEECH_PROFILES: Record<InterviewerArchetype, Omit<InterviewerVoiceConfig, 'voice'>> = {
-  ice_tech: { speechRate: -5, loudnessRate: 0, pitch: 0, pauseMs: 240, voiceStyle: 'analytical', voiceSource: 'job_fallback' },
-  pressure_finance: { speechRate: 15, loudnessRate: 5, pitch: 0, pauseMs: 160, voiceStyle: 'direct', voiceSource: 'job_fallback' },
-  warm_mentor: { speechRate: 5, loudnessRate: 0, pitch: 0, pauseMs: 280, voiceStyle: 'warm', voiceSource: 'job_fallback' },
-  creative_eclectic: { speechRate: 10, loudnessRate: 2, pitch: 1, pauseMs: 220, voiceStyle: 'creative', voiceSource: 'job_fallback' },
+  ice_tech: { speechRate: -4, loudnessRate: 0, pitch: 0, pauseMs: 240, voiceStyle: 'analytical', voiceSource: 'job_fallback' },
+  pressure_finance: { speechRate: 10, loudnessRate: 4, pitch: 0, pauseMs: 180, voiceStyle: 'direct', voiceSource: 'job_fallback' },
+  warm_mentor: { speechRate: 4, loudnessRate: 0, pitch: 0, pauseMs: 280, voiceStyle: 'warm', voiceSource: 'job_fallback' },
+  creative_eclectic: { speechRate: 6, loudnessRate: 0, pitch: 0, pauseMs: 220, voiceStyle: 'creative', voiceSource: 'job_fallback' },
   culture_guardian: { speechRate: 0, loudnessRate: 0, pitch: 0, pauseMs: 300, voiceStyle: 'balanced', voiceSource: 'job_fallback' },
-  silent_executive: { speechRate: -10, loudnessRate: 0, pitch: -1, pauseMs: 420, voiceStyle: 'executive', voiceSource: 'job_fallback' },
+  silent_executive: { speechRate: -8, loudnessRate: 0, pitch: 0, pauseMs: 400, voiceStyle: 'executive', voiceSource: 'job_fallback' },
 };
 
 export function assignSessionVoiceConfigs(

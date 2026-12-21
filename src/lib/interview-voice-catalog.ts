@@ -11,6 +11,56 @@ export interface CatalogVoice {
   gender: VoiceGender;
   styles: InterviewVoiceStyle[];
   label: string;
+  note?: string;
+  isDefault?: boolean;
+}
+
+export interface ManagedDoubaoVoice extends CatalogVoice {
+  language: VoiceLanguage;
+  enabled: boolean;
+}
+
+export interface ExcludedDoubaoVoiceInfo {
+  id: string;
+  language: VoiceLanguage | 'both';
+  name: string;
+  reason: string;
+}
+
+export const ALL_VOICE_STYLES: readonly InterviewVoiceStyle[] = [
+  'analytical',
+  'direct',
+  'warm',
+  'executive',
+  'creative',
+  'balanced',
+] as const;
+
+export const EXCLUDED_INTERVIEW_VOICES: readonly ExcludedDoubaoVoiceInfo[] = [
+  { id: 'multi_female_meilinvyou_v3_uranus_bigtts', language: 'zh', name: '魅力女友', reason: '伴侣/撒娇向音色，不符合严肃职场面试语境' },
+  { id: 'multi_female_tuanzi_v3_uranus_bigtts', language: 'zh', name: '团子', reason: '偏软萌/二次元口吻，缺乏面试官专业感' },
+  { id: 'multi_female_jitangnv_v3_uranus_bigtts', language: 'zh', name: '鸡汤女', reason: '短视频鸡汤播音腔，演播感过强' },
+  { id: 'multi_female_cancan_v3_uranus_bigtts', language: 'zh', name: '灿灿', reason: '轻快口播/带货风格，偏活泼不稳重' },
+  { id: 'multi_female_xinwenjieshuonv_v3_uranus_bigtts', language: 'zh', name: '新闻解说女', reason: '新闻联播式播音腔，对话感生硬' },
+  { id: 'multi_male_dayi_v3_uranus_bigtts', language: 'zh', name: '大壹', reason: '有声书/旁白叙事语调，不像真实面试对话' },
+  { id: 'multi_male_livesteve_v3_uranus_bigtts', language: 'both', name: 'Live Steve', reason: '直播主持夸张语调，缺乏面试官克制感' },
+  { id: 'multi_female_sarah_v3_uranus_bigtts', language: 'zh', name: 'Sarah（中文池移除）', reason: '英文母语音色读中文带明显外语口音（仅保留在英文池）' },
+  { id: 'multi_male_alex_v3_uranus_bigtts', language: 'zh', name: 'Alex（中文池移除）', reason: '英文母语音色读中文带明显外语口音（仅保留在英文池）' },
+  { id: 'multi_male_kevin_v3_uranus_bigtts', language: 'zh', name: 'Kevin（中文池移除）', reason: '英文母语音色读中文带明显外语口音（仅保留在英文池）' },
+  { id: 'multi_female_zendaya_p1_v3_uranus_bigtts', language: 'en', name: 'Zendaya', reason: '娱乐演艺化语调偏重，不适合专业英文面试' },
+  { id: 'multi_male_mpho_v3_uranus_bigtts', language: 'en', name: 'Mpho', reason: '叙事旁白感偏重，已从默认英文面试池移除' },
+] as const;
+
+export const VALID_DOUBAO_VOICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{2,120}$/;
+
+export function normalizeDoubaoVoiceIdInput(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith('doubao:') ? trimmed.slice('doubao:'.length).trim() : trimmed;
+}
+
+export function isValidDoubaoVoiceIdFormat(raw: string): boolean {
+  const cleaned = normalizeDoubaoVoiceIdInput(raw);
+  return VALID_DOUBAO_VOICE_ID_PATTERN.test(cleaned);
 }
 
 export interface VoiceStyleFillerGuide {
@@ -30,51 +80,39 @@ export interface VoiceStyleFillerGuide {
   };
 }
 
-// All 29 IDs below were live-verified HTTP 200 OK against ByteDance Doubao Seed TTS 3.0
-// (`POST /api/v3/text-to-speech/{voice_id}/streaming`). Every `multi_*_v3_uranus_bigtts`
-// speaker is natively cross-lingual (ZH + EN); we curate Chinese-first and English-first
-// pools by job style so interviews sound authentic to the target role and market.
-const CATALOG: Record<VoiceLanguage, CatalogVoice[]> = {
+// Curated interview-grade ByteDance Doubao Seed TTS 3.0 voices.
+// Entertainment/novelty/livestream/broadcast-anchor voices and foreign-accented
+// cross-lingual mismatches have been stripped from the default pools.
+// Administrators can audition, add, toggle, edit, or delete voices at runtime
+// from `/admin/settings?tab=voices`.
+const DEFAULT_CATALOG: Record<VoiceLanguage, CatalogVoice[]> = {
   zh: [
-    // Female (10)
-    { id: 'multi_female_vv_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'VV（自然知性）' },
-    { id: 'multi_female_xiaohe_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: '小禾（亲切温和）' },
-    { id: 'multi_female_mizai_v3_uranus_bigtts', gender: 'female', styles: ['analytical', 'executive', 'balanced'], label: '米仔（冷静理性）' },
-    { id: 'multi_female_jitangnv_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'analytical', 'executive'], label: '干练女声（明快犀利）' },
-    { id: 'multi_female_shuangkuaisisi_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'creative', 'balanced'], label: '爽快思思（干脆利落）' },
-    { id: 'multi_female_xinwenjieshuonv_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'analytical', 'direct'], label: '专业解说女（沉稳标准）' },
-    { id: 'multi_female_cancan_v3_uranus_bigtts', gender: 'female', styles: ['creative', 'warm'], label: '灿灿（灵动有活力）' },
-    { id: 'multi_female_tuanzi_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'creative'], label: '团子（轻松亲和）' },
-    { id: 'multi_female_meilinvyou_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced'], label: '温和女声（细腻自然）' },
-    { id: 'multi_female_sarah_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'executive'], label: 'Sarah（双语职场）' },
-    // Male (7)
-    { id: 'multi_male_m191_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'executive', 'direct'], label: 'M191（冷静硬核）' },
-    { id: 'multi_male_dayi_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'analytical', 'balanced'], label: '大义（干脆直接）' },
-    { id: 'multi_male_taocheng_v3_uranus_bigtts', gender: 'male', styles: ['balanced', 'direct', 'warm'], label: '涛城（稳健务实）' },
-    { id: 'multi_male_ruyayichen_v3_uranus_bigtts', gender: 'male', styles: ['warm', 'executive', 'balanced'], label: '儒雅逸尘（沉稳温和）' },
-    { id: 'multi_male_livesteve_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'direct'], label: 'Steve（节奏明快）' },
-    { id: 'multi_male_alex_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'balanced'], label: 'Alex（双语技术）' },
-    { id: 'multi_male_kevin_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'warm'], label: 'Kevin（随性自然）' },
+    // Female (4 native Chinese workplace voices)
+    { id: 'multi_female_vv_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'VV（自然知性）', note: '自然流畅、知性稳重，适合综合面与 HR/文化面', isDefault: true },
+    { id: 'multi_female_xiaohe_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: '小禾（温和职场）', note: '温和清晰、亲和自然，适合引导式与产品/设计面' },
+    { id: 'multi_female_mizai_v3_uranus_bigtts', gender: 'female', styles: ['analytical', 'executive', 'direct', 'balanced'], label: '米仔（冷静理性）', note: '冷静克制、逻辑清晰，适合技术深挖与高管面' },
+    { id: 'multi_female_shuangkuaisisi_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'creative', 'balanced'], label: '爽快思思（干脆利落）', note: '语速利落不拖沓，适合业务压力面与快节奏追问' },
+    // Male (3 native Chinese workplace voices)
+    { id: 'multi_male_m191_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'executive', 'direct'], label: 'M191（沉稳硬核）', note: '低沉稳重、干练理性，适合技术架构与终面高管' },
+    { id: 'multi_male_taocheng_v3_uranus_bigtts', gender: 'male', styles: ['balanced', 'direct', 'warm'], label: '涛城（稳健务实）', note: '平实自然、务实直接，适合业务主管与常规面试' },
+    { id: 'multi_male_ruyayichen_v3_uranus_bigtts', gender: 'male', styles: ['warm', 'executive', 'balanced', 'creative'], label: '儒雅逸尘（沉稳温和）', note: '温和儒雅、节奏从容，适合导师型与终面交流' },
   ],
   en: [
-    // Female (8)
-    { id: 'multi_female_sarah_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'Sarah (Clear Professional)' },
-    { id: 'multi_female_authoritative-british_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'analytical', 'direct'], label: 'British Executive' },
-    { id: 'multi_female_kate_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'analytical', 'balanced'], label: 'Kate (Crisp & Direct)' },
-    { id: 'multi_female_lisa_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: 'Lisa (Warm Conversational)' },
-    { id: 'multi_female_sophie_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'creative', 'balanced'], label: 'Sophie (Friendly & Natural)' },
-    { id: 'multi_female_sharron_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'executive', 'analytical'], label: 'Sharron (Sharp & Focused)' },
-    { id: 'multi_female_zendaya_p1_v3_uranus_bigtts', gender: 'female', styles: ['creative', 'warm', 'direct'], label: 'Zendaya (Expressive Creative)' },
-    { id: 'multi_female_myra_cmb_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'balanced', 'warm'], label: 'Myra (Composed Leader)' },
-    // Male (8)
-    { id: 'multi_male_alex_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'balanced', 'direct'], label: 'Alex (Analytical Tech)' },
-    { id: 'multi_male_david_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'analytical', 'balanced'], label: 'David (Senior Lead)' },
-    { id: 'multi_male_marcus_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'executive', 'balanced'], label: 'Marcus (High-Tempo Finance)' },
-    { id: 'multi_male_michael_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'warm', 'balanced'], label: 'Michael (Steady Mentor)' },
-    { id: 'multi_male_ryan_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'analytical', 'creative'], label: 'Ryan (Fast-Paced Product)' },
-    { id: 'multi_male_kevin_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'warm', 'balanced'], label: 'Kevin (Casual Collaborative)' },
-    { id: 'multi_male_mpho_v3_uranus_bigtts', gender: 'male', styles: ['warm', 'creative', 'executive'], label: 'Mpho (Thoughtful Global)' },
-    { id: 'multi_male_livesteve_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'direct', 'warm'], label: 'Steve (Dynamic Presenter)' },
+    // Female (7 clean professional English voices)
+    { id: 'multi_female_sarah_v3_uranus_bigtts', gender: 'female', styles: ['balanced', 'warm', 'analytical'], label: 'Sarah (Clear Professional)', note: 'Clear neutral English tone for general & technical interviews', isDefault: true },
+    { id: 'multi_female_authoritative-british_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'analytical', 'direct'], label: 'British Executive', note: 'Composed British executive tone for senior & consulting rounds' },
+    { id: 'multi_female_kate_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'analytical', 'balanced'], label: 'Kate (Crisp & Direct)', note: 'Crisp, structured cadence for analytical and finance interviews' },
+    { id: 'multi_female_lisa_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'balanced', 'creative'], label: 'Lisa (Warm Conversational)', note: 'Natural conversational flow for behavioral and HR rounds' },
+    { id: 'multi_female_sophie_v3_uranus_bigtts', gender: 'female', styles: ['warm', 'creative', 'balanced'], label: 'Sophie (Friendly & Natural)', note: 'Approachable and clear tone for collaborative & product rounds' },
+    { id: 'multi_female_sharron_v3_uranus_bigtts', gender: 'female', styles: ['direct', 'executive', 'analytical'], label: 'Sharron (Sharp & Focused)', note: 'Direct, high-precision delivery for rigorous probing' },
+    { id: 'multi_female_myra_cmb_v3_uranus_bigtts', gender: 'female', styles: ['executive', 'balanced', 'warm'], label: 'Myra (Composed Leader)', note: 'Steady leadership tone for hiring-manager & final rounds' },
+    // Male (6 clean professional English voices)
+    { id: 'multi_male_alex_v3_uranus_bigtts', gender: 'male', styles: ['analytical', 'balanced', 'direct'], label: 'Alex (Analytical Tech)', note: 'Clear engineering lead voice for coding & system design' },
+    { id: 'multi_male_david_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'analytical', 'balanced'], label: 'David (Senior Lead)', note: 'Measured senior manager voice for deep dives and executive rounds' },
+    { id: 'multi_male_marcus_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'executive', 'balanced'], label: 'Marcus (High-Tempo Finance)', note: 'Crisp, direct tone suited for IB, quant, and pressure rounds' },
+    { id: 'multi_male_michael_v3_uranus_bigtts', gender: 'male', styles: ['executive', 'warm', 'balanced'], label: 'Michael (Steady Mentor)', note: 'Calm, experienced tone for behavioral & mentorship rounds' },
+    { id: 'multi_male_ryan_v3_uranus_bigtts', gender: 'male', styles: ['direct', 'analytical', 'creative'], label: 'Ryan (Fast-Paced Product)', note: 'Energetic yet grounded voice for PM & startup interviews' },
+    { id: 'multi_male_kevin_v3_uranus_bigtts', gender: 'male', styles: ['creative', 'warm', 'balanced'], label: 'Kevin (Casual Collaborative)', note: 'Relaxed peer-interview tone for culture & collaborative rounds' },
   ],
 };
 
@@ -84,9 +122,62 @@ export const DEFAULT_DOUBAO_VOICES: Record<VoiceLanguage, string> = {
 };
 
 export const VERIFIED_DOUBAO_V3_VOICES: ReadonlySet<string> = new Set([
-  ...CATALOG.zh.map((voice) => voice.id),
-  ...CATALOG.en.map((voice) => voice.id),
+  ...DEFAULT_CATALOG.zh.map((voice) => voice.id),
+  ...DEFAULT_CATALOG.en.map((voice) => voice.id),
 ]);
+
+let runtimeCatalogOverride: Record<VoiceLanguage, CatalogVoice[]> | null = null;
+let runtimeKnownVoiceIds: Set<string> | null = null;
+
+export function getDefaultManagedVoices(): ManagedDoubaoVoice[] {
+  return [
+    ...DEFAULT_CATALOG.zh.map((voice) => ({ ...voice, styles: [...voice.styles], language: 'zh' as const, enabled: true })),
+    ...DEFAULT_CATALOG.en.map((voice) => ({ ...voice, styles: [...voice.styles], language: 'en' as const, enabled: true })),
+  ];
+}
+
+export function setRuntimeVoiceCatalogOverride(voices: ManagedDoubaoVoice[] | null): void {
+  if (!voices) {
+    runtimeCatalogOverride = null;
+    runtimeKnownVoiceIds = null;
+    return;
+  }
+  const enabledZh: CatalogVoice[] = [];
+  const enabledEn: CatalogVoice[] = [];
+  const knownIds = new Set<string>();
+  for (const voice of voices) {
+    const id = normalizeDoubaoVoiceIdInput(voice.id);
+    if (!id || !isValidDoubaoVoiceIdFormat(id)) continue;
+    knownIds.add(id);
+    if (!voice.enabled) continue;
+    const entry: CatalogVoice = {
+      id,
+      gender: voice.gender === 'female' ? 'female' : 'male',
+      styles: voice.styles.length > 0 ? [...voice.styles] : ['balanced'],
+      label: voice.label.trim() || id,
+      note: voice.note?.trim() || undefined,
+      isDefault: Boolean(voice.isDefault),
+    };
+    if (voice.language === 'en') enabledEn.push(entry);
+    else enabledZh.push(entry);
+  }
+  runtimeCatalogOverride = {
+    zh: enabledZh.length > 0 ? enabledZh : DEFAULT_CATALOG.zh,
+    en: enabledEn.length > 0 ? enabledEn : DEFAULT_CATALOG.en,
+  };
+  runtimeKnownVoiceIds = knownIds;
+}
+
+export function isRuntimeManagedVoiceId(voiceId: string): boolean {
+  const cleaned = normalizeDoubaoVoiceIdInput(voiceId);
+  return Boolean(runtimeKnownVoiceIds?.has(cleaned));
+}
+
+export function getActiveDefaultVoiceId(language: VoiceLanguage): string {
+  const active = getCatalogVoices(language);
+  const explicitDefault = active.find((voice) => voice.isDefault);
+  return explicitDefault?.id || active[0]?.id || DEFAULT_DOUBAO_VOICES[language];
+}
 
 const ARCHETYPE_STYLE: Record<InterviewerArchetype, InterviewVoiceStyle> = {
   ice_tech: 'analytical',
@@ -585,7 +676,12 @@ export function buildVoiceStyleFillerBlock(
 }
 
 export function getCatalogVoices(language: VoiceLanguage): CatalogVoice[] {
-  return CATALOG[language];
+  const active = runtimeCatalogOverride?.[language];
+  return active && active.length > 0 ? active : DEFAULT_CATALOG[language];
+}
+
+export function getDefaultCatalogVoices(language: VoiceLanguage): CatalogVoice[] {
+  return DEFAULT_CATALOG[language];
 }
 
 function configuredVoice(
@@ -610,13 +706,14 @@ export function selectInterviewVoice(input: {
   slot: number;
   taken: Set<string>;
   sessionSeed?: string | null;
+  voicesOverride?: CatalogVoice[];
 }): string {
-  const { language, style, archetype, gender, interviewerId, slot, taken, sessionSeed } = input;
+  const { language, style, archetype, gender, interviewerId, slot, taken, sessionSeed, voicesOverride } = input;
   const configured = configuredVoice(language, style, gender, slot);
   if (configured && !taken.has(configured)) return configured;
 
   const preferredStyle = style === 'balanced' ? ARCHETYPE_STYLE[archetype] : style;
-  const voices = CATALOG[language];
+  const voices = voicesOverride && voicesOverride.length > 0 ? voicesOverride : getCatalogVoices(language);
   const tiers: CatalogVoice[][] = [
     voices.filter((voice) => voice.gender === gender && voice.styles.includes(preferredStyle)),
     voices.filter((voice) => voice.gender === gender),
