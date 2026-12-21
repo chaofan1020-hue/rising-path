@@ -15,6 +15,7 @@ import { getUserResume } from '@/lib/resume-selection';
 import { computeDashboardReadiness } from '@/lib/dashboard-readiness';
 import type { ResumeProcessingStatus } from '@/lib/resume-types';
 import { jobReadTable } from '@/lib/job-read-source';
+import { listCompletedDashboardInterviews } from '@/lib/dashboard-interviews';
 
 type Timeframe = 'now' | 'week' | 'month';
 type CareerStage = 'junior' | 'senior' | 'experienced' | 'returning_intern';
@@ -444,10 +445,13 @@ export async function GET(request: NextRequest) {
   const weekStart = getWeekStart(new Date());
 
   // One SQL read model replaces several PostgREST requests on the critical path.
-  const { data: overviewData, error: overviewError } = await supabase.rpc('get_dashboard_overview', {
-    p_user_id: auth.user.id,
-    p_week_start: weekStart.toISOString(),
-  });
+  const [{ data: overviewData, error: overviewError }, interviews] = await Promise.all([
+    supabase.rpc('get_dashboard_overview', {
+      p_user_id: auth.user.id,
+      p_week_start: weekStart.toISOString(),
+    }),
+    listCompletedDashboardInterviews(supabase, auth.user.id, 20),
+  ]);
   if (overviewError || !overviewData) {
     console.error('[Dashboard] Failed to load overview:', overviewError);
     return NextResponse.json({ error: 'Unable to load dashboard overview' }, { status: 500 });
@@ -789,6 +793,7 @@ export async function GET(request: NextRequest) {
     plan,
     diagnosis: plan?.diagnosis ?? null,
     personality,
+    interviews,
     interviewEvaluations: [],
     segmentationConfirmed: latestResume?.segmentation_confirmed === true,
     profileReady,

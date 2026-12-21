@@ -3,6 +3,10 @@ import { interviewChatRequestSchema } from '../src/lib/interview-chat-validation
 import { resolveCandidateTurnInputSource } from '../src/lib/interview-contracts';
 import { GAUNTLET_SCRIPTS, selectScriptInterviewers } from '../src/lib/interviewers';
 import { buildPersonalizedOpening } from '../src/lib/interview-voice-catalog';
+import {
+  extractJobTitleFromSessionDescription,
+  hasSubstantiveCandidateAnswer,
+} from '../src/lib/dashboard-interviews';
 
 const valid = interviewChatRequestSchema.parse({
   jobDescription: 'Data analyst role',
@@ -44,6 +48,30 @@ const zhHrOpening = buildPersonalizedOpening({
 });
 assert.match(zhHrOpening, /[\u4e00-\u9fff]/);
 assert.match(zhHrOpening, /Crypto\.com/);
+
+assert.equal(interviewChatRequestSchema.parse({ pausedMs: 120_000 }).pausedMs, 120_000);
+assert.equal(interviewChatRequestSchema.safeParse({ pausedMs: -1 }).success, false);
+assert.equal(interviewChatRequestSchema.safeParse({ pausedMs: 1_800_001 }).success, false);
+
+assert.equal(
+  extractJobTitleFromSessionDescription('Stripe - Backend Engineer, Payments\n\n岗位描述:\nBuild APIs', 'Stripe'),
+  'Backend Engineer, Payments',
+);
+assert.equal(
+  hasSubstantiveCandidateAnswer([
+    { role: 'interviewer', content: 'Q1' },
+    { role: 'candidate', content: '（跳过本题）' },
+  ]),
+  false,
+);
+assert.equal(
+  hasSubstantiveCandidateAnswer([
+    { role: 'interviewer', content: 'Q1' },
+    { role: 'candidate', content: '（跳过本题）' },
+    { role: 'candidate', content: '我们把 p99 降到了 80ms' },
+  ]),
+  true,
+);
 
 assert.equal(interviewChatRequestSchema.safeParse({ totalRounds: 5 }).success, false);
 assert.equal(interviewChatRequestSchema.safeParse({ answer: 'x'.repeat(10_001) }).success, false);

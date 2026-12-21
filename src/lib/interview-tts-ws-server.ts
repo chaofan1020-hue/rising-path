@@ -32,7 +32,7 @@ const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_M
 // Keep persistent TTS WebSocket alive across long candidate answers (browser also pings every 25s).
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
-const MAX_QUEUED_SPEAK_REQUESTS = 10;
+const MAX_QUEUED_SPEAK_REQUESTS = 32;
 let activeConnections = 0;
 
 const VALID_VOICE_STYLES = new Set<InterviewVoiceStyle>([

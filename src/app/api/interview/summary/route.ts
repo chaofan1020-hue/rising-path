@@ -13,6 +13,7 @@ import {
   normalizeSummaryReport,
   type NormalizedReportBody,
 } from '@/lib/interview-summary-normalize';
+import { isSkippedCandidateMessage } from '@/lib/interview-round-flow';
 
 interface ChatMessage {
   role: 'interviewer' | 'candidate';
@@ -69,8 +70,10 @@ async function computeStats(
     .select('id', { count: 'exact', head: true })
     .eq('session_id', sessionId)
     .eq('user_id', userId);
-  const candidate = messages.filter((m) => m.role === 'candidate');
-  const candidateTurns = turns.filter((turn) => turn.role === 'candidate');
+  const candidate = messages.filter((m) => m.role === 'candidate' && !isSkippedCandidateMessage(m.content));
+  const allCandidateTurns = turns.filter((turn) => turn.role === 'candidate');
+  const candidateTurns = allCandidateTurns.filter((turn) => !isSkippedCandidateMessage(turn.content));
+  const skippedQuestions = allCandidateTurns.length - candidateTurns.length;
   const totalCharacters = candidateTurns.reduce((sum, turn) => sum + turn.content.length, 0);
 
   // 时长：优先消息时间戳首尾差，否则用会话创建/更新时间
@@ -89,7 +92,13 @@ async function computeStats(
     const prev = turns[i - 1];
     const currentTs = Date.parse(cur.created_at);
     const previousTs = Date.parse(prev.created_at);
-    if (cur.role === 'candidate' && prev.role === 'interviewer' && Number.isFinite(currentTs) && Number.isFinite(previousTs)) {
+    if (
+      cur.role === 'candidate'
+      && !isSkippedCandidateMessage(cur.content)
+      && prev.role === 'interviewer'
+      && Number.isFinite(currentTs)
+      && Number.isFinite(previousTs)
+    ) {
       const dt = (currentTs - previousTs) / 1000;
       if (dt > 0 && dt < 3600) responseTimes.push(dt);
     }
@@ -102,6 +111,7 @@ async function computeStats(
     durationSec,
     totalCharacters,
     turns: candidateTurns.length || candidate.length,
+    skippedQuestions,
     questions: questionError || questionCount === null
       ? turns.filter((turn) => turn.role === 'interviewer').length
       : questionCount,
@@ -151,9 +161,8 @@ export async function POST(request: NextRequest) {
     const messages = (session.messages as ChatMessage[]) || [];
 
     // 用户全程未作答（或仅点过跳过）：会话已由服务端结束动作标记完成，不生成 AI 评估。
-    const SKIP_MARKERS = new Set(['（跳过本题）', '(Skipped this question)']);
     const hasCandidateAnswer = messages.some(
-      (m) => m.role === 'candidate' && m.content?.trim() && !SKIP_MARKERS.has(m.content.trim()),
+      (m) => m.role === 'candidate' && m.content?.trim() && !isSkippedCandidateMessage(m.content),
     );
     if (!hasCandidateAnswer) {
       const skipped = new ReadableStream({
@@ -229,7 +238,7 @@ export async function POST(request: NextRequest) {
     if (session.report) {
       const cached = new ReadableStream({
         start(controller) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ report: session.report, stats, history, done: true })}\n\n`));
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ report: session.report, stats, history, score: typeof session.overall_score === 'number' ? session.overall_score : undefined, done: true })}\n\n`));
           controller.close();
         },
       });
@@ -360,7 +369,7 @@ ${untrustedBusinessDataBlock('interview_transcript', transcript, SUMMARY_TRANSCR
 
 ${jsonSpec}
 
-Requirements: committee array must cover EVERY panel member in round order; every interviewer's voice must match their persona; cite real transcript moments. Keep the complete JSON compact: 1-2 short sentences per comment, 1 mistake, 3 annotations, exactly 3 immediate actions, 2 practice drills and 2 reading items.`
+Requirements: committee array must cover EVERY panel member in round order; every interviewer's voice must match their persona; cite real transcript moments (entries marked "(Skipped this question)" are question swaps — evaluate substantive answers and never cite a skipped marker as a highlight). Keep the complete JSON compact: 1-2 short sentences per comment, 1 mistake, 3 annotations, exactly 3 immediate actions, 2 practice drills and 2 reading items.`
       : `一场${isGauntlet ? `${rounds}轮闯关` : '单轮'}模拟面试（${session.interview_type}）已结束。${eliminatedNote}
 
 岗位描述：
@@ -374,7 +383,7 @@ ${untrustedBusinessDataBlock('interview_transcript', transcript, SUMMARY_TRANSCR
 
 ${jsonSpec}
 
-要求：committee 数组必须按轮次顺序覆盖委员会【每一位】成员；每位面试官口吻必须符合其人设，并引用真实记录瞬间。完整 JSON 必须紧凑：每条评语 1-2 句短句、致命失误只写 1 条、标注恰好 3 条、立即行动恰好 3 条、专项练习 2 条、阅读建议 2 条。`;
+要求：committee 数组必须按轮次顺序覆盖委员会【每一位】成员；每位面试官口吻必须符合其人设，并引用真实记录瞬间（记录中“（跳过本题）”仅代表换题操作，请基于候选人的实质回答评议，不要把跳过条目选为高光）。完整 JSON 必须紧凑：每条评语 1-2 句短句、致命失误只写 1 条、标注恰好 3 条、立即行动恰好 3 条、专项练习 2 条、阅读建议 2 条。`;
 
     const llmClient = createTextProviderClient({ requestHeaders: request.headers, timeoutMs: 45_000 });
     let fullContent = '';

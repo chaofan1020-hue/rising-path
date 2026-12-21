@@ -4,6 +4,7 @@ import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { assertCreditsAvailable } from '@/lib/credits';
 import { buildDNABlock, type CompanyDNA } from '@/lib/company-dna';
 import { getCompanyDNA } from '@/lib/company-dna-service';
 import { buildSegmentBlock, type UserSegmentation } from '@/lib/user-segmentation';
@@ -74,7 +75,9 @@ import {
 import { getAppendedInterviewTurns } from '@/lib/interview-turn-commit';
 import {
   buildInterviewRoundClosing,
+  countRoundProgress,
   decideInterviewTurnAction,
+  isSkippedCandidateMessage,
 } from '@/lib/interview-round-flow';
 import { shouldEndInterviewEarly } from '@/lib/interview-answer-quality';
 
@@ -97,6 +100,7 @@ const INTERVIEW_SEGMENT_CONTEXT_MAX_CHARS = 1_600;
 const INTERVIEW_HISTORY_MESSAGE_MAX_CHARS = 700;
 const INTERVIEW_HISTORY_MESSAGE_COUNT = 4;
 const SINGLE_ROUND_TIME_LIMIT_MINUTES = 8;
+const MAX_CLIENT_PAUSED_GRACE_MS = 30 * 60_000;
 
 function classifyInterviewStreamError(error: unknown): { code: string; retryable: boolean } {
   const message = error instanceof Error ? error.message : String(error || '');
@@ -108,11 +112,14 @@ function classifyInterviewStreamError(error: unknown): { code: string; retryable
   return { code: 'INTERVIEW_STREAM_FAILED', retryable: true };
 }
 
-function hasServerRoundTimedOut(roundStartedAt: unknown, role: RoundRole | null): boolean {
+function hasServerRoundTimedOut(roundStartedAt: unknown, role: RoundRole | null, pausedMs = 0): boolean {
   const startedAt = typeof roundStartedAt === 'string' ? Date.parse(roundStartedAt) : Number.NaN;
   if (!Number.isFinite(startedAt)) return false;
   const minutes = role ? ROUND_TIME_LIMIT[role] : SINGLE_ROUND_TIME_LIMIT_MINUTES;
-  return Date.now() >= startedAt + minutes * 60_000;
+  const boundedPause = Number.isFinite(pausedMs)
+    ? Math.max(0, Math.min(MAX_CLIENT_PAUSED_GRACE_MS, Math.floor(pausedMs)))
+    : 0;
+  return Date.now() - boundedPause >= startedAt + minutes * 60_000;
 }
 
 function boundInterviewPromptText(value: string, maxChars: number): string {
@@ -455,6 +462,7 @@ export async function POST(request: NextRequest) {
       endInterview = false,
       practiceMode = 'fresh',
       switchNext = false,
+      pausedMs = 0,
       clientRequestId,
       revision: requestedRevision,
       inputSource = 'system',
@@ -494,6 +502,7 @@ export async function POST(request: NextRequest) {
       const [resumeAccess, { data: job, error: jobError }] = await Promise.all([
         resumeAccessPromise,
         jobPromise,
+        assertCreditsAvailable({ userId: auth.user.id, metric: 'interview_turn', units: 1 }),
       ]);
       if (!resumeAccess.ok) {
         return new Response(JSON.stringify({ error: resumeAccess.error }), { status: resumeAccess.status });
@@ -819,16 +828,36 @@ export async function POST(request: NextRequest) {
     }
     if (replayTurn || (clientRequestId && session.last_request_id === clientRequestId)) {
       const lastInterviewer = replayTurn || { content: [...((session.messages as ChatMessage[]) || [])].reverse().find((message) => message.role === 'interviewer')?.content || '' };
+      const replayContent = lastInterviewer.content || '';
+      const replayRevision = Number(session.revision || 0);
       const replay = new ReadableStream({
         start(controller) {
           const encoder = new TextEncoder();
+          if (replayContent) {
+            sendSseEvent(
+              controller,
+              encoder,
+              'interviewer.delta',
+              { content: replayContent, replay: true },
+              { requestId: clientRequestId, revision: replayRevision },
+            );
+          }
           sendSseEvent(
             controller,
             encoder,
             'turn.completed',
-            { replay: true, content: lastInterviewer.content || '', done: true },
-            { requestId: clientRequestId, revision: Number(session.revision || 0) },
+            { replay: true, content: replayContent, done: true },
+            { requestId: clientRequestId, revision: replayRevision },
           );
+          if (session.status === 'completed') {
+            sendSseEvent(
+              controller,
+              encoder,
+              'session.completed',
+              { endedReason: session.ended_reason || 'round_end', replay: true, round: session.current_round || 1 },
+              { requestId: clientRequestId, revision: replayRevision },
+            );
+          }
           controller.close();
         },
       });
@@ -884,7 +913,7 @@ export async function POST(request: NextRequest) {
     // The browser countdown is display-only. The server remains the authority
     // for a round deadline so background-tab throttling cannot change results.
     const isSwitchNext = switchNext;
-    const serverRoundTimedOut = hasServerRoundTimedOut(session.round_started_at, activeRole);
+    const serverRoundTimedOut = hasServerRoundTimedOut(session.round_started_at, activeRole, pausedMs);
     if (timeout === true && !isSwitchNext && !skipQuestion && !serverRoundTimedOut) {
       return new Response(JSON.stringify({ error: '本轮尚未到时限', code: 'ROUND_NOT_EXPIRED' }), { status: 409 });
     }
@@ -1069,11 +1098,15 @@ export async function POST(request: NextRequest) {
     const historicalQuestionNote = buildQuestionHistoryNote(recentQuestions, language);
 
     // State transitions are server decisions, based on the configured round contract.
-    const answersThisRound = messages.filter((m) => m.role === 'candidate' && m.round === currentRound).length;
+    // Skipped turns never consume the candidate's substantive question quota.
+    const {
+      substantiveAnswers: answersThisRound,
+      skippedTurns: skippedTurnsThisRound,
+    } = countRoundProgress(messages, currentRound);
     const questionQuota = activeRole ? ROUND_QUESTION_QUOTA[activeRole] : QUESTIONS_PER_ROUND + 1;
     const previousAnswersThisRound = isCandidateAnswerTurn
       ? messages
-        .filter((m) => m.role === 'candidate' && m.round === currentRound)
+        .filter((m) => m.role === 'candidate' && m.round === currentRound && !isSkippedCandidateMessage(m.content))
         .slice(0, -1)
         .map((m) => m.content)
       : [];
@@ -1088,7 +1121,13 @@ export async function POST(request: NextRequest) {
         ? 'session_complete'
       : earlyExit
         ? 'session_complete'
-        : decideInterviewTurnAction({ isTimeout, isLastRound, answersThisRound, questionQuota });
+        : decideInterviewTurnAction({
+            isTimeout,
+            isLastRound,
+            answersThisRound,
+            questionQuota,
+            skippedTurnsThisRound,
+          });
     const closeNote = turnAction !== 'continue'
       ? (language === 'en'
           ? 'The server is closing this stage now. Do NOT ask a new question. Give only a natural candidate-visible closing sentence or two. Do not use brackets, markers, scores, or hiring decisions.'
@@ -1221,6 +1260,13 @@ export async function POST(request: NextRequest) {
             if (tailText) {
               fullContent += tailText;
               sendSseEvent(controller, encoder, 'interviewer.delta', { content: tailText }, { requestId: clientRequestId, revision: currentRevision });
+            }
+            if (!fullContent.trim()) {
+              const fallbackQuestion = language === 'en'
+                ? 'Could you walk me through a concrete challenge from your recent work, the key trade-off you faced, and the measurable result?'
+                : '能结合你最近做过的一个核心项目，具体讲讲当时最棘手的一个权衡决策，以及最终量化结果是怎么验证的吗？';
+              fullContent = fallbackQuestion;
+              sendSseEvent(controller, encoder, 'interviewer.delta', { content: fallbackQuestion }, { requestId: clientRequestId, revision: currentRevision });
             }
           }
           const newMessages: ChatMessage[] = [...messages];
@@ -1373,23 +1419,25 @@ export async function POST(request: NextRequest) {
             }
           }
 
-          // State event frames are emitted from structured server decisions.
+          // Finalize the interviewer turn BEFORE emitting stage/session transitions
+          // so the client has flushed TTS clauses, committed the message, and never
+          // overwrites round-end or session-complete UI state on turn.completed.
+          sendSseEvent(
+            controller,
+            encoder,
+            'turn.completed',
+            { done: true, timing: { preflightMs: continuationPreflightMs, ...generationTiming } },
+            { requestId: clientRequestId, revision: nextRevision },
+          );
           if (turnAction === 'round_end') {
-              sendSseEvent(controller, encoder, 'round.ended', { roundEnd: true, round: currentRound }, { requestId: clientRequestId, revision: nextRevision });
+            sendSseEvent(controller, encoder, 'round.ended', { roundEnd: true, round: currentRound }, { requestId: clientRequestId, revision: nextRevision });
           } else if (turnAction === 'session_complete') {
-              sendSseEvent(controller, encoder, 'session.completed', {
-                endedReason: isManualEnd ? 'manual' : earlyExit ? 'eliminated' : isTimeout ? 'timeout' : 'round_end',
-                earlyExit,
-                round: currentRound,
-              }, { requestId: clientRequestId, revision: nextRevision });
-            }
-            sendSseEvent(
-              controller,
-              encoder,
-              'turn.completed',
-              { done: true, timing: { preflightMs: continuationPreflightMs, ...generationTiming } },
-              { requestId: clientRequestId, revision: nextRevision },
-            );
+            sendSseEvent(controller, encoder, 'session.completed', {
+              endedReason: isManualEnd ? 'manual' : earlyExit ? 'eliminated' : isTimeout ? 'timeout' : 'round_end',
+              earlyExit,
+              round: currentRound,
+            }, { requestId: clientRequestId, revision: nextRevision });
+          }
           controller.close();
           } catch (error) {
             const failure = classifyInterviewStreamError(error);

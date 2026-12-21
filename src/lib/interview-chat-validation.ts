@@ -21,6 +21,7 @@ export const interviewChatRequestSchema = z.object({
   practiceMode: z.enum(['fresh', 'targeted', 'review']).default('fresh'),
   evaluationMode: z.enum(['coach', 'committee', 'dual']).default('dual'),
   switchNext: z.boolean().default(false),
+  pausedMs: z.number().int().min(0).max(1_800_000).optional(),
   turnPlan: z.object({
     version: z.literal(1),
     action: z.enum(['probe', 'advance']),

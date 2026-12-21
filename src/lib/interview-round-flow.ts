@@ -3,18 +3,47 @@ import { deterministicIndex } from './interview-voice-catalog';
 
 export type InterviewTurnAction = 'continue' | 'round_end' | 'session_complete';
 
+export const SKIP_TURN_MARKERS = new Set(['（跳过本题）', '(Skipped this question)']);
+export const MAX_SKIPS_PER_ROUND = 8;
+
+export function isSkippedCandidateMessage(content: string | null | undefined): boolean {
+  if (!content) return false;
+  return SKIP_TURN_MARKERS.has(content.trim());
+}
+
+export function countRoundProgress(
+  messages: ReadonlyArray<{ role: string; content?: string | null; round?: number | null }>,
+  currentRound: number,
+): { substantiveAnswers: number; skippedTurns: number } {
+  let substantiveAnswers = 0;
+  let skippedTurns = 0;
+  for (const m of messages) {
+    if (m.role !== 'candidate' || (m.round ?? 1) !== currentRound) continue;
+    if (isSkippedCandidateMessage(m.content)) {
+      skippedTurns += 1;
+    } else if ((m.content || '').trim()) {
+      substantiveAnswers += 1;
+    }
+  }
+  return { substantiveAnswers, skippedTurns };
+}
+
 export function decideInterviewTurnAction({
   isTimeout,
   isLastRound,
   answersThisRound,
   questionQuota,
+  skippedTurnsThisRound = 0,
+  maxSkipsPerRound = MAX_SKIPS_PER_ROUND,
 }: {
   isTimeout: boolean;
   isLastRound: boolean;
   answersThisRound: number;
   questionQuota: number;
+  skippedTurnsThisRound?: number;
+  maxSkipsPerRound?: number;
 }): InterviewTurnAction {
-  if (isTimeout || answersThisRound >= questionQuota) {
+  if (isTimeout || answersThisRound >= questionQuota || skippedTurnsThisRound >= maxSkipsPerRound) {
     return isLastRound ? 'session_complete' : 'round_end';
   }
   return 'continue';

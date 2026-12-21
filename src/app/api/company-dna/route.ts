@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
   const auth = await getAuthContext(request);
   if (!auth) return unauthorizedResponse();
 
-  const rateLimit = await consumeAuthRateLimit(`company-dna:user:${auth.user.id}`, 10, 600, 1800);
+  const rateLimit = await consumeAuthRateLimit(`company-dna:user:${auth.user.id}`, 120, 600, 60);
   if (!rateLimit.allowed) {
     return new Response(JSON.stringify({ error: '企业基因查询过于频繁，请稍后再试' }), {
       status: 429,
@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     return new Response(JSON.stringify({
       company: name,
       available: false,
-      message: '该公司尚无面试基因，将在开始面试时生成。',
+      message: '该公司暂无精调面试基因，开场时将按该岗位 JD 与公司业务场景定制出题。',
     }), { headers: { 'Content-Type': 'application/json' } });
   }
 

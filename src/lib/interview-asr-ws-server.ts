@@ -449,12 +449,17 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           }
           if (committing) {
             committing = false;
+            if (commitFallbackTimer) {
+              clearTimeout(commitFallbackTimer);
+              commitFallbackTimer = null;
+            }
             const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
             sendJSON(client, {
               type: 'final',
               utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
               text: allConfirmed,
               confirmedText: allConfirmed,
+              commitAck: true,
               language,
             });
             turnCommittedSegments = [];
@@ -502,6 +507,15 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           textCharacters += countTextCharacters(finalStreamText);
         }
         const allConfirmed = joinTranscriptParts(turnCommittedSegments, language);
+        const wasCommitting = committing;
+        if (wasCommitting) {
+          committing = false;
+          if (commitFallbackTimer) {
+            clearTimeout(commitFallbackTimer);
+            commitFallbackTimer = null;
+          }
+          turnCommittedSegments = [];
+        }
         sendJSON(client, { type: 'speech_stopped', utteranceId, requestId: upstreamSessionId });
         sendJSON(client, {
           type: 'final',
@@ -509,13 +523,9 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           utteranceId,
           text: finalStreamText,
           confirmedText: allConfirmed,
+          commitAck: wasCommitting,
           language,
         });
-        const wasCommitting = committing;
-        if (wasCommitting) {
-          committing = false;
-          turnCommittedSegments = [];
-        }
         closeUpstream(true);
         if (finishing) {
           sendJSON(client, { type: 'finished' });
@@ -566,6 +576,10 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       const suppressNotice = suppressedCloses.has(connection);
       if (committing) {
         committing = false;
+        if (commitFallbackTimer) {
+          clearTimeout(commitFallbackTimer);
+          commitFallbackTimer = null;
+        }
         if (currentStreamFullText) {
           turnCommittedSegments.push(currentStreamFullText);
           textCharacters += countTextCharacters(currentStreamFullText);
@@ -576,6 +590,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
           text: currentStreamFullText,
           confirmedText: allConfirmed,
+          commitAck: true,
           language,
         });
         turnCommittedSegments = [];
@@ -611,6 +626,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
         text: currentStreamFullText,
         confirmedText: allConfirmed,
+        commitAck: true,
         language,
       });
       turnCommittedSegments = [];
@@ -670,7 +686,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       return;
     }
 
-    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' } | { type: 'pause' } | { type: 'listen' };
+    let message: ClientStartMessage | { type: 'stop' } | { type: 'ping' } | { type: 'commit' } | { type: 'reset' } | { type: 'pause' } | { type: 'listen' } | { type: 'resume' };
     try {
       message = JSON.parse(raw.toString()) as typeof message;
     } catch {
@@ -713,10 +729,12 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         currentStreamFullText = '';
       }
       closeUpstream(true);
-    } else if (message.type === 'listen') {
+    } else if (message.type === 'listen' || message.type === 'resume') {
       if (!started || finishing || creditBlocked) return;
       committing = false;
-      turnCommittedSegments = [];
+      if (message.type === 'listen') {
+        turnCommittedSegments = [];
+      }
       queuedAudio = [];
       queuedAudioBytes = 0;
       preWakeRing = [];
@@ -759,6 +777,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
           utteranceId: activeUtteranceId || `doubao_${++utteranceSeq}`,
           text: '',
           confirmedText: allConfirmed,
+          commitAck: true,
           language,
         });
         turnCommittedSegments = [];

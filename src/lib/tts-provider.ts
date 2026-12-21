@@ -418,7 +418,7 @@ export function createTTSProviderClient(options: { requestHeaders?: Headers } = 
       const bitRate = getDoubaoTtsMp3BitRate();
       const chunks: Buffer[] = [];
       const summary = await streamDoubaoTTS({
-        text: request.text.slice(0, 1000),
+        text: request.text.slice(0, 2000),
         language: request.language,
         speaker: request.speaker,
         allowDirectSpeaker: request.allowDirectSpeaker,
