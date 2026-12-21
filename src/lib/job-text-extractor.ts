@@ -11,6 +11,7 @@ export interface ExtractedJobFields {
   salary: ExtractedSalary | null;
   experience: ParsedExperience;
   workplaceType: 'Remote' | 'Hybrid' | 'On-site' | null;
+  employmentType: 'Full-time' | 'Part-time' | 'Internship' | 'Contract' | 'Temporary' | null;
   skills: string[];
 }
 
@@ -103,10 +104,15 @@ export function extractExperienceFromDescription(text: string): ParsedExperience
   return { min: parsed.min, max: parsed.max, text: label };
 }
 
-const REMOTE_EXPLICIT_RE = /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|work\s+from\s+anywhere|remote\s+(?:role|position|opportunity|job|friendly)|(?:role|position|job)\s+is\s+remote)\b|\(remote\)/i;
-const HYBRID_EXPLICIT_RE = /\b(?:hybrid\s+(?:work|role|position|schedule|environment|model|office|arrangement|setting)|work\s+in\s+a\s+hybrid|in[- ]office\s+\d+\s+days?\s+(?:a|per)\s+week)\b|\(hybrid\)/i;
-const ONSITE_EXPLICIT_RE = /\b(?:on[- ]?site\s+(?:role|position|work|environment|attendance|presence)|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]office\s+(?:role|position|5\s+days))\b|\(on[- ]?site\)/i;
+const REMOTE_EXPLICIT_RE =
+  /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|work\s+from\s+anywhere|work\s+from\s+home|remote\s+(?:role|position|opportunity|job|friendly|work\s+option|within\s+(?:the\s+)?(?:us|u\.s\.|uk|u\.k\.|eu|canada|europe|north\s+america|australia))|(?:role|position|job)\s+is\s+(?:fully\s+|100%\s+)?remote|telecommut(?:e|ing)\s+(?:role|position|opportunity|eligible)|fully\s+distributed\s+(?:team|company|role))\b|\(remote\)|(?:100%\s+homeoffice|télétravail\s+complet)/i;
+const HYBRID_EXPLICIT_RE =
+  /\b(?:hybrid\s+(?:work|working|role|position|schedule|environment|model|office|arrangement|setting|policy|basis)|work(?:ing)?\s+in\s+a\s+hybrid|(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)\s+(?:at\s+least\s+)?[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week|[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|flex(?:ible)?\s+hybrid)\b|\(hybrid\)|(?:télétravail\s+partiel|hybrides?\s+arbeiten)/i;
+const ONSITE_EXPLICIT_RE =
+  /\b(?:on[- ]?site\s+(?:role|position|work|environment|attendance|presence|only|required|basis)|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]?office\s+(?:role|position|attendance|presence|5\s+days)|5\s+days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|(?:expected|required)\s+to\s+work\s+(?:on[- ]?site|in[- ]?person|in\s+(?:the|our)\s+office)|this\s+(?:role|position)\s+is\s+(?:based\s+)?(?:on[- ]?site|in[- ]?office|in[- ]?person))\b|\(on[- ]?site\)/i;
 const REMOTE_NEGATION_RE = /\b(?:not|non|no)\s+(?:a\s+)?(?:fully\s+|100%\s+)?$/i;
+
+const REGION_WORKPLACE_RE = /\b(remote|hybrid|on[- ]?site|onsite|in[- ]?office)\b/gi;
 
 const TITLE_REMOTE_RE = /\(\s*(?:100%\s+|fully\s+)?remote\s*\)|(?:\s[-–—|]\s*)(?:100%\s+|fully\s+)?remote\s*$/i;
 const TITLE_HYBRID_RE = /\(\s*hybrid\s*\)|(?:\s[-–—|]\s*)hybrid\s*$/i;
@@ -139,17 +145,37 @@ function extractWorkplaceFromTitle(title: string | null | undefined): 'Remote' |
   return hits.size === 1 ? [...hits][0] : null;
 }
 
+function extractWorkplaceFromRegion(region: string | null | undefined): 'Remote' | 'Hybrid' | 'On-site' | null {
+  const source = String(region || '').trim();
+  if (!source) return null;
+  if (/\b(?:not|non|no)\s+remote\b/i.test(source)) return null;
+  const hits = new Set<'Remote' | 'Hybrid' | 'On-site'>();
+  REGION_WORKPLACE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = REGION_WORKPLACE_RE.exec(source)) !== null) {
+    const token = (m[1] || '').toLowerCase();
+    if (token === 'remote') hits.add('Remote');
+    else if (token === 'hybrid') hits.add('Hybrid');
+    else hits.add('On-site');
+  }
+  return hits.size === 1 ? [...hits][0] : null;
+}
+
 /**
- * Conservatively extract workplace mode from explicit title markers, structured
- * JD workplace metadata lines, or unambiguous narrative statements.
+ * Conservatively extract workplace mode from explicit title markers, region labels,
+ * structured JD workplace metadata lines, or unambiguous narrative statements.
  * Returns null if multiple distinct modes conflict.
  */
 export function extractWorkplaceFromDescription(
   text: string,
   title?: string | null,
+  region?: string | null,
 ): 'Remote' | 'Hybrid' | 'On-site' | null {
   const fromTitle = extractWorkplaceFromTitle(title);
   if (fromTitle) return fromTitle;
+
+  const fromRegion = extractWorkplaceFromRegion(region);
+  if (fromRegion) return fromRegion;
 
   const source = String(text || '').trim();
   if (!source) return null;
@@ -227,12 +253,33 @@ const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['\\.NET', '.NET'], ['Spring Boot'], ['Django'], ['FastAPI'], ['Flask'],
   ['Hadoop'], ['Flink'], ['ClickHouse'], ['DuckDB'], ['Prometheus'], ['Grafana'],
   ['Datadog'], ['Splunk'], ['Git'], ['Pandas'], ['NumPy'],
+  // Q3.5-2 expanded cross-industry concrete skills (tech, security, finance, product, ops, healthcare)
+  ['React Native'], ['Svelte'], ['Express\\.js', 'Express.js'], ['OpenAPI'], ['Microservices'],
+  ['Helm'], ['Istio'], ['ArgoCD'], ['CloudFormation'], ['Pulumi'], ['GitLab CI'], ['CircleCI'],
+  ['Bash'], ['PowerShell'], ['Nginx'], ['RabbitMQ'], ['OpenTelemetry'], ['New Relic'], ['Sentry'],
+  ['DynamoDB'], ['Cassandra'], ['MariaDB'], ['SQLite'], ['Neo4j'], ['CUDA'], ['TensorRT'],
+  ['MLflow'], ['Kubeflow'], ['OpenCV'], ['Embedded C'], ['RTOS'], ['CAN Bus'],
+  ['SIEM'], ['SOC 2'], ['ISO 27001'], ['HIPAA'], ['GDPR'], ['CCPA'], ['NIST'], ['OWASP'],
+  ['Zero Trust'], ['Okta'], ['Active Directory'], ['Entra ID'], ['CrowdStrike'], ['Palo Alto'],
+  ['TCP/IP'], ['VMware'],
+  ['A/B Testing'], ['Amplitude'], ['Mixpanel'], ['Marketo'], ['Pardot'], ['Google Ads'],
+  ['Meta Ads'], ['Braze'], ['Klaviyo'], ['Webflow'], ['WordPress'], ['Shopify'],
+  ['InDesign'], ['After Effects'], ['Premiere Pro'], ['Blender'], ['Revit'], ['ArcGIS'],
+  ['PowerPoint'], ['SOX'], ['ASC 606'], ['SAP S/4HANA'], ['Workiva'], ['BlackLine'],
+  ['Coupa'], ['Ariba'], ['FactSet'], ['PitchBook'], ['Refinitiv'], ['KYC'], ['AML'],
+  ['FINRA'], ['SEC Reporting'], ['Transfer Pricing'], ['Credit Risk'], ['Market Risk'],
+  ['Fixed Income'], ['Derivatives'], ['Contract Negotiation'],
+  ['Six Sigma'], ['Lean Manufacturing'], ['Demand Planning'], ['S&OP'], ['WMS'], ['TMS'],
+  ['Outreach'], ['SalesLoft'], ['Gong'], ['CPQ'], ['Epic'], ['Cerner'], ['HL7'], ['FHIR'],
+  ['Clinical Trials'], ['GMP'], ['FDA'],
 ];
 
 const SKILL_SPECS: SkillSpec[] = [
   ...RAW_CASE_INSENSITIVE_SKILLS.map(([raw, display]) => ({
     label: display ?? raw,
-    pattern: new RegExp(`(?<![A-Za-z0-9_+#.])${raw}(?![A-Za-z0-9_+#.])`, 'i'),
+    // Allow sentence-ending periods ("...and Python.") while still blocking
+    // dotted identifiers/domains ("Node.js", "foo.sql").
+    pattern: new RegExp(`(?<![A-Za-z0-9_+#.])(?:${raw})(?![A-Za-z0-9_+#]|\\.[A-Za-z0-9])`, 'i'),
   })),
   // Case-sensitive rules for short ambiguous English words
   { label: 'Go', pattern: /\bGolang\b|(?<![A-Za-z0-9_])Go(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Python|Java|Rust|C\+\+|TypeScript|Kubernetes)|\s+(?:services|backend|microservices|language))\b/ },
@@ -274,14 +321,90 @@ export function extractSkillsFromDescription(text: string, limit = 10): string[]
   return matches.slice(0, limit).map((item) => item.label);
 }
 
+export type ExtractedEmploymentType = 'Full-time' | 'Part-time' | 'Internship' | 'Contract' | 'Temporary';
+
+const STRUCTURED_EMPLOYMENT_LABEL_RE =
+  /^\s*(?:employment\s+type|job\s+type|work\s+type|contract\s+type|position\s+type|schedule|commitment|type\s+de\s+contrat|vertragsart)\s*[:：]\s*([^\n]{1,80})$/gim;
+
+function parseEmploymentToken(raw: string): ExtractedEmploymentType | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  const hits = new Set<ExtractedEmploymentType>();
+  if (/\b(?:intern|internship|co-?op|stage|praktikum)\b/.test(s)) hits.add('Internship');
+  if (/\b(?:part[- _]?time|prn|temps\s+partiel|teilzeit)\b/.test(s)) hits.add('Part-time');
+  if (/\b(?:contract(?:or)?|freelance|fixed[- ]?term|contingent|cdd)\b/.test(s)) hits.add('Contract');
+  if (/\b(?:temporary|temp|seasonal)\b/.test(s)) hits.add('Temporary');
+  if (/\b(?:full[- _]?time|permanent|regular|salaried|cdi|temps\s+plein|vollzeit|unbefristet)\b/.test(s)) hits.add('Full-time');
+  return hits.size === 1 ? [...hits][0] : null;
+}
+
 /**
- * Extract missing salary, experience, workplace mode, and skills from clean JD text (zero AI).
+ * Conservatively extract employment type from explicit title markers,
+ * structured metadata lines, or unambiguous narrative statements.
+ * Returns null if multiple conflicting types appear.
  */
-export function extractFieldsFromDescription(text: string, title?: string | null): ExtractedJobFields {
+export function extractEmploymentTypeFromText(
+  text: string | null | undefined,
+  title?: string | null,
+): ExtractedEmploymentType | null {
+  const titleStr = String(title || '').trim();
+  if (titleStr) {
+    const titleHits = new Set<ExtractedEmploymentType>();
+    if (/\b(?:intern|internship|co-?op)\b/i.test(titleStr)) titleHits.add('Internship');
+    if (/\b(?:part[- ]?time|temps\s+partiel|teilzeit)\b/i.test(titleStr)) titleHits.add('Part-time');
+    if (/\b(?:contractor|fixed[- ]?term|cdd)\b|\(\s*contract\s*\)/i.test(titleStr)) titleHits.add('Contract');
+    if (/\b(?:seasonal|temporary)\b|\(\s*temp\s*\)/i.test(titleStr)) titleHits.add('Temporary');
+    if (/\b(?:full[- ]?time|temps\s+plein|vollzeit|cdi)\b/i.test(titleStr)) titleHits.add('Full-time');
+    if (titleHits.size === 1) return [...titleHits][0];
+    if (titleHits.size > 1) return null;
+  }
+
+  const source = String(text || '').trim();
+  if (!source) return null;
+
+  const labeledHits = new Set<ExtractedEmploymentType>();
+  STRUCTURED_EMPLOYMENT_LABEL_RE.lastIndex = 0;
+  let labelMatch: RegExpExecArray | null;
+  while ((labelMatch = STRUCTURED_EMPLOYMENT_LABEL_RE.exec(source)) !== null) {
+    const parsed = parseEmploymentToken(labelMatch[1] ?? '');
+    if (parsed) labeledHits.add(parsed);
+  }
+  if (labeledHits.size === 1) return [...labeledHits][0];
+  if (labeledHits.size > 1) return null;
+
+  const narrativeHits = new Set<ExtractedEmploymentType>();
+  if (/\b(?:this\s+is\s+an?\s+(?:full[- ]?time|permanent)|full[- ]?time\s+(?:permanent\s+)?(?:position|role|opportunity|employment|employee|job)|permanent\s+full[- ]?time|contrat\s+[àa]\s+dur[ée]e\s+ind[ée]termin[ée]e|unbefristet(?:e|en)?\s+(?:stelle|anstellung)\s+in\s+vollzeit)\b/i.test(source)) {
+    narrativeHits.add('Full-time');
+  }
+  if (/\b(?:this\s+is\s+a\s+part[- ]?time|part[- ]?time\s+(?:position|role|opportunity|employment|schedule|job))\b/i.test(source)) {
+    narrativeHits.add('Part-time');
+  }
+  if (/\b(?:this\s+is\s+a\s+(?:fixed[- ]?term|contract)\s+(?:position|role|opportunity)|fixed[- ]?term\s+contract\s+(?:role|position|of)|contrat\s+[àa]\s+dur[ée]e\s+d[ée]termin[ée]e)\b/i.test(source)) {
+    narrativeHits.add('Contract');
+  }
+  if (/\b(?:this\s+is\s+a\s+(?:temporary|seasonal)\s+(?:position|role|opportunity))\b/i.test(source)) {
+    narrativeHits.add('Temporary');
+  }
+  if (/\b(?:this\s+is\s+an?\s+(?:paid\s+|summer\s+|fall\s+|spring\s+)?internship\b|internship\s+(?:position|role|program|opportunity))\b/i.test(source)) {
+    narrativeHits.add('Internship');
+  }
+
+  return narrativeHits.size === 1 ? [...narrativeHits][0] : null;
+}
+
+/**
+ * Extract missing salary, experience, workplace mode, employment type, and skills from clean JD text (zero AI).
+ */
+export function extractFieldsFromDescription(
+  text: string,
+  title?: string | null,
+  region?: string | null,
+): ExtractedJobFields {
   return {
     salary: extractSalaryFromDescription(text),
     experience: extractExperienceFromDescription(text),
-    workplaceType: extractWorkplaceFromDescription(text, title),
+    workplaceType: extractWorkplaceFromDescription(text, title, region),
+    employmentType: extractEmploymentTypeFromText(text, title),
     skills: extractSkillsFromDescription(text),
   };
 }

@@ -448,3 +448,90 @@ export function formatJobLocation(
 
   return candidate;
 }
+
+const CITY_STATE_COUNTRIES = new Set(['singapore', 'hong kong', 'luxembourg', 'monaco']);
+
+const NON_CITY_GEO_TOKENS = new Set([
+  // Continents, macro regions & remote placeholders
+  'remote', 'hybrid', 'on-site', 'onsite', 'in-office', 'virtual', 'anywhere', 'global', 'worldwide', 'international',
+  'various', 'multiple', 'multiple cities', 'multiple locations', 'flexible', 'home', 'home based', 'home-based',
+  'field', 'field based', 'field-based', 'nationwide', 'national', 'regional', 'telecommute', 'work from home',
+  'north america', 'south america', 'latin america', 'latam', 'emea', 'apac', 'europe', 'asia', 'oceania', 'africa',
+  'americas', 'middle east', 'nordics', 'benelux', 'dach', 'uk & ireland', 'united states', 'united kingdom',
+  'usa', 'us', 'uk', 'gb', 'canada', 'australia', 'new zealand', 'germany', 'france', 'netherlands', 'the netherlands',
+  'ireland', 'switzerland', 'sweden', 'norway', 'denmark', 'finland', 'spain', 'italy', 'poland', 'portugal',
+  'belgium', 'austria', 'czech republic', 'czechia', 'romania', 'hungary', 'greece', 'bulgaria', 'croatia',
+  'india', 'china', 'japan', 'south korea', 'korea', 'taiwan', 'israel', 'mexico', 'brazil', 'argentina',
+  'colombia', 'chile', 'south africa', 'uae', 'united arab emirates', 'saudi arabia', 'philippines', 'vietnam',
+  'thailand', 'malaysia', 'indonesia', 'estonia', 'latvia', 'lithuania', 'slovakia', 'slovenia', 'ukraine', 'turkey',
+  // Full US/CA/AU state & province names (must not be stored as `city`)
+  'alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado', 'connecticut', 'delaware', 'florida',
+  'georgia', 'hawaii', 'idaho', 'illinois', 'indiana', 'iowa', 'kansas', 'kentucky', 'louisiana', 'maine',
+  'maryland', 'massachusetts', 'michigan', 'minnesota', 'mississippi', 'missouri', 'montana', 'nebraska', 'nevada',
+  'new hampshire', 'new jersey', 'new mexico', 'north carolina', 'north dakota', 'ohio', 'oklahoma', 'oregon',
+  'pennsylvania', 'rhode island', 'south carolina', 'south dakota', 'tennessee', 'texas', 'utah', 'vermont',
+  'virginia', 'washington', 'west virginia', 'wisconsin', 'wyoming', 'puerto rico',
+  'ontario', 'quebec', 'québec', 'british columbia', 'alberta', 'manitoba', 'saskatchewan', 'nova scotia',
+  'new brunswick', 'newfoundland', 'new south wales', 'victoria', 'queensland', 'western australia', 'south australia',
+  'england', 'scotland', 'wales', 'northern ireland', 'bavaria', 'bayern', 'hesse', 'hessen', 'ile-de-france',
+  'île-de-france', 'catalonia', 'lombardy',
+]);
+
+const WORKPLACE_PREFIX_RE = /^(?:(?:100%\s+|fully\s+)?(?:remote|hybrid|on[- ]?site|onsite|in[- ]?office|virtual)\s*[-–—:/|,]\s*)+/i;
+const WORKPLACE_PAREN_SUFFIX_RE = /\s*\((?:[^()]*\b(?:remote|hybrid|on[- ]?site|onsite|hq|headquarters|office)\b[^()]*)\)\s*$/i;
+const WORKPLACE_DASH_SUFFIX_RE = /\s*[-–—]\s*(?:remote|hybrid|on[- ]?site|onsite|in[- ]?office|hq|headquarters|office)\s*$/i;
+const ISO_OR_STATE_CODE_RE = /^[A-Za-z]{2,3}$/;
+const POSTAL_PREFIX_RE = /^\d{3,6}(?:-\d{3,4})?\s+/;
+const POSTAL_SUFFIX_RE = /\s+\d{4,6}(?:-\d{4})?$/;
+
+/**
+ * Deterministically extract a clean canonical city name from a raw `region`
+ * string (zero AI). Reuses Workday site-code cleaning and rejects countries,
+ * states/provinces, continents, multi-location placeholders, and remote-only tokens.
+ */
+export function extractCityFromLocation(raw: string | null | undefined): string | null {
+  const sites = parseJobLocations(raw);
+  if (sites.length === 0) return null;
+
+  for (const site of sites) {
+    if (!site || BULK_LOCATIONS_RE.test(site)) continue;
+    let head = site.split(',')[0]?.trim() ?? '';
+    if (!head) continue;
+
+    // Strip leading "Remote - ", trailing "(Hybrid)" / "- HQ", and postal codes.
+    head = head
+      .replace(WORKPLACE_PREFIX_RE, '')
+      .replace(WORKPLACE_PAREN_SUFFIX_RE, '')
+      .replace(WORKPLACE_DASH_SUFFIX_RE, '')
+      .replace(POSTAL_PREFIX_RE, '')
+      .replace(POSTAL_SUFFIX_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!head || head.length < 2 || head.length > 60) continue;
+    if (BULK_LOCATIONS_RE.test(head)) continue;
+    if (/^\d/.test(head) || /[~|;<>]/.test(head)) continue;
+
+    const lower = head.toLowerCase();
+    if (CITY_STATE_COUNTRIES.has(lower)) {
+      return EXACT_LOCATION_LABELS[lower]?.en ?? head;
+    }
+    if (ISO_OR_STATE_CODE_RE.test(head) && lower !== 'nyc') continue;
+    if (lower === 'nyc') return 'New York';
+    // "Washington" is ambiguous alone (state vs DC), allow only if site explicitly mentions DC.
+    if (lower === 'washington') {
+      if (/\b(?:d\.?c\.?|district of columbia)\b/i.test(site)) return 'Washington, DC';
+      continue;
+    }
+    if (NON_CITY_GEO_TOKENS.has(lower)) continue;
+    if (/\b(?:locations?|offices?|cities|states|countries|regions?|nationwide|anywhere|multiple|various|remote|hybrid|on-?site|network|tbd)\b/i.test(lower)) {
+      continue;
+    }
+    // Reject single-segment strings that match a known country or bare state without comma context
+    if (!site.includes(',') && EXACT_LOCATION_LABELS[lower]) continue;
+
+    return head;
+  }
+
+  return null;
+}

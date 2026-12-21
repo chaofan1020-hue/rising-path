@@ -115,8 +115,8 @@ export interface ParsedExperience {
   text: string | null;
 }
 
-const EXPERIENCE_NUMBER = '(?:\\d+(?:\\.\\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
-const EXPERIENCE_UNIT = '(?:years?|yrs?\\.?|yr\\.?|months?|mos?\\.?|mths?\\.?|年|个月|月)';
+const EXPERIENCE_NUMBER = '(?:\\d+(?:\\.\\d+)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\\s*\\(\\d+\\))?)';
+const EXPERIENCE_UNIT = '(?:years?|yrs?\\.?|yr\\.?|months?|mos?\\.?|mths?\\.?|jahre?n?|ans?|年|个月|月)';
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1,
@@ -134,9 +134,10 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 function experienceNumber(value: string): number | null {
-  const numeric = Number(value);
+  const cleaned = value.replace(/\s*\(\d+\)\s*$/, '').trim();
+  const numeric = Number(cleaned);
   if (Number.isFinite(numeric)) return numeric;
-  return NUMBER_WORDS[value.trim().toLowerCase()] ?? null;
+  return NUMBER_WORDS[cleaned.toLowerCase()] ?? null;
 }
 
 function experienceYears(value: string, unit: string): number | null {
@@ -336,12 +337,21 @@ function parseExperienceUnbounded(values: unknown[], explicitLevel?: unknown): P
 
   const single = firstAllowedMatch(
     body,
-    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(${EXPERIENCE_UNIT})\\s*(?:of\\s+)?(?:relevant\\s+|related\\s+|professional\\s+|prior\\s+|work(?:ing)?\\s+)?experience\\b`, 'i'),
+    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(${EXPERIENCE_UNIT})\\s*(?:(?:of\\s+)?(?:relevant\\s+|related\\s+|professional\\s+|prior\\s+|work(?:ing)?\\s+)?experience\\b|(?:berufs)?erfahrung\\b|d['’]exp[ée]rience\\b)`, 'i'),
     (match) => experienceMatchAllowed(body, match.index),
   );
   if (single) {
     const min = experienceYears(single[1], single[2]);
     if (min != null) return { min, max: null, text: experienceSnippet(body, single.index, single[0]) };
+  }
+  const cjkExp = firstAllowedMatch(
+    body,
+    /(?:実務経験|経験|工作经验|相关经验)\s*(\d+(?:\.\d+)?)\s*年(?:以上|\+)/i,
+    (match) => experienceMatchAllowed(body, match.index),
+  );
+  if (cjkExp) {
+    const min = experienceYears(cjkExp[1], '年');
+    if (min != null) return { min, max: null, text: experienceSnippet(body, cjkExp.index, cjkExp[0]) };
   }
   const possessive = firstAllowedMatch(
     body,

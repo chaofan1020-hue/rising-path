@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import {
   cleanJobLocation,
+  extractCityFromLocation,
   formatJobLocation,
   isMissingLocationText,
   parseJobLocations,
@@ -180,5 +181,19 @@ assert.equal(
   formatJobLocation('US-CT-EAST HARTFORD-RTRC L ~ 411 Silver Ln ~ RTRC L, United States', 'zh-CN'),
   'East Hartford, CT, 美国',
 );
+
+// Q3.5-2 extractCityFromLocation regressions
+assert.equal(extractCityFromLocation('San Francisco, CA, United States'), 'San Francisco');
+assert.equal(extractCityFromLocation('US-CT-EAST HARTFORD-RTRC L ~ 411 Silver Ln ~ RTRC L, United States'), 'East Hartford');
+assert.equal(extractCityFromLocation('Remote - London, United Kingdom'), 'London');
+assert.equal(extractCityFromLocation('Singapore'), 'Singapore');
+assert.equal(extractCityFromLocation('New York, NY (Hybrid)'), 'New York');
+assert.equal(extractCityFromLocation('Washington, DC, United States'), 'Washington, DC');
+assert.equal(extractCityFromLocation('Washington, United States'), null);
+assert.equal(extractCityFromLocation('2 Locations'), null);
+assert.equal(extractCityFromLocation('Remote'), null);
+assert.equal(extractCityFromLocation('United States'), null);
+assert.equal(extractCityFromLocation('California, United States'), null);
+assert.equal(extractCityFromLocation('Europe'), null);
 
 console.log('job location & display consistency tests passed');

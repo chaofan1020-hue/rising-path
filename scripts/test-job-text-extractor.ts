@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import {
+  extractEmploymentTypeFromText,
   extractExperienceFromDescription,
   extractFieldsFromDescription,
   extractSalaryFromDescription,
@@ -189,5 +190,26 @@ assert.equal(extractWorkplaceFromDescription(workdayGlossaryJd), null);
 
 // Negation guard: "not remote" must never resolve to Remote
 assert.equal(extractWorkplaceFromDescription('This is not a remote role and requires daily lab attendance.'), null);
+
+// 11. Q3.5-2 regressions: expanded enterprise workplace, region fallback, employment type, multi-lang experience & cross-industry skills
+assert.equal(extractWorkplaceFromDescription('Team members work 3 days per week in the office in Seattle.'), 'Hybrid');
+assert.equal(extractWorkplaceFromDescription('This role is expected to work in-person at our Munich plant.'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('You can work from home across Canada.'), 'Remote');
+assert.equal(extractWorkplaceFromDescription('General duties.', 'Staff Engineer', 'San Francisco, CA (Hybrid)'), 'Hybrid');
+assert.equal(extractWorkplaceFromDescription('General duties.', 'Staff Engineer', 'Remote - US'), 'Remote');
+assert.equal(extractEmploymentTypeFromText('Employment Type: Full-time\nBuild backend systems.'), 'Full-time');
+assert.equal(extractEmploymentTypeFromText('General duties.', 'Vendeur CDI Temps Partiel H/F'), null); // conflicting CDI + Temps Partiel -> null
+assert.equal(extractEmploymentTypeFromText('General duties.', 'Store Associate (Part-Time)'), 'Part-time');
+assert.equal(extractEmploymentTypeFromText('This is a fixed-term contract position for 12 months.'), 'Contract');
+assert.equal(extractExperienceFromDescription('Minimum of three (3) years of enterprise architecture experience.').min, 3);
+assert.equal(extractExperienceFromDescription('Mindestens 5 Jahre Berufserfahrung im Bereich Cloud.').min, 5);
+assert.equal(extractExperienceFromDescription('実務経験3年以上（Webアプリケーション開発）').min, 3);
+const crossSkills = extractSkillsFromDescription('Experience with HIPAA, SOC 2, Okta, FactSet, SOX, and Six Sigma.');
+assert.ok(crossSkills.includes('HIPAA'));
+assert.ok(crossSkills.includes('SOC 2'));
+assert.ok(crossSkills.includes('Okta'));
+assert.ok(crossSkills.includes('FactSet'));
+assert.ok(crossSkills.includes('SOX'));
+assert.ok(crossSkills.includes('Six Sigma'));
 
 console.log('job-text-extractor: all assertions passed');

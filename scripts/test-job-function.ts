@@ -141,4 +141,38 @@ for (const [title, expected] of q14Cases) {
   });
 }
 
+// --- Q3.5-2 expanded real-catalogue titles & department fallback -------------
+const q35Cases: Array<[string, string]> = [
+  ['Seasonal Key Holder', 'trades'],
+  ['Shift Lead', 'trades'],
+  ['Data Center Technician', 'trades'],
+  ['Vascular Surgeon', 'healthcare'],
+  ['Auxiliaire de vie H/F', 'healthcare'],
+  ['Vendeur CDI Temps Plein H/F', 'sales'],
+  ['Leasing Consultant', 'sales'],
+  ['Business Analyst', 'data'],
+  ['Area Manager II', 'operations'],
+  ['Part-Time Assistant Manager - Level 1', 'operations'],
+  ['Instructional Aide', 'education'],
+  ['Service Associate - Night', 'admin'],
+];
+for (const [title, expected] of q35Cases) {
+  check(`Q3.5-2 ${title}`, () => {
+    assert.equal(classifyJobFunction(title).jobFunction, expected, `${title} -> ${expected}`);
+  });
+}
+
+check('Q3.5-2 department fallback classifies vague title', () => {
+  const res = classifyJobFunction('Associate II', 'Core Engineering');
+  assert.equal(res.jobFunction, 'engineering');
+  assert.equal(res.confidence, 'medium');
+  assert.ok(res.reason?.startsWith('department:'));
+});
+
+check('Q3.5-2 title still wins over department', () => {
+  const res = classifyJobFunction('Senior Accountant', 'Engineering');
+  assert.equal(res.jobFunction, 'finance');
+  assert.equal(res.confidence, 'high');
+});
+
 console.log(`job-function: ${checks} checks passed`);

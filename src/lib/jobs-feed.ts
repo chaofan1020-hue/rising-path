@@ -21,10 +21,15 @@ import { enrichAshbyLocations } from '@/lib/ashby-location-enrichment';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { classifyDirection, deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 import { normalizeCompanyName } from '@/lib/job-company-name';
-import { extractSalaryFromDescription, extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
+import {
+  extractEmploymentTypeFromText,
+  extractSalaryFromDescription,
+  extractWorkplaceFromDescription,
+} from '@/lib/job-text-extractor';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
 import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
+import { extractCityFromLocation } from '@/lib/job-location';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -673,11 +678,18 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       salary = { value: extractedSalary.rawText, source: 'official_description' };
     }
   }
-  const employmentSource = sourceForField(item, 'employment_type');
+  let employmentSource = sourceForField(item, 'employment_type');
   const employmentCategorySource = sourceForField(item, 'employment_category') || employmentSource;
-  const employmentType = isCompanyFieldEvidenceTrusted(company, sourceUrl, employmentSource)
+  let employmentType = isCompanyFieldEvidenceTrusted(company, sourceUrl, employmentSource)
     ? canonicalEmploymentType(text(item.employment_type))
     : null;
+  if (!employmentType && officialDescriptionTrusted) {
+    const extractedEmployment = extractEmploymentTypeFromText(description, title);
+    if (extractedEmployment) {
+      employmentType = extractedEmployment;
+      employmentSource = 'official_description';
+    }
+  }
   const employmentCategory = inferJobType(item);
   const experience = extractExperience(item);
   const rawLocationSource = sourceForField(item, 'official_location')
@@ -701,7 +713,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     ? (normalizeWorkplace([item.workplace_type]).workplaceType ?? inferredWorkplace.workplaceType)
     : null;
   if (!workplaceType && officialDescriptionTrusted) {
-    const extractedWorkplace = extractWorkplaceFromDescription(description, title);
+    const extractedWorkplace = extractWorkplaceFromDescription(description, title, rawLocation);
     if (extractedWorkplace) {
       workplaceType = extractedWorkplace;
       workplaceSource = 'official_description';
@@ -791,8 +803,13 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     // Structured city, parsed upstream from the ATS location (migration 0191).
     // `region` stays the display string: filters, country_code and SEO all read
     // it, so the city is stored next to it rather than replacing it.
-    city: text(item.city).substring(0, 80) || null,
-    city_source: text(item.city_source).substring(0, 20) || null,
+    city: (text(item.city) || extractCityFromLocation(location) || '').substring(0, 80) || null,
+    city_source: (text(item.city)
+      ? text(item.city_source)
+      : extractCityFromLocation(location)
+        ? 'region_parsed'
+        : ''
+    ).substring(0, 20) || null,
     direction: resolvedDirection.direction,
     audience: '留学生',
     job_type: inferJobType(item).substring(0, 50),

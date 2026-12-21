@@ -328,4 +328,27 @@ assert.equal(detectSponsorship('We will sponsor H-1B visas for this role.', 'Acm
 assert.equal(detectSponsorship('Must be eligible to obtain an active Secret clearance.'), 'no');
 passed += 3;
 
+// 9. Q3.5-2 UK/EU/CA/AU sponsorship patterns
+check(
+  'uk-right-to-work-without-sponsorship',
+  'Candidates must already have the legal right to work in the UK without requiring sponsorship.',
+  'no',
+  'explicit_no',
+  'right to work in the UK without requiring sponsorship',
+);
+check(
+  'eu-blue-card-sponsorship-available',
+  'For international engineers, EU Blue Card sponsorship is available for Berlin hires.',
+  'yes',
+  'explicit_yes',
+  'EU Blue Card sponsorship is available',
+);
+check(
+  'nl-highly-skilled-migrant-sponsorship',
+  'We provide Highly Skilled Migrant sponsorship and relocation support to Amsterdam.',
+  'yes',
+  'explicit_yes',
+  'Highly Skilled Migrant sponsorship',
+);
+
 console.log(`test-job-sponsorship-parser: ${passed} checks passed`);

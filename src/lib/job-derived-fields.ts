@@ -26,6 +26,7 @@ export function deriveFieldsEnabled(env: Record<string, string | undefined> = pr
 
 export interface DerivableJob {
   title?: string | null;
+  department?: string | null;
   salary_range?: string | null;
 }
 
@@ -55,7 +56,7 @@ export function deriveJobFields(
 ): DerivedJobFields {
   const out: DerivedJobFields = {};
 
-  const classified = classifyJobFunction(job.title ?? '');
+  const classified = classifyJobFunction(job.title ?? '', job.department);
   out.job_function = classified.jobFunction;
   out.job_function_confidence = classified.confidence;
   out.job_function_reason = classified.reason;
