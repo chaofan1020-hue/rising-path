@@ -394,5 +394,20 @@ test('v2 drops generic noise skills and rejects conflicting workplace quotes', (
   assert.equal(v2Patch?.llm?.mode, 'v2');
 });
 
+test('Q1-2 deterministic guard blocks LLM from inverting U.S. Person / ITAR into sponsor', () => {
+  const rtxJd = `<p>AI Engineer at RTX. This job requires a U.S. Person. A U.S. Person is a lawful permanent resident as defined in 8 U.S.C. 1101(a)(20).</p>`;
+  const inverted: RawExtraction = {
+    meta: {
+      visa_statement: {
+        value: 'sponsor',
+        evidence: 'This job requires a U.S. Person.',
+      },
+    },
+  };
+  const verified = verifyEvidence(inverted, rtxJd);
+  assert.equal(verified.meta.visa_statement, null);
+  assert.ok(verified.rejected.includes('meta.visa_statement'));
+});
+
 console.log(`\n${passed} PASS, ${failures.length} FAIL`);
 if (failures.length > 0) process.exitCode = 1;

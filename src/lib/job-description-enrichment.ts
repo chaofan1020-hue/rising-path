@@ -184,6 +184,7 @@ export function mergeDescriptionEvidence(
 }
 
 export interface ExistingJobFieldsForPatch {
+  title?: string | null;
   salary_range?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
@@ -219,7 +220,7 @@ export function descriptionPatch(input: {
   };
 
   if (input.existingRow) {
-    const extracted = extractFieldsFromDescription(input.text);
+    const extracted = extractFieldsFromDescription(input.text, input.existingRow.title);
     const fields = evidence.fields as Record<string, unknown>;
     const descEvidenceEntry = {
       status: 'verified',

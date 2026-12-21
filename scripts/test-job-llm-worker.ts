@@ -94,22 +94,30 @@ function makeMockClient(rows: MockRow[]) {
 }
 
 async function main() {
-  // 1. Disabled states
+  // 1. Disabled states (D10 / Q1-2: disabled by default, requires explicit opt-in)
   assert.deepEqual(llmEnrichmentWorkerEnabled({ JOBS_LLM_ENRICH_ENABLED: 'false', DASHSCOPE_API_KEY: 'k' }), {
     enabled: false,
     reason: 'disabled_by_env',
   });
   assert.deepEqual(llmEnrichmentWorkerEnabled({}), {
     enabled: false,
-    reason: 'missing_dashscope_key',
+    reason: 'disabled_by_default',
   });
   assert.deepEqual(llmEnrichmentWorkerEnabled({ DASHSCOPE_API_KEY: 'test-key' }), {
+    enabled: false,
+    reason: 'disabled_by_default',
+  });
+  assert.deepEqual(llmEnrichmentWorkerEnabled({ JOBS_LLM_ENRICH_ENABLED: 'true' }), {
+    enabled: false,
+    reason: 'missing_dashscope_key',
+  });
+  assert.deepEqual(llmEnrichmentWorkerEnabled({ JOBS_LLM_ENRICH_ENABLED: 'true', DASHSCOPE_API_KEY: 'test-key' }), {
     enabled: true,
   });
 
-  const disabledRes = await runJobLlmEnrichmentCycle({ env: {} });
+  const disabledRes = await runJobLlmEnrichmentCycle({ env: { DASHSCOPE_API_KEY: 'test-key' } });
   assert.equal(disabledRes.enabled, false);
-  assert.equal(disabledRes.skipped_reason, 'missing_dashscope_key');
+  assert.equal(disabledRes.skipped_reason, 'disabled_by_default');
 
   // 2. End-to-end mock cycle: strips dirty Oracle metadata, replaces noisy regex sections, never writes description/lifecycle
   const rows: MockRow[] = [
@@ -203,7 +211,7 @@ async function main() {
     client,
     batchSize: 5,
     concurrency: 2,
-    env: { DASHSCOPE_API_KEY: 'test-key' },
+    env: { JOBS_LLM_ENRICH_ENABLED: 'true', DASHSCOPE_API_KEY: 'test-key' },
     fetchImpl: mockFetch,
   });
 
@@ -232,7 +240,7 @@ async function main() {
   const secondRun = await runJobLlmEnrichmentCycle({
     client,
     batchSize: 5,
-    env: { DASHSCOPE_API_KEY: 'test-key' },
+    env: { JOBS_LLM_ENRICH_ENABLED: 'true', DASHSCOPE_API_KEY: 'test-key' },
     fetchImpl: mockFetch,
   });
   assert.equal(secondRun.selected, 0);

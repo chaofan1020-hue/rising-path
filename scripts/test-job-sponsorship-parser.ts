@@ -256,6 +256,20 @@ check(
   'U.S. Person as defined',
 );
 check(
+  'rtx-763120-requires-us-person-8usc',
+  'This job requires a U.S. Person. A U.S. Person is a lawful permanent resident as defined in 8 U.S.C. 1101(a)(20) or protected individual as defined by 8 U.S.C. 1324b(a)(3).',
+  'no',
+  'export_control_itar',
+  'requires a U.S. Person',
+);
+check(
+  '8-usc-1101-citation-standalone',
+  'Eligibility is limited under 8 U.S.C. 1101(a)(20) statutory rules.',
+  'no',
+  'export_control_itar',
+  '8 U.S.C. 1101(a)(20)',
+);
+check(
   'active-secret-clearance',
   'Requirements: 5+ years of systems engineering and an active Secret clearance.',
   'no',

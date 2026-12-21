@@ -71,12 +71,26 @@ export function normalizeLocations(values: unknown[]): string[] {
   return uniqueLocationParts(parts);
 }
 
-export function normalizeWorkplace(values: unknown[]): { workplaceType: string | null; isRemote: boolean } {
-  const value = values.map(text).filter(Boolean).join(' ').toLowerCase();
-  if (/remote|work from anywhere|distributed|anywhere/.test(value)) return { workplaceType: 'Remote', isRemote: true };
-  if (/hybrid/.test(value)) return { workplaceType: 'Hybrid', isRemote: false };
-  if (/on.?site|in.?office|office/.test(value)) return { workplaceType: 'On-site', isRemote: false };
-  return { workplaceType: null, isRemote: false };
+export function normalizeWorkplace(values: unknown[]): { workplaceType: 'Remote' | 'Hybrid' | 'On-site' | null; isRemote: boolean } {
+  const raw = values.map(text).filter(Boolean).join(' ').toLowerCase();
+  if (!raw) return { workplaceType: null, isRemote: false };
+  // Strip negated remote statements (e.g. "not remote", "non-remote", "remote work available: no")
+  // so they never trigger Remote.
+  const sanitized = raw
+    .replace(/\b(?:not|non|no)\s+(?:a\s+)?(?:fully\s+|100%\s+)?remote(?:\s+(?:work|role|position|option|available))?\b/g, ' ')
+    .replace(/\bremote\s+work\s+available\s*[:：]\s*no\b/g, ' ');
+
+  const isRemote = /\b(?:remote|work\s+from\s+anywhere|distributed|telecommute|wfh)\b/.test(sanitized);
+  const isHybrid = /\bhybrid\b/.test(sanitized);
+  // Require explicit on-site / in-office phrasing; bare "office" (e.g. "New York Office") is a
+  // location name and must not be mistaken for an on-site policy.
+  const isOnsite = /\b(?:on[- ]?site|onsite|in[- ]?office|office[- ]?based|in[- ]?person)\b/.test(sanitized);
+
+  const hits = Number(isRemote) + Number(isHybrid) + Number(isOnsite);
+  if (hits !== 1) return { workplaceType: null, isRemote: false };
+  if (isRemote) return { workplaceType: 'Remote', isRemote: true };
+  if (isHybrid) return { workplaceType: 'Hybrid', isRemote: false };
+  return { workplaceType: 'On-site', isRemote: false };
 }
 
 export function normalizeEmploymentCategory(values: unknown[]): string {
@@ -85,7 +99,13 @@ export function normalizeEmploymentCategory(values: unknown[]): string {
   // internship signals.
   if (/\b(?:intern|internship|co-?op)\b|\bsummer\s+(?:analyst|associate|intern)\b/.test(value)) return '实习';
   if (/\b(?:new\s+grad(?:uate)?|entry[- ]?level|graduate|campus|early\s+career|analyst\s+program|university)\b/.test(value)) return '校招';
-  if (/\b(?:full[- ]?time|part[- ]?time|permanent|experienced|professional|senior|manager|director|staff|lead|principal|architect|specialist|counsel|vice\s+president|vp|associate)\b/.test(value)) return '社招';
+  // Check structured non-fulltime categories before falling back to experienced/社招.
+  // Only match leading structured values for part-time / contract so narrative JD words
+  // like "government contract" never override an experienced full-time role.
+  const structuredHead = values.slice(0, 3).map(text).filter(Boolean).join(' ').toLowerCase();
+  if (/\b(?:part[- ]?time|part_time)\b/.test(structuredHead)) return '兼职';
+  if (/\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal)\b/.test(structuredHead)) return '合同';
+  if (/\b(?:full[- ]?time|full_time|permanent|regular|experienced|professional|senior|manager|director|staff|lead|principal|architect|specialist|counsel|vice\s+president|vp|associate)\b/.test(value)) return '社招';
   return '未知';
 }
 

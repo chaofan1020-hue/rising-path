@@ -96,7 +96,7 @@ interface RulePattern {
 }
 
 const EXPORT_CONTROL_RE =
-  /\b(?:itar|international\s+traffic\s+in\s+arms(?:\s+regulations)?|export\s+administration\s+regulations|ear[- ]controlled|export[- ]controlled|u\.?s\.?\s+persons?\s+(?:only|status|as\s+defined|under\s+(?:itar|ear|u\.?s\.?\s+export)))\b/gi;
+  /\b(?:itar|international\s+traffic\s+in\s+arms(?:\s+regulations)?|export\s+administration\s+regulations|ear[- ]controlled|export[- ]controlled|export\s+control(?:led)?\s+(?:regulations|laws|restrictions|license|requirements?)|(?:requires?|must\s+be|restricted\s+to|limited\s+to)\s+(?:a\s+|an\s+)?u\.?s\.?\s+persons?|u\.?s\.?\s+persons?\s+(?:only|status|required|eligibility|is\s+required|as\s+defined|under\s+(?:itar|ear|u\.?s\.?\s+export))|8\s+u\.?s\.?c\.?\s*(?:§\s*)?(?:1101\(a\)\(20\)|1324b\(a\)\(3\))|22\s+c\.?f\.?r\.?\s*(?:§\s*)?120\.15)(?!\w)/gi;
 
 const SECURITY_CLEARANCE_RE =
   /\b(?:(?:active|current|existing|obtain|maintain|hold|eligible\s+for)\s+(?:an?\s+)?(?:u\.?s\.?\s+)?(?:top\s+secret|secret|ts\/sci|dod|federal|government|security)\s+clearance|(?:top\s+secret|secret|ts\/sci|security)\s+clearance\s+(?:is\s+)?required|requires?\s+(?:an?\s+)?(?:active\s+|current\s+)?(?:top\s+secret|secret|ts\/sci|security)\s+clearance)\b/gi;

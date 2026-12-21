@@ -67,6 +67,12 @@ export function llmEnrichmentWorkerEnabled(
   if (flag === '0' || flag === 'false' || flag === 'off' || flag === 'no') {
     return { enabled: false, reason: 'disabled_by_env' };
   }
+  // D10 / Q1-2: LLM structuring is explicitly opt-in (default OFF) so the
+  // system relies on zero-cost deterministic extractors unless opted in.
+  const explicitlyEnabled = flag === '1' || flag === 'true' || flag === 'on' || flag === 'yes';
+  if (!explicitlyEnabled) {
+    return { enabled: false, reason: 'disabled_by_default' };
+  }
   if (!env.DASHSCOPE_API_KEY?.trim()) {
     return { enabled: false, reason: 'missing_dashscope_key' };
   }

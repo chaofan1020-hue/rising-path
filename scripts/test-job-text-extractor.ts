@@ -149,4 +149,45 @@ assert.ok(extractSkillsFromDescription('Figma, Sketch and Adobe XD for design.')
 assert.ok(extractSkillsFromDescription('Team wiki lives in Notion.').includes('Notion'));
 assert.ok(!extractSkillsFromDescription('Workday Global Grade: 19').includes('Workday'));
 
+// 10. Q1-2 regressions: suffix currencies (RTX #763120, EU/UK), title/Workday workplace & negation guards
+const rtx763120Jd = `
+Hybrid: Employees who are working in Hybrid roles will work regularly both onsite and offsite.
+The salary range for this role is 68,900 USD - 131,100 USD.
+The salary range provided is a good faith estimate representative of all experience levels.
+`;
+const rtxExtracted = extractFieldsFromDescription(rtx763120Jd, 'AI Engineer - Early Career');
+assert.ok(rtxExtracted.salary, 'RTX suffix-currency USD salary should extract');
+assert.equal(rtxExtracted.salary.parsed.min, 68900);
+assert.equal(rtxExtracted.salary.parsed.max, 131100);
+assert.equal(rtxExtracted.salary.parsed.currency, 'USD');
+assert.equal(rtxExtracted.workplaceType, 'Hybrid', 'RTX Hybrid heading should extract');
+
+const euSuffixSal = extractSalaryFromDescription('Base salary range: 60,000 - 80,000 EUR depending on level.');
+assert.ok(euSuffixSal);
+assert.equal(euSuffixSal.parsed.min, 60000);
+assert.equal(euSuffixSal.parsed.max, 80000);
+assert.equal(euSuffixSal.parsed.currency, 'EUR');
+
+const ukPeriodSuffixSal = extractSalaryFromDescription('Compensation includes 85,000 GBP per annum plus bonus.');
+assert.ok(ukPeriodSuffixSal);
+assert.equal(ukPeriodSuffixSal.parsed.min, 85000);
+assert.equal(ukPeriodSuffixSal.parsed.currency, 'GBP');
+assert.equal(ukPeriodSuffixSal.parsed.period, 'year');
+
+// Title marker extraction (RTX #763121)
+assert.equal(extractWorkplaceFromDescription('General engineering duties.', 'Senior Software Engineer (Onsite)'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('General engineering duties.', 'Backend Engineer - Hybrid'), 'Hybrid');
+assert.equal(extractWorkplaceFromDescription('Work Arrangement: Remote\nBuild cloud services.'), 'Remote');
+
+// Multi-mode Workday glossary must stay null (never guess!)
+const workdayGlossaryJd = `
+Onsite: Employees who are working in Onsite roles will work primarily onsite.
+Hybrid: Employees who are working in Hybrid roles will work regularly both onsite and offsite.
+Remote: Employees who are working in Remote roles will work primarily offsite.
+`;
+assert.equal(extractWorkplaceFromDescription(workdayGlossaryJd), null);
+
+// Negation guard: "not remote" must never resolve to Remote
+assert.equal(extractWorkplaceFromDescription('This is not a remote role and requires daily lab attendance.'), null);
+
 console.log('job-text-extractor: all assertions passed');

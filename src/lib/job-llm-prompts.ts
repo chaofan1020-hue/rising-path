@@ -24,7 +24,7 @@ const HARD_RULES = `【硬规则】
 3. 薪资、截止日期、经验年限、工作地点、签证/身份结论，JD 没有明确写出就一律 null。禁止用常识、公司惯例或职位级别推断。
 4. salary_quote 只能复制包含具体金额的原文（必须含数字）；只有 "competitive salary" 之类没有金额的表述时输出 null。
 5. min_years_exp 只能是 JD 明确写出的最低年限数字；"senior"、"experienced" 不能换算成年限。
-6. visa_statement 只在 JD 明确表态时填写：sponsor（提供担保）、no_sponsorship（不提供）、clearance（需安全许可）；态度不明或没提就 null。
+6. visa_statement 只在 JD 明确表态时填写：sponsor（明确提供签证担保）、no_sponsorship（明确不提供担保，或要求 U.S. Person / U.S. Citizen / ITAR / EAR / 8 U.S.C. 身份限制）、clearance（需安全许可）；态度不明或没提就 null。严禁把 "U.S. Person" / "lawful permanent resident" / ITAR / 安全许可误判为 sponsor。
 7. summary 用 JD 原文语言写一句不超过 40 词的事实性概括，evidence 用支撑该概括的原文句。`;
 const META_SCHEMA = `  "meta": {
     "workplace_mode": {"value": "onsite|hybrid|remote", "evidence": "string"},

@@ -19,6 +19,7 @@ import {
 } from './job-jd-cleaner';
 import type { StructuredRequirements } from './job-requirements-structure';
 import type { LlmMode } from './job-llm-prompts';
+import { parseSponsorshipFromText } from './job-sponsorship-parser';
 
 export {
   EXTRACTION_PROMPT,
@@ -334,6 +335,15 @@ export function verifyEvidence(raw: RawExtraction, sourceText: string): Verified
   }
   meta.experience_band = enumField('meta.experience_band', metaField('experience_band'), EXPERIENCE_BANDS);
   meta.visa_statement = enumField('meta.visa_statement', metaField('visa_statement'), VISA_STATEMENTS);
+  // Deterministic legal guard (Q1-2): never allow LLM to invert ITAR / U.S. Person / clearance / refusal into `sponsor`.
+  if (meta.visa_statement === 'sponsor') {
+    const visaQuote = evidence['meta.visa_statement'] ?? '';
+    if (parseSponsorshipFromText(visaQuote).state === 'no' || parseSponsorshipFromText(source).state === 'no') {
+      meta.visa_statement = null;
+      delete evidence['meta.visa_statement'];
+      rejected.push('meta.visa_statement');
+    }
+  }
   // A salary quote must contain a figure and appear verbatim, so "competitive"
   // and invented ranges both fail.
   meta.salary_quote = textField(
