@@ -60,6 +60,152 @@ SIGNATURE_MAX_AGE = timedelta(hours=12)
 # this size; bigger boards are hydrated by the sequential backfill script.
 BULK_GREENHOUSE_CONTENT_MAX_JOBS = int(os.getenv("BULK_GREENHOUSE_CONTENT_MAX_JOBS", "") or 2500)
 
+# X1-2 (O2): change-rate adaptive scheduling. Quiet boards that return repeated
+# 304/unchanged snapshots stretch their poll interval progressively (bounded by
+# tier caps and BULK_ADAPTIVE_MAX_INTERVAL_SECONDS), while any real job change
+# immediately resets the board back to its base tier interval (1.0x).
+# Kill-switch: BULK_ADAPTIVE_SCHEDULE=false restores fixed tier intervals.
+BULK_ADAPTIVE_SCHEDULE = os.getenv("BULK_ADAPTIVE_SCHEDULE", "true").lower() in {"1", "true", "yes", "on"}
+BULK_ADAPTIVE_MAX_INTERVAL_SECONDS = int(os.getenv("BULK_ADAPTIVE_MAX_INTERVAL_SECONDS", "") or 7200)
+UNCHANGED_STREAK_TTL_SECONDS = 7 * 24 * 3600
+
+# X1-2 (O3): Greenhouse big-board delta fetch. Instead of downloading 10-42 MB
+# `?content=true` payloads for boards >= BULK_GH_DELTA_MIN_JOBS, fetch the tiny
+# lightweight listing (saving 92-95% bandwidth), diff against ExistingJobIndex,
+# and hydrate individual job details ONLY for new, updated, or body-missing IDs.
+# Kill-switch: BULK_GH_DELTA_ENABLED=false restores the legacy listing mode.
+BULK_GH_DELTA_ENABLED = os.getenv("BULK_GH_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_GH_DELTA_MIN_JOBS = int(os.getenv("BULK_GH_DELTA_MIN_JOBS", "") or 500)
+BULK_GH_DELTA_MAX_DETAILS = int(os.getenv("BULK_GH_DELTA_MAX_DETAILS", "") or 60)
+BULK_GH_DELTA_CONCURRENCY = int(os.getenv("BULK_GH_DELTA_CONCURRENCY", "") or 6)
+
+# X1-1 (O1): per-vendor aggregate rate-limit protection across N concurrent shards.
+# Empirically measured 2026-12-21 on 47.83.172.45: Greenhouse enforces ~500 req/min
+# per IP (429 tripped at req #498 in 26.8s); Ashby (329/min) and Lever (207/min)
+# had 0x429. Multiplying these aggregate intervals by shard_count caps Greenhouse
+# to <=8 req/s (<=384/min across 3 shards) while unlocking >=800-1,100 boards/min
+# across all vendors with 429 = 0.
+VENDOR_AGGREGATE_SPACING = {
+    "greenhouse": float(os.getenv("BULK_GH_AGGREGATE_SPACING", "") or 0.125),
+    "ashby": float(os.getenv("BULK_ASHBY_AGGREGATE_SPACING", "") or 0.10),
+    "lever": float(os.getenv("BULK_LEVER_AGGREGATE_SPACING", "") or 0.20),
+}
+
+
+def vendor_start_spacing(vendor: str, shard_count: int = 1) -> float:
+    """Return per-shard start spacing (seconds) for a vendor (X1-1 O1)."""
+    n = max(1, int(shard_count or 1))
+    if n <= 1:
+        return VENDOR_SPACING.get(vendor, 0.5)
+    agg = VENDOR_AGGREGATE_SPACING.get(vendor)
+    if agg is not None:
+        return agg * n
+    return VENDOR_SPACING.get(vendor, 0.5) * 1.25
+
+
+def _adaptive_interval_multiplier(
+    tier: str | None,
+    unchanged_streak: int,
+    *,
+    enabled: bool | None = None,
+) -> float:
+    """Return interval stretch multiplier for quiet boards (X1-2 O2)."""
+    if enabled is None:
+        enabled = BULK_ADAPTIVE_SCHEDULE
+    if not enabled or unchanged_streak < 4:
+        return 1.0
+    t = str(tier or "C").upper()
+    if t == "S":
+        if unchanged_streak >= 16:
+            return 1.25
+        if unchanged_streak >= 8:
+            return 1.15
+        return 1.0
+    if t == "A":
+        if unchanged_streak >= 16:
+            return 1.5
+        if unchanged_streak >= 8:
+            return 1.3
+        return 1.15
+    if t == "B":
+        if unchanged_streak >= 16:
+            return 2.0
+        if unchanged_streak >= 8:
+            return 1.6
+        return 1.25
+    # Tier C (or unknown)
+    if unchanged_streak >= 16:
+        return 2.5
+    if unchanged_streak >= 8:
+        return 2.0
+    return 1.5
+
+
+def _update_unchanged_streak(board_id: Any, has_changes: bool) -> int:
+    """Update per-board consecutive unchanged poll streak in Redis (safe on Redis miss)."""
+    key = f"bulk:unchanged:{board_id}"
+    try:
+        r = _etag_redis()
+        if has_changes:
+            r.delete(key)
+            return 0
+        streak = int(r.incr(key))
+        if streak == 1:
+            r.expire(key, UNCHANGED_STREAK_TTL_SECONDS)
+        return streak
+    except Exception:  # noqa: BLE001 - cache trouble must never fail a poll
+        return 0
+
+
+def _use_gh_delta(
+    board: Any,
+    explicit_fetch_content: bool,
+    *,
+    enabled: bool | None = None,
+    min_jobs: int | None = None,
+) -> bool:
+    """Whether a Greenhouse board should use lightweight-list + per-job delta hydration."""
+    if enabled is None:
+        enabled = BULK_GH_DELTA_ENABLED
+    if min_jobs is None:
+        min_jobs = BULK_GH_DELTA_MIN_JOBS
+    if not enabled or explicit_fetch_content:
+        return False
+    if getattr(board, "vendor", None) != "greenhouse":
+        return False
+    count = getattr(board, "posting_count", None)
+    return count is not None and int(count) >= max(1, int(min_jobs))
+
+
+def _needs_gh_detail(raw: Any, existing: Any) -> bool:
+    """Return True if a Greenhouse lightweight listing item requires detail hydration."""
+    if existing is None:
+        return True
+    existing_desc = getattr(existing, "description", None)
+    if not (isinstance(existing_desc, str) and existing_desc.strip()):
+        return True
+    if bool(getattr(existing, "is_list_only", False)):
+        return True
+    raw_payload = getattr(raw, "payload", None) or {}
+    existing_payload = getattr(existing, "raw_payload", None) or {}
+    raw_updated = raw_payload.get("updated_at")
+    existing_updated = existing_payload.get("updated_at")
+    if raw_updated and raw_updated != existing_updated:
+        return True
+    if getattr(raw, "title", None) and getattr(existing, "title", None) != getattr(raw, "title", None):
+        return True
+    raw_loc = getattr(raw, "location", None)
+    if raw_loc and getattr(existing, "location", None) != raw_loc:
+        return True
+    return False
+
+
+def shard_lock_key(shard: int | None, shard_count: int = 1) -> str:
+    """Return independent Redis scheduler lock key per shard (X1-1 O1)."""
+    if shard is not None and int(shard_count or 1) > 1:
+        return f"bulk:scheduler:{int(shard) % int(shard_count)}"
+    return "bulk:scheduler"
+
 
 def _snapshot_signature(jobs: list[Any]) -> str:
     """Cheap content fingerprint of one board snapshot.
@@ -147,6 +293,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
         run_id = run.id
 
     skip_upsert = False
+    use_gh_delta = False
+    delta_fetched = 0
+    delta_remaining = 0
+    unchanged_streak = 0
+    adaptive_mult = 1.0
     try:
         with SessionLocal() as session:
             board = session.get(AtsBoard, board_uuid)
@@ -157,14 +308,22 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             company = session.get(Company, board.company_id)
             if not company:
                 raise ValueError("board company missing")
-            # The bulk lane calls this with fetch_content=False for every vendor,
-            # but a list-only Greenhouse poll cannot produce a description at all.
-            fetch_content = fetch_content or _wants_content(board)
-            source_url, config = _board_source(board, fetch_content)
+            # X1-2 (O3): big Greenhouse boards fetch lightweight list first and
+            # hydrate only new/updated/missing-body job IDs via single-job API.
+            use_gh_delta = _use_gh_delta(board, fetch_content)
+            if use_gh_delta:
+                effective_fetch_content = False
+                etag_mode = "delta"
+            else:
+                # The bulk lane calls this with fetch_content=False for every vendor,
+                # but a list-only Greenhouse poll cannot produce a description at all.
+                effective_fetch_content = fetch_content or _wants_content(board)
+                etag_mode = "1" if effective_fetch_content else "0"
+            source_url, config = _board_source(board, effective_fetch_content)
             connector = get_connector(board.vendor)
             # Revalidate instead of re-downloading when the vendor supports it.
-            # Keyed by board and by listing/content mode, because the URL differs.
-            etag_key = f"bulk:etag:{board.id}:{1 if fetch_content else 0}"
+            # Keyed by board and by listing/content/delta mode, because the URL differs.
+            etag_key = f"bulk:etag:{board.id}:{etag_mode}"
             # The state is always armed so the bulk path can use a longer HTTP
             # timeout than the interactive 30 s: a few boards legitimately need it
             # (greenhouse/spacex returns 3 MB in 28 s), and timing them out on every
@@ -176,9 +335,9 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     cached = _r.get(etag_key)
                     if isinstance(cached, bytes):
                         cached = cached.decode("utf-8", "replace")
-                    polls = _r.incr(f"bulk:etagpoll:{board.id}:{1 if fetch_content else 0}")
+                    polls = _r.incr(f"bulk:etagpoll:{board.id}:{etag_mode}")
                     if polls == 1:
-                        _r.expire(f"bulk:etagpoll:{board.id}:{1 if fetch_content else 0}",
+                        _r.expire(f"bulk:etagpoll:{board.id}:{etag_mode}",
                                   ETAG_TTL_SECONDS)
                     if ETAG_FORCE_FULL_EVERY > 0 and polls % ETAG_FORCE_FULL_EVERY == 0:
                         cached = None  # forced revalidation with the full body
@@ -226,8 +385,45 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 ):
                     skip_upsert = True
 
-            jobs_to_write = [] if (skip_upsert or not_modified) else (raw_jobs if BULK_BOARD_WRITE else [])
-            known = ExistingJobIndex(session, f"{board.vendor}:{board.token}") if jobs_to_write else None
+            known: ExistingJobIndex | None = None
+            jobs_to_write: list[Any] = []
+            if not (skip_upsert or not_modified) and BULK_BOARD_WRITE and raw_jobs:
+                known = ExistingJobIndex(session, f"{board.vendor}:{board.token}")
+                if use_gh_delta and hasattr(connector, "fetch_job_details"):
+                    delta_candidates: list[Any] = []
+                    for raw in raw_jobs:
+                        ext_id = str(raw.external_job_id) if raw.external_job_id else None
+                        existing_item = known.find(None, ext_id, company.id) if ext_id else None
+                        if _needs_gh_detail(raw, existing_item):
+                            delta_candidates.append(raw)
+                    max_details = max(1, BULK_GH_DELTA_MAX_DETAILS)
+                    delta_batch = delta_candidates[:max_details]
+                    delta_remaining = max(0, len(delta_candidates) - len(delta_batch))
+                    if delta_batch:
+                        batch_ids = [str(r.external_job_id) for r in delta_batch if r.external_job_id]
+                        hydrated = asyncio.run(
+                            connector.fetch_job_details(
+                                board.token,
+                                source_url,
+                                batch_ids,
+                                concurrency=BULK_GH_DELTA_CONCURRENCY,
+                            )
+                        )
+                        delta_fetched = len(hydrated)
+                        for raw in delta_batch:
+                            ext_id = str(raw.external_job_id) if raw.external_job_id else None
+                            detail_raw = hydrated.get(ext_id) if ext_id else None
+                            if detail_raw is not None:
+                                jobs_to_write.append(detail_raw)
+                            else:
+                                # Fallback if single-job detail transiently failed:
+                                # never clobber an existing job's description with None.
+                                existing_item = known.find(None, ext_id, company.id) if ext_id else None
+                                if existing_item is None or not (existing_item.description and existing_item.description.strip()):
+                                    jobs_to_write.append(raw)
+                else:
+                    jobs_to_write = list(raw_jobs)
+
             for raw in jobs_to_write:
                 existing = known.find(None, str(raw.external_job_id) if raw.external_job_id else None,
                                       company.id) if (known and raw.external_job_id) else None
@@ -260,10 +456,10 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 job.last_snapshot_id = snapshot_id
                 job.source_tier = board.tier
                 # A list-only poll means "this batch carried no body". Once the
-                # request does carry one, the row is no longer a shell, so the
-                # flag is recomputed rather than only ever set to True.
+                # request does carry one (or delta hydrated it), the row is no
+                # longer a shell, so the flag is recomputed rather than sticky.
                 has_body = bool(raw.description and raw.description.strip())
-                job.is_list_only = (not fetch_content) or not has_body
+                job.is_list_only = (not (effective_fetch_content or use_gh_delta)) or not has_body
                 if created:
                     new_count += 1
                 elif before != (
@@ -280,8 +476,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     job.updated_at = before_updated
                 if not created and before_last_seen and before_last_seen.date() == now.date():
                     job.last_seen_at = before_last_seen
-            if jobs_to_write:
-                seen_ids = {str(raw.external_job_id) for raw in jobs_to_write if raw.external_job_id}
+
+            # Track missing jobs against the full listing snapshot (works for both
+            # standard and Greenhouse delta mode, where jobs_to_write is only the diff).
+            if not (skip_upsert or not_modified) and BULK_BOARD_WRITE and raw_jobs:
+                seen_ids = {str(raw.external_job_id) for raw in raw_jobs if raw.external_job_id}
                 # Lifecycle Guard #1 (Q3-1): short-snapshot protection. If a board with >=20 jobs
                 # suddenly returns <50% of its prior posting_count, do not advance missing_streak.
                 prior_count = int(board.posting_count or 0)
@@ -301,18 +500,31 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             board.last_ok_at = now
             board.last_error = None
             board.posting_count = board.posting_count if not_modified else len(raw_jobs)
+            # X1-2 (O2): adaptive interval based on change-rate streak.
+            # Keep interval at 1.0x when any change occurred OR delta hydration still has backlog.
+            has_real_change = (
+                (not not_modified and not skip_upsert and (new_count > 0 or changed_count > 0 or missing_count > 0))
+                or delta_remaining > 0
+            )
+            unchanged_streak = _update_unchanged_streak(board.id, has_real_change)
+            adaptive_mult = _adaptive_interval_multiplier(board.tier, unchanged_streak)
+            base_interval = max(board.poll_interval_seconds, 60)
+            effective_interval = min(
+                float(BULK_ADAPTIVE_MAX_INTERVAL_SECONDS),
+                base_interval * adaptive_mult,
+            )
             board.next_poll_at = now + timedelta(
-                seconds=max(board.poll_interval_seconds, 60) * _interval_jitter())
+                seconds=effective_interval * _interval_jitter())
             session.commit()
             if conditional.get("etag") and board.vendor in ETAG_VENDORS:
                 try:
                     _etag_redis().set(etag_key, conditional["etag"], ex=ETAG_TTL_SECONDS)
                 except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
                     pass
-            if not skip_upsert and not not_modified and BULK_BOARD_WRITE:
+            if not skip_upsert and not not_modified and BULK_BOARD_WRITE and delta_remaining == 0:
                 # Remember this snapshot so the next poll can skip the pipeline.
-                # Only refreshed on a full pass, so the trust window still ages
-                # out and forces a periodic refresh.
+                # Only refreshed on a complete pass (delta_remaining == 0), so
+                # partially-hydrated big boards continue draining on the next tick.
                 try:
                     session.execute(
                         text(
@@ -370,6 +582,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
         "duration_ms": duration_ms,
         "skipped_unchanged": skip_upsert,
         "not_modified": not_modified,
+        "delta_mode": use_gh_delta,
+        "delta_fetched": delta_fetched,
+        "delta_remaining": delta_remaining,
+        "unchanged_streak": unchanged_streak,
+        "adaptive_multiplier": adaptive_mult,
     }
 
 
@@ -475,55 +692,72 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-def poll_due_boards(limit: int = 200, max_workers: int | None = None) -> dict[str, Any]:
+def poll_due_boards(
+    limit: int = 200,
+    max_workers: int | None = None,
+    shard: int | None = None,
+    shard_count: int = 1,
+) -> dict[str, Any]:
     """Poll due boards with per-board Redis locks and per-vendor start spacing.
 
-    P0 runs this synchronously from the Celery beat task. The global lock keeps
-    beat ticks from overlapping; per-board locks keep a slow board from being
-    picked twice; the short vendor spacing keeps Greenhouse below 5 starts/s.
-
-    BULK_POLL_WORKERS sizes the thread pool. Measured 2026-11-30: the pool, not
-    the host CPU (63.8% idle) and not the Celery queue (depth 0), was the
-    throughput limit, at 5 workers x 60 s / 3.6 s = ~83 boards/min.
+    X1-1 (O1): supports N disjoint shards (default N=3 via Celery beat) partitioned
+    deterministically in PostgreSQL by ``mod(abs(hashtext(token)::bigint), shard_count)``,
+    each guarded by its own ``bulk:scheduler:{shard}`` Redis lock. Setting
+    ``shard=None`` or ``shard_count=1`` preserves the legacy single-scheduler lock.
     """
     if max_workers is None:
         max_workers = _env_int("BULK_POLL_WORKERS", 12)
+    shard_count = max(1, int(shard_count or 1))
+    is_sharded = shard is not None and shard_count > 1
+    active_shard = (int(shard) % shard_count) if is_sharded else None
     redis = Redis.from_url(get_settings().redis_url)
     if not BULK_BOARDS_ENABLED:
-        return {"status": "disabled", "scheduled": 0}
+        return {"status": "disabled", "scheduled": 0, "shard": active_shard, "shard_count": shard_count}
     # The tick lock only has to cover a single tick (TICK_BUDGET_SECONDS, 52 s by
-    # default) plus slack. It used to be 5 minutes, so a tick that was killed
-    # mid-flight - a container recreate or a worker recycle - left the lock behind
-    # and every following minute returned already_running: measured 2026-12-02, a
-    # container recreate caused a 5-minute total blackout (1,574 boards overdue, C
-    # tier p95 28 -> 48 min) out of a 5 s event. 90 s bounds that to one lost tick.
+    # default) plus slack. 90 s bounds a lost tick to one minute.
     GLOBAL_LOCK_SECONDS = max(60, int(TICK_BUDGET_SECONDS) + 38)
-    global_lock = redis.lock("bulk:scheduler", timeout=GLOBAL_LOCK_SECONDS)
+    lock_key = shard_lock_key(active_shard, shard_count)
+    global_lock = redis.lock(lock_key, timeout=GLOBAL_LOCK_SECONDS)
     if not global_lock.acquire(blocking=False):
-        return {"status": "already_running", "scheduled": 0}
+        return {
+            "status": "already_running",
+            "scheduled": 0,
+            "shard": active_shard,
+            "shard_count": shard_count,
+        }
 
     scheduled: list[str] = []
     skipped: list[str] = []
     results: list[dict[str, Any]] = []
     try:
         with SessionLocal() as session:
-            due = list(session.scalars(
-                select(AtsBoard)
-                .where(AtsBoard.status == "active", AtsBoard.next_poll_at <= datetime.now(timezone.utc))
-                .order_by(AtsBoard.next_poll_at)
-                .limit(max(1, min(limit, 500)))
-            ))
-        # Interleave vendors. The old loop slept VENDOR_SPACING before every
-        # board in list order, so one tick cost the SUM of all spacings
-        # (~85 s for 200 boards) even though only one vendor needed that slot.
-        # Precomputing per-vendor start offsets bounds the tick by the busiest
-        # vendor instead, while keeping every vendor's start rate identical.
+            stmt = select(AtsBoard).where(
+                AtsBoard.status == "active",
+                AtsBoard.next_poll_at <= datetime.now(timezone.utc),
+            )
+            if is_sharded:
+                stmt = stmt.where(
+                    text("mod(abs(hashtext(ats_boards.token)::bigint), :shard_count) = :shard").bindparams(
+                        shard_count=shard_count,
+                        shard=active_shard,
+                    )
+                )
+            due = list(
+                session.scalars(
+                    stmt.order_by(AtsBoard.next_poll_at).limit(max(1, min(limit, 500)))
+                )
+            )
+        # Interleave vendors. Per-vendor sharded spacing caps Greenhouse below
+        # its ~500 req/min per-IP ceiling while allowing Ashby/Lever/other
+        # vendors to scale freely across N concurrent shards (429 = 0).
+        shard_stagger = (active_shard or 0) * 0.15
         per_vendor_slot: dict[str, int] = {}
         schedule: list[tuple[float, Any]] = []
         for board in due:
             slot = per_vendor_slot.get(board.vendor, 0)
             per_vendor_slot[board.vendor] = slot + 1
-            schedule.append((slot * VENDOR_SPACING.get(board.vendor, 0.5), board))
+            spacing = vendor_start_spacing(board.vendor, shard_count if is_sharded else 1)
+            schedule.append((shard_stagger + slot * spacing, board))
         schedule.sort(key=lambda item: item[0])
 
         pool = ThreadPoolExecutor(max_workers=max(1, max_workers))
@@ -531,17 +765,18 @@ def poll_due_boards(limit: int = 200, max_workers: int | None = None) -> dict[st
         pending: set[Any] = set()
         tick_started = time.monotonic()
         try:
+            dispatch_deadline = tick_started + max(10.0, TICK_BUDGET_SECONDS - 4.0)
             for offset, board in schedule:
-                delay = tick_started + offset - time.monotonic()
+                now_mono = time.monotonic()
+                if now_mono >= dispatch_deadline:
+                    break
+                delay = min(tick_started + offset, dispatch_deadline) - now_mono
                 if delay > 0:
                     time.sleep(delay)
-                # thread_local=False is REQUIRED: this lock is acquired on the
-                # scheduler thread but released inside a ThreadPoolExecutor
-                # worker. redis-py's default thread_local=True keeps the token in
-                # a thread-local, so release() from another thread raised
-                # LockNotOwnedError (swallowed below) and every board leaked its
-                # lock until the 15-minute TTL expired. That leak made each tick
-                # skip 19-146 of its 200 due boards.
+                    if time.monotonic() >= dispatch_deadline:
+                        break
+                # thread_local=False is REQUIRED: acquired on scheduler thread,
+                # released inside ThreadPoolExecutor worker.
                 lock = redis.lock(f"bulk:board:{board.id}", timeout=5 * 60, thread_local=False)
                 if not lock.acquire(blocking=False):
                     skipped.append(str(board.id))
@@ -549,8 +784,6 @@ def poll_due_boards(limit: int = 200, max_workers: int | None = None) -> dict[st
                 futures.append(pool.submit(_poll_locked, board.id, lock))
                 scheduled.append(str(board.id))
             budget_left = TICK_BUDGET_SECONDS - (time.monotonic() - tick_started)
-            # Never return before the ordinary boards had a fair chance to finish:
-            # a late dispatch must not report a whole tick as deferred.
             done, pending = wait(futures, timeout=max(5.0, budget_left))
             for future in done:
                 try:
@@ -558,12 +791,13 @@ def poll_due_boards(limit: int = 200, max_workers: int | None = None) -> dict[st
                 except Exception as exc:  # noqa: BLE001 - scheduler stays alive
                     results.append({"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
         finally:
-            # Do not block the tick on stragglers. They finish (and release their
-            # per-board lock) on their own; the next tick sees the lock and skips
-            # them instead of polling them a second time.
             pool.shutdown(wait=False)
+        elapsed_ms = int((time.monotonic() - tick_started) * 1000)
         return {
             "status": "ok",
+            "shard": active_shard,
+            "shard_count": shard_count,
+            "elapsed_ms": elapsed_ms,
             "due": len(due),
             "scheduled": len(scheduled),
             "skipped": len(skipped),

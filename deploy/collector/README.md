@@ -35,6 +35,8 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-02 09:24 | `bulk_poll.py` + `connectors.py` + `docker-compose.yml` | `.bak-r10-timeout-20261202-092417` / `docker-compose.yml.bak-r10-recycle-*` | 重板长尾修复：批量轮询超时 30 s → 120 s；bulk worker 的 `--max-tasks-per-child` 1 → 8（不再一拍结束就杀长尾） |
 | 2026-12-02 10:29 | `bulk_poll.py` | `.bak-r13-lock-20261202-102922` | 一拍全局锁 TTL 5 分钟 → 90 秒：被杀的一拍不再造成 5 分钟空转（实测一次容器重建造成 5 分钟全停摆、1,574 块板逾期） |
 | 2026-12-02 11:35 | `bulk_boards.py` | `.bak-r14-tier-*` | `TIER_INTERVAL` 由 600/900/1800/3600 改为 **243/378/840/1740**，与实测调优后的 `ats_boards.poll_interval_seconds` 对齐 |
+| 2026-12-21 16:06 | `connectors.py` + `services.py` + `bulk_poll.py` | `.bak-q3-20261221-160655` | Stage Q3：Phenom 地点清洗 + RSS 2.0 错位修复 + 生命周期三守卫 + Workday/Lever/Ashby/JSON-LD 零额外请求全字段映射 + GH 大板上限 `1000→2500` |
+| 2026-12-21 16:31 | `bulk_poll.py` + `connectors.py` + `tasks.py` + `docker-compose.yml` | `.bak-x1-20261221-163134` | Stage X1：`N=3` 分片调度（PG `hashtext` 隔离 + 独立锁 + 分厂商全局速率护栏，实测峰值 `1,061 板/分`、429=0）+ 变更率自适应轮询（`BULK_ADAPTIVE_SCHEDULE`）+ Greenhouse `≥500` 岗大板差量拉取（`BULK_GH_DELTA_ENABLED`，带宽降 92–95%、p50 `2.2s`） |
 
 `bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。

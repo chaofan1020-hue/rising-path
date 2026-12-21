@@ -1117,6 +1117,103 @@ def _greenhouse_metadata_currency(metadata: Any) -> str | None:
 
 
 class GreenhouseConnector(Connector):
+    @staticmethod
+    def _build_raw_job(board: str, source_url: str, j: dict[str, Any]) -> RawJob | None:
+        external_id = str(j.get("id")) if j.get("id") is not None else None
+        if not external_id:
+            return None
+        location = j.get("location") or {}
+        location_name = location.get("name") if isinstance(location, dict) else location
+        departments = j.get("departments") or []
+        department_names = [
+            str(item.get("name")).strip()
+            for item in departments
+            if isinstance(item, dict) and item.get("name") not in (None, "")
+        ]
+        description = j.get("content")
+        payload = _official_listing_payload(j, description)
+        posted = j.get("first_published") or j.get("firstPublished")
+        if posted not in (None, "") and payload.get("date_posted") in (None, ""):
+            payload["date_posted"] = _normalize_iso_date(posted) or posted
+        workplace = _greenhouse_metadata_value(j.get("metadata"), r"workplace|remote|location\s*type")
+        # "Time Type" is how Greenhouse labels full-time/contract work on
+        # most boards; without it every datadog row had employment null
+        # while the payload said "Full time" 405/405 times.
+        employment = _greenhouse_metadata_value(
+            j.get("metadata"),
+            r"employment|job\s*type|commitment|schedule|time\s*type|worker\s*type",
+        )
+        pay = _greenhouse_metadata_currency(j.get("metadata"))
+        if workplace and payload.get("workplace_type") in (None, ""):
+            payload["workplace_type"] = workplace
+        if employment and payload.get("employment_type") in (None, ""):
+            payload["employment_type"] = employment
+        if pay and payload.get("salary_range") in (None, ""):
+            payload["salary_range"] = pay
+        deadline = j.get("application_deadline") or j.get("valid_through")
+        if deadline not in (None, "") and payload.get("valid_through") in (None, ""):
+            payload["valid_through"] = _normalize_iso_date(deadline) or deadline
+        sources = dict(payload.get("structured_field_sources") or {})
+        if location_name not in (None, ""):
+            sources.setdefault("location", "official_payload")
+        if department_names:
+            sources.setdefault("department", "official_payload")
+        if payload.get("date_posted") not in (None, ""):
+            sources.setdefault("date_posted", "official_payload")
+        if payload.get("workplace_type") not in (None, ""):
+            sources.setdefault("workplace_type", "official_payload")
+        if payload.get("employment_type") not in (None, ""):
+            sources.setdefault("employment_type", "official_payload")
+        if payload.get("salary_range") not in (None, ""):
+            sources.setdefault("salary_range", "official_payload")
+        if payload.get("valid_through") not in (None, ""):
+            sources.setdefault("valid_through", "official_payload")
+        if description not in (None, ""):
+            sources.setdefault("description", "official_description")
+        payload["structured_field_sources"] = sources
+        payload["greenhouse_board"] = board
+        return RawJob(
+            external_id,
+            j.get("title", "Untitled"),
+            j.get("absolute_url") or source_url,
+            location_name,
+            ", ".join(department_names) if department_names else None,
+            description,
+            payload,
+        )
+
+    async def fetch_job_details(
+        self,
+        board: str,
+        source_url: str,
+        job_ids: list[str],
+        concurrency: int = 6,
+        timeout: float = 20.0,
+    ) -> dict[str, RawJob]:
+        """X1-2 (O3): fetch full Greenhouse job details only for delta job IDs."""
+        clean_ids = list(dict.fromkeys(str(jid).strip() for jid in job_ids if str(jid).strip()))
+        if not clean_ids:
+            return {}
+        sem = asyncio.Semaphore(max(1, int(concurrency or 6)))
+        results: dict[str, RawJob] = {}
+
+        async def _fetch_one(jid: str) -> None:
+            async with sem:
+                token = set_conditional_get({"timeout": timeout})
+                try:
+                    data = await self.get_json(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{jid}")
+                    if isinstance(data, dict):
+                        raw = self._build_raw_job(board, source_url, data)
+                        if raw and raw.external_job_id:
+                            results[str(raw.external_job_id)] = raw
+                except Exception:  # noqa: BLE001 - single disappeared job must not fail the board
+                    return
+                finally:
+                    reset_conditional_get(token)
+
+        await asyncio.gather(*(_fetch_one(jid) for jid in clean_ids))
+        return results
+
     async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
         raw_boards = config.get("board_tokens", config.get("board_token"))
         if raw_boards in (None, "", []):
@@ -1144,69 +1241,11 @@ class GreenhouseConnector(Connector):
                     invalid += 1
                     continue
                 raw_count += 1
-                location = j.get("location") or {}
-                location_name = location.get("name") if isinstance(location, dict) else location
-                departments = j.get("departments") or []
-                department_names = [
-                    str(item.get("name")).strip()
-                    for item in departments
-                    if isinstance(item, dict) and item.get("name") not in (None, "")
-                ]
-                description = j.get("content")
-                payload = _official_listing_payload(j, description)
-                posted = j.get("first_published") or j.get("firstPublished")
-                if posted not in (None, "") and payload.get("date_posted") in (None, ""):
-                    payload["date_posted"] = posted
-                workplace = _greenhouse_metadata_value(j.get("metadata"), r"workplace|remote|location\s*type")
-                # "Time Type" is how Greenhouse labels full-time/contract work on
-                # most boards; without it every datadog row had employment null
-                # while the payload said "Full time" 405/405 times.
-                employment = _greenhouse_metadata_value(
-                    j.get("metadata"),
-                    r"employment|job\s*type|commitment|schedule|time\s*type|worker\s*type",
-                )
-                pay = _greenhouse_metadata_currency(j.get("metadata"))
-                if workplace and payload.get("workplace_type") in (None, ""):
-                    payload["workplace_type"] = workplace
-                if employment and payload.get("employment_type") in (None, ""):
-                    payload["employment_type"] = employment
-                if pay and payload.get("salary_range") in (None, ""):
-                    payload["salary_range"] = pay
-                deadline = j.get("application_deadline") or j.get("valid_through")
-                if deadline not in (None, "") and payload.get("valid_through") in (None, ""):
-                    payload["valid_through"] = deadline
-                sources = dict(payload.get("structured_field_sources") or {})
-                if location_name not in (None, ""):
-                    sources.setdefault("location", "official_payload")
-                if department_names:
-                    sources.setdefault("department", "official_payload")
-                if payload.get("date_posted") not in (None, ""):
-                    sources.setdefault("date_posted", "official_payload")
-                if payload.get("workplace_type") not in (None, ""):
-                    sources.setdefault("workplace_type", "official_payload")
-                if payload.get("employment_type") not in (None, ""):
-                    sources.setdefault("employment_type", "official_payload")
-                if payload.get("salary_range") not in (None, ""):
-                    sources.setdefault("salary_range", "official_payload")
-                if payload.get("valid_through") not in (None, ""):
-                    sources.setdefault("valid_through", "official_payload")
-                if description not in (None, ""):
-                    sources.setdefault("description", "official_description")
-                payload["structured_field_sources"] = sources
-                payload["greenhouse_board"] = board
-                external_id = str(j.get("id")) if j.get("id") is not None else None
-                if not external_id:
+                raw = self._build_raw_job(board, source_url, j)
+                if not raw or not raw.external_job_id:
                     invalid += 1
                     continue
-                jobs_by_id.setdefault(external_id, RawJob(
-                    external_id,
-                    j.get("title", "Untitled"),
-                    j.get("absolute_url") or source_url,
-                    location_name,
-                    ", ".join(department_names) if department_names else None,
-                    description,
-                    payload,
-                ))
+                jobs_by_id.setdefault(raw.external_job_id, raw)
 
         jobs = list(jobs_by_id.values())
         if not jobs:
