@@ -453,7 +453,7 @@ const CITY_STATE_COUNTRIES = new Set(['singapore', 'hong kong', 'luxembourg', 'm
 
 const NON_CITY_GEO_TOKENS = new Set([
   // Continents, macro regions & remote placeholders
-  'remote', 'hybrid', 'on-site', 'onsite', 'in-office', 'virtual', 'anywhere', 'global', 'worldwide', 'international',
+  'remote', 'hybrid', 'on-site', 'onsite', 'in-office', 'virtual', 'anywhere', 'global', 'worldwide', 'international', 'distributed',
   'various', 'multiple', 'multiple cities', 'multiple locations', 'flexible', 'home', 'home based', 'home-based',
   'field', 'field based', 'field-based', 'nationwide', 'national', 'regional', 'telecommute', 'work from home',
   'north america', 'south america', 'latin america', 'latam', 'emea', 'apac', 'europe', 'asia', 'oceania', 'africa',
