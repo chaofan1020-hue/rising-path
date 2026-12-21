@@ -58,7 +58,7 @@ SIGNATURE_MAX_AGE = timedelta(hours=12)
 # and 1-13 s. To keep 12 concurrent polls from fitting several of those in RAM
 # at once on a 4-core host, the body is requested only for boards at or under
 # this size; bigger boards are hydrated by the sequential backfill script.
-BULK_GREENHOUSE_CONTENT_MAX_JOBS = int(os.getenv("BULK_GREENHOUSE_CONTENT_MAX_JOBS", "") or 1000)
+BULK_GREENHOUSE_CONTENT_MAX_JOBS = int(os.getenv("BULK_GREENHOUSE_CONTENT_MAX_JOBS", "") or 2500)
 
 
 def _snapshot_signature(jobs: list[Any]) -> str:
@@ -282,7 +282,11 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     job.last_seen_at = before_last_seen
             if jobs_to_write:
                 seen_ids = {str(raw.external_job_id) for raw in jobs_to_write if raw.external_job_id}
-                if seen_ids:
+                # Lifecycle Guard #1 (Q3-1): short-snapshot protection. If a board with >=20 jobs
+                # suddenly returns <50% of its prior posting_count, do not advance missing_streak.
+                prior_count = int(board.posting_count or 0)
+                short_snapshot = prior_count >= 20 and len(seen_ids) < (prior_count * 0.5)
+                if seen_ids and not short_snapshot:
                     missing = session.scalars(
                         select(Job).where(
                             Job.source_key == f"{board.vendor}:{board.token}",

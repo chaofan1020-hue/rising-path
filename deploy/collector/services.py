@@ -1610,6 +1610,51 @@ _CLOSED_TEXT_RE = re.compile(
     r"this role is no longer|职位已关闭|岗位已下架|申请已结束)",
     re.IGNORECASE,
 )
+_JD_SECTION_GUARD_RE = re.compile(
+    r"\b(?:responsibilities|qualifications|requirements|what you'?ll do|minimum qualifications|preferred qualifications)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_genuine_closed_page(body_text: str) -> bool:
+    """Close-phrase length guard (Q3-1): avoid false-closing long live JDs that mention closure phrases."""
+    text = (body_text or "").strip()
+    if not text:
+        return False
+    m = _CLOSED_TEXT_RE.search(text)
+    if not m:
+        return False
+    if len(text) <= 1200:
+        return True
+    # Medium page: only treat as closed if the phrase appears near the top AND there are no JD section headings
+    if len(text) <= 2000 and m.start() <= 400 and not _JD_SECTION_GUARD_RE.search(text):
+        return True
+    return False
+
+
+_PLACEHOLDER_LOCATION_RE = re.compile(
+    r"^(?:multiple(?:\s+locations?)?|various(?:\s+locations?)?|unknown|tbd|n/?a|\d+\s+locations?)$",
+    re.IGNORECASE,
+)
+
+
+def _should_replace_location_with_detail(current_location: str | None, detail_location: Any) -> bool:
+    """Prevent noisy/redundant detail locations from overwriting a clean listing location (Q3-1)."""
+    cand = str(detail_location or "").strip()
+    if not cand or "{" in cand or "}" in cand:
+        return False
+    cur = str(current_location or "").strip()
+    if not cur or _PLACEHOLDER_LOCATION_RE.match(cur):
+        return True
+    # Reject concatenated Phenom-style duplicates like "Boston, MA; Boston; MA; United States"
+    if cand.count(";") >= 2 and cur.count(";") == 0:
+        return False
+    # Allow replacing only when detail location cleanly refines current location (e.g. "Boston" -> "Boston, MA, United States")
+    if cur.casefold() in cand.casefold() and len(cand) <= len(cur) + 40 and ";" not in cand:
+        return True
+    return False
+
+
 _BLOCKED_TEXT_RE = re.compile(
     r"(?:access denied|forbidden|captcha|verify you are human|unusual traffic|"
     r"enable javascript to continue|checking your browser|security verification|"
@@ -1935,15 +1980,15 @@ def _merge_structured_fields(title: str, description: str | None, payload: dict,
         "experience": ("Experience", "experienceRequirements", "YearsOfExperience", "minimumExperience"),
         "required_skills": ("requiredSkills", "mustHaveSkills", "keySkills"),
         "preferred_skills": ("preferredSkills", "preferredQualifications", "desiredSkills", "niceToHaveSkills"),
-        "employment_type": ("EmploymentType", "JobSchedule", "WorkerType", "WorkerTypeName", "JobType", "employmentType"),
-        "workplace_type": ("WorkplaceType", "WorkplaceTypeCode", "workplaceType", "workLocationType", "locationType", "workLocationOption", "work_location_option"),
+        "employment_type": ("EmploymentType", "JobSchedule", "WorkerType", "WorkerTypeName", "JobType", "employmentType", "timeType", "commitment"),
+        "workplace_type": ("WorkplaceType", "WorkplaceTypeCode", "workplaceType", "workLocationType", "locationType", "workLocationOption", "work_location_option", "remoteType", "jobLocationType"),
         "remote_type": ("remoteType", "remoteWorkType", "telecommuteType", "workplaceType", "WorkplaceType"),
         "work_arrangement": ("workArrangement", "work_arrangement_type", "workLocationType", "locationType", "workplaceType"),
         "compensation": ("salary", "salaryRange", "salary_range", "baseSalary", "basePay", "payRange", "compensation"),
         "salary_range": ("salaryRange", "baseSalary", "basePay", "payRange", "compensation", "salary"),
-        "additional_locations": ("additionalLocations", "secondaryLocations", "otherWorkLocations"),
+        "additional_locations": ("additionalLocations", "secondaryLocations", "otherWorkLocations", "allLocations"),
         "date_posted": Job.DATE_POSTED_ALIASES,
-        "valid_through": ("ExternalPostedEndDate", "PostingEndDate", "validThrough"),
+        "valid_through": ("ExternalPostedEndDate", "PostingEndDate", "validThrough", "endDate", "postingEndDate"),
         "team_context": ("teamDescription", "aboutTheTeam", "teamOverview", "whoYoullWorkWith"),
         "benefits": ("benefits", "benefitSummary", "totalRewards", "perks"),
         "application_process": ("applicationProcess", "howToApply", "selectionProcess", "interviewProcess"),
@@ -2350,6 +2395,8 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
         closed_from_source = 0
         now = datetime.now(timezone.utc)
         seen_ids: set[str] = set()
+        valid_completeness_keys: set[str] = set()
+        completeness_source_types = {item.source_type for item in completeness_sources}
         listing_jobs: list[tuple[Job, str]] = []
         for raw, source_type in unique_jobs.values():
             listing_state, listing_reason = _listing_state(raw)
@@ -2358,6 +2405,8 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
                 reason_key = listing_reason or "invalid listing"
                 rejected_reasons[reason_key] = rejected_reasons.get(reason_key, 0) + 1
                 continue
+            if not completeness_source_types or source_type in completeness_source_types:
+                valid_completeness_keys.add(str(raw.external_job_id or raw.url))
             if listing_state == "closed":
                 # A connector that explicitly reports closure must close the
                 # existing requisition immediately instead of re-opening it.
@@ -2530,11 +2579,9 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
                 default=None,
             )
         coverage_warning = None
-        completeness_discovered = len({
-            raw.external_job_id or raw.url
-            for raw, source_type in unique_jobs.values()
-            if source_type in {item.source_type for item in completeness_sources}
-        }) if completeness_sources else run.discovered_count
+        # Lifecycle Guard #2 (Q3-1): invalid listings are excluded from the completeness denominator
+        # so malformed rows never inflate discovered counts and trigger false closures.
+        completeness_discovered = len(valid_completeness_keys)
         if run.expected_count is not None and completeness_discovered < run.expected_count:
             coverage_warning = (
                 f"incomplete source coverage: discovered={completeness_discovered}, "
@@ -2548,25 +2595,32 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
         if not completeness_errors and not coverage_warning:
             completeness_types = {source.source_type for source in completeness_sources}
             open_jobs = session.scalars(select(Job).where(Job.company_id == company.id, Job.status == JobStatus.OPEN)).all()
-            for job in open_jobs:
-                if completeness_types and job.source_type not in completeness_types:
-                    continue
-                if str(job.id) not in seen_ids:
-                    previous_feed_signature = (job.raw_payload or {}).get("feed_content_signature")
-                    job.status, job.closed_at, job.updated_at = JobStatus.CLOSED, now, now
-                    payload = dict(job.raw_payload or {})
-                    payload["closed_reason"] = "source_missing_on_complete_crawl"
-                    payload["closed_checked_at"] = now.isoformat()
-                    job.raw_payload = payload
-                    record_job_lifecycle(
-                        session,
-                        job,
-                        "closed",
-                        now,
-                        reason="source_missing_on_complete_crawl",
-                        source_type=job.source_type,
-                    )
-                    refresh_feed_revision(job, previous_feed_signature, now)
+            scoped_open = [job for job in open_jobs if not completeness_types or job.source_type in completeness_types]
+            to_close = [job for job in scoped_open if str(job.id) not in seen_ids]
+            # Lifecycle Guard #1 (Q3-1): short-snapshot drop guard (>50% sudden drop without publisher total confirmation)
+            if len(scoped_open) >= 20 and len(to_close) > len(scoped_open) * 0.5 and run.expected_count is None:
+                short_msg = (
+                    f"short_snapshot_drop_guard: refusing to close {len(to_close)}/{len(scoped_open)} open roles "
+                    f"without publisher expected_count"
+                )
+                coverage_warning = f"{coverage_warning}; {short_msg}" if coverage_warning else short_msg
+                to_close = []
+            for job in to_close:
+                previous_feed_signature = (job.raw_payload or {}).get("feed_content_signature")
+                job.status, job.closed_at, job.updated_at = JobStatus.CLOSED, now, now
+                payload = dict(job.raw_payload or {})
+                payload["closed_reason"] = "source_missing_on_complete_crawl"
+                payload["closed_checked_at"] = now.isoformat()
+                job.raw_payload = payload
+                record_job_lifecycle(
+                    session,
+                    job,
+                    "closed",
+                    now,
+                    reason="source_missing_on_complete_crawl",
+                    source_type=job.source_type,
+                )
+                refresh_feed_revision(job, previous_feed_signature, now)
         company.last_crawled_at, run.completed_at = now, now
         if rejected_count:
             boundary_warnings.append(
@@ -2697,7 +2751,7 @@ async def _fetch_missing_detail(job: Job, config: dict, semaphore: asyncio.Semap
                 and isinstance(detail_job, dict)
                 and str(detail_job.get("jobSeqNo") or "").strip() == str(job.external_job_id or "").strip()
             )
-            if _CLOSED_TEXT_RE.search(body_text) and not matching_phenom:
+            if _is_genuine_closed_page(body_text) and not matching_phenom:
                 return "detail_unavailable", {
                     **payload,
                     "detail_status": "detail_unavailable",
@@ -2986,7 +3040,7 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
             refresh_feed_revision(job, previous_feed_signature, now)
             continue
         detail_location = payload.get("detail_location")
-        if detail_location and (not job.location or len(str(detail_location)) > len(job.location)):
+        if _should_replace_location_with_detail(job.location, detail_location):
             job.location = _limit_text(str(detail_location), 500)
             job.country = infer_country(job.location)
             job.city, job.city_source = infer_city(job.location)

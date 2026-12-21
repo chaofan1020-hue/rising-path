@@ -3,9 +3,12 @@ from abc import ABC, abstractmethod
 import asyncio
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
 import json
+import math
 import re
 from typing import Any, Mapping
 from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
@@ -55,6 +58,128 @@ def _decode_official_html_text(value: Any) -> str | None:
     if "&lt;" in text[:500] or "&#60;" in text[:500]:
         text = unescape(text).strip()
     return text or None
+
+
+def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | None:
+    """Convert ATS timestamps (ISO, Unix s/ms, RFC-2822, Workday relative) into UTC ISO-8601."""
+    if value in (None, ""):
+        return None
+    ref = now or datetime.now(timezone.utc)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        ts = float(value)
+        if ts <= 0:
+            return None
+        if ts >= 1e14:
+            ts = ts / 1_000_000.0
+        elif ts >= 1e11:
+            ts = ts / 1_000.0
+        try:
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+        if 2010 <= dt.year <= 2100:
+            return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d{10,16}", raw):
+        return _normalize_iso_date(int(raw), now=ref)
+    low = re.sub(r"\s+", " ", raw).casefold()
+    rel = re.sub(r"^posted\s+", "", low)
+    if rel in {"today", "just posted"}:
+        return ref.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if rel == "yesterday":
+        return (ref - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    m_days = re.search(r"(\d+)\s*\+?\s*days?\s+ago", rel)
+    if m_days:
+        days = min(max(int(m_days.group(1)), 1), 3650)
+        return (ref - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_candidate = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        if 2010 <= dt.year <= 2100:
+            return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        if 2010 <= dt.year <= 2100:
+            return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _extract_phenom_location(phenom_job: dict[str, Any]) -> str | None:
+    """Pick the single cleanest location string from a Phenom detail payload."""
+    for key in ("cityStateCountry", "location", "cityState"):
+        val = phenom_job.get(key)
+        if isinstance(val, str):
+            cleaned = re.sub(r"\s+", " ", val).strip(" ,;|")
+            if cleaned and "{" not in cleaned and not re.match(r"^\d+\s+locations?$", cleaned, re.I):
+                return cleaned
+    parts: list[str] = []
+    for key in ("city", "state", "country"):
+        val = phenom_job.get(key)
+        if isinstance(val, str):
+            cleaned = re.sub(r"\s+", " ", val).strip(" ,;|")
+            if cleaned and cleaned.casefold() not in {p.casefold() for p in parts}:
+                parts.append(cleaned)
+    if parts:
+        return ", ".join(parts)
+    multi = phenom_job.get("multi_location") or phenom_job.get("multi_location_array")
+    if isinstance(multi, list):
+        locs: list[str] = []
+        for item in multi:
+            if isinstance(item, str) and item.strip():
+                locs.append(item.strip())
+            elif isinstance(item, dict):
+                loc = item.get("location") or item.get("cityStateCountry")
+                if isinstance(loc, str) and loc.strip():
+                    locs.append(loc.strip())
+        if locs:
+            return "; ".join(dict.fromkeys(locs[:5]))
+    return None
+
+
+def _format_jsonld_salary(base_salary: Any) -> str | None:
+    """Format an explicit schema.org JobPosting baseSalary block without guessing."""
+    if not isinstance(base_salary, dict):
+        return None
+    currency = str(base_salary.get("currency") or "").strip().upper()
+    val = base_salary.get("value")
+    if not isinstance(val, dict):
+        return None
+    lo = val.get("minValue")
+    hi = val.get("maxValue")
+    single = val.get("value")
+    unit_raw = str(val.get("unitText") or "").strip().upper()
+    unit_map = {"YEAR": "year", "MONTH": "month", "WEEK": "week", "DAY": "day", "HOUR": "hour"}
+    unit = unit_map.get(unit_raw, "")
+
+    def _num(x: Any) -> str | None:
+        if x in (None, ""):
+            return None
+        try:
+            f = float(x)
+            if not math.isfinite(f) or f <= 0:
+                return None
+            return f"{int(round(f)):,}" if abs(f - round(f)) < 1e-6 else f"{f:,.2f}"
+        except (TypeError, ValueError):
+            return None
+
+    lo_s, hi_s, single_s = _num(lo), _num(hi), _num(single)
+    amount = f"{lo_s} - {hi_s}" if (lo_s and hi_s) else (lo_s or hi_s or single_s)
+    if not amount or not currency:
+        return None
+    return f"{currency} {amount}" + (f" / {unit}" if unit else "")
 
 
 def _phenom_ddo(text: str) -> dict[str, Any]:
@@ -492,19 +617,52 @@ async def fetch_public_detail(url: str, *, timeout: float = 30,
                 description = item.get("description")
                 if description:
                     location = item.get("jobLocation") or {}
+                    if isinstance(location, list):
+                        location = next((loc for loc in location if isinstance(loc, dict)), {})
                     address = location.get("address", {}) if isinstance(location, dict) else {}
-                    detail_location = ", ".join(str(value) for value in (
-                        address.get("addressLocality"), address.get("addressRegion"), address.get("addressCountry")
-                    ) if value) or None
-                    detail_meta = {
+                    if isinstance(address, dict):
+                        detail_location = ", ".join(str(value).strip() for value in (
+                            address.get("addressLocality"), address.get("addressRegion"), address.get("addressCountry")
+                        ) if value not in (None, "")) or None
+                    else:
+                        detail_location = None
+                    jsonld_sources: dict[str, str] = {"description": "official_payload"}
+                    detail_meta: dict[str, Any] = {
                         "detail_status": "fetched_jsonld",
                         "detail_payload": item,
                         **({"detail_location": detail_location} if detail_location else {}),
                         **({"detail_department": str(item.get("industry"))} if item.get("industry") else {}),
                     }
-                    posted = item.get("datePosted") or item.get("datePostedISO") or item.get("originalPostingDate")
-                    if posted not in (None, ""):
-                        detail_meta["date_posted"] = posted
+                    if detail_location:
+                        jsonld_sources["location"] = "official_payload"
+                    posted_raw = item.get("datePosted") or item.get("datePostedISO") or item.get("originalPostingDate")
+                    posted_iso = _normalize_iso_date(posted_raw)
+                    if posted_iso:
+                        detail_meta["date_posted"] = posted_iso
+                        jsonld_sources["date_posted"] = "official_payload"
+                    elif posted_raw not in (None, ""):
+                        detail_meta["date_posted"] = posted_raw
+                    valid_through_iso = _normalize_iso_date(item.get("validThrough"))
+                    if valid_through_iso:
+                        detail_meta["valid_through"] = valid_through_iso
+                        jsonld_sources["valid_through"] = "official_payload"
+                    emp_type = item.get("employmentType")
+                    if isinstance(emp_type, list):
+                        emp_type = next((str(x).strip() for x in emp_type if str(x).strip()), None)
+                    elif emp_type not in (None, ""):
+                        emp_type = str(emp_type).strip()
+                    if emp_type:
+                        detail_meta["employment_type"] = emp_type
+                        jsonld_sources["employment_type"] = "official_payload"
+                    loc_type = str(item.get("jobLocationType") or "").strip().upper()
+                    if loc_type == "TELECOMMUTE":
+                        detail_meta["workplace_type"] = "Remote"
+                        jsonld_sources["workplace_type"] = "official_payload"
+                    formatted_salary = _format_jsonld_salary(item.get("baseSalary"))
+                    if formatted_salary:
+                        detail_meta["salary_range"] = formatted_salary
+                        jsonld_sources["salary_range"] = "official_payload"
+                    detail_meta["structured_field_sources"] = jsonld_sources
                     description_text = _decode_official_html_text(description) or str(description)
                     if len(description_text.strip()) < 300:
                         # Meta keeps the meta description short but publishes
@@ -538,15 +696,9 @@ async def fetch_public_detail(url: str, *, timeout: float = 30,
         phenom_description = _decode_official_html_text(
             phenom_job.get("description") or phenom_job.get("descriptionHtml")
         )
-        posted = phenom_job.get("postedDate") or phenom_job.get("datePosted")
-        location_values: list[str] = []
-        for key in ("location", "cityStateCountry", "address", "cityState", "country", "state", "city"):
-            value = phenom_job.get(key)
-            if isinstance(value, list):
-                location_values.extend(str(item).strip() for item in value if str(item).strip())
-            elif value not in (None, ""):
-                location_values.append(str(value).strip())
-        phenom_location = "; ".join(dict.fromkeys(item for item in location_values if item)) or None
+        posted_raw = phenom_job.get("postedDate") or phenom_job.get("datePosted")
+        posted = _normalize_iso_date(posted_raw) or (posted_raw if posted_raw not in (None, "") else None)
+        phenom_location = _extract_phenom_location(phenom_job)
         if phenom_description:
             phenom_meta = {
                 "detail_status": "fetched_json",
@@ -1086,14 +1238,49 @@ class LeverConnector(Connector):
         data = await self.get_json(f"https://api.lever.co/v0/postings/{site}?mode=json")
         jobs: list[RawJob] = []
         for j in data:
-            description = j.get("descriptionPlain") or j.get("descriptionBodyPlain")
+            categories = j.get("categories") or {}
+            parts: list[str] = []
+            base_desc = j.get("descriptionPlain") or j.get("descriptionBodyPlain") or _decode_official_html_text(j.get("description"))
+            if base_desc and str(base_desc).strip():
+                parts.append(str(base_desc).strip())
+            for block in (j.get("lists") or []):
+                if not isinstance(block, dict):
+                    continue
+                heading = str(block.get("text") or "").strip()
+                content = _decode_official_html_text(block.get("content")) or ""
+                if heading or content:
+                    section = f"{heading}\n{content}".strip() if heading else content
+                    if section and section not in "\n\n".join(parts):
+                        parts.append(section)
+            additional = j.get("additionalPlain") or _decode_official_html_text(j.get("additional"))
+            if additional and str(additional).strip() and str(additional).strip() not in "\n\n".join(parts):
+                parts.append(str(additional).strip())
+            description = "\n\n".join(parts) or None
             payload = _official_listing_payload(j, description)
-            posted = j.get("createdAt") or j.get("publishedAt")
-            if posted not in (None, "") and payload.get("date_posted") in (None, ""):
+            sources = dict(payload.get("structured_field_sources") or {})
+            posted = _normalize_iso_date(j.get("createdAt") or j.get("publishedAt"))
+            if posted:
                 payload["date_posted"] = posted
+                sources.setdefault("date_posted", "official_payload")
+            commitment = categories.get("commitment")
+            if commitment not in (None, "") and payload.get("employment_type") in (None, ""):
+                payload["employment_type"] = str(commitment).strip()
+                sources["employment_type"] = "official_payload"
+            workplace = j.get("workplaceType")
+            if workplace not in (None, "") and payload.get("workplace_type") in (None, ""):
+                payload["workplace_type"] = str(workplace).strip()
+                sources["workplace_type"] = "official_payload"
+            all_locs = categories.get("allLocations")
+            if isinstance(all_locs, list):
+                clean_locs = [str(loc).strip() for loc in all_locs if str(loc).strip()]
+                if clean_locs:
+                    payload["additional_locations"] = clean_locs
+                    sources["additional_locations"] = "official_payload"
+            if sources:
+                payload["structured_field_sources"] = sources
             jobs.append(RawJob(
                 j.get("id"), j.get("text", "Untitled"), j.get("hostedUrl") or source_url,
-                (j.get("categories") or {}).get("location"), (j.get("categories") or {}).get("team"),
+                categories.get("location"), categories.get("team") or categories.get("department"),
                 description, payload,
             ))
         return jobs
@@ -1106,12 +1293,40 @@ class AshbyConnector(Connector):
         jobs: list[RawJob] = []
         for j in data["jobs"]:
             payload = dict(j)
-            posted = j.get("publishedDate") or j.get("publishedAt") or j.get("listedAt") or j.get("datePosted")
-            if posted not in (None, "") and payload.get("date_posted") in (None, ""):
+            sources = dict(payload.get("structured_field_sources") or {})
+            posted_raw = j.get("publishedDate") or j.get("publishedAt") or j.get("listedAt") or j.get("datePosted")
+            posted = _normalize_iso_date(posted_raw)
+            if posted:
                 payload["date_posted"] = posted
+                sources.setdefault("date_posted", "official_payload")
+            elif posted_raw not in (None, "") and payload.get("date_posted") in (None, ""):
+                payload["date_posted"] = posted_raw
+            workplace = j.get("workplaceType") or ("Remote" if j.get("isRemote") is True else None)
+            if workplace not in (None, "") and payload.get("workplace_type") in (None, ""):
+                payload["workplace_type"] = str(workplace).strip()
+                sources["workplace_type"] = "official_payload"
+            emp_type = j.get("employmentType")
+            if emp_type not in (None, "") and payload.get("employment_type") in (None, ""):
+                payload["employment_type"] = str(emp_type).strip()
+                sources["employment_type"] = "official_payload"
+            sec_locs = j.get("secondaryLocations")
+            if isinstance(sec_locs, list):
+                clean_locs: list[str] = []
+                for item in sec_locs:
+                    if isinstance(item, dict) and str(item.get("location") or "").strip():
+                        clean_locs.append(str(item["location"]).strip())
+                    elif isinstance(item, str) and item.strip():
+                        clean_locs.append(item.strip())
+                if clean_locs:
+                    payload["additional_locations"] = list(dict.fromkeys(clean_locs))
+                    sources["additional_locations"] = "official_payload"
+            if j.get("team") and not payload.get("team"):
+                payload["team"] = str(j.get("team")).strip()
+            if sources:
+                payload["structured_field_sources"] = sources
             jobs.append(RawJob(
                 j.get("id"), j.get("title", "Untitled"), j.get("jobUrl") or source_url,
-                j.get("location"), j.get("department"), j.get("descriptionHtml"), payload,
+                j.get("location"), j.get("department") or j.get("team"), j.get("descriptionHtml"), payload,
             ))
         return jobs
 
@@ -1971,8 +2186,11 @@ class RssConnector(Connector):
                 if description_node is None:
                     description_node = children.get("content")
                 description = "".join(description_node.itertext()).strip() if description_node is not None else None
+                published_raw = children.get("published").text if children.get("published") is not None else None
+                published_iso = _normalize_iso_date(published_raw)
                 jobs.append(RawJob(job_id or None, title.strip(), url, None, None, description or None, {
-                    "published_at": (children.get("published").text if children.get("published") is not None else None),
+                    "published_at": published_raw,
+                    **({"date_posted": published_iso} if published_iso else {}),
                     "updated_at": (children.get("updated").text if children.get("updated") is not None else None),
                     "rss_guid": (children.get("id").text if children.get("id") is not None else None),
                 }))
@@ -1985,9 +2203,37 @@ class RssConnector(Connector):
             title = (item.findtext("title") or "Untitled").strip()
             url = (item.findtext("link") or item.findtext("guid") or source_url).strip()
             job_id = url.rstrip("/").rsplit("/", 1)[-1]
-            location = (item.findtext("description") or "").strip() or None
-            jobs.append(RawJob(job_id or None, title, url, location, None, None, {
-                "published_at": item.findtext("pubDate"), "rss_guid": item.findtext("guid"),
+            raw_desc = (item.findtext("description") or "").strip()
+            explicit_loc = (
+                item.findtext("location")
+                or item.findtext("job_location")
+                or item.findtext("city")
+                or ""
+            ).strip() or None
+            # Some legacy RSS feeds store only a short city string inside <description>,
+            # while standard RSS 2.0 job feeds store the full HTML job description there.
+            # Never stuff a JD body into `location`.
+            looks_like_short_location = (
+                not explicit_loc
+                and bool(raw_desc)
+                and len(raw_desc) <= 100
+                and "<" not in raw_desc
+                and "\n" not in raw_desc
+                and not re.search(r"[.!?]", raw_desc)
+                and len(raw_desc.split()) <= 10
+            )
+            if looks_like_short_location:
+                location = raw_desc
+                description = None
+            else:
+                location = explicit_loc
+                description = _decode_official_html_text(raw_desc) if raw_desc else None
+            pub_raw = item.findtext("pubDate")
+            pub_iso = _normalize_iso_date(pub_raw)
+            jobs.append(RawJob(job_id or None, title, url, location, None, description, {
+                "published_at": pub_raw,
+                **({"date_posted": pub_iso} if pub_iso else {}),
+                "rss_guid": item.findtext("guid"),
             }))
         if record_endpoint:
             for job in jobs:
@@ -2777,6 +3023,37 @@ class WorkdayConnector(Connector):
         return candidate.replace("-", " ")
 
     @staticmethod
+    def _apply_workday_structured_fields(payload: dict[str, Any], info: dict[str, Any]) -> None:
+        """Promote zero-extra-request Workday structured fields to canonical keys."""
+        sources = dict(payload.get("structured_field_sources") or {})
+        remote_type = info.get("remoteType") or payload.get("remoteType")
+        if remote_type not in (None, "") and payload.get("workplace_type") in (None, ""):
+            payload["workplace_type"] = str(remote_type).strip()
+            sources["workplace_type"] = "official_payload"
+        time_type = info.get("timeType") or payload.get("timeType")
+        if time_type not in (None, "") and payload.get("employment_type") in (None, ""):
+            payload["employment_type"] = str(time_type).strip()
+            sources["employment_type"] = "official_payload"
+        posted_raw = info.get("startDate") or info.get("postedOn") or payload.get("postedOn") or payload.get("startDate")
+        posted_iso = _normalize_iso_date(posted_raw)
+        if posted_iso and payload.get("date_posted") in (None, ""):
+            payload["date_posted"] = posted_iso
+            sources["date_posted"] = "official_payload"
+        end_raw = info.get("endDate") or info.get("postingEndDate") or payload.get("endDate")
+        end_iso = _normalize_iso_date(end_raw)
+        if end_iso and payload.get("valid_through") in (None, ""):
+            payload["valid_through"] = end_iso
+            sources["valid_through"] = "official_payload"
+        add_locs = info.get("additionalLocations") or payload.get("additionalLocations")
+        if isinstance(add_locs, list):
+            clean = [str(x).strip() for x in add_locs if str(x).strip()]
+            if clean and not payload.get("additional_locations"):
+                payload["additional_locations"] = list(dict.fromkeys(clean))
+                sources["additional_locations"] = "official_payload"
+        if sources:
+            payload["structured_field_sources"] = sources
+
+    @staticmethod
     def raw_job(job: dict[str, Any], api_url: str, source_url: str) -> RawJob:
         external_path = job.get("externalPath") or job.get("url")
         external_id = job.get("jobPostingId") or job.get("id") or external_path
@@ -2791,6 +3068,7 @@ class WorkdayConnector(Connector):
             if path_location:
                 location = path_location
                 payload["location_source"] = "official_url_path"
+        WorkdayConnector._apply_workday_structured_fields(payload, job)
         department = WorkdayConnector.extract_department(job, location=location)
         return RawJob(str(external_id) if external_id else None, job.get("title", "Untitled"),
                       WorkdayConnector.public_job_url(source_url, external_path),
@@ -2819,6 +3097,7 @@ class WorkdayConnector(Connector):
         detail_payload["detail_status"] = "fetched"
         detail_payload["detail_url"] = detail_url
         detail_payload["detail_payload"] = info
+        cls._apply_workday_structured_fields(detail_payload, info)
         description = info.get("jobDescription") or info.get("description")
         location = raw.location or info.get("primaryLocation") or info.get("location")
         department = raw.department or cls.extract_department({**raw.payload, **info}, location=location)
