@@ -109,21 +109,8 @@ export function OtpCodeInput({
               onKeyDown={(event) => handleKeyDown(idx, event)}
               onPaste={handlePaste}
               onFocus={(event) => event.currentTarget.select()}
-              className="admin-otp-slot h-12 w-full rounded-xl border text-center font-mono text-lg font-semibold tracking-tight outline-none transition-all sm:h-13 sm:text-xl"
-              style={{
-                backgroundColor: theme === 'dark' ? '#0d2024' : '#ffffff',
-                color: theme === 'dark' ? '#edf4f2' : '#071e22',
-                borderWidth: '1.5px',
-                borderColor: hasError
-                  ? '#dc2626'
-                  : filled
-                    ? theme === 'dark'
-                      ? '#e8fe64'
-                      : '#071e22'
-                    : theme === 'dark'
-                      ? 'rgba(237, 244, 242, 0.22)'
-                      : 'rgba(7, 30, 34, 0.2)',
-              }}
+              className="admin-otp-slot h-12 w-full rounded-xl border text-center font-mono text-[18px] font-semibold tracking-tight outline-none transition-all sm:h-[52px] sm:text-[19px]"
+              data-theme={theme}
               data-filled={filled ? 'true' : 'false'}
               data-error={hasError ? 'true' : 'false'}
             />

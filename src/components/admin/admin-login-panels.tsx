@@ -1,6 +1,6 @@
 'use client';
 
-import { CSSProperties, FormEvent } from 'react';
+import { FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -15,36 +15,21 @@ import {
 import { HumanVerification } from '@/components/human-verification';
 import { OtpCodeInput } from '@/components/admin/otp-code-input';
 
-function inputShellStyle(theme: 'light' | 'dark'): CSSProperties {
-  return theme === 'dark'
-    ? {
-        backgroundColor: '#0d2024',
-        borderColor: 'rgba(237, 244, 242, 0.2)',
-        color: '#edf4f2',
-      }
-    : {
-        backgroundColor: '#ffffff',
-        borderColor: 'rgba(7, 30, 34, 0.2)',
-        color: '#071e22',
-      };
-}
+const ADMIN_ALTCHA_LIGHT_OVERRIDES: Record<string, string> = {
+  '--altcha-border-color': 'rgba(7, 30, 34, 0.11)',
+  '--altcha-border-radius': '12px',
+  '--altcha-color-base': '#f9fbfa',
+  '--altcha-color-base-content': '#071e22',
+  '--altcha-checkbox-border-color': 'rgba(7, 30, 34, 0.28)',
+};
 
-function ctaButtonStyle(theme: 'light' | 'dark', disabled: boolean): CSSProperties {
-  if (theme === 'dark') {
-    return {
-      backgroundColor: disabled ? 'rgba(232, 254, 100, 0.42)' : '#e8fe64',
-      color: '#071214',
-      border: disabled ? '1px solid rgba(232, 254, 100, 0.35)' : '1px solid #d6f03e',
-      boxShadow: disabled ? 'none' : '0 12px 28px -14px rgba(232, 254, 100, 0.5)',
-    };
-  }
-  return {
-    backgroundColor: disabled ? '#2c4145' : '#071e22',
-    color: disabled ? 'rgba(255, 255, 255, 0.85)' : '#ffffff',
-    border: disabled ? '1px solid #2c4145' : '1px solid #071e22',
-    boxShadow: disabled ? 'none' : '0 12px 24px -14px rgba(7, 30, 34, 0.72)',
-  };
-}
+const ADMIN_ALTCHA_DARK_OVERRIDES: Record<string, string> = {
+  '--altcha-border-color': 'rgba(255, 255, 255, 0.09)',
+  '--altcha-border-radius': '12px',
+  '--altcha-color-base': '#091114',
+  '--altcha-color-base-content': '#edf4f2',
+  '--altcha-checkbox-border-color': 'rgba(237, 244, 242, 0.3)',
+};
 
 export function PasswordLoginPanel({
   theme,
@@ -65,16 +50,17 @@ export function PasswordLoginPanel({
 }) {
   const isDisabled = loading || !password;
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
+    <form onSubmit={onSubmit} className="space-y-4">
       <div>
-        <label htmlFor="admin-password" className="mb-1.5 block text-[13px] font-medium">
+        <label
+          htmlFor="admin-password"
+          className="mb-1.5 block text-[12.5px] font-medium tracking-[-0.005em]"
+          style={{ color: theme === 'dark' ? 'rgba(237,244,242,0.82)' : 'rgba(7,30,34,0.82)' }}
+        >
           启动密码
         </label>
-        <div
-          className="admin-login-input flex h-11 items-center rounded-xl border px-3.5"
-          style={inputShellStyle(theme)}
-        >
-          <KeyRound className="mr-2.5 h-4 w-4 shrink-0" style={{ color: 'var(--admin-muted)' }} />
+        <div className="admin-login-input flex h-11 items-center rounded-xl border px-3.5">
+          <KeyRound className="admin-login-input-icon mr-2.5 h-4 w-4 shrink-0 transition-colors" />
           <input
             id="admin-password"
             type={showPassword ? 'text' : 'password'}
@@ -84,13 +70,13 @@ export function PasswordLoginPanel({
             placeholder="输入 ADMIN_BOOTSTRAP_PASSWORD"
             disabled={loading}
             required
-            className="h-full w-full bg-transparent text-[14px] outline-none placeholder:text-[#7b9093]"
+            className="h-full w-full bg-transparent text-[13.5px] outline-none placeholder:text-[var(--admin-muted-2)]"
           />
           <button
             type="button"
             onClick={() => setShowPassword(!showPassword)}
             aria-label={showPassword ? '隐藏密码' : '显示密码'}
-            className="ml-1.5 p-1 transition-opacity hover:opacity-80"
+            className="ml-1.5 cursor-pointer rounded-md p-1 transition-opacity hover:opacity-80"
             style={{ color: 'var(--admin-muted)' }}
           >
             {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -101,14 +87,22 @@ export function PasswordLoginPanel({
       <button
         type="submit"
         disabled={isDisabled}
-        style={ctaButtonStyle(theme, isDisabled)}
-        className="admin-login-cta flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[14px] font-semibold transition-all disabled:cursor-not-allowed"
+        className="admin-login-cta group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[13.5px] font-medium tracking-[-0.01em] transition-all disabled:cursor-not-allowed"
       >
-        {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-        进入控制台
+        {loading ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          <>
+            <span>进入控制台</span>
+            <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+          </>
+        )}
       </button>
 
-      <p className="text-[12px] leading-relaxed" style={{ color: 'var(--admin-muted)' }}>
+      <p
+        className="pt-1 text-center text-[11.5px] leading-relaxed"
+        style={{ color: 'var(--admin-muted-2)' }}
+      >
         绑定至少一名超级管理员邮箱后，启动密码入口会自动失效。
       </p>
     </form>
@@ -146,16 +140,17 @@ export function EmailStepPanel({
 }) {
   const isDisabled = loading || !email || !captchaReady || (captchaEnabled && !captchaToken);
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
+    <form onSubmit={onSubmit} className="space-y-4">
       <div>
-        <label htmlFor="admin-email" className="mb-1.5 block text-[13px] font-medium">
+        <label
+          htmlFor="admin-email"
+          className="mb-1.5 block text-[12.5px] font-medium tracking-[-0.005em]"
+          style={{ color: theme === 'dark' ? 'rgba(237,244,242,0.82)' : 'rgba(7,30,34,0.82)' }}
+        >
           管理员邮箱
         </label>
-        <div
-          className="admin-login-input flex h-11 items-center rounded-xl border px-3.5"
-          style={inputShellStyle(theme)}
-        >
-          <Mail className="mr-2.5 h-4 w-4 shrink-0" style={{ color: 'var(--admin-muted)' }} />
+        <div className="admin-login-input flex h-11 items-center rounded-xl border px-3.5">
+          <Mail className="admin-login-input-icon mr-2.5 h-4 w-4 shrink-0 transition-colors" />
           <input
             id="admin-email"
             type="email"
@@ -165,7 +160,7 @@ export function EmailStepPanel({
             placeholder="admin@liorvix.com"
             disabled={loading}
             required
-            className="h-full w-full bg-transparent text-[14px] outline-none placeholder:text-[#7b9093]"
+            className="h-full w-full bg-transparent text-[13.5px] outline-none placeholder:text-[var(--admin-muted-2)]"
           />
         </div>
       </div>
@@ -175,6 +170,9 @@ export function EmailStepPanel({
           language="zh-CN"
           theme={theme}
           enabledHint={captchaEnabledHint}
+          styleOverrides={
+            theme === 'dark' ? ADMIN_ALTCHA_DARK_OVERRIDES : ADMIN_ALTCHA_LIGHT_OVERRIDES
+          }
           onToken={setCaptchaToken}
           onEnabled={(enabled) => {
             setCaptchaEnabled(enabled);
@@ -187,15 +185,14 @@ export function EmailStepPanel({
       <button
         type="submit"
         disabled={isDisabled}
-        style={ctaButtonStyle(theme, isDisabled)}
-        className="admin-login-cta flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[14px] font-semibold transition-all disabled:cursor-not-allowed"
+        className="admin-login-cta group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[13.5px] font-medium tracking-[-0.01em] transition-all disabled:cursor-not-allowed"
       >
         {loading ? (
           <Loader2 className="h-4 w-4 animate-spin" />
         ) : (
           <>
-            发送一次性验证码
-            <ArrowRight className="h-4 w-4" />
+            <span>发送一次性验证码</span>
+            <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
           </>
         )}
       </button>
@@ -229,41 +226,50 @@ export function CodeStepPanel({
   onSubmit: (event: FormEvent) => void;
 }) {
   const isDisabled = loading || code.length < 6;
+  const isDark = theme === 'dark';
+
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
+    <form onSubmit={onSubmit} className="space-y-4">
       <div
-        className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[13px]"
-        style={{ borderColor: 'var(--admin-line)', backgroundColor: 'var(--admin-sur-2)' }}
+        className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
+        style={{
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(7, 30, 34, 0.08)',
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.03)' : '#f8faf9',
+        }}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Mail className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--admin-muted)' }} />
-          <span className="truncate font-mono text-[12.5px] font-medium">{email}</span>
+          <Mail className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--admin-muted-2)' }} />
+          <span className="truncate font-mono text-[12px] font-medium">{email}</span>
         </div>
         <button
           type="button"
           disabled={loading}
           onClick={onResetEmail}
-          className="shrink-0 text-[12px] font-medium underline underline-offset-4 transition-opacity hover:opacity-80"
+          className="shrink-0 cursor-pointer text-[12px] font-medium transition-colors hover:text-[var(--admin-ink)]"
           style={{ color: 'var(--admin-muted)' }}
         >
-          更换邮箱
+          更换
         </button>
       </div>
 
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <label htmlFor="admin-code" className="text-[13px] font-medium">
+          <label
+            htmlFor="admin-code"
+            className="text-[12.5px] font-medium tracking-[-0.005em]"
+            style={{ color: isDark ? 'rgba(237,244,242,0.82)' : 'rgba(7,30,34,0.82)' }}
+          >
             6 位数字验证码
           </label>
           <button
             type="button"
             disabled={loading || cooldown > 0}
             onClick={onResetEmail}
-            className="inline-flex items-center gap-1 text-[12px] font-medium transition-opacity disabled:opacity-45"
+            className="inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
             style={{ color: 'var(--admin-muted)' }}
           >
             <RefreshCw className="h-3 w-3" />
-            {cooldown > 0 ? `${cooldown}s 后可重发` : '重新获取'}
+            {cooldown > 0 ? `${cooldown}s 后重发` : '重新获取'}
           </button>
         </div>
 
@@ -278,14 +284,14 @@ export function CodeStepPanel({
 
       {message && !hasError && (
         <div
-          className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-snug"
+          className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[12px] leading-snug"
           style={{
-            borderColor: 'var(--admin-line)',
-            backgroundColor: 'var(--admin-sur)',
-            color: 'var(--admin-muted)',
+            borderColor: isDark ? 'rgba(16, 185, 129, 0.22)' : 'rgba(5, 150, 105, 0.16)',
+            backgroundColor: isDark ? 'rgba(16, 185, 129, 0.08)' : 'rgba(236, 253, 245, 0.72)',
+            color: isDark ? 'rgba(167, 243, 208, 0.9)' : '#065f46',
           }}
         >
-          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{message}</span>
         </div>
       )}
@@ -294,13 +300,13 @@ export function CodeStepPanel({
         <div
           className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-[12px]"
           style={{
-            borderColor: theme === 'dark' ? 'rgba(232, 254, 100, 0.32)' : 'rgba(7, 30, 34, 0.16)',
-            backgroundColor: theme === 'dark' ? 'rgba(232, 254, 100, 0.12)' : '#f2f9c8',
-            color: theme === 'dark' ? '#edf4f2' : '#071e22',
+            borderColor: isDark ? 'rgba(232, 254, 100, 0.24)' : 'rgba(7, 30, 34, 0.12)',
+            backgroundColor: isDark ? 'rgba(232, 254, 100, 0.08)' : 'rgba(232, 254, 100, 0.22)',
+            color: isDark ? '#edf4f2' : '#071e22',
           }}
         >
           <span className="leading-snug">
-            本地测试环境邮件不会发往真实邮箱，请前往 Mailpit 收件箱查看（需为已绑定管理员邮箱）。
+            本地测试环境邮件请前往 Mailpit 查看。
           </span>
           <a
             href={localMailpitUrl}
@@ -308,8 +314,8 @@ export function CodeStepPanel({
             rel="noreferrer"
             className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold"
             style={{
-              backgroundColor: theme === 'dark' ? '#e8fe64' : '#071e22',
-              color: theme === 'dark' ? '#071214' : '#e8fe64',
+              backgroundColor: isDark ? '#e8fe64' : '#071e22',
+              color: isDark ? '#071214' : '#e8fe64',
             }}
           >
             Mailpit
@@ -321,12 +327,16 @@ export function CodeStepPanel({
       <button
         type="submit"
         disabled={isDisabled}
-        style={ctaButtonStyle(theme, isDisabled)}
-        className="admin-login-cta flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[14px] font-semibold transition-all disabled:cursor-not-allowed"
+        className="admin-login-cta group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[13.5px] font-medium tracking-[-0.01em] transition-all disabled:cursor-not-allowed"
       >
-        {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-        验证并进入控制台
-        {!loading && <ArrowRight className="h-4 w-4" />}
+        {loading ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          <>
+            <span>验证并进入控制台</span>
+            <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+          </>
+        )}
       </button>
     </form>
   );

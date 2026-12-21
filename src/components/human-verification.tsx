@@ -69,11 +69,13 @@ const AltchaWidget = memo(function AltchaWidget({
   onToken,
   resetSignal = 0,
   theme = 'light',
+  styleOverrides,
 }: {
   language: string;
   onToken: (token: string | null) => void;
   resetSignal?: number;
   theme?: 'light' | 'dark';
+  styleOverrides?: Record<string, string>;
 }) {
   const widgetRef = useRef<AltchaWidgetElement | null>(null);
   const onTokenRef = useRef(onToken);
@@ -113,6 +115,11 @@ const AltchaWidget = memo(function AltchaWidget({
     widget.reset();
   }, [resetSignal]);
 
+  const mergedStyle = {
+    ...(theme === 'dark' ? ALTCHA_DARK_STYLE : ALTCHA_LIGHT_STYLE),
+    ...styleOverrides,
+  };
+
   return (
     <div className="w-full">
       <altcha-widget
@@ -124,7 +131,7 @@ const AltchaWidget = memo(function AltchaWidget({
         configuration={ALTCHA_CONFIGURATION}
         language={language}
         type="checkbox"
-        style={theme === 'dark' ? ALTCHA_DARK_STYLE : ALTCHA_LIGHT_STYLE}
+        style={mergedStyle}
       />
     </div>
   );
@@ -137,6 +144,7 @@ export function HumanVerification({
   language,
   enabledHint,
   theme = 'light',
+  styleOverrides,
 }: {
   onToken: (token: string | null) => void;
   onEnabled?: (enabled: boolean) => void;
@@ -149,6 +157,7 @@ export function HumanVerification({
    */
   enabledHint?: boolean;
   theme?: 'light' | 'dark';
+  styleOverrides?: Record<string, string>;
 }) {
   const [enabled, setEnabled] = useState<boolean | null>(
     typeof enabledHint === 'boolean' ? enabledHint : null,
@@ -219,8 +228,23 @@ export function HumanVerification({
 
   if (enabled === null || !isClient) {
     return (
-      <div className="flex min-h-[65px] items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
-        <Loader2 className="h-4 w-4 animate-spin" />
+      <div
+        className="flex min-h-[54px] items-center gap-2 rounded-xl border px-3.5 text-[13px]"
+        style={
+          theme === 'dark'
+            ? {
+                borderColor: 'rgba(255, 255, 255, 0.09)',
+                backgroundColor: '#091114',
+                color: 'rgba(237, 244, 242, 0.55)',
+              }
+            : {
+                borderColor: 'rgba(7, 30, 34, 0.11)',
+                backgroundColor: '#f9fbfa',
+                color: 'rgba(7, 30, 34, 0.55)',
+              }
+        }
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
         正在加载人机验证
       </div>
     );
@@ -234,6 +258,7 @@ export function HumanVerification({
       onToken={onToken}
       resetSignal={resetSignal}
       theme={theme}
+      styleOverrides={styleOverrides}
     />
   );
 }

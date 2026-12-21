@@ -2,9 +2,8 @@
 
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, Lock, Moon, Sun } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Moon, Sun } from 'lucide-react';
 import { LiorvixMark } from '@/components/liorvix-mark';
-import { AdminLoginShowcase } from '@/components/admin/login-showcase';
 import {
   CodeStepPanel,
   EmailStepPanel,
@@ -159,229 +158,267 @@ export function AdminLoginForm({
     setCaptchaKey((value) => value + 1);
   };
 
+  const isDark = theme === 'dark';
+
   const headingTitle =
     mode === 'password' && passwordLoginAllowed
-      ? '启动密码进入后台'
+      ? '启动密码登录'
       : step === 'code'
         ? '输入 6 位验证码'
         : '登录运营控制台';
 
   const headingDesc =
     mode === 'password' && passwordLoginAllowed
-      ? '当前环境尚未绑定超级管理员。请先用启动密码进入，再在「系统管理 → 管理员账号」绑定邮箱。'
+      ? '尚未绑定超级管理员，请使用启动密码进入并在系统设置中绑定邮箱。'
       : step === 'code'
-        ? '我们已向已绑定的管理员邮箱发送一次性 6 位数字验证码，支持直接粘贴。'
-        : '使用已绑定的管理员邮箱收取一次性验证码进入控制台。';
+        ? '验证码已发送至已绑定的管理员邮箱，支持直接粘贴。'
+        : '使用已绑定的管理员邮箱获取一次性验证码。';
 
   return (
     <div
       data-admin-login
       data-admin-theme={theme}
-      className="grid min-h-dvh w-full grid-cols-1 lg:grid-cols-[minmax(0,1.02fr)_minmax(0,1fr)]"
-      style={{
-        backgroundColor: theme === 'dark' ? '#071214' : '#f6f8f7',
-        color: theme === 'dark' ? '#edf4f2' : '#071e22',
-        colorScheme: theme,
-      }}
+      className="admin-login-canvas relative flex min-h-screen w-full flex-col justify-between overflow-x-hidden"
     >
-      <section
-        className="relative flex min-h-dvh flex-col justify-between px-6 py-6 sm:px-10 sm:py-8 xl:px-16"
+      {/* Subtle architectural background grid */}
+      <div aria-hidden="true" className="admin-login-grid pointer-events-none absolute inset-0" />
+
+      {/* Quiet vertical architectural framing rails on desktop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-1/2 hidden w-[460px] -translate-x-1/2 border-x sm:block"
         style={{
-          background:
-            theme === 'dark'
-              ? 'radial-gradient(85% 48% at 0% 0%, rgba(232, 254, 100, 0.055), transparent 58%), var(--admin-bg)'
-              : 'radial-gradient(85% 48% at 0% 0%, rgba(232, 254, 100, 0.14), transparent 58%), linear-gradient(180deg, #ffffff 0%, #f9fbfa 60%, #f4f7f6 100%)',
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(7, 30, 34, 0.045)',
+        }}
+      />
+
+      {/* Minimal top chrome */}
+      <header className="relative z-10 flex items-center justify-between px-6 py-5 sm:px-10 sm:py-7">
+        <Link
+          href="/"
+          className="group inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors"
+          style={{
+            color: isDark ? 'rgba(237, 244, 242, 0.56)' : 'rgba(7, 30, 34, 0.55)',
+          }}
+        >
+          <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-200 group-hover:-translate-x-0.5" />
+          <span className="transition-colors group-hover:text-[var(--admin-ink)]">返回工作台</span>
+        </Link>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={isDark ? '切换浅色模式' : '切换深色模式'}
+          className="admin-login-icon-btn inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors"
+        >
+          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+      </header>
+
+      {/* Centered sculptural login stage */}
+      <main className="relative z-10 mx-auto my-auto flex w-full max-w-[460px] flex-col items-center px-5 py-6 sm:px-6">
+        <div className="admin-login-enter relative w-full max-w-[412px]">
+          {/* Subtle architectural corner ticks */}
+          <span
+            aria-hidden="true"
+            className="admin-login-tick -top-2.5 -left-2.5 hidden sm:block"
+          />
+          <span
+            aria-hidden="true"
+            className="admin-login-tick -top-2.5 -right-2.5 hidden sm:block"
+          />
+          <span
+            aria-hidden="true"
+            className="admin-login-tick -bottom-2.5 -left-2.5 hidden sm:block"
+          />
+          <span
+            aria-hidden="true"
+            className="admin-login-tick -right-2.5 -bottom-2.5 hidden sm:block"
+          />
+
+          <div className="admin-login-card relative rounded-[22px] px-7 py-8 sm:px-9 sm:py-10">
+            {/* Centered brand lockup & editorial heading */}
+            <div className="flex flex-col items-center text-center">
+              <div
+                className="flex h-11 w-11 items-center justify-center rounded-[13px]"
+                style={
+                  isDark
+                    ? {
+                        background: 'linear-gradient(180deg, #162B30 0%, #0D1C20 100%)',
+                        color: '#E8FE64',
+                        border: '1px solid rgba(232, 254, 100, 0.22)',
+                        boxShadow:
+                          'inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 26px -12px rgba(0, 0, 0, 0.75)',
+                      }
+                    : {
+                        background: 'linear-gradient(180deg, #132A30 0%, #071619 100%)',
+                        color: '#FFFFFF',
+                        border: '1px solid rgba(7, 30, 34, 0.9)',
+                        boxShadow:
+                          'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 24px -12px rgba(7, 30, 34, 0.45)',
+                      }
+                }
+              >
+                <LiorvixMark className="h-3 w-6" />
+              </div>
+
+              <div
+                className="mt-4 font-mono text-[10px] font-medium tracking-[0.22em] uppercase"
+                style={{
+                  color: isDark ? 'rgba(237, 244, 242, 0.44)' : 'rgba(7, 30, 34, 0.42)',
+                }}
+              >
+                {step === 'code' ? 'Liorvix Console · Step 2 / 2' : 'Liorvix Console'}
+              </div>
+
+              <h1 className="mt-2.5 text-[22px] leading-[1.24] font-semibold tracking-[-0.026em] sm:text-[23px]">
+                {headingTitle}
+              </h1>
+
+              <p
+                className="mt-2 max-w-[300px] text-[13px] leading-[1.6]"
+                style={{ color: 'var(--admin-muted)' }}
+              >
+                {headingDesc}
+              </p>
+            </div>
+
+            {/* Subtle horizontal hairline divider */}
+            <div
+              aria-hidden="true"
+              className="my-7 h-px w-full"
+              style={{
+                background: isDark
+                  ? 'linear-gradient(90deg, transparent, rgba(255,255,255,0.08) 20%, rgba(255,255,255,0.08) 80%, transparent)'
+                  : 'linear-gradient(90deg, transparent, rgba(7,30,34,0.075) 20%, rgba(7,30,34,0.075) 80%, transparent)',
+              }}
+            />
+
+            {passwordLoginAllowed && (
+              <div
+                className="mb-6 grid grid-cols-2 gap-1 rounded-xl border p-1"
+                style={{
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(7, 30, 34, 0.075)',
+                  backgroundColor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(7, 30, 34, 0.03)',
+                }}
+              >
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-[9px] px-3 py-1.5 text-[12.5px] font-medium transition-all"
+                  style={
+                    mode === 'otp'
+                      ? {
+                          backgroundColor: isDark ? '#152529' : '#FFFFFF',
+                          color: 'var(--admin-ink)',
+                          boxShadow: isDark
+                            ? '0 1px 2px rgba(0,0,0,0.45)'
+                            : '0 1px 3px rgba(7,30,34,0.08)',
+                        }
+                      : { color: 'var(--admin-muted)' }
+                  }
+                  onClick={() => {
+                    setMode('otp');
+                    setError('');
+                  }}
+                >
+                  邮箱验证码
+                </button>
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-[9px] px-3 py-1.5 text-[12.5px] font-medium transition-all"
+                  style={
+                    mode === 'password'
+                      ? {
+                          backgroundColor: isDark ? '#152529' : '#FFFFFF',
+                          color: 'var(--admin-ink)',
+                          boxShadow: isDark
+                            ? '0 1px 2px rgba(0,0,0,0.45)'
+                            : '0 1px 3px rgba(7,30,34,0.08)',
+                        }
+                      : { color: 'var(--admin-muted)' }
+                  }
+                  onClick={() => {
+                    setMode('password');
+                    setError('');
+                  }}
+                >
+                  启动密码
+                </button>
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="mb-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-snug"
+                style={{
+                  borderColor: isDark ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.2)',
+                  backgroundColor: isDark ? 'rgba(239, 68, 68, 0.1)' : 'rgba(254, 242, 242, 0.85)',
+                  color: isDark ? '#FCA5A5' : '#B91C1C',
+                }}
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {mode === 'password' && passwordLoginAllowed ? (
+              <PasswordLoginPanel
+                theme={theme}
+                password={password}
+                setPassword={setPassword}
+                showPassword={showPassword}
+                setShowPassword={setShowPassword}
+                loading={loading}
+                onSubmit={(event) => void loginWithPassword(event)}
+              />
+            ) : step === 'email' ? (
+              <EmailStepPanel
+                theme={theme}
+                email={email}
+                setEmail={setEmail}
+                captchaEnabledHint={captchaEnabledHint}
+                captchaEnabled={captchaEnabled}
+                captchaReady={captchaReady}
+                captchaToken={captchaToken}
+                captchaKey={captchaKey}
+                setCaptchaToken={setCaptchaToken}
+                setCaptchaEnabled={setCaptchaEnabled}
+                setCaptchaReady={setCaptchaReady}
+                loading={loading}
+                onSubmit={(event) => void sendCode(event)}
+              />
+            ) : (
+              <CodeStepPanel
+                theme={theme}
+                email={email}
+                code={code}
+                onCodeChange={(next) => {
+                  setCode(next);
+                  if (error) setError('');
+                }}
+                cooldown={cooldown}
+                message={message}
+                hasError={Boolean(error)}
+                localMailpitUrl={localMailpitUrl}
+                loading={loading}
+                onResetEmail={resetToEmail}
+                onSubmit={(event) => void verifyCode(event)}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* Quiet minimal footer */}
+      <footer
+        className="relative z-10 flex items-center justify-center px-6 py-5 text-center text-[11.5px]"
+        style={{
+          color: isDark ? 'rgba(237, 244, 242, 0.34)' : 'rgba(7, 30, 34, 0.38)',
         }}
       >
-        <header className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-8 w-8 items-center justify-center rounded-[10px] shadow-xs"
-              style={{
-                backgroundColor: theme === 'dark' ? '#FFFFFF' : '#111111',
-                color: theme === 'dark' ? '#111111' : '#FFFFFF',
-              }}
-            >
-              <LiorvixMark className="h-2.5 w-5" />
-            </span>
-            <div className="leading-none">
-              <div className="text-[15px] font-semibold tracking-[-0.02em]">Liorvix</div>
-              <div
-                className="mt-0.5 font-mono text-[9.5px] tracking-[0.12em] uppercase"
-                style={{ color: 'var(--admin-muted-2)' }}
-              >
-                Admin Console
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Link
-              href="/"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur)',
-                color: 'var(--admin-muted)',
-              }}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">返回工作台</span>
-            </Link>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur)',
-                color: 'var(--admin-muted)',
-              }}
-            >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
-          </div>
-        </header>
-
-        <main className="mx-auto my-auto w-full max-w-[392px] py-10">
-          <div className="mb-7">
-            <div
-              className="mb-3 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium tracking-[0.08em] uppercase"
-              style={{
-                borderColor: 'var(--admin-line)',
-                backgroundColor: 'var(--admin-sur)',
-                color: 'var(--admin-muted)',
-              }}
-            >
-              <Lock className="h-3 w-3" />
-              {step === 'code' ? 'STEP 2 / 2 · VERIFY OTP' : 'AUTHORIZED PERSONNEL ONLY'}
-            </div>
-            <h1 className="text-[28px] leading-[1.18] font-semibold tracking-[-0.032em] sm:text-[30px]">
-              {headingTitle}
-            </h1>
-            <p className="mt-2.5 text-[13.5px] leading-relaxed" style={{ color: 'var(--admin-muted)' }}>
-              {headingDesc}
-            </p>
-          </div>
-
-          {passwordLoginAllowed && (
-            <div
-              className="mb-6 grid grid-cols-2 gap-1 rounded-xl border p-1"
-              style={{ borderColor: 'var(--admin-line)', backgroundColor: 'var(--admin-sur-2)' }}
-            >
-              <button
-                type="button"
-                className="rounded-lg px-3 py-2 text-[13px] font-medium transition-all"
-                style={
-                  mode === 'otp'
-                    ? {
-                        backgroundColor: 'var(--admin-sur)',
-                        color: 'var(--admin-ink)',
-                        boxShadow: '0 1px 2px rgba(7,30,34,0.08)',
-                      }
-                    : { color: 'var(--admin-muted)' }
-                }
-                onClick={() => {
-                  setMode('otp');
-                  setError('');
-                }}
-              >
-                邮箱验证码
-              </button>
-              <button
-                type="button"
-                className="rounded-lg px-3 py-2 text-[13px] font-medium transition-all"
-                style={
-                  mode === 'password'
-                    ? {
-                        backgroundColor: 'var(--admin-sur)',
-                        color: 'var(--admin-ink)',
-                        boxShadow: '0 1px 2px rgba(7,30,34,0.08)',
-                      }
-                    : { color: 'var(--admin-muted)' }
-                }
-                onClick={() => {
-                  setMode('password');
-                  setError('');
-                }}
-              >
-                启动密码
-              </button>
-            </div>
-          )}
-
-          {error && (
-            <div
-              role="alert"
-              className="mb-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[13px] leading-snug"
-              style={{
-                borderColor: theme === 'dark' ? 'rgba(248, 113, 113, 0.35)' : 'rgba(220, 38, 38, 0.25)',
-                backgroundColor: theme === 'dark' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(254, 242, 242, 0.9)',
-                color: theme === 'dark' ? '#FCA5A5' : '#B91C1C',
-              }}
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {mode === 'password' && passwordLoginAllowed ? (
-            <PasswordLoginPanel
-              theme={theme}
-              password={password}
-              setPassword={setPassword}
-              showPassword={showPassword}
-              setShowPassword={setShowPassword}
-              loading={loading}
-              onSubmit={(event) => void loginWithPassword(event)}
-            />
-          ) : step === 'email' ? (
-            <EmailStepPanel
-              theme={theme}
-              email={email}
-              setEmail={setEmail}
-              captchaEnabledHint={captchaEnabledHint}
-              captchaEnabled={captchaEnabled}
-              captchaReady={captchaReady}
-              captchaToken={captchaToken}
-              captchaKey={captchaKey}
-              setCaptchaToken={setCaptchaToken}
-              setCaptchaEnabled={setCaptchaEnabled}
-              setCaptchaReady={setCaptchaReady}
-              loading={loading}
-              onSubmit={(event) => void sendCode(event)}
-            />
-          ) : (
-            <CodeStepPanel
-              theme={theme}
-              email={email}
-              code={code}
-              onCodeChange={(next) => {
-                setCode(next);
-                if (error) setError('');
-              }}
-              cooldown={cooldown}
-              message={message}
-              hasError={Boolean(error)}
-              localMailpitUrl={localMailpitUrl}
-              loading={loading}
-              onResetEmail={resetToEmail}
-              onSubmit={(event) => void verifyCode(event)}
-            />
-          )}
-        </main>
-
-        <footer
-          className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-          style={{ color: 'var(--admin-muted-2)' }}
-        >
-          <span className="font-mono tracking-[0.12em] uppercase">RBAC · AUDIT LOGGED</span>
-          <span>© Liorvix Operations</span>
-        </footer>
-      </section>
-
-      <AdminLoginShowcase />
+        <span>Liorvix Operations · 仅限授权管理员访问</span>
+      </footer>
     </div>
   );
 }
