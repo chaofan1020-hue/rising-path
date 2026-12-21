@@ -9,11 +9,13 @@ import { recoverStaleJobSyncRuns } from '@/lib/job-sync-dashboard';
 import { runJobTtlCycle } from '@/lib/job-ttl-worker';
 import { runJobLlmEnrichmentCycle } from '@/lib/job-llm-worker';
 import { runGreenhouseDescriptionEnrichmentCycle } from '@/lib/job-greenhouse-enrichment-worker';
+import { runCompanyEnrichmentCycle } from '@/lib/company-enrichment-worker';
 
 const DEFAULT_SYNC_INTERVAL_MINUTES = 10;
 const DEFAULT_OFFICIAL_DETAILS_INTERVAL_MINUTES = 2;
 const DEFAULT_START_DELAY_SECONDS = 15;
 const DEFAULT_TTL_INTERVAL_HOURS = 6;
+const DEFAULT_COMPANY_ENRICH_INTERVAL_HOURS = 24;
 const MAX_INCREMENTAL_CATCHUP_CYCLES = 8;
 
 let started = false;
@@ -25,6 +27,8 @@ let historicalRunning = false;
 let historicalTimer: NodeJS.Timeout | null = null;
 let ttlRunning = false;
 let ttlTimer: NodeJS.Timeout | null = null;
+let companyEnrichRunning = false;
+let companyEnrichTimer: NodeJS.Timeout | null = null;
 
 function positiveNumber(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -229,6 +233,21 @@ async function runTtlCycleInBackground(): Promise<void> {
   }
 }
 
+async function runCompanyEnrichmentCycleInBackground(): Promise<void> {
+  if (companyEnrichRunning) return;
+  companyEnrichRunning = true;
+  try {
+    const result = await runCompanyEnrichmentCycle(getSupabaseClient(), { apply: true });
+    if (result.enabled && (result.biosFilled > 0 || result.logosFilled > 0 || result.failed > 0)) {
+      console.info('[Job Worker] daily company enrichment completed', result);
+    }
+  } catch (error) {
+    console.error('[Job Worker] daily company enrichment failed:', error instanceof Error ? error.message : error);
+  } finally {
+    companyEnrichRunning = false;
+  }
+}
+
 /**
  * Starts one bounded background loop for the custom Node server. The database
  * lease still prevents concurrent feed syncs when more than one app instance
@@ -257,6 +276,10 @@ export function startJobBackgroundWorker(): void {
   const ttlIntervalMs = positiveNumber(
     process.env.JOBS_TTL_INTERVAL_HOURS,
     DEFAULT_TTL_INTERVAL_HOURS,
+  ) * 60 * 60_000;
+  const companyEnrichIntervalMs = positiveNumber(
+    process.env.COMPANY_ENRICH_INTERVAL_HOURS,
+    DEFAULT_COMPANY_ENRICH_INTERVAL_HOURS,
   ) * 60 * 60_000;
 
   const schedule = () => {
@@ -287,6 +310,13 @@ export function startJobBackgroundWorker(): void {
     ttlTimer.unref?.();
   };
 
+  const scheduleCompanyEnrich = () => {
+    companyEnrichTimer = setInterval(() => {
+      void runCompanyEnrichmentCycleInBackground();
+    }, companyEnrichIntervalMs);
+    companyEnrichTimer.unref?.();
+  };
+
   setTimeout(() => {
     void runCycle().finally(schedule);
   }, delayMs).unref?.();
@@ -299,4 +329,7 @@ export function startJobBackgroundWorker(): void {
   setTimeout(() => {
     void runTtlCycleInBackground().finally(scheduleTtl);
   }, delayMs + 15_000).unref?.();
+  setTimeout(() => {
+    void runCompanyEnrichmentCycleInBackground().finally(scheduleCompanyEnrich);
+  }, delayMs + 120_000).unref?.();
 }

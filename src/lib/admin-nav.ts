@@ -191,6 +191,9 @@ export function parseOpsLocation(pathname: string, search: string): OpsRouteStat
   }
   if (cleanPath === '/admin/students') return { view: 'students' };
 
+  if (cleanPath === '/admin/quality') {
+    return { view: 'sync', sub: 'quality' };
+  }
   if (cleanPath === '/admin/jobs/sync' || cleanPath === '/admin/job-sync-dashboard' || cleanPath === '/admin/job-rotation') {
     return { view: 'sync', sub: 'channels' };
   }
@@ -200,6 +203,7 @@ export function parseOpsLocation(pathname: string, search: string): OpsRouteStat
   if (cleanPath === '/admin/jobs') {
     if (tab === 'sync') return { view: 'sync', sub: 'channels' };
     if (tab === 'review') return { view: 'sync', sub: 'submissions' };
+    if (tab === 'quality') return { view: 'sync', sub: 'quality' };
     return { view: 'jobs' };
   }
 
@@ -240,6 +244,7 @@ export function buildOpsUrl(route: OpsRouteState): string {
     case 'jobs':
       return '/admin/jobs';
     case 'sync':
+      if (route.sub === 'quality') return '/admin/quality';
       return route.sub === 'submissions' ? '/admin/jobs?tab=review' : '/admin/jobs?tab=sync';
     case 'dna':
       return '/admin/dna';
@@ -276,6 +281,14 @@ export const OPS_QUICK_ACTIONS: AdminQuickAction[] = [
     permissions: item.permissions,
     keywords: item.keywords,
   })),
+  {
+    id: 'sub:quality',
+    label: '字段完整度体检矩阵',
+    hint: '按来源下钻查看 9 核心字段与企业画像覆盖率',
+    route: { view: 'sync', sub: 'quality' },
+    permissions: [ADMIN_PERMISSIONS.jobsRead],
+    keywords: ['质量', '体检', '完整度', '字段', 'quality', 'coverage', 'matrix'],
+  },
   {
     id: 'sub:submissions',
     label: '岗位投稿审核队列',

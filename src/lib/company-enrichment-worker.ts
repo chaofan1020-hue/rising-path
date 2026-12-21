@@ -1,0 +1,230 @@
+/**
+ * Daily incremental company profile enrichment queue (Q2-3).
+ *
+ * Targets newly added or incomplete direct-employer companies (`active_jobs >= 3`)
+ * missing a company description or official logo, enriching them cleanly with
+ * zero LLM calls:
+ *   1. Company description: extracted deterministically from up to 5 active JDs
+ *      via `extractCompanyBioFromJd` (zero external crawling).
+ *   2. Company logo: resolves Wikidata P154 via `wbgetentities` when `wikidata_qid`
+ *      is known, or derives verified domain from `website` (excluding ATS hosts)
+ *      with favicon fallback.
+ *
+ * Kill-switch: `COMPANY_ENRICH_AUTO_WORKER=false` disables scheduled execution.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { extractCompanyBioFromJd } from '@/lib/company-enrichment/jd-bio';
+import { isKnownAggregatorOrSpamCompany } from '@/lib/job-aggregator-filter';
+
+export const COMPANY_ENRICH_FLAG = 'COMPANY_ENRICH_AUTO_WORKER';
+const DEFAULT_MIN_ACTIVE_JOBS = 3;
+const DEFAULT_BATCH_LIMIT = 30;
+const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
+const UA = 'LiorvixCompanyEnrichWorker/1.0 (+https://liorvix.com)';
+
+const ATS_HOST_RE =
+  /(?:greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|icims\.com|taleo\.net|oraclecloud\.com|bamboohr\.com|workable\.com|recruitee\.com|breezy\.hr|teamtailor\.com|avature\.net|jobs2web\.com|brassring\.com|linkedin\.com)$/i;
+
+export function companyEnrichmentWorkerEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = (env[COMPANY_ENRICH_FLAG] ?? '').trim().toLowerCase();
+  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
+}
+
+export function extractRegistrableWebsiteHost(website: string | null | undefined): string | null {
+  const raw = String(website || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (!host || !host.includes('.') || ATS_HOST_RE.test(host)) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+export function toCommonsLogoUrl(rawFile: string | null | undefined): string | null {
+  const clean = String(rawFile || '').replace(/^File:/i, '').trim();
+  if (!clean) return null;
+  return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(clean)}?width=256`;
+}
+
+async function fetchWikidataP154Map(qids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (qids.length === 0) return out;
+  try {
+    const url = `${WIKIDATA_API}?action=wbgetentities&ids=${encodeURIComponent(qids.slice(0, 50).join('|'))}&props=claims&format=json`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return out;
+    const data = (await res.json()) as {
+      entities?: Record<string, { claims?: { P154?: Array<{ mainsnak?: { datavalue?: { value?: string } } }> } }>;
+    };
+    for (const [qid, entity] of Object.entries(data.entities ?? {})) {
+      const file = entity.claims?.P154?.[0]?.mainsnak?.datavalue?.value;
+      const logoUrl = toCommonsLogoUrl(file);
+      if (logoUrl) out.set(qid, logoUrl);
+    }
+  } catch {
+    // Non-fatal network hiccup; next daily cycle will retry cleanly.
+  }
+  return out;
+}
+
+export interface CompanyEnrichmentCycleResult {
+  enabled: boolean;
+  scanned: number;
+  biosFilled: number;
+  logosFilled: number;
+  domainsFilled: number;
+  failed: number;
+}
+
+export interface CompanyEnrichmentOptions {
+  minActiveJobs?: number;
+  limit?: number;
+  apply?: boolean;
+  fetchP154?: (qids: string[]) => Promise<Map<string, string>>;
+}
+
+interface CompanyRow {
+  id: number;
+  name: string;
+  domain: string | null;
+  website: string | null;
+  description: string | null;
+  logo_status: string | null;
+  logo_url: string | null;
+  wikidata_qid: string | null;
+}
+
+export async function runCompanyEnrichmentCycle(
+  client: SupabaseClient,
+  options: CompanyEnrichmentOptions = {},
+): Promise<CompanyEnrichmentCycleResult> {
+  if (!companyEnrichmentWorkerEnabled()) {
+    return { enabled: false, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: 0 };
+  }
+
+  const minActiveJobs = Math.max(1, options.minActiveJobs ?? DEFAULT_MIN_ACTIVE_JOBS);
+  const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_BATCH_LIMIT, 100));
+  const apply = options.apply !== false;
+  const fetchP154 = options.fetchP154 ?? fetchWikidataP154Map;
+
+  const { data: volData, error: volError } = await client
+    .from('company_job_volume')
+    .select('name_key,name,active_jobs')
+    .gte('active_jobs', minActiveJobs)
+    .order('active_jobs', { ascending: false })
+    .limit(600);
+
+  if (volError || !volData || volData.length === 0) {
+    return { enabled: true, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: volError ? 1 : 0 };
+  }
+
+  const names = (volData as Array<{ name: string }>).map((v) => v.name).filter(Boolean);
+  const byKey = new Map<string, CompanyRow>();
+  for (let i = 0; i < names.length; i += 200) {
+    const { data, error } = await client
+      .from('companies')
+      .select('id,name,domain,website,description,logo_status,logo_url,wikidata_qid')
+      .in('name', names.slice(i, i + 200));
+    if (error || !data) continue;
+    for (const row of data as CompanyRow[]) {
+      byKey.set(row.name.trim().toLowerCase(), row);
+    }
+  }
+
+  const targets: CompanyRow[] = [];
+  for (const v of volData as Array<{ name_key: string; name: string }>) {
+    if (targets.length >= limit) break;
+    const comp = byKey.get(v.name_key) ?? byKey.get(v.name.trim().toLowerCase());
+    if (!comp || !comp.id) continue;
+    if (isKnownAggregatorOrSpamCompany(comp.name)) continue;
+    const missingDesc = !comp.description || !comp.description.trim();
+    const missingLogo = comp.logo_status !== 'ok' || !comp.logo_url;
+    if (!missingDesc && !missingLogo) continue;
+    targets.push(comp);
+  }
+
+  const qidsNeedingLogo = [...new Set(
+    targets
+      .filter((c) => (c.logo_status !== 'ok' || !c.logo_url) && c.wikidata_qid && /^Q\d+$/i.test(c.wikidata_qid.trim()))
+      .map((c) => c.wikidata_qid!.trim().toUpperCase()),
+  )];
+  const p154Map = qidsNeedingLogo.length > 0 ? await fetchP154(qidsNeedingLogo) : new Map<string, string>();
+
+  const result: CompanyEnrichmentCycleResult = {
+    enabled: true,
+    scanned: targets.length,
+    biosFilled: 0,
+    logosFilled: 0,
+    domainsFilled: 0,
+    failed: 0,
+  };
+  const now = new Date().toISOString();
+
+  for (const company of targets) {
+    const patch: Record<string, unknown> = {};
+    const missingDesc = !company.description || !company.description.trim();
+    const missingLogo = company.logo_status !== 'ok' || !company.logo_url;
+
+    const resolvedDomain = company.domain?.trim() || extractRegistrableWebsiteHost(company.website);
+    if (!company.domain && resolvedDomain) {
+      patch.domain = resolvedDomain;
+    }
+
+    if (missingDesc) {
+      const { data: jobs } = await client
+        .from('jobs_v3')
+        .select('description,job_url')
+        .eq('company_id', company.id)
+        .eq('is_active', true)
+        .not('description', 'is', null)
+        .order('id', { ascending: false })
+        .limit(5);
+      for (const job of (jobs ?? []) as Array<{ description: string | null; job_url: string | null }>) {
+        const bio = extractCompanyBioFromJd(job.description, company.name);
+        if (bio) {
+          patch.description = bio;
+          patch.profile_status = 'ok';
+          if (job.job_url) patch.profile_source_url = job.job_url;
+          break;
+        }
+      }
+    }
+
+    if (missingLogo) {
+      const qid = company.wikidata_qid?.trim().toUpperCase() || '';
+      const p154Url = qid ? p154Map.get(qid) : undefined;
+      if (p154Url) {
+        patch.logo_url = p154Url;
+        patch.logo_status = 'ok';
+      } else if (resolvedDomain) {
+        patch.logo_url = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(resolvedDomain)}&sz=128`;
+        patch.logo_status = 'ok';
+      }
+    }
+
+    if (Object.keys(patch).length === 0) continue;
+    patch.updated_at = now;
+
+    if (apply) {
+      const { error } = await client.from('companies').update(patch).eq('id', company.id);
+      if (error) {
+        result.failed += 1;
+        continue;
+      }
+    }
+
+    if ('description' in patch) result.biosFilled += 1;
+    if ('logo_url' in patch) result.logosFilled += 1;
+    if ('domain' in patch) result.domainsFilled += 1;
+  }
+
+  return result;
+}

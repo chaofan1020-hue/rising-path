@@ -1,5 +1,3 @@
-import { redirect } from 'next/navigation';
-
-export default function AdminQualityRedirect() {
-  redirect('/admin');
+export default function AdminQualityPage() {
+  return null;
 }

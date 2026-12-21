@@ -17,6 +17,7 @@ import {
   type StatusTone,
 } from '@/components/admin/ui-primitives';
 import { OpsSubmissionsPanel, type SubmissionRow } from '@/components/admin/ops-submissions-panel';
+import { OpsQualityPanel, type CompletenessMatrixPayload } from '@/components/admin/ops-quality-panel';
 import { useAdminPermissions, useOpsRouter } from '@/components/admin-shell';
 import { invalidateAdminCache, useAdminQuery } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
@@ -64,7 +65,7 @@ export function OpsSyncView() {
   const { hasPermission } = useAdminPermissions();
   const { route, navigate } = useOpsRouter();
   const canWrite = hasPermission(ADMIN_PERMISSIONS.jobsWrite) || hasPermission(ADMIN_PERMISSIONS.jobSyncWrite);
-  const subView = route.sub === 'submissions' ? 'submissions' : 'channels';
+  const subView = route.sub === 'submissions' ? 'submissions' : route.sub === 'quality' ? 'quality' : 'channels';
 
   const [syncStatus, setSyncStatus] = useState('all');
   const [syncSearch, setSyncSearch] = useState('');
@@ -93,6 +94,12 @@ export function OpsSyncView() {
 
   const subQ = useAdminQuery<{ data?: SubmissionRow[]; meta?: { total?: number } }>(
     subView === 'submissions' ? `/api/admin/job-submissions?${subParams.toString()}` : null,
+  );
+  const [matrixForceSeq, setMatrixForceSeq] = useState(0);
+  const qualityQ = useAdminQuery<CompletenessMatrixPayload>(
+    subView === 'quality'
+      ? `/api/admin/job-field-quality?mode=matrix${matrixForceSeq > 0 ? `&refresh=1&seq=${matrixForceSeq}` : ''}`
+      : null,
   );
 
   const rawSum = syncQ.data?.summary || {};
@@ -127,11 +134,12 @@ export function OpsSyncView() {
     <AdminPageShell
       title="采集与投稿"
       permission={ADMIN_PERMISSIONS.jobsRead}
-      refreshing={syncQ.refreshing || subQ.refreshing}
+      refreshing={syncQ.refreshing || subQ.refreshing || qualityQ.refreshing}
       tabs={
         <AdminSegmentedTabs
           items={[
             { id: 'channels', label: '采集同步监控' },
+            { id: 'quality', label: '字段完整度体检' },
             { id: 'submissions', label: '用户投稿审核', badge: subView === 'submissions' ? subTotal : undefined },
           ]}
           value={subView}
@@ -146,7 +154,7 @@ export function OpsSyncView() {
               <RefreshCw className={`h-3.5 w-3.5 ${syncQ.refreshing ? 'animate-spin' : ''}`} />刷新
             </button>
           </div>
-        ) : (
+        ) : subView === 'quality' ? null : (
           <div className="flex flex-wrap items-center gap-1.5">
             <OpsSearchInput value={subSearch} onChange={(next) => { setSubPage(1); setSubSearch(next); }} placeholder="搜投稿岗位或公司…" className="w-52" />
             <button type="button" onClick={() => void subQ.reload(true)} className="ops-btn">
@@ -240,6 +248,17 @@ export function OpsSyncView() {
               <AdminPagination page={syncPage} totalPages={Math.max(1, Math.ceil(syncTotal / 30))} total={syncTotal} label="家企业" onPageChange={setSyncPage} />
             </AdminSectionCard>
           </>
+        ) : subView === 'quality' ? (
+          <OpsQualityPanel
+            data={qualityQ.data ?? null}
+            loading={qualityQ.initialLoading}
+            refreshing={qualityQ.refreshing}
+            error={qualityQ.error}
+            onRefresh={() => {
+              invalidateAdminCache('/api/admin/job-field-quality');
+              setMatrixForceSeq((n) => n + 1);
+            }}
+          />
         ) : (
           <OpsSubmissionsPanel
             submissions={submissions}

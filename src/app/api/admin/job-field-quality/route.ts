@@ -7,6 +7,9 @@ import { jobReadTable } from '@/lib/job-read-source';
 
 export const dynamic = 'force-dynamic';
 
+const MATRIX_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedMatrix: { expiresAt: number; payload: unknown } | null = null;
+
 type FieldRow = {
   company: string;
   valid_through: string | null;
@@ -56,6 +59,34 @@ function statusFor(row: FieldRow, name: 'deadline' | 'salary' | 'location'): str
 export async function GET(request: NextRequest) {
   const permissionError = await requireAdminPermission(request, ADMIN_PERMISSIONS.jobsRead);
   if (permissionError) return permissionError;
+
+  const mode = request.nextUrl.searchParams.get('mode');
+  if (mode === 'matrix') {
+    const forceRefresh = request.nextUrl.searchParams.get('refresh') === '1';
+    if (!forceRefresh && cachedMatrix && Date.now() < cachedMatrix.expiresAt) {
+      return NextResponse.json(cachedMatrix.payload, {
+        headers: { 'Cache-Control': 'private, no-store, max-age=0' },
+      });
+    }
+    try {
+      const client = getSupabaseClient();
+      const { data, error } = await client.rpc('admin_job_completeness_matrix');
+      if (error) throw new Error(error.message);
+      const payload = {
+        mode: 'matrix',
+        ...(data && typeof data === 'object' ? (data as Record<string, unknown>) : {}),
+      };
+      cachedMatrix = { expiresAt: Date.now() + MATRIX_CACHE_TTL_MS, payload };
+      return NextResponse.json(payload, {
+        headers: { 'Cache-Control': 'private, no-store, max-age=0' },
+      });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : '读取字段完整度矩阵失败' },
+        { status: 500 },
+      );
+    }
+  }
 
   try {
     const client = getSupabaseClient();
