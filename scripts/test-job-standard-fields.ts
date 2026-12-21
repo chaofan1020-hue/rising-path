@@ -79,4 +79,50 @@ const numericOverflowBoundary = normalizeFeedItem({ ...base, experience_min_year
 assert.ok(numericOverflowBoundary);
 assert.equal(numericOverflowBoundary.experience_min_years, null);
 
+// Q1-2: Part-time / Contract canonical mapping & no raw English leaks into employment_category
+const partTimeRole = normalizeFeedItem({ ...base, title: 'Customer Support Associate', employment_type: 'Part-time' });
+assert.ok(partTimeRole);
+assert.equal(partTimeRole.employment_category, '兼职');
+assert.equal(partTimeRole.job_type, '兼职');
+assert.equal(partTimeRole.employment_type, 'Part-time');
+
+const contractRole = normalizeFeedItem({ ...base, title: 'Cloud Architect', employment_type: 'Contractor' });
+assert.ok(contractRole);
+assert.equal(contractRole.employment_category, '合同');
+assert.equal(contractRole.job_type, '合同');
+assert.equal(contractRole.employment_type, 'Contract');
+
+const unknownRawType = normalizeFeedItem({ ...base, title: 'Analyst', employment_type: 'Remote Work Available: No' });
+assert.ok(unknownRawType);
+assert.equal(unknownRawType.employment_category, '未知');
+assert.equal(unknownRawType.employment_type, null);
+
+// Q1-2: Workplace negation guard & bare "Office" location name guard
+const notRemote = normalizeFeedItem({
+  ...base,
+  location: 'New York Office',
+  workplace_type: 'Not Remote',
+  source_evidence: { structured_field_sources: { location: 'official_payload', workplace_type: 'official_payload' } },
+});
+assert.ok(notRemote);
+assert.equal(notRemote.workplace_type, null);
+
+// Q1-2: RTX #763120 end-to-end feed normalization (suffix salary + Hybrid heading + U.S. Person ITAR)
+const rtxFeed = normalizeFeedItem({
+  ...base,
+  company_name: 'RTX (Raytheon)',
+  title: 'AI Engineer - Early Career',
+  source_url: 'https://globalhr.wd5.myworkdayjobs.com/rec_rtx_ext_gateway/job/123',
+  source_evidence: { source_type: 'official_ats', structured_field_sources: { location: 'official_payload' } },
+  description: [
+    'Hybrid: Employees who are working in Hybrid roles will work regularly both onsite and offsite.',
+    'The salary range for this role is 68,900 USD - 131,100 USD.',
+    'This job requires a U.S. Person. A U.S. Person is a lawful permanent resident as defined in 8 U.S.C. 1101(a)(20).',
+  ].join('\n'),
+});
+assert.ok(rtxFeed);
+assert.equal(rtxFeed.salary_range, '68,900 USD - 131,100 USD');
+assert.equal(rtxFeed.workplace_type, 'Hybrid');
+assert.equal(rtxFeed.sponsorship, 'no');
+
 console.log('job standard fields tests passed');

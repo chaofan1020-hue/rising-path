@@ -9,6 +9,11 @@ import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
 import { jobReadTable } from '@/lib/job-read-source';
+import {
+  blockAggregatorsEnabled,
+  isBlockedAggregatorSource,
+  postgrestNotInBlockedAggregatorsValue,
+} from '@/lib/job-aggregator-filter';
 
 /**
  * 相似岗位：详情抽屉底部的「看看类似的」。
@@ -242,6 +247,7 @@ export async function GET(
       limit(count: number): Promise<{ data: unknown; error: { message?: string } | null }>;
     };
 
+    const excludeAggregators = blockAggregatorsEnabled();
     const fetchRows = async (build: () => unknown): Promise<SimilarJobRow[]> => {
       const remaining = limit - picked.length;
       if (remaining <= 0) return [];
@@ -251,7 +257,7 @@ export async function GET(
         // 按 id 倒序走主键索引；posted_at 没有索引，同一条 SQL 排序要多花 2-3s
         // （实测 3.0s vs 0.4-1.0s）。id 是序列，倒序≈新入库优先，够用。
         .order('id', { ascending: false })
-        .limit(remaining);
+        .limit(excludeAggregators ? remaining + 6 : remaining);
       if (error) throw new Error(error.message || '相似岗位查询失败');
       return (data ?? []) as SimilarJobRow[];
     };
@@ -262,6 +268,18 @@ export async function GET(
         if (seen.has(row.id)) continue;
         // display_status 过滤在 SQL 里做了，这里再兜一次空值。
         if (!isDisplayableStatus(row.display_status)) continue;
+        if (
+          excludeAggregators
+          && isBlockedAggregatorSource({
+            company: row.company,
+            sourceUrl: row.source_url,
+            jobUrl: row.job_url,
+            applyUrl: row.apply_url,
+          })
+        ) {
+          seen.add(row.id);
+          continue;
+        }
         seen.add(row.id);
         picked.push({ row, reason });
       }
@@ -271,12 +289,18 @@ export async function GET(
       pushRows(await fetchRows(build), reason);
     };
 
-    const visible = () => client
-      .from(jobReadTable())
-      .select(SIMILAR_COLUMNS)
-      .eq('is_active', true)
-      .neq('id', currentId)
-      .in('display_status', ['listed', 'enriched']);
+    const visible = () => {
+      let query = client
+        .from(jobReadTable())
+        .select(SIMILAR_COLUMNS)
+        .eq('is_active', true)
+        .neq('id', currentId)
+        .in('display_status', ['listed', 'enriched']);
+      if (excludeAggregators) {
+        query = query.not('company', 'in', postgrestNotInBlockedAggregatorsValue());
+      }
+      return query;
+    };
 
     // 同方向的两级放宽并行发，省一轮串行等待；结果按「同地区 → 同国家」顺序合并，
     // 保证更贴近的岗位排在前面。

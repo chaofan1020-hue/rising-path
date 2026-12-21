@@ -23,6 +23,7 @@ import { classifyDirection, deriveDirectionFieldsEnabled } from '@/lib/job-direc
 import { normalizeCompanyName } from '@/lib/job-company-name';
 import { extractSalaryFromDescription, extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -517,13 +518,33 @@ function inferDirection(item: JobsFeedItem): ReturnType<typeof classifyDirection
   });
 }
 
-function inferJobType(item: JobsFeedItem): string {
-  const value = `${text(item.title)} ${text(item.employment_type)} ${text(item.level)}`.toLowerCase();
+function canonicalEmploymentType(raw: string): 'Full-time' | 'Part-time' | 'Internship' | 'Contract' | 'Temporary' | null {
+  const value = raw.trim().toLowerCase();
+  if (!value) return null;
+  if (/\b(?:intern|internship|co-?op)\b/.test(value)) return 'Internship';
+  if (/\b(?:part[- _]?time|prn)\b/.test(value)) return 'Part-time';
+  if (/\b(?:contract(?:or)?|freelance|fixed[- ]?term|contingent)\b/.test(value)) return 'Contract';
+  if (/\b(?:temporary|temp|seasonal)\b/.test(value)) return 'Temporary';
+  if (/\b(?:full[- _]?time|permanent|regular|salaried|staff)\b/.test(value)) return 'Full-time';
+  return null;
+}
+
+function inferJobType(item: JobsFeedItem): '实习' | '校招' | '社招' | '兼职' | '合同' | '未知' {
+  const employmentText = text(item.employment_type).toLowerCase();
+  const titleText = text(item.title).toLowerCase();
+  const value = `${titleText} ${employmentText} ${text(item.level).toLowerCase()}`;
   // Do not match the "intern" substring in international/internal.
   if (/\b(?:intern|internship|co-?op)\b|\bsummer\s+(?:analyst|associate|intern)\b/.test(value)) return '实习';
   if (/\b(?:graduate|new\s+grad(?:uate)?|entry[- ]?level|campus|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b/.test(value)) return '校招';
-  if (/\b(?:experienced|professional|senior|manager|director|full[- ]?time|vice\s+president|vp|associate)\b/.test(value)) return '社招';
-  return text(item.employment_type) ? text(item.employment_type).slice(0, 50) : '未知';
+  if (/\b(?:part[- _]?time|prn)\b/.test(`${employmentText} ${titleText}`)) return '兼职';
+  if (
+    /\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal)\b/.test(employmentText)
+    || /(?:\(\s*contract(?:or)?\s*\)|[-–—]\s*contract(?:or)?\s*$)/.test(titleText)
+  ) {
+    return '合同';
+  }
+  if (/\b(?:experienced|professional|senior|manager|director|full[- _]?time|permanent|regular|vice\s+president|vp|associate)\b/.test(value)) return '社招';
+  return '未知';
 }
 
 function extractExperience(item: JobsFeedItem): { min: number | null; max: number | null; text: string | null } {
@@ -558,6 +579,17 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
   if (atsOnlyFeed() && !text(item.source_key)) return null;
+  if (
+    blockAggregatorsEnabled()
+    && isBlockedAggregatorSource({
+      company,
+      sourceKey: text(item.source_key),
+      sourceUrl,
+      applyUrl: text(item.apply_url),
+    })
+  ) {
+    return null;
+  }
 
   // Normalize rich text before writing it to the shared jobs table. The feed
   // frequently returns HTML (and sometimes encoded HTML), so keeping the raw
@@ -642,7 +674,9 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   }
   const employmentSource = sourceForField(item, 'employment_type');
   const employmentCategorySource = sourceForField(item, 'employment_category') || employmentSource;
-  const employmentType = isCompanyFieldEvidenceTrusted(company, sourceUrl, employmentSource) ? text(item.employment_type).slice(0, 50) || null : null;
+  const employmentType = isCompanyFieldEvidenceTrusted(company, sourceUrl, employmentSource)
+    ? canonicalEmploymentType(text(item.employment_type))
+    : null;
   const employmentCategory = inferJobType(item);
   const experience = extractExperience(item);
   const rawLocationSource = sourceForField(item, 'official_location')
@@ -662,11 +696,11 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const inferredWorkplace = normalizeWorkplace([item.workplace_type, item.location, item.official_location]);
   let workplaceSource = sourceForField(item, 'workplace_type')
     || (inferredWorkplace.workplaceType && locationSource === 'official_payload' ? 'official_payload' : null);
-  let workplaceType = isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
-    ? (text(item.workplace_type) || inferredWorkplace.workplaceType || '').slice(0, 50) || null
+  let workplaceType: 'Remote' | 'Hybrid' | 'On-site' | null = isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
+    ? (normalizeWorkplace([item.workplace_type]).workplaceType ?? inferredWorkplace.workplaceType)
     : null;
   if (!workplaceType && officialDescriptionTrusted) {
-    const extractedWorkplace = extractWorkplaceFromDescription(description);
+    const extractedWorkplace = extractWorkplaceFromDescription(description, title);
     if (extractedWorkplace) {
       workplaceType = extractedWorkplace;
       workplaceSource = 'official_description';
@@ -795,6 +829,17 @@ export function normalizeSkipReason(item: JobsFeedItem): string | null {
   // drops them so a full pass never spends its cursor on another lane's
   // records; `JOBS_FEED_ALLOW_LEGACY=true` opts that lane back in.
   if (atsOnlyFeed() && !text(item.source_key)) return 'not_ats_source';
+  if (
+    blockAggregatorsEnabled()
+    && isBlockedAggregatorSource({
+      company: normalizeCompanyName(text(item.company_name)),
+      sourceKey: text(item.source_key),
+      sourceUrl: text(item.source_url),
+      applyUrl: text(item.apply_url),
+    })
+  ) {
+    return 'blocked_aggregator';
+  }
   if (!regionFilterDisabled() && !isTargetRegion(
     [
       normalizeFeedLocation(item.location),

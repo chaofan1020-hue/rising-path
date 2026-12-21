@@ -115,17 +115,70 @@ const jsonLd = buildJobPostingJsonLd({
 assert.equal(jsonLd.jobLocation, undefined);
 assert.equal(jsonLd.description, 'Data Analyst · Acme');
 
-// 5. Ensure backend & geo filter components no longer fabricate or hardcode "未注明" / Chinese literals.
+// 5. Ensure backend & active components no longer fabricate or hardcode "未注明" / Chinese literals.
 for (const file of [
   'src/app/api/jobs/route.ts',
   'src/lib/job-detail-payload.ts',
   'src/lib/jobs-feed.ts',
-  'src/components/job-geo-filter.tsx',
 ]) {
   const source = fs.readFileSync(path.join(process.cwd(), file), 'utf8');
   assert.doesNotMatch(source, /'未注明'|"未注明"/, `${file} must not fabricate '未注明'`);
 }
-const geoFilterSource = fs.readFileSync(path.join(process.cwd(), 'src/components/job-geo-filter.tsx'), 'utf8');
-assert.doesNotMatch(geoFilterSource, /搜索国家或地区|没有匹配的国家或地区|未归属地区/);
+const legacyGeoFilter = path.join(process.cwd(), 'src/components/job-geo-filter.tsx');
+if (fs.existsSync(legacyGeoFilter)) {
+  const geoFilterSource = fs.readFileSync(legacyGeoFilter, 'utf8');
+  assert.doesNotMatch(geoFilterSource, /'未注明'|"未注明"/);
+  assert.doesNotMatch(geoFilterSource, /搜索国家或地区|没有匹配的国家或地区|未归属地区/);
+}
+
+// 6. Q1-3: Workday site/building codes, ISO-2 prefixes, Fab/plant suffixes, and ISO-3 country codes
+assert.equal(
+  cleanJobLocation('US-CT-EAST HARTFORD-RTRC L ~ 411 Silver Ln ~ RTRC L, United States'),
+  'East Hartford, CT, United States',
+);
+assert.equal(
+  cleanJobLocation('US-AZ-TUCSON-9030 CORRIDOR ~ 9030 S Rita Rd ~ BLDG 9030 CORRIDOR, AZ201 Tucson Rita Road M30, United'),
+  'Tucson, AZ, United States',
+);
+assert.equal(
+  cleanJobLocation('NZ-CAN-CHRISTCHURCH-115-1 ~ 115 Orchard Rd ~ V2500 WORKSHOP, New Zealand'),
+  'Christchurch, New Zealand',
+);
+assert.equal(cleanJobLocation('US-NY-New York, United States'), 'New York, NY, United States');
+assert.equal(cleanJobLocation('US-CA-Campbell-254, United States'), 'Campbell, CA, United States');
+assert.equal(cleanJobLocation('US-MA-REMOTE, United States'), 'Remote, MA, United States');
+assert.equal(cleanJobLocation('ZA - Johannesburg, South Africa'), 'Johannesburg, South Africa');
+assert.equal(cleanJobLocation('SG - Singapore, Singapore'), 'Singapore');
+assert.equal(cleanJobLocation('Manassas, VA - Fab 6, United States'), 'Manassas, VA, United States');
+assert.equal(cleanJobLocation('Singapore,SGP'), 'Singapore');
+assert.equal(cleanJobLocation('Guangzhou,CHN, China'), 'Guangzhou, China');
+assert.equal(cleanJobLocation('Gumi, Korea, South Korea'), 'Gumi, South Korea');
+assert.equal(cleanJobLocation('ChunAn,KOR'), 'ChunAn, South Korea');
+// Hyphenated real city names without site codes stay intact
+assert.equal(cleanJobLocation('US-NC-Winston-Salem, United States'), 'Winston-Salem, NC, United States');
+
+// Card V2 uses clean Workday location and strips campus suffix using verified `city`
+const rtxCard = buildJobCardV2({
+  id: 763120,
+  title: 'AI Engineer - Early Career',
+  company: 'RTX (Raytheon)',
+  region: 'US-CT-EAST HARTFORD-RTRC L ~ 411 Silver Ln ~ RTRC L, United States',
+});
+assert.equal(rtxCard.location.label, 'East Hartford, CT, United States');
+
+const micronCard = buildJobCardV2({
+  id: 763112,
+  title: 'Process Engineer',
+  company: 'Micron Technology',
+  region: 'Hyderabad - Phoenix Aquila, India',
+  city: 'Hyderabad',
+});
+assert.equal(micronCard.location.label, 'Hyderabad, India');
+
+// Bilingual formatting still works cleanly on cleaned Workday locations
+assert.equal(
+  formatJobLocation('US-CT-EAST HARTFORD-RTRC L ~ 411 Silver Ln ~ RTRC L, United States', 'zh-CN'),
+  'East Hartford, CT, 美国',
+);
 
 console.log('job location & display consistency tests passed');

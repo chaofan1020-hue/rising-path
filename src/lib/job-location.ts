@@ -181,8 +181,156 @@ export function isMissingLocationText(value: string | null | undefined): boolean
   return !normalized || MISSING_LOCATION_TOKENS.has(normalized);
 }
 
-function cleanCommaSegments(chunk: string): string {
+const ISO3_COUNTRY_NAMES: Record<string, string> = {
+  USA: 'United States',
+  GBR: 'United Kingdom',
+  CAN: 'Canada',
+  AUS: 'Australia',
+  NZL: 'New Zealand',
+  SGP: 'Singapore',
+  HKG: 'Hong Kong',
+  CHN: 'China',
+  JPN: 'Japan',
+  KOR: 'South Korea',
+  DEU: 'Germany',
+  FRA: 'France',
+  NLD: 'Netherlands',
+  IRL: 'Ireland',
+  CHE: 'Switzerland',
+  SWE: 'Sweden',
+  NOR: 'Norway',
+  DNK: 'Denmark',
+  FIN: 'Finland',
+  ESP: 'Spain',
+  ITA: 'Italy',
+  POL: 'Poland',
+  IND: 'India',
+  ISR: 'Israel',
+  MEX: 'Mexico',
+  BRA: 'Brazil',
+  ZAF: 'South Africa',
+};
+
+const SUBDIVISION_KEEP_COUNTRIES = new Set(['US', 'CA', 'AU']);
+const WORKDAY_SITE_CODE_RE =
+  /^(?:\d[\w\s]*|[A-Z]{1,4}\d[\w\s]*|\d+[A-Z][\w\s]*|[A-Z]{2,5}(?:\s+[A-Z0-9]{1,8})?|(?:WEST|NORTH|SOUTH|EAST|CENTRAL|MAIN|HQ|NORTHGATE|CORRIDOR|CAMPUS|PLANT|FAB|BLDG|SITE|RTRC|MPC)(?:\s+[\w-]+)*)$/;
+const WORKDAY_CODED_PREFIX_RE = /^([A-Z]{2})-([A-Z0-9]{2,3})-([^~,\n]+)(?:\s*~[^\n]*)?$/;
+const ISO2_DASH_PREFIX_RE = /^([A-Z]{2})\s+-\s+(.+)$/;
+const PLANT_SUFFIX_RE =
+  /\s+-\s+(?:fab|bldg|building|plant|campus|site|main\s+site|facility|workshop|tower|annex|warehouse|depot|lab|hub|center|centre)\b[^,]*$/i;
+
+function toTitleCaseIfAllCaps(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // Preserve already mixed-case city names ("New York", "McLean", "La Jolla").
+  if (/[a-z]/.test(trimmed)) return trimmed;
+  return trimmed
+    .toLowerCase()
+    .replace(/(^|[\s.'/-])([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+}
+
+function stripWorkdaySiteCode(cityWithCode: string, hadTilde: boolean): string {
+  const trimmed = cityWithCode.trim();
+  const dashIdx = trimmed.indexOf('-');
+  if (dashIdx <= 0) return trimmed;
+  const head = trimmed.slice(0, dashIdx).trim();
+  const tail = trimmed.slice(dashIdx + 1).trim();
+  if (!head || !tail) return trimmed;
+  if (hadTilde || WORKDAY_SITE_CODE_RE.test(tail)) return head;
+  return trimmed;
+}
+
+/**
+ * Normalize Workday / corporate-ATS internal site codes into clean candidate-facing
+ * place strings:
+ *   - "US-CT-EAST HARTFORD-RTRC H ~ 411 Silver Ln ~ RTRC H, United States" -> "East Hartford, CT, United States"
+ *   - "NZ-CAN-CHRISTCHURCH-115-1 ~ 115 Orchard Rd ~ V2500 WORKSHOP, New Zealand" -> "Christchurch, New Zealand"
+ *   - "US-NY-New York, United States" -> "New York, NY, United States"
+ *   - "US-CA-Campbell-254, United States" -> "Campbell, CA, United States"
+ *   - "ZA - Johannesburg, South Africa" -> "Johannesburg, South Africa"
+ *   - "Manassas, VA - Fab 6, United States" -> "Manassas, VA, United States"
+ */
+export function cleanWorkdaySiteCodeLocation(chunk: string): string {
   const trimmed = chunk.trim();
+  if (!trimmed) return '';
+
+  // Pattern A: ISO2-SUB-CITY[-SITECODE][ ~ street ~ building][, Country]
+  const hadTilde = trimmed.includes('~');
+  const firstSegment = hadTilde ? trimmed.split('~')[0].trim() : trimmed.split(',')[0].trim();
+  const codedMatch = WORKDAY_CODED_PREFIX_RE.exec(firstSegment);
+  if (codedMatch) {
+    const cc = codedMatch[1].toUpperCase();
+    const sub = codedMatch[2].toUpperCase();
+    const rawCity = stripWorkdaySiteCode(codedMatch[3], hadTilde);
+    const city = toTitleCaseIfAllCaps(rawCity);
+    const country = isoCountryDisplayName(cc, 'en') ?? cc;
+    const parts: string[] = [];
+    if (city) parts.push(city);
+    if (SUBDIVISION_KEEP_COUNTRIES.has(cc) && /^[A-Z]{2,3}$/.test(sub)) {
+      parts.push(sub);
+    }
+    if (country && country.toLowerCase() !== city.toLowerCase()) {
+      parts.push(country);
+    }
+    return parts.join(', ');
+  }
+
+  // Pattern B: "ZA - Johannesburg, South Africa" or "SG - Singapore, Singapore"
+  let normalized = trimmed;
+  const dashPrefix = ISO2_DASH_PREFIX_RE.exec(normalized);
+  if (dashPrefix && isoCountryDisplayName(dashPrefix[1], 'en')) {
+    normalized = dashPrefix[2].trim();
+  }
+
+  // Pattern C: inline tilde building address without ISO prefix
+  if (normalized.includes('~')) {
+    normalized = normalized
+      .split(',')
+      .map((seg) => seg.split('~')[0].trim())
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  // Pattern D: strip explicit plant/fab/building suffixes from comma segments
+  // Pattern E: expand standalone ISO-3 country tokens ("Singapore,SGP", "Guangzhou,CHN, China")
+  const segments = normalized
+    .split(',')
+    .map((seg) => {
+      const stripped = seg.trim().replace(PLANT_SUFFIX_RE, '').trim();
+      const upper = stripped.toUpperCase();
+      if (/^[A-Z]{3}$/.test(upper) && ISO3_COUNTRY_NAMES[upper]) {
+        return ISO3_COUNTRY_NAMES[upper];
+      }
+      return stripped;
+    })
+    .filter(Boolean);
+
+  // Deduplicate "Korea, South Korea" when both appear in the same location.
+  const hasSouthKorea = segments.some((s) => s.toLowerCase() === 'south korea');
+  const deduped = hasSouthKorea
+    ? segments.filter((s) => s.toLowerCase() !== 'korea')
+    : segments;
+
+  return deduped.join(', ');
+}
+
+/**
+ * Strip an employer-specific building/campus suffix after a verified structured `city`
+ * (e.g. city="Hyderabad" + region="Hyderabad - Phoenix Aquila, India" -> "Hyderabad, India").
+ * Never strips real sub-regions or alters strings when `city` itself contains coded junk.
+ */
+export function stripCityBuildingSuffix(location: string, city: string | null | undefined): string {
+  const cleanCity = (city ?? '').trim();
+  if (!location || !cleanCity || cleanCity.length < 2) return location;
+  if (/^[A-Z]{2}-[A-Z0-9]{2,3}-/.test(cleanCity) || cleanCity.includes('~')) return location;
+  const escaped = cleanCity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^(${escaped})\\s+[-–—]\\s+[^,]+`, 'i');
+  const replaced = location.replace(re, '$1');
+  return cleanCommaSegments(replaced);
+}
+
+function cleanCommaSegments(chunk: string): string {
+  const trimmed = cleanWorkdaySiteCodeLocation(chunk);
   if (isMissingLocationText(trimmed)) return '';
   if (BULK_LOCATIONS_RE.test(trimmed)) return trimmed;
 
@@ -230,7 +378,7 @@ export function parseJobLocations(raw: string | null | undefined): string[] {
   if (isMissingLocationText(text)) return [];
 
   let parts = text.split(MULTI_SITE_SPLIT_RE).map((part) => part.trim()).filter(Boolean);
-  if (parts.length === 1 && (text.match(/,/g)?.length ?? 0) >= 3) {
+  if (parts.length === 1 && !parts[0].includes('~') && !WORKDAY_CODED_PREFIX_RE.test(parts[0].split(',')[0].trim()) && (text.match(/,/g)?.length ?? 0) >= 3) {
     const segments = text.split(',').map((part) => part.trim()).filter(Boolean);
     if (segments.length % 2 === 0) {
       const paired: string[] = [];

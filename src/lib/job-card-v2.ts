@@ -29,7 +29,7 @@ import {
   resolveEmploymentKindForDisplay,
   type EmploymentKindCode,
 } from './job-employment-kind';
-import { parseJobLocations } from './job-location';
+import { parseJobLocations, stripCityBuildingSuffix } from './job-location';
 
 /* ------------------------------------------------------------------- types */
 
@@ -172,6 +172,8 @@ export interface CompanySponsorshipHistory {
 
 export interface JobCardV2Input extends CardJobInput {
   workplace_type?: string | null;
+  /** Structured city parsed upstream (0191); used to strip campus/building suffixes without dropping state/country. */
+  city?: string | null;
   /** Canonical value once 0181 has backfilled the column. */
   employment_kind?: string | null;
   /**
@@ -684,7 +686,10 @@ export function readLocations(raw: string | null | undefined): string[] {
 }
 
 export function buildJobCardV2(job: JobCardV2Input): JobCardV2Model {
-  const locations = readLocations(job.region);
+  const rawLocations = readLocations(job.region);
+  const locations = job.city
+    ? rawLocations.map((loc) => stripCityBuildingSuffix(loc, job.city))
+    : rawLocations;
   // Feeds collapse multi-site postings to "3 Locations"; keep the count, but let
   // the UI localise it instead of printing the raw English label.
   const bulkLocations = /^(\d+)\s*locations?$/i.exec((job.region ?? '').trim());

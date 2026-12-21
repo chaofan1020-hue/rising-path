@@ -44,6 +44,11 @@ import {
   jobReadinessTier,
   shouldApplyReadyFirstGate,
 } from '@/lib/job-listing-gate';
+import {
+  blockAggregatorsEnabled,
+  isBlockedAggregatorSource,
+  postgrestNotInBlockedAggregatorsValue,
+} from '@/lib/job-aggregator-filter';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -721,6 +726,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
     const company = searchParams.get('company')?.trim() || '';
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
+    const excludeAggregators = blockAggregatorsEnabled() && status !== 'all' && status !== 'closed';
     const applyReadyFirst = !liteSummary && shouldApplyReadyFirstGate({
       status,
       search,
@@ -730,7 +736,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       offset,
     });
     const firstPageCushion = applyReadyFirst && offset === 0 ? READY_FIRST_FIRST_PAGE_CUSHION : 0;
-    const fetchLimit = Math.min(pageLimit + firstPageCushion, 115);
+    const aggregatorCushion = excludeAggregators ? 12 : 0;
+    const fetchLimit = Math.min(pageLimit + Math.max(firstPageCushion, aggregatorCushion), 115);
     const rangeEnd = offset + fetchLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
     // Summary requests only need the card columns plus the heavy columns fetched
@@ -818,6 +825,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // Stale is a display state, not a lifecycle state. Hide it from the
       // default catalog while keeping the row (and detail page) reachable.
       if (status !== 'all') query = query.in('display_status', ['listed', 'enriched']);
+      // Direct-employer purity gate (D8 / Q1-1): keep verified aggregators,
+      // staffing agencies, gig spam, and demo boards out of active listings.
+      if (excludeAggregators) {
+        query = query.not('company', 'in', postgrestNotInBlockedAggregatorsValue());
+      }
 
       if (audience && audience !== '全部') query = query.eq('audience', audience);
       if (!canonicalKindEnabled) {
@@ -1067,12 +1079,26 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       throw new Error(`查询岗位失败: ${error.message}`);
     }
 
-    const jobRows = (data ?? []) as unknown as Array<{
+    const rawJobRows = (data ?? []) as unknown as Array<{
       region: string;
       direction: string;
       company: string;
+      source_url?: string | null;
+      job_url?: string | null;
+      apply_url?: string | null;
+      source_key?: string | null;
       [key: string]: unknown;
     }>;
+    const jobRows = excludeAggregators
+      ? rawJobRows.filter((row) => !isBlockedAggregatorSource({
+        company: row.company,
+        sourceUrl: row.source_url,
+        jobUrl: row.job_url,
+        applyUrl: row.apply_url,
+        sourceKey: row.source_key,
+      }))
+      : rawJobRows;
+    const droppedAggregators = rawJobRows.length - jobRows.length;
     // Kick off the heavy summary fields now so they overlap the logo and
     // employer-metadata reads below; they are attached just before rendering.
     const summaryHeavyPromise = summaryLightProjection
@@ -1099,13 +1125,14 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const orderedRows = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
       ? demoteIncompleteJobs(jobRows)
       : jobRows;
-    const hasMore = jobRows.length > pageLimit;
+    const hasMore = jobRows.length > pageLimit
+      || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
     const filteredJobs = orderedRows.slice(0, pageLimit);
 
     // A short page proves the exact total without a COUNT(*) over the whole
     // index. Otherwise an indexable query already carries the exact count from
     // PostgREST; only the scan-prone queries keep the planner estimate.
-    const shortPageTotal = jobRows.length <= fetchLimit
+    const shortPageTotal = rawJobRows.length <= fetchLimit && droppedAggregators === 0
       ? offset + jobRows.length
       : null;
     const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
@@ -1277,6 +1304,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         title: cardSource.title,
         company: cardSource.company,
         region: visibleLocation ? cleanedRegion : null,
+        city: visibleLocation && typeof (sanitizedJob as { city?: unknown }).city === 'string'
+          ? (sanitizedJob as { city?: string }).city
+          : null,
         country_code: companyCountry,
         sponsorship: cardSource.sponsorship,
         company_sponsorship_history: toCompanySponsorshipHistory(companySponsorRecord),
