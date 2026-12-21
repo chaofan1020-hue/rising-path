@@ -1,6 +1,5 @@
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { interviewSummaryRequestSchema } from '@/lib/interview-contracts';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
@@ -9,6 +8,11 @@ import { betaEntitlementResponse } from '@/lib/beta-entitlements';
 import { INTERVIEWERS, getPersona, ARCHETYPE_PARAMS, ROUND_ROLE_INFO, GAUNTLET_SCRIPTS } from '@/lib/interviewers';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
+import {
+  extractSummaryJson,
+  normalizeSummaryReport,
+  type NormalizedReportBody,
+} from '@/lib/interview-summary-normalize';
 
 interface ChatMessage {
   role: 'interviewer' | 'candidate';
@@ -105,62 +109,12 @@ async function computeStats(
   };
 }
 
-function extractJson(text: string): unknown | null {
-  const start = text.indexOf('{');
-  if (start < 0) return null;
-  const end = text.lastIndexOf('}');
-  if (end < start) return null;
-  try {
-    return JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-}
-
-const gradeSchema = z.enum(['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D']);
-const reportText = z.string().trim().min(1).max(4_000);
-const reportSchema = z.object({
-  verdict: z.object({
-    pass: z.boolean(),
-    vote: z.string().trim().min(1).max(40),
-    grade: gradeSchema,
-    hireLevel: z.enum(['Strong Hire', 'Hire', 'Lean Hire', 'No Hire']),
-    headline: reportText.max(500),
-  }).strict(),
-  committee: z.array(z.object({
-    interviewerId: z.number().int().positive(),
-    tags: z.array(z.string().trim().min(1).max(80)).min(1).max(5),
-    grade: gradeSchema,
-    attitude: z.string().trim().min(1).max(80),
-    comment: reportText,
-    keyMoment: z.object({ question: reportText, answer: reportText, note: reportText.max(800) }).strict(),
-  }).strict()).min(1).max(4),
-  radar: z.array(z.object({
-    dimension: z.string().trim().min(1).max(80),
-    score: z.number().int().min(0).max(100),
-    grade: gradeSchema,
-    diagnosis: reportText.max(800),
-  }).strict()).length(6),
-  highlights: z.object({
-    mistakes: z.array(z.object({ title: reportText.max(200), scene: reportText, consequence: reportText, coach: reportText }).strict()).min(1).max(2),
-    best: z.object({ title: reportText.max(200), scene: reportText, effect: reportText, coach: reportText }).strict(),
-  }).strict(),
-  actionPlan: z.object({
-    immediate: z.array(reportText.max(800)).min(1).max(5),
-    practice: z.array(reportText.max(800)).min(1).max(4),
-    reading: z.array(reportText.max(800)).min(1).max(4),
-  }).strict(),
-  annotations: z.array(z.object({
-    msgIndex: z.number().int().min(0), label: z.string().trim().min(1).max(100), note: reportText.max(800),
-  }).strict()).min(1).max(8),
-}).strict();
-
-type StoredInterviewReport = z.infer<typeof reportSchema> & {
+type StoredInterviewReport = NormalizedReportBody & {
   version: number;
   mode: string;
   metrics: Record<string, unknown>;
   coach: Record<string, unknown>;
-  committee: Array<z.infer<typeof reportSchema>['committee'][number] & {
+  committee: Array<NormalizedReportBody['committee'][number] & {
     name: string;
     company: string;
     round: number;
@@ -422,7 +376,7 @@ ${jsonSpec}
 
 要求：committee 数组必须按轮次顺序覆盖委员会【每一位】成员；每位面试官口吻必须符合其人设，并引用真实记录瞬间。完整 JSON 必须紧凑：每条评语 1-2 句短句、致命失误只写 1 条、标注恰好 3 条、立即行动恰好 3 条、专项练习 2 条、阅读建议 2 条。`;
 
-    const llmClient = createTextProviderClient({ requestHeaders: request.headers, timeoutMs: 32_000 });
+    const llmClient = createTextProviderClient({ requestHeaders: request.headers, timeoutMs: 45_000 });
     let fullContent = '';
 
     const readableStream = new ReadableStream({
@@ -451,37 +405,40 @@ ${jsonSpec}
             resumeId: session.resume_id,
             interviewSessionId: sessionId,
             metadata: { language, eliminated_round: eliminatedRound ?? null },
+            // The candidate already paid per interview turn + ASR/TTS; generating the
+            // closing report must never trap them with insufficient credits or double-charge on retry.
+            chargeCredits: false,
           }, (text) => {
             fullContent += text;
             enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
           });
 
 
-          const parsedReport = reportSchema.safeParse(extractJson(fullContent));
-          if (!parsedReport.success) {
+          const extracted = extractSummaryJson(fullContent);
+          const normalized = normalizeSummaryReport(extracted, panel, messages, language);
+          if (!normalized.ok) {
+            console.warn('[InterviewSummary] failed to parse/normalize report', {
+              sessionId,
+              reason: normalized.reason,
+              chars: fullContent.length,
+              preview: fullContent.slice(0, 300),
+            });
             await releaseGenerationClaim();
             enqueue(encoder.encode(`data: ${JSON.stringify({ error: '报告解析失败，请重试' })}\n\n`));
             closeOnce();
             return;
           }
-          const rawReport = parsedReport.data;
-          const panelIds = new Set(panel.map((member) => member.id));
-          const reportIds = rawReport.committee.map((member) => member.interviewerId);
-          const hasExpectedCommittee = panelIds.size === reportIds.length
-            && reportIds.length === new Set(reportIds).size
-            && reportIds.every((id) => panelIds.has(id));
-          const hasValidAnnotations = rawReport.annotations.every((annotation) => annotation.msgIndex < messages.length);
-          if (!hasExpectedCommittee || !hasValidAnnotations) {
-            await releaseGenerationClaim();
-            enqueue(encoder.encode(`data: ${JSON.stringify({ error: '报告引用与本场面试不一致，请重试' })}\n\n`));
-            closeOnce();
-            return;
-          }
-          // Attach trusted static panel data after model output passes schema validation.
-          const committee: StoredCommitteeItem[] = rawReport.committee.map((c) => {
-            const p = panel.find((x) => x.id === c.interviewerId);
-            // `hasExpectedCommittee` above proves this path is unreachable for valid data.
-            if (!p) throw new Error('报告引用了未知面试官');
+          const rawReport = normalized.data;
+          // Attach trusted static panel data after normalization & schema validation.
+          const committee: StoredCommitteeItem[] = rawReport.committee.map((c, idx) => {
+            const p = panel.find((x) => x.id === c.interviewerId) || panel[idx] || {
+              id: c.interviewerId,
+              name: language === 'en' ? 'Interviewer' : '面试官',
+              company: sessionCompany,
+              round: idx + 1,
+              roleLabel: language === 'en' ? 'Interviewer' : '面试官',
+              archetypeLabel: language === 'en' ? 'Standard' : '常规型',
+            };
             return {
               ...c,
               interviewerId: p.id,

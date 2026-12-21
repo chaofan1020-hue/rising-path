@@ -87,6 +87,8 @@ export interface TrackedTextGenerationContext {
   phase?: string | null;
   fallback?: boolean;
   retryCount?: number | null;
+  /** Set false when the feature is already covered by earlier billed steps (e.g. end-of-interview summary). */
+  chargeCredits?: boolean;
 }
 
 export interface TrackedTextGenerationResult {
@@ -275,12 +277,14 @@ export async function consumeTrackedTextStream(
 ): Promise<TrackedTextGenerationResult> {
   const requestId = createAiUsageRequestId();
   const startedAt = Date.now();
-  const reservation = await reserveCredits({
-    userId: context.userId,
-    metric: metricForFeature(context.feature),
-    idempotencyKey: requestId,
-    metadata: { feature: context.feature, phase: context.phase || null },
-  });
+  const reservation = context.chargeCredits === false
+    ? null
+    : await reserveCredits({
+      userId: context.userId,
+      metric: metricForFeature(context.feature),
+      idempotencyKey: requestId,
+      metadata: { feature: context.feature, phase: context.phase || null },
+    });
   let latestUsage: TextUsage | null = null;
   let content = '';
   let firstContentAt: number | null = null;
