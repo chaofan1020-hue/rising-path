@@ -79,6 +79,7 @@ const LEGAL_SUFFIXES = new Set([
   'ulc',
   'pc',
   'pa',
+  'pbc',
 ]);
 
 const MULTI_WORD_LEGAL_SUFFIXES: ReadonlyArray<readonly string[]> = [
@@ -178,6 +179,9 @@ export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   'deloitte consulting': 'deloitte',
   'deloitte and touche': 'deloitte',
   'deloitte and': 'deloitte',
+  'anthropic pbc': 'anthropic',
+  'go brands': 'gopuff',
+  'equipmentshare com': 'equipmentshare',
   'ernst and young': 'ey',
   pricewaterhousecoopers: 'pwc',
   kpmg: 'kpmg',

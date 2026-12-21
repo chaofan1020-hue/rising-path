@@ -401,6 +401,8 @@ async function main() {
           approval_rate: r.approval_rate,
           license_rating: r.license_rating,
           fiscal_years: r.fiscal_years,
+          matched_employer_names: r.matched_employer_names,
+          match_confidence: r.match_confidence,
           source_name: r.source_name,
           source_url: r.source_url,
           active_jobs: volOf(r.company_id),

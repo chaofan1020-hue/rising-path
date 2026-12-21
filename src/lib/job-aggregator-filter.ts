@@ -74,8 +74,16 @@ const AGGREGATOR_NAMES = new Set([
   'bairesdev',
   'turing',
   'crossover',
+  'sustainable talent',
+  'attain talent',
+  'bee talents',
+  'the global talent co.',
+  'the global talent co',
+  'talent safari',
+  'people culture talent',
 
   // Crowd/annotation gig platforms, commission-only spam & ATS sandbox boards
+  'prolific academic',
   'tsmg',
   'destination knot',
   'meridial',
@@ -122,6 +130,10 @@ const BLOCKED_SOURCE_KEYS = new Set([
   'greenhouse:verstela',
   'greenhouse:cloudbedsthirdpartyboard',
   'greenhouse:turing',
+  'greenhouse:prolificacademicltd',
+  'greenhouse:sustainabletalent',
+  'greenhouse:attaintalent',
+  'lever:bee-talents',
   'ashby:clera',
   'ashby:hirehangar',
   'ashby:themuralgroup',
@@ -132,6 +144,9 @@ const BLOCKED_SOURCE_KEYS = new Set([
   'ashby:bullpen-talent',
   'ashby:fitt',
   'ashby:multiplymii',
+  'ashby:the-global-talent-co',
+  'ashby:talentsafari',
+  'ashby:people-culture-talent',
 ]);
 
 /**
@@ -217,6 +232,14 @@ export const TOP_VOLUME_AGGREGATOR_DISPLAY_NAMES: readonly string[] = [
   'Verstela',
   'Bullpen Talent',
   'Fitt Talent Partners',
+  'Prolific Academic',
+  'Multiplymii',
+  'Sustainable Talent',
+  'Attain Talent',
+  'Bee Talents',
+  'The Global Talent Co.',
+  'Talent Safari',
+  'People Culture Talent',
 ];
 
 export interface AggregatorSourceInput {
