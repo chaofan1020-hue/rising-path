@@ -212,4 +212,14 @@ assert.ok(crossSkills.includes('FactSet'));
 assert.ok(crossSkills.includes('SOX'));
 assert.ok(crossSkills.includes('Six Sigma'));
 
+// Q3.5-2 false-positive & real-ATS workplace guards
+assert.equal(extractWorkplaceFromDescription('Join our team!\n\n#LI-Onsite\n\nPrivacy policy.'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('Join our team!\n\n#li-hybrid'), 'Hybrid');
+assert.equal(extractWorkplaceFromDescription('Work Schedule:\nOnsite – Buffalo, NY'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('This role will be onsite in Greater Seattle Area.'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('We are an office-first company and value collaboration.'), 'On-site');
+assert.equal(extractWorkplaceFromDescription('Security practices for Azure-based and hybrid environments.'), null);
+assert.equal(extractWorkplaceFromDescription('Flight Computers and Remote Input/Output (RIOs).'), null);
+assert.deepEqual(extractSkillsFromDescription('Client outreach in Palo Alto on an epic journey at the helm.'), []);
+
 console.log('job-text-extractor: all assertions passed');

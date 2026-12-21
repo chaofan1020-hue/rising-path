@@ -105,21 +105,22 @@ export function extractExperienceFromDescription(text: string): ParsedExperience
 }
 
 const REMOTE_EXPLICIT_RE =
-  /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|work\s+from\s+anywhere|work\s+from\s+home|remote\s+(?:role|position|opportunity|job|friendly|work\s+option|within\s+(?:the\s+)?(?:us|u\.s\.|uk|u\.k\.|eu|canada|europe|north\s+america|australia))|(?:role|position|job)\s+is\s+(?:fully\s+|100%\s+)?remote|telecommut(?:e|ing)\s+(?:role|position|opportunity|eligible)|fully\s+distributed\s+(?:team|company|role))\b|\(remote\)|(?:100%\s+homeoffice|télétravail\s+complet)/i;
+  /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|work\s+from\s+anywhere|work\s+from\s+home|remote\s+(?:role|position|opportunity|job|friendly|work\s+option|within\s+(?:the\s+)?(?:us|u\.s\.|uk|u\.k\.|eu|canada|europe|north\s+america|australia))|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:fully\s+|100%\s+)?remote|(?:full|part)[- ]?time\s+and\s+remote|telecommut(?:e|ing)\s+(?:role|position|opportunity|eligible)|fully\s+distributed\s+(?:team|company|role))\b|\(\s*remote(?:\s*[,/|][^)]{0,30})?\s*\)|(?:100%\s+homeoffice|télétravail\s+complet)/i;
 const HYBRID_EXPLICIT_RE =
-  /\b(?:hybrid\s+(?:work|working|role|position|schedule|environment|model|office|arrangement|setting|policy|basis)|work(?:ing)?\s+in\s+a\s+hybrid|(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)\s+(?:at\s+least\s+)?[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week|[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|flex(?:ible)?\s+hybrid)\b|\(hybrid\)|(?:télétravail\s+partiel|hybrides?\s+arbeiten)/i;
+  /\b(?:hybrid\s+(?:work(?:ing)?(?:\s+environment)?|role|position|schedule|model|office|arrangement|setting|policy|basis)|work(?:ing)?\s+in\s+a\s+hybrid|(?:role|position|job)\s+(?:is|will\s+be)\s+hybrid|(?:full|part)[- ]?time\s+and\s+hybrid|(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)\s+(?:at\s+least\s+)?[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week|[1-4]\s*(?:[-–to]+\s*[2-4]\s*)?days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|flex(?:ible)?\s+hybrid)\b|\(\s*hybrid(?:\s*[,/|][^)]{0,30})?\s*\)|(?:télétravail\s+partiel|hybrides?\s+arbeiten)/i;
 const ONSITE_EXPLICIT_RE =
-  /\b(?:on[- ]?site\s+(?:role|position|work|environment|attendance|presence|only|required|basis)|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]?office\s+(?:role|position|attendance|presence|5\s+days)|5\s+days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|(?:expected|required)\s+to\s+work\s+(?:on[- ]?site|in[- ]?person|in\s+(?:the|our)\s+office)|this\s+(?:role|position)\s+is\s+(?:based\s+)?(?:on[- ]?site|in[- ]?office|in[- ]?person))\b|\(on[- ]?site\)/i;
+  /\b(?:on[- ]?site\s+(?:role|position|work(?:ing)?(?:\s+environment)?|attendance|presence|only|required|basis)|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]?office\s+(?:role|position|attendance|presence|5\s+days)|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:based\s+)?(?:on[- ]?site|in[- ]?office|in[- ]?person)|work(?:ing)?\s+(?:full[- ]?time\s+)?on[- ]?site\b|(?:full|part)[- ]?time\s+and\s+(?:on[- ]?site|in[- ]?person)|(?:full|part)[- ]?time\s*,\s*in[- ]?person|on[- ]?site,?\s+(?:five|5)\s+days?\s*(?:a|per)\s*week|office[- ]first\s+(?:company|culture|team|environment)|(?:five|5)\s+days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|(?:expected|required)\s+to\s+work\s+(?:on[- ]?site|in[- ]?person|in\s+(?:the|our)\s+office))\b|\(\s*(?:on[- ]?site|in[- ]?person)(?:\s*[,/|][^)]{0,30})?\s*\)|\|\s*in[- ]?person\b/i;
 const REMOTE_NEGATION_RE = /\b(?:not|non|no)\s+(?:a\s+)?(?:fully\s+|100%\s+)?$/i;
 
+const LINKEDIN_WORKPLACE_TAG_RE = /#li[-_]?(remote|hybrid|on[-_]?site)\b/gi;
 const REGION_WORKPLACE_RE = /\b(remote|hybrid|on[- ]?site|onsite|in[- ]?office)\b/gi;
 
-const TITLE_REMOTE_RE = /\(\s*(?:100%\s+|fully\s+)?remote\s*\)|(?:\s[-–—|]\s*)(?:100%\s+|fully\s+)?remote\s*$/i;
-const TITLE_HYBRID_RE = /\(\s*hybrid\s*\)|(?:\s[-–—|]\s*)hybrid\s*$/i;
-const TITLE_ONSITE_RE = /\(\s*(?:100%\s+|fully\s+)?on[- ]?site\s*\)|(?:\s[-–—|]\s*)(?:100%\s+|fully\s+)?on[- ]?site\s*$/i;
+const TITLE_REMOTE_RE = /\(\s*(?:100%\s+|fully\s+)?remote(?:\s*[,/|][^)]{0,24})?\s*\)|(?:\s[-–—|]\s*)(?:100%\s+|fully\s+)?remote\s*$/i;
+const TITLE_HYBRID_RE = /\(\s*hybrid(?:\s*[,/|][^)]{0,24})?\s*\)|(?:\s[-–—|]\s*)hybrid\s*$/i;
+const TITLE_ONSITE_RE = /\(\s*(?:100%\s+|fully\s+)?(?:on[- ]?site|in[- ]?person)(?:\s*[,/|][^)]{0,24})?\s*\)|(?:\s[-–—|]\s*)(?:100%\s+|fully\s+)?(?:on[- ]?site|in[- ]?person)\s*$/i;
 
 const STRUCTURED_WORKPLACE_LABEL_RE =
-  /^\s*(?:work(?:place)?\s*(?:type|mode|arrangement|setting|location|policy)|location\s+type|remote\s+type|onsite\s*\/\s*hybrid\s*\/\s*remote)\s*[:：]\s*([^\n]{1,80})$/gim;
+  /^\s*(?:work(?:place)?\s*(?:type|mode|arrangement|setting|location|policy|schedule)|location\s+type|remote\s+type|onsite\s*\/\s*hybrid\s*\/\s*remote)\s*[:：]\s*(?:\r?\n\s*)?([^\n]{1,80})$/gim;
 const STANDALONE_WORKPLACE_HEADING_RE =
   /^\s*(remote|hybrid|on[- ]?site)\s*(?::\s+[^\n]{5,240}|$)/gim;
 
@@ -180,7 +181,20 @@ export function extractWorkplaceFromDescription(
   const source = String(text || '').trim();
   if (!source) return null;
 
-  // 1. Explicit structured metadata lines (e.g. "Work Arrangement: Hybrid").
+  // 0. Official ATS LinkedIn workplace hashtags (#LI-Onsite, #LI-Hybrid, #LI-Remote).
+  const liTags = new Set<'Remote' | 'Hybrid' | 'On-site'>();
+  LINKEDIN_WORKPLACE_TAG_RE.lastIndex = 0;
+  let liMatch: RegExpExecArray | null;
+  while ((liMatch = LINKEDIN_WORKPLACE_TAG_RE.exec(source)) !== null) {
+    const token = (liMatch[1] ?? '').toLowerCase();
+    if (token === 'remote') liTags.add('Remote');
+    else if (token === 'hybrid') liTags.add('Hybrid');
+    else liTags.add('On-site');
+  }
+  if (liTags.size === 1) return [...liTags][0];
+  if (liTags.size > 1) return null;
+
+  // 1. Explicit structured metadata lines (e.g. "Work Arrangement: Hybrid" or "Work Schedule:\nOnsite").
   const labeledModes = new Set<'Remote' | 'Hybrid' | 'On-site'>();
   STRUCTURED_WORKPLACE_LABEL_RE.lastIndex = 0;
   let labelMatch: RegExpExecArray | null;
@@ -255,12 +269,12 @@ const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['Datadog'], ['Splunk'], ['Git'], ['Pandas'], ['NumPy'],
   // Q3.5-2 expanded cross-industry concrete skills (tech, security, finance, product, ops, healthcare)
   ['React Native'], ['Svelte'], ['Express\\.js', 'Express.js'], ['OpenAPI'], ['Microservices'],
-  ['Helm'], ['Istio'], ['ArgoCD'], ['CloudFormation'], ['Pulumi'], ['GitLab CI'], ['CircleCI'],
-  ['Bash'], ['PowerShell'], ['Nginx'], ['RabbitMQ'], ['OpenTelemetry'], ['New Relic'], ['Sentry'],
+  ['Istio'], ['ArgoCD'], ['CloudFormation'], ['Pulumi'], ['GitLab CI'], ['CircleCI'],
+  ['PowerShell'], ['Nginx'], ['RabbitMQ'], ['OpenTelemetry'], ['New Relic'], ['Sentry'],
   ['DynamoDB'], ['Cassandra'], ['MariaDB'], ['SQLite'], ['Neo4j'], ['CUDA'], ['TensorRT'],
   ['MLflow'], ['Kubeflow'], ['OpenCV'], ['Embedded C'], ['RTOS'], ['CAN Bus'],
   ['SIEM'], ['SOC 2'], ['ISO 27001'], ['HIPAA'], ['GDPR'], ['CCPA'], ['NIST'], ['OWASP'],
-  ['Zero Trust'], ['Okta'], ['Active Directory'], ['Entra ID'], ['CrowdStrike'], ['Palo Alto'],
+  ['Zero Trust'], ['Okta'], ['Active Directory'], ['Entra ID'], ['CrowdStrike'], ['Palo Alto Networks'],
   ['TCP/IP'], ['VMware'],
   ['A/B Testing'], ['Amplitude'], ['Mixpanel'], ['Marketo'], ['Pardot'], ['Google Ads'],
   ['Meta Ads'], ['Braze'], ['Klaviyo'], ['Webflow'], ['WordPress'], ['Shopify'],
@@ -270,7 +284,7 @@ const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['FINRA'], ['SEC Reporting'], ['Transfer Pricing'], ['Credit Risk'], ['Market Risk'],
   ['Fixed Income'], ['Derivatives'], ['Contract Negotiation'],
   ['Six Sigma'], ['Lean Manufacturing'], ['Demand Planning'], ['S&OP'], ['WMS'], ['TMS'],
-  ['Outreach'], ['SalesLoft'], ['Gong'], ['CPQ'], ['Epic'], ['Cerner'], ['HL7'], ['FHIR'],
+  ['SalesLoft'], ['CPQ'], ['Cerner'], ['HL7'], ['FHIR'],
   ['Clinical Trials'], ['GMP'], ['FDA'],
 ];
 

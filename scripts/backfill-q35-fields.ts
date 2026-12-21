@@ -373,7 +373,7 @@ async function main() {
 
   const safeMeta = metaTable && /^[a-z_][a-z0-9_]*$/i.test(metaTable) ? metaTable : null;
   const joinSql = safeMeta
-    ? `LEFT JOIN ${safeMeta} m ON m.source_key = j.source_key`
+    ? `LEFT JOIN ${safeMeta} m ON m.job_key = j.external_job_id`
     : '';
   const metaCols = safeMeta
     ? ', m.department AS up_department, m.commitment AS up_commitment, m.remote_type AS up_remote_type, m.end_date AS up_end_date, m.city AS up_city'
