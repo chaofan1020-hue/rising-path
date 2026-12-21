@@ -542,7 +542,7 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
     && existing?.valid_through != null
     && existingDeadlineSource != null
     && /^official_(?:link_)?(?:description|payload|structured_field)$/.test(existingDeadlineSource)
-    && deadlineEvidence?.status === 'verified') {
+    && deadlineEvidence?.status !== 'rejected_legacy') {
     payload.valid_through = existing.valid_through;
     payload.deadline_source = existingDeadlineSource;
   }

@@ -92,4 +92,31 @@ assert.equal(jobSeoDescription({ id: 8, title: 'Backend Engineer', company: 'Acm
 const repeatedCity = buildJobPostingJsonLd({ id: 9, title: 'Engineer', company: 'Xero', region: 'Melbourne, Melbourne' });
 assert.equal(repeatedCity.jobLocation?.address.addressLocality, 'Melbourne');
 
+// Q3-3: 规范 baseSalary、workplace_type Remote -> TELECOMMUTE 与 posted_at 优先
+const rich = buildJobPostingJsonLd({
+  id: 10,
+  title: 'Staff Data Engineer',
+  company: 'Stripe',
+  region: 'New York, NY',
+  description: 'Build data systems.',
+  posted_at: '2026-12-18T10:00:00.000Z',
+  created_at: '2026-12-20T00:00:00.000Z',
+  valid_through: '2027-02-01T00:00:00.000Z',
+  employment_type: 'Full-time',
+  workplace_type: 'Remote',
+  salary_min: 180000,
+  salary_max: 240000,
+  salary_currency: 'USD',
+  salary_period: 'year',
+});
+assert.equal(rich.datePosted, '2026-12-18');
+assert.equal(rich.validThrough, '2027-02-01');
+assert.equal(rich.jobLocationType, 'TELECOMMUTE');
+assert.equal(rich.employmentType, 'FULL_TIME');
+assert.deepEqual(rich.baseSalary, {
+  '@type': 'MonetaryAmount',
+  currency: 'USD',
+  value: { '@type': 'QuantitativeValue', minValue: 180000, maxValue: 240000, unitText: 'YEAR' },
+});
+
 console.log('job json-ld tests passed');

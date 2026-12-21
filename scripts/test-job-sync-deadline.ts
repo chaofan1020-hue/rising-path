@@ -124,6 +124,18 @@ const nullSource = toJobPayload(feedRecord(), maintainedJob({
 }));
 eq('null column source blocks restore', nullSource.valid_through, null);
 
+// 5. Official deadline_source survives re-sync even when legacy field_evidence omitted nested deadline.status
+const noNestedEvidence = toJobPayload(
+  feedRecord(),
+  maintainedJob({
+    valid_through: '2027-02-28T23:59:59.000Z',
+    deadline_source: 'official_payload',
+    field_evidence: { version: 1, fields: {} },
+  }),
+);
+eq('official deadline survives missing nested field_evidence', noNestedEvidence.valid_through, '2027-02-28T23:59:59.000Z');
+eq('official deadline_source survives missing nested field_evidence', noNestedEvidence.deadline_source, 'official_payload');
+
 if (failures.length > 0) {
   console.log(`FAILED (${failures.length})`);
   for (const failure of failures) console.log(`  - ${failure}`);

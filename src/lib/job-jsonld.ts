@@ -7,6 +7,7 @@
  */
 
 import { cleanJobLocation } from '@/lib/job-location';
+import { parseSalaryRange } from '@/lib/salary-parse';
 
 export interface JobJsonLdInput {
   id: number;
@@ -16,9 +17,17 @@ export interface JobJsonLdInput {
   description?: string | null;
   requirements?: string | null;
   job_url?: string | null;
+  posted_at?: string | null;
   created_at?: string | null;
   valid_through?: string | null;
   job_type?: string | null;
+  employment_type?: string | null;
+  workplace_type?: string | null;
+  salary_range?: string | null;
+  salary_min?: number | null;
+  salary_max?: number | null;
+  salary_currency?: string | null;
+  salary_period?: string | null;
   company_domain?: string | null;
 }
 
@@ -30,6 +39,17 @@ export interface JobPostingJsonLd {
   datePosted?: string;
   validThrough?: string;
   employmentType?: string;
+  baseSalary?: {
+    '@type': 'MonetaryAmount';
+    currency: string;
+    value: {
+      '@type': 'QuantitativeValue';
+      minValue?: number;
+      maxValue?: number;
+      value?: number;
+      unitText: 'YEAR' | 'MONTH' | 'WEEK' | 'DAY' | 'HOUR';
+    };
+  };
   hiringOrganization: {
     '@type': 'Organization';
     name: string;
@@ -76,6 +96,55 @@ export function siteBaseUrl(): string {
   return (configured && configured.startsWith('http') ? configured : 'https://liorvix.com').replace(/\/+$/, '');
 }
 
+const PERIOD_TO_SCHEMA_UNIT: Record<string, 'YEAR' | 'MONTH' | 'WEEK' | 'DAY' | 'HOUR'> = {
+  year: 'YEAR',
+  annual: 'YEAR',
+  month: 'MONTH',
+  monthly: 'MONTH',
+  week: 'WEEK',
+  weekly: 'WEEK',
+  day: 'DAY',
+  daily: 'DAY',
+  hour: 'HOUR',
+  hourly: 'HOUR',
+};
+
+function buildBaseSalary(input: JobJsonLdInput): JobPostingJsonLd['baseSalary'] | undefined {
+  let min = typeof input.salary_min === 'number' && Number.isFinite(input.salary_min) && input.salary_min > 0
+    ? input.salary_min
+    : null;
+  let max = typeof input.salary_max === 'number' && Number.isFinite(input.salary_max) && input.salary_max > 0
+    ? input.salary_max
+    : null;
+  let currency = plainText(input.salary_currency).toUpperCase() || null;
+  let period = plainText(input.salary_period).toLowerCase() || null;
+
+  if ((min == null && max == null) || !currency) {
+    const parsed = parseSalaryRange(input.salary_range, { inferHourly: true });
+    if (parsed && parsed.currency) {
+      min = parsed.min;
+      max = parsed.max;
+      currency = parsed.currency.toUpperCase();
+      period = parsed.period;
+    }
+  }
+  if (!currency || (min == null && max == null)) return undefined;
+  const unitText = (period && PERIOD_TO_SCHEMA_UNIT[period]) || 'YEAR';
+  if (min != null && max != null && max > min) {
+    return {
+      '@type': 'MonetaryAmount',
+      currency,
+      value: { '@type': 'QuantitativeValue', minValue: min, maxValue: max, unitText },
+    };
+  }
+  const single = min ?? max!;
+  return {
+    '@type': 'MonetaryAmount',
+    currency,
+    value: { '@type': 'QuantitativeValue', value: single, unitText },
+  };
+}
+
 export function buildJobPostingJsonLd(input: JobJsonLdInput): JobPostingJsonLd {
   const region = cleanJobLocation(plainText(input.region));
   const domain = plainText(input.company_domain);
@@ -102,13 +171,19 @@ export function buildJobPostingJsonLd(input: JobJsonLdInput): JobPostingJsonLd {
     url: `${siteBaseUrl()}/jobs/${input.id}`,
   };
 
-  const posted = isoDate(input.created_at);
+  const posted = isoDate(input.posted_at) || isoDate(input.created_at);
   if (posted) posting.datePosted = posted;
   const validThrough = isoDate(input.valid_through);
   if (validThrough) posting.validThrough = validThrough;
 
-  const employmentType = employmentTypeFor(input.job_type);
+  const employmentType = employmentTypeFor(input.employment_type) || employmentTypeFor(input.job_type);
   if (employmentType) posting.employmentType = employmentType;
+
+  const baseSalary = buildBaseSalary(input);
+  if (baseSalary) posting.baseSalary = baseSalary;
+
+  const isRemoteMode = plainText(input.workplace_type).toLowerCase() === 'remote';
+  if (isRemoteMode) posting.jobLocationType = 'TELECOMMUTE';
 
   if (region) {
     if (/remote|远程|居家/i.test(region)) posting.jobLocationType = 'TELECOMMUTE';

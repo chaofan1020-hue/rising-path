@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import {
+  buildOracleHcmDetailUrl,
   greenhouseEnrichmentWorkerEnabled,
   runGreenhouseDescriptionEnrichmentCycle,
 } from '../src/lib/job-greenhouse-enrichment-worker';
@@ -218,9 +219,15 @@ async function main() {
   assert.equal(updates[1].id, 694395);
   assert.ok(String(updates[1].payload.description).includes('Micron Technology is hiring'));
   assert.ok(String(updates[0].payload.description).includes('Mechanical Design Engineer'));
-  assert.equal(updates[0].payload.requirements_structured, null);
-  assert.equal(updates[0].payload.requirements_structured_at, null);
-  assert.equal(updates[0].payload.requirements_parser_version, null);
+  assert.equal(updates[0].payload.requirements_parser_version, 'native-v2');
+  assert.equal(updates[0].payload.requirements_structured_at, '2026-12-10T04:00:00.000Z');
+  assert.ok(updates[0].payload.requirements_structured && typeof updates[0].payload.requirements_structured === 'object');
+  const oracleUrl = buildOracleHcmDetailUrl('https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/jobsearch/job/312455');
+  assert.equal(
+    oracleUrl,
+    'https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById%3BId%3D%22312455%22%2CsiteNumber%3Djobsearch',
+  );
+  assert.equal(buildOracleHcmDetailUrl('https://example.com/jobs/123'), null);
   const evFields = (updates[0].payload.field_evidence as { fields: Record<string, Record<string, unknown>> }).fields;
   assert.equal(evFields.description.status, 'verified');
   assert.equal(evFields.description.source, 'official_payload');
