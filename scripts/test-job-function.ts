@@ -107,4 +107,38 @@ check('reason is recorded for classified rows and null for unknown', () => {
   assert.equal(classifyJobFunction('zzz').reason, null);
 });
 
+// --- Q1-4 expanded real-catalogue regressions --------------------------------
+const q14Cases: Array<[string, string]> = [
+  ['Director of IT - Schaumburg (IL)', 'engineering'],
+  ['Engineering Manager, Core Platform', 'engineering'],
+  ['Engr, Cust Supp 2', 'engineering'],
+  ['Solutions Architect', 'engineering'],
+  ['Manager, Program Management', 'operations'],
+  ['Site Quality Head Latina', 'operations'],
+  ['Mitarbeiter Qualitätssicherung (m/w/d)', 'operations'],
+  ['[쿠팡풀필먼트서비스] 물류센터 운영 및 공정 관리자 (인천51/52센터)', 'operations'],
+  ['[CFS] EHS Operation Specialist [L4] (INC51 EHS)', 'operations'],
+  ['P&D - Integral Product Planner - Tainan', 'operations'],
+  ['Corporate Development & Investments Associate', 'finance'],
+  ['Registered Wealth Management Client Associate', 'finance'],
+  ['Senior Premier Banker - Mclean', 'finance'],
+  ['Mortgage Loan Consultant', 'finance'],
+  ['Sr. Manager; Risk', 'finance'],
+  ['Product Management Manager –Localization, Filtration', 'product_design'],
+  ['VP of Product', 'product_design'],
+  ['Product Marketing Manager', 'marketing'],
+  ['Sr Partner Development Manager, Office of the CFO – APAC', 'sales'],
+  ['Team Assistant', 'admin'],
+  ['Branch Administrator, Wood Gundy', 'admin'],
+  ['Contact Centre Advisor', 'admin'],
+  ['Health Economics and Payer Evidence Director', 'healthcare'],
+  ['Mechatronics and Robotics Technician', 'trades'],
+  ['PT Keyholder, MAJE, Century City, California', 'trades'],
+];
+for (const [title, expected] of q14Cases) {
+  check(`Q1-4 ${title}`, () => {
+    assert.equal(classifyJobFunction(title).jobFunction, expected, `${title} -> ${expected}`);
+  });
+}
+
 console.log(`job-function: ${checks} checks passed`);
