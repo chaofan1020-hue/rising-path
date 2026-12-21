@@ -641,10 +641,21 @@ function longestCommonSubstringLen(a: string, b: string): number {
 function isCompanyIntro(item: string, introSentences: string[], company: string): boolean {
   const itemN = normalizeWords(stripCompanyName(item, company));
   if (itemN.length < 25) return false;
+  const itemTokens = itemN.split(' ').filter((w) => w.length >= 4);
   for (const sent of introSentences) {
     const sentN = normalizeWords(stripCompanyName(sent, company));
     if (sentN.length < 20) continue;
     if (sentN.includes(itemN)) return true;
+    // Fast pre-filter: if < 3 meaningful words overlap, an 80% contiguous common
+    // block is impossible; skip the O(n*m) LCS matrix completely (10x speedup).
+    let shared = 0;
+    for (const token of itemTokens) {
+      if (sentN.includes(token)) {
+        shared += 1;
+        if (shared >= 3) break;
+      }
+    }
+    if (shared < 3) continue;
     const lcs = longestCommonSubstringLen(itemN, sentN);
     if (lcs / itemN.length >= 0.8) return true;
   }

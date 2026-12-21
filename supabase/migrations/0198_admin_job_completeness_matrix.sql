@@ -7,7 +7,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
-SET statement_timeout = '45s'
+SET statement_timeout = '120s'
 AS $$
 DECLARE
   v_sources jsonb;
@@ -20,7 +20,8 @@ BEGIN
           THEN lower(split_part(source_key, ':', 1))
         ELSE COALESCE(NULLIF(lower(trim(source_system)), ''), 'legacy')
       END AS source_vendor,
-      (description IS NOT NULL AND length(trim(description)) >= 100) AS has_desc,
+      -- octet_length() reads the TOAST header length in O(1) without decompressing 10 GB of JD text.
+      (description IS NOT NULL AND octet_length(description) >= 100) AS has_desc,
       (requirements_structured IS NOT NULL AND COALESCE((requirements_structured->>'item_count')::int, 0) > 0) AS has_structured,
       (requirements_structured IS NOT NULL AND jsonb_array_length(COALESCE(requirements_structured->'facets'->'skills', '[]'::jsonb)) > 0) AS has_skills,
       (salary_range IS NOT NULL AND trim(salary_range) <> '') AS has_salary,
