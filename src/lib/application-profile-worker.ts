@@ -73,6 +73,7 @@ async function processNextJob(): Promise<void> {
         client,
         userId: job.user_id,
         resumeId: job.resume_id,
+        jobId: job.id,
       });
       const { error } = await client
         .from('application_profile_jobs')

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { assertCreditsAvailable, creditResponse } from '@/lib/credits';
 import { getUserResume } from '@/lib/resume-selection';
 
 function serializeJob(row: Record<string, unknown> | null) {
@@ -68,6 +68,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ job: serializeJob(activeJob as Record<string, unknown>) }, { status: 202 });
     }
 
+    await assertCreditsAvailable({ userId: auth.user.id, metric: 'application_profile', units: 1 });
+
     const { data: job, error: createJobError } = await auth.client
       .from('application_profile_jobs')
       .insert({ user_id: auth.user.id, resume_id: resumeId })
@@ -91,8 +93,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ job: serializeJob(job as Record<string, unknown>) }, { status: 202 });
   } catch (error) {
     console.error('Error filling application profile with AI:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     return NextResponse.json({ error: 'AI 填写求职档案失败' }, { status: 500 });
   }
 }

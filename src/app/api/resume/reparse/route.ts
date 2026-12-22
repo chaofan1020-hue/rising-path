@@ -11,9 +11,9 @@ import {
   UnsupportedResumeFileError,
   type ResumeFileOptions,
 } from '@/lib/resume-parser';
-import { processResume } from '@/lib/resume-processing';
+import { processResume, ResumeProcessingError } from '@/lib/resume-processing';
 import { downloadResumeFile, deleteResumeFile, ResumeStorageError, uploadResumeFile } from '@/lib/resume-storage';
-import { ResumeProcessingError } from '@/lib/resume-processing';
+import { creditResponse, withCreditCharge } from '@/lib/credits';
 
 function parsePositiveInteger(value: unknown): number | null {
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -64,7 +64,6 @@ export async function POST(request: NextRequest) {
 
     let fileBuffer: Buffer;
     if (storedFile) {
-      // One-time lazy migration for records created before private object storage.
       fileBuffer = Buffer.from(storedFile.fileBase64, 'base64');
       const migratedKey = await uploadResumeFile(fileBuffer, auth.user.id, resume.file_name, storedFileType);
       const migratedUserInfo = isRecord(resume.user_info)
@@ -94,13 +93,25 @@ export async function POST(request: NextRequest) {
     if (!hasSupportedResumeFileSignature(fileBuffer, fileOptions)) {
       return NextResponse.json({ error: '简历文件内容与声明格式不匹配，请重新上传' }, { status: 400 });
     }
-    await processResume({
-      resumeId,
-      userId: auth.user.id,
-      buffer: fileBuffer,
-      fileOptions,
-      source: 'reparse',
-    });
+
+    const targetResumeId = resumeId;
+    await withCreditCharge(
+      {
+        userId: auth.user.id,
+        metric: 'resume_parse',
+        bizType: 'resume',
+        bizId: targetResumeId,
+        reason: `重新解析简历 · ${resume.file_name}`,
+        metadata: { resume_id: targetResumeId, source: 'reparse' },
+      },
+      () => processResume({
+        resumeId: targetResumeId,
+        userId: auth.user.id,
+        buffer: fileBuffer,
+        fileOptions,
+        source: 'reparse',
+      }),
+    );
 
     const { data: updatedResume, error: updatedResumeError } = await client
       .from('resumes')
@@ -113,6 +124,8 @@ export async function POST(request: NextRequest) {
     console.log('Resume re-parsed successfully:', resumeId);
     return NextResponse.json({ success: true, resume: sanitizeResumeRecord(updatedResume) });
   } catch (error) {
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     console.error('Re-parse error:', error);
     if (error instanceof UnsupportedResumeFileError) {
       return NextResponse.json({ error: error.message }, { status: 400 });

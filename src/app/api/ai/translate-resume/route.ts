@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { creditResponse, withCreditCharge } from '@/lib/credits';
 import { extractFirstJsonObject } from '@/lib/json-extract';
 
 export async function POST(request: NextRequest) {
@@ -31,37 +31,42 @@ ${JSON.stringify(resumeData, null, 2)}
 
 请返回翻译后的JSON数据。`;
 
-    const generated = await consumeTrackedTextStream(llmClient, [
-      { 
-        role: 'system', 
-        content: `你是一个专业的简历翻译专家，擅长在中文和英文之间翻译简历内容。请始终以有效的JSON格式输出。` 
+    const translatedData = await withCreditCharge(
+      {
+        userId: auth.user.id,
+        metric: 'resume_translate',
+        reason: targetLanguage === 'english' ? '简历翻译（英文）' : '简历翻译（中文）',
+        metadata: { target_language: targetLanguage === 'english' ? 'en' : 'zh' },
       },
-      { role: 'user', content: prompt },
-    ], { temperature: 0.3 }, {
-      userId: auth.user.id,
-      feature: 'resume_translate',
-      metadata: { target_language: targetLanguage === 'english' ? 'en' : 'zh' },
-    }, () => undefined);
-    const result = generated.content;
+      async () => {
+        const generated = await consumeTrackedTextStream(llmClient, [
+          {
+            role: 'system',
+            content: '你是一个专业的简历翻译专家，擅长在中文和英文之间翻译简历内容。请始终以有效的JSON格式输出。',
+          },
+          { role: 'user', content: prompt },
+        ], { temperature: 0.3 }, {
+          userId: auth.user.id,
+          feature: 'resume_translate',
+          metadata: { target_language: targetLanguage === 'english' ? 'en' : 'zh' },
+        }, () => undefined);
 
-    // 解析JSON
-    try {
-      const translatedData = extractFirstJsonObject(result);
-      if (translatedData && typeof translatedData === 'object' && !Array.isArray(translatedData)) {
-        return NextResponse.json({ resume_data: translatedData });
-      }
-    } catch (e) {
-      console.error('Failed to parse translation result:', e);
-    }
+        const parsed = extractFirstJsonObject(generated.content);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('TRANSLATE_INVALID_JSON');
+        }
+        return parsed;
+      },
+    );
 
-    return NextResponse.json({ error: '翻译失败，请重试' }, { status: 500 });
+    return NextResponse.json({ resume_data: translatedData });
   } catch (error) {
     console.error('Translation error:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     return NextResponse.json(
-      { error: '翻译失败' },
-      { status: 500 }
+      { error: '翻译失败，请重试' },
+      { status: 500 },
     );
   }
 }

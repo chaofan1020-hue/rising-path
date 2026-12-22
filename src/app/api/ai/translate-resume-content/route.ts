@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { creditResponse, withCreditCharge } from '@/lib/credits';
 import { extractFirstJsonObject } from '@/lib/json-extract';
 
 export async function POST(request: NextRequest) {
@@ -16,7 +16,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '简历ID和内容不能为空' }, { status: 400 });
     }
 
-    // 检测当前语言（简单判断：中文字符占比）
     const chineseChars = (content.match(/[\u4e00-\u9fa5]/g) || []).length;
     const isChinese = chineseChars > content.length * 0.1;
     const targetLanguage = isChinese ? 'english' : 'chinese';
@@ -53,66 +52,73 @@ ${JSON.stringify(userInfo, null, 2)}
 
 只返回JSON，不要其他说明文字。`;
 
-    const generated = await consumeTrackedTextStream(llmClient, [
-      { 
-        role: 'system', 
-        content: `你是一个专业的简历翻译专家，擅长在中文和英文之间翻译简历内容。请始终以有效的JSON格式输出。` 
+    const { translatedContent, translatedUserInfo } = await withCreditCharge(
+      {
+        userId: auth.user.id,
+        metric: 'resume_translate',
+        bizType: 'resume',
+        bizId: resumeId,
+        reason: targetLanguage === 'english' ? '简历翻译（英文）' : '简历翻译（中文）',
+        metadata: { resume_id: resumeId, target_language: targetLanguage === 'english' ? 'en' : 'zh' },
       },
-      { role: 'user', content: prompt },
-    ], { temperature: 0.3 }, {
-      userId: auth.user.id,
-      feature: 'resume_translate_content',
-      resumeId,
-      metadata: { target_language: targetLanguage === 'english' ? 'en' : 'zh' },
-    }, () => undefined);
-    const result = generated.content;
+      async () => {
+        const generated = await consumeTrackedTextStream(llmClient, [
+          {
+            role: 'system',
+            content: '你是一个专业的简历翻译专家，擅长在中文和英文之间翻译简历内容。请始终以有效的JSON格式输出。',
+          },
+          { role: 'user', content: prompt },
+        ], { temperature: 0.3 }, {
+          userId: auth.user.id,
+          feature: 'resume_translate_content',
+          resumeId,
+          metadata: { target_language: targetLanguage === 'english' ? 'en' : 'zh' },
+        }, () => undefined);
 
-    // 解析JSON
-    let translatedContent = content;
-    let translatedUserInfo = userInfo;
-    
-    try {
-      const parsed = extractFirstJsonObject(result);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('translation JSON object missing');
-      const translatedData = parsed as { translated_content?: unknown; user_info?: unknown };
-      if (typeof translatedData.translated_content !== 'string' || !translatedData.translated_content.trim()) {
-        throw new Error('translated_content missing');
-      }
-      translatedContent = translatedData.translated_content;
-      translatedUserInfo = translatedData.user_info ?? userInfo;
-    } catch (e) {
-      console.error('Failed to parse translation result:', e);
-      return NextResponse.json({ error: '翻译结果格式无效，请重试' }, { status: 502 });
-    }
+        const parsed = extractFirstJsonObject(generated.content);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('TRANSLATE_INVALID_JSON');
+        }
+        const translatedData = parsed as { translated_content?: unknown; user_info?: unknown };
+        if (typeof translatedData.translated_content !== 'string' || !translatedData.translated_content.trim()) {
+          throw new Error('TRANSLATE_INVALID_JSON');
+        }
+        const nextContent = translatedData.translated_content;
+        const nextUserInfo = translatedData.user_info ?? userInfo;
 
-    // 更新数据库
-    const { error } = await client
-      .from('resumes')
-      .update({
-        parsed_content: translatedContent,
-        user_info: translatedUserInfo,
-      })
-      .eq('id', resumeId)
-      .eq('user_id', auth.user.id);
+        const { error: updateError } = await client
+          .from('resumes')
+          .update({
+            parsed_content: nextContent,
+            user_info: nextUserInfo,
+          })
+          .eq('id', resumeId)
+          .eq('user_id', auth.user.id);
 
-    if (error) {
-      console.error('Failed to update resume:', error);
-      return NextResponse.json({ error: '翻译结果保存失败，请重试' }, { status: 500 });
-    }
+        if (updateError) {
+          throw new Error(`TRANSLATE_SAVE_FAILED:${updateError.message}`);
+        }
 
-    return NextResponse.json({ 
+        return { translatedContent: nextContent, translatedUserInfo: nextUserInfo };
+      },
+    );
+
+    return NextResponse.json({
       resume: {
         parsed_content: translatedContent,
         user_info: translatedUserInfo,
-      }
+      },
     });
   } catch (error) {
     console.error('Translation error:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
+    if (error instanceof Error && error.message === 'TRANSLATE_INVALID_JSON') {
+      return NextResponse.json({ error: '翻译结果格式无效，请重试' }, { status: 502 });
+    }
     return NextResponse.json(
       { error: '翻译失败' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

@@ -9,6 +9,7 @@ import {
 } from '@/lib/application-profile';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { invokeTrackedTextGeneration } from '@/lib/ai-usage';
+import { withCreditCharge } from '@/lib/credits';
 import { extractFirstJsonObject } from '@/lib/json-extract';
 
 export interface ApplicationProfileAiResult {
@@ -48,8 +49,9 @@ export async function runApplicationProfileAiFill(input: {
   client: SupabaseClient;
   userId: string;
   resumeId: number;
+  jobId?: number;
 }): Promise<ApplicationProfileAiResult> {
-  const { client, userId, resumeId } = input;
+  const { client, userId, resumeId, jobId } = input;
   const { data: resume, error: resumeError } = await client
     .from('resumes')
     .select('id, user_info, profile, parsed_content')
@@ -68,90 +70,100 @@ export async function runApplicationProfileAiFill(input: {
     throw new Error('该简历任务已过期，请重新生成当前简历档案');
   }
 
-  const built = buildProfileFromResume(
-    resume.user_info as Parameters<typeof buildProfileFromResume>[0],
-    resume.profile as Parameters<typeof buildProfileFromResume>[1],
-  );
-  const llmClient = createTextProviderClient();
-  const response = await invokeTrackedTextGeneration(llmClient, [
-    { role: 'system', content: '你是一个严谨的求职档案助手，只输出 JSON。' },
+  return withCreditCharge(
     {
-      role: 'user',
-      content: buildPrompt({
-        profile: resume.profile,
-        parsedContent: typeof resume.parsed_content === 'string' ? resume.parsed_content : '',
-      }),
+      userId,
+      metric: 'application_profile',
+      idempotencyKey: jobId ? `app_profile_job:${jobId}` : undefined,
+      bizType: 'resume',
+      bizId: resumeId,
+      reason: '求职档案 AI 生成',
+      metadata: { resume_id: resumeId, profile_job_id: jobId ?? null },
     },
-  ], { temperature: 0.2, thinking: 'disabled' }, {
-    userId,
-    feature: 'application_profile',
-    resumeId,
-  });
+    async () => {
+      const built = buildProfileFromResume(
+        resume.user_info as Parameters<typeof buildProfileFromResume>[0],
+        resume.profile as Parameters<typeof buildProfileFromResume>[1],
+      );
+      const llmClient = createTextProviderClient();
+      const response = await invokeTrackedTextGeneration(llmClient, [
+        { role: 'system', content: '你是一个严谨的求职档案助手，只输出 JSON。' },
+        {
+          role: 'user',
+          content: buildPrompt({
+            profile: resume.profile,
+            parsedContent: typeof resume.parsed_content === 'string' ? resume.parsed_content : '',
+          }),
+        },
+      ], { temperature: 0.2, thinking: 'disabled' }, {
+        userId,
+        feature: 'application_profile',
+        resumeId,
+      });
 
-  const raw = extractFirstJsonObject(response.content || '');
-  const aiProfile = normalizeAiProfile(raw, built.profile);
+      const raw = extractFirstJsonObject(response.content || '');
+      const aiProfile = normalizeAiProfile(raw, built.profile);
 
-  // Read the latest manual version only after AI generation completes. A user
-  // can keep editing the profile while this background task is running.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const { data: existing, error: existingError } = await client
-      .from('application_profiles')
-      .select('id, resume_id, version, profile, source')
-      .eq('user_id', userId)
-      .maybeSingle();
-    if (existingError) throw new Error(`读取求职档案失败: ${existingError.message}`);
+      // Read the latest manual version only after AI generation completes. A user
+      // can keep editing the profile while this background task is running.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { data: existing, error: existingError } = await client
+          .from('application_profiles')
+          .select('id, resume_id, version, profile, source')
+          .eq('user_id', userId)
+          .maybeSingle();
+        if (existingError) throw new Error(`读取求职档案失败: ${existingError.message}`);
 
-    const sameResume = existing && Number(existing.resume_id) === resumeId;
-    const merged = sameResume
-      ? mergeAiProfilePreservingManual(
-        aiProfile,
-        existing.profile as ApplicationProfile,
-        (existing.source || {}) as ProfileSourceMap,
-      )
-      : { profile: aiProfile, source: buildSourceMapFromProfile(aiProfile) };
-    const version = (existing?.version || 0) + 1;
-    const now = new Date().toISOString();
-    const profileWrite = {
-      user_id: userId,
-      resume_id: resumeId,
-      profile: merged.profile,
-      source: merged.source,
-      field_stats: merged.source,
-      version,
-      updated_at: now,
-    };
+        const sameResume = existing && Number(existing.resume_id) === resumeId;
+        const merged = sameResume
+          ? mergeAiProfilePreservingManual(
+            aiProfile,
+            existing.profile as ApplicationProfile,
+            (existing.source || {}) as ProfileSourceMap,
+          )
+          : { profile: aiProfile, source: buildSourceMapFromProfile(aiProfile) };
+        const version = (existing?.version || 0) + 1;
+        const now = new Date().toISOString();
+        const profileWrite = {
+          user_id: userId,
+          resume_id: resumeId,
+          profile: merged.profile,
+          source: merged.source,
+          field_stats: merged.source,
+          version,
+          updated_at: now,
+        };
 
-    const { data, error: saveError } = existing
-      ? await client
-        .from('application_profiles')
-        .update(profileWrite)
-        .eq('user_id', userId)
-        .eq('version', existing.version)
-        .select()
-        .maybeSingle()
-      : await client
-        .from('application_profiles')
-        .insert(profileWrite)
-        .select()
-        .maybeSingle();
+        const { data, error: saveError } = existing
+          ? await client
+            .from('application_profiles')
+            .update(profileWrite)
+            .eq('user_id', userId)
+            .eq('version', existing.version)
+            .select()
+            .maybeSingle()
+          : await client
+            .from('application_profiles')
+            .insert(profileWrite)
+            .select()
+            .maybeSingle();
 
-    if (saveError?.code === '23505' || (!saveError && !data)) {
-      // A concurrent manual save won the optimistic version check. Re-read
-      // and merge once more rather than returning an apparently successful but
-      // stale result.
-      continue;
-    }
-    if (saveError) throw new Error(`保存 AI 求职档案失败: ${saveError.message}`);
-    if (!data) throw new Error('求职档案已更新，请稍后重试');
+        if (saveError?.code === '23505' || (!saveError && !data)) {
+          continue;
+        }
+        if (saveError) throw new Error(`保存 AI 求职档案失败: ${saveError.message}`);
+        if (!data) throw new Error('求职档案已更新，请稍后重试');
 
-    return {
-      profile: (data.profile || merged.profile) as ApplicationProfile,
-      source: (data.source || merged.source) as ProfileSourceMap,
-      fieldStats: (data.field_stats || data.source || merged.source) as ProfileSourceMap,
-      version: Number(data.version || version),
-      resumeId: Number(data.resume_id || resumeId),
-    };
-  }
+        return {
+          profile: (data.profile || merged.profile) as ApplicationProfile,
+          source: (data.source || merged.source) as ProfileSourceMap,
+          fieldStats: (data.field_stats || data.source || merged.source) as ProfileSourceMap,
+          version: Number(data.version || version),
+          resumeId: Number(data.resume_id || resumeId),
+        };
+      }
 
-  throw new Error('求职档案更新冲突，请稍后重试');
+      throw new Error('求职档案更新冲突，请稍后重试');
+    },
+  );
 }

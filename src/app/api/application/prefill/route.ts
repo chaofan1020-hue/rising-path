@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { invokeTrackedTextGeneration } from '@/lib/ai-usage';
+import { CreditBalanceError, creditResponse, withCreditCharge } from '@/lib/credits';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { extractFirstJsonObject } from '@/lib/json-extract';
 import {
@@ -256,7 +257,16 @@ export async function POST(request: NextRequest) {
         semanticKey: f.selectorHints?.semanticKey || f.key,
       }));
       try {
-        const generated = await invokeTrackedTextGeneration(provider, [
+        const generated = await withCreditCharge(
+          {
+            userId: auth.user.id,
+            metric: 'application_prefill',
+            bizType: 'job',
+            bizId: typeof body.jobId === 'number' ? body.jobId : null,
+            reason: '网申智能预填',
+            metadata: { unresolved_field_count: unresolved.length },
+          },
+          () => invokeTrackedTextGeneration(provider, [
           {
             role: 'system',
             content:
@@ -287,7 +297,7 @@ export async function POST(request: NextRequest) {
           jobId: typeof body.jobId === 'number' ? body.jobId : null,
           resumeId: resume?.id || null,
           metadata: { unresolved_field_count: unresolved.length },
-        });
+        }));
         const parsed = extractFirstJsonObject(generated.content);
         const aiFieldsMap = isRecord(parsed) && isRecord(parsed.fields) ? parsed.fields : {};
         for (const field of unresolved) {
@@ -306,6 +316,7 @@ export async function POST(request: NextRequest) {
           });
         }
       } catch (error) {
+        if (error instanceof CreditBalanceError) throw error;
         console.error('Prefill AI error:', error);
         for (const field of unresolved) {
           results.push({
@@ -322,6 +333,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ fields: results, version: profileRow?.version || 0 });
   } catch (error) {
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     console.error('Prefill error:', error);
     return NextResponse.json({ error: '生成预填数据失败' }, { status: 500 });
   }

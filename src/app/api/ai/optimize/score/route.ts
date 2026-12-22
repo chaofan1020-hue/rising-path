@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { creditResponse, withCreditCharge } from '@/lib/credits';
 import {
   OPTIMIZATION_SCORE_RESPONSE_SCHEMA,
   parseOptimizationScoreComparison,
@@ -196,46 +196,59 @@ ${JSON.stringify(optimizedContent, null, 2)}
 
 只返回 JSON，不要其他说明文字。`;
 
-    const generated = await consumeTrackedTextStream(client, [
-      { role: 'system', content: '你是严格、保守的简历评估专家。必须输出有效 JSON。' },
-      { role: 'user', content: prompt },
-    ], {
-      temperature: 0.2,
-      responseFormat: {
-        name: 'optimization_score_comparison',
-        schema: OPTIMIZATION_SCORE_RESPONSE_SCHEMA,
+    const { updated, comparison } = await withCreditCharge(
+      {
+        userId: auth.user.id,
+        metric: 'resume_score',
+        bizType: 'resume_optimization',
+        bizId: optimizationId,
+        reason: 'ATS 简历评分对比',
+        metadata: { optimization_id: optimizationId },
       },
-    }, {
-      userId: auth.user.id,
-      feature: 'resume_score',
-      resumeId: row.resume_id as number,
-      jobId: (row.job_id as number | null) ?? null,
-      metadata: { optimization_id: optimizationId },
-    }, () => undefined);
-    const raw = generated.content;
+      async () => {
+        const generated = await consumeTrackedTextStream(client, [
+          { role: 'system', content: '你是严格、保守的简历评估专家。必须输出有效 JSON。' },
+          { role: 'user', content: prompt },
+        ], {
+          temperature: 0.2,
+          responseFormat: {
+            name: 'optimization_score_comparison',
+            schema: OPTIMIZATION_SCORE_RESPONSE_SCHEMA,
+          },
+        }, {
+          userId: auth.user.id,
+          feature: 'resume_score',
+          resumeId: row.resume_id as number,
+          jobId: (row.job_id as number | null) ?? null,
+          metadata: { optimization_id: optimizationId },
+        }, () => undefined);
+        const raw = generated.content;
 
-    let comparison;
-    try {
-      comparison = parseOptimizationScoreComparison(raw);
-    } catch (error) {
-      console.error('Invalid optimization score comparison raw:', raw);
-      console.error('Invalid optimization score comparison:', error);
-      return NextResponse.json({ error: 'AI返回的评分对比格式无效，请重试' }, { status: 502 });
-    }
+        let parsedComparison;
+        try {
+          parsedComparison = parseOptimizationScoreComparison(raw);
+        } catch (parseErr) {
+          console.error('Invalid optimization score comparison raw:', raw);
+          console.error('Invalid optimization score comparison:', parseErr);
+          throw new Error('SCORE_INVALID_JSON');
+        }
 
-    const { data: updated, error: updateError } = await auth.client
-      .from('resume_optimizations')
-      .update({
-        score_comparison: comparison,
-        original_score: comparison.original.match_score,
-        optimized_score: comparison.optimized.match_score,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', optimizationId)
-      .eq('user_id', auth.user.id)
-      .select('id, job_id, resume_profile_version, score_comparison, original_score, optimized_score, updated_at')
-      .single();
-    if (updateError || !updated) throw new Error(`保存评分对比失败: ${updateError?.message || '未返回记录'}`);
+        const { data: savedRow, error: updateError } = await auth.client
+          .from('resume_optimizations')
+          .update({
+            score_comparison: parsedComparison,
+            original_score: parsedComparison.original.match_score,
+            optimized_score: parsedComparison.optimized.match_score,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', optimizationId)
+          .eq('user_id', auth.user.id)
+          .select('id, job_id, resume_profile_version, score_comparison, original_score, optimized_score, updated_at')
+          .single();
+        if (updateError || !savedRow) throw new Error(`保存评分对比失败: ${updateError?.message || '未返回记录'}`);
+        return { updated: savedRow, comparison: parsedComparison };
+      },
+    );
 
     return NextResponse.json({
       optimization_id: updated.id,
@@ -246,8 +259,11 @@ ${JSON.stringify(optimizedContent, null, 2)}
     });
   } catch (error) {
     console.error('Optimization score comparison error:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
+    if (error instanceof Error && error.message === 'SCORE_INVALID_JSON') {
+      return NextResponse.json({ error: 'AI返回的评分对比格式无效，请重试' }, { status: 502 });
+    }
     return NextResponse.json({ error: '计算优化前后评分失败' }, { status: 500 });
   }
 }

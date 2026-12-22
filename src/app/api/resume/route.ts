@@ -11,7 +11,7 @@ import {
 } from '@/lib/resume-parser';
 import { processResume } from '@/lib/resume-processing';
 import { deleteResumeFile, uploadResumeFile } from '@/lib/resume-storage';
-import { creditResponse, assertCreditsAvailable } from '@/lib/credits';
+import { creditResponse, holdCredits, releaseCredits } from '@/lib/credits';
 
 export async function GET(request: NextRequest) {
   try {
@@ -71,12 +71,21 @@ export async function POST(request: NextRequest) {
     if (!hasSupportedResumeFileSignature(buffer, fileOptions)) {
       return NextResponse.json({ error: '文件内容与声明格式不匹配' }, { status: 400 });
     }
-    await assertCreditsAvailable({ userId: auth.user.id, metric: 'resume_parse' });
-    const fileKey = await uploadResumeFile(buffer, auth.user.id, fileName, fileEntry.type);
-    const storedUserInfo = { file_type: fileEntry.type };
 
+    const billingHold = await holdCredits({
+      userId: auth.user.id,
+      metric: 'resume_parse',
+      units: 1,
+      bizType: 'resume',
+      ttlSeconds: 900,
+      metadata: { file_name: fileName },
+    });
+
+    const storedUserInfo = { file_type: fileEntry.type };
+    let fileKey: string | null = null;
     let resumeData: { id: number } & Record<string, unknown>;
     try {
+      fileKey = await uploadResumeFile(buffer, auth.user.id, fileName, fileEntry.type);
       const { data, error: insertError } = await client
         .from('resumes')
         .insert({
@@ -96,17 +105,18 @@ export async function POST(request: NextRequest) {
         throw new Error(`创建简历记录失败: ${insertError?.message || '未返回简历记录'}`);
       }
       resumeData = data as { id: number } & Record<string, unknown>;
-      // A newly uploaded resume is the natural candidate for the next test
-      // run. The explicit selector can still be changed later from the UI.
       await client
         .from('profiles')
         .update({ active_resume_id: resumeData.id, updated_at: new Date().toISOString() })
         .eq('id', auth.user.id);
     } catch (error) {
-      try {
-        await deleteResumeFile(fileKey);
-      } catch (cleanupError) {
-        console.error('[Resume] orphaned upload cleanup failed:', cleanupError);
+      await releaseCredits(billingHold, 'resume_upload_failed');
+      if (fileKey) {
+        try {
+          await deleteResumeFile(fileKey);
+        } catch (cleanupError) {
+          console.error('[Resume] orphaned upload cleanup failed:', cleanupError);
+        }
       }
       throw error;
     }
@@ -118,6 +128,7 @@ export async function POST(request: NextRequest) {
       fileOptions,
       initialUserInfo: storedUserInfo,
       source: 'initial_parse',
+      billingHoldId: billingHold.holdId,
     }).catch((error) => {
       console.error('Background parsing error:', error);
     });

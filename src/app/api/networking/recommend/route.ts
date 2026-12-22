@@ -7,7 +7,7 @@ import {
 } from '@/lib/networking-recommender';
 import type { PlanLocale } from '@/lib/resume-types';
 import { resolveActiveRegion } from '@/lib/user-region';
-import { creditResponse, reserveCredits, settleCredits } from '@/lib/credits';
+import { creditResponse, withCreditCharge } from '@/lib/credits';
 import { getUserResume } from '@/lib/resume-selection';
 
 function normalizeLocale(value: unknown): PlanLocale {
@@ -66,54 +66,50 @@ export async function POST(request: NextRequest) {
       favoriteCompanies,
       interviewCompanies,
     });
-    // Networking generates five stages in parallel. Reserve one bundle before
-    // starting so an insufficient balance cannot partially charge the user.
-    const reservation = await reserveCredits({
-      userId: auth.user.id,
-      metric: 'networking_recommendation',
-      idempotencyKey: crypto.randomUUID(),
-      metadata: { feature: 'networking_recommendation', region, language: lang },
-    });
-    try {
-      // The bundle reservation above owns billing for the complete request.
-      const recommendations = await generateNetworkingRecommendations(context, lang, null);
-      await settleCredits(reservation, 'committed');
 
-      const currentProfile = (resume?.profile || {}) as Record<string, unknown>;
-      const current = (currentProfile.networkingProgress || {
-        stage: 1,
-        completedMilestones: [],
-        recommendations: {},
-        updatedAt: '',
-      }) as NetworkingProgress;
-      const progress: NetworkingProgress = {
-        ...current,
-        stage: 1,
-        recommendations,
-        region,
-        updatedAt: new Date().toISOString(),
-      };
-      if (resume?.id) {
-        await client
-          .from('resumes')
-          .update({
-            profile: { ...currentProfile, networkingProgress: progress },
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', resume.id)
-          .eq('user_id', auth.user.id);
-      }
+    const recommendations = await withCreditCharge(
+      {
+        userId: auth.user.id,
+        metric: 'networking_recommendation',
+        bizType: 'resume',
+        bizId: resume?.id ?? null,
+        reason: 'Networking 人脉建议',
+        metadata: { feature: 'networking_recommendation', region, language: lang },
+      },
+      () => generateNetworkingRecommendations(context, lang, auth.user.id),
+    );
 
-      return NextResponse.json({
-        recommendation: recommendations[String(progress.stage)] || recommendations['1'],
-        recommendations,
-        context,
-        progress,
-      });
-    } catch (error) {
-      await settleCredits(reservation, 'released');
-      throw error;
+    const currentProfile = (resume?.profile || {}) as Record<string, unknown>;
+    const current = (currentProfile.networkingProgress || {
+      stage: 1,
+      completedMilestones: [],
+      recommendations: {},
+      updatedAt: '',
+    }) as NetworkingProgress;
+    const progress: NetworkingProgress = {
+      ...current,
+      stage: 1,
+      recommendations,
+      region,
+      updatedAt: new Date().toISOString(),
+    };
+    if (resume?.id) {
+      await client
+        .from('resumes')
+        .update({
+          profile: { ...currentProfile, networkingProgress: progress },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', resume.id)
+        .eq('user_id', auth.user.id);
     }
+
+    return NextResponse.json({
+      recommendation: recommendations[String(progress.stage)] || recommendations['1'],
+      recommendations,
+      context,
+      progress,
+    });
   } catch (error) {
     const creditError = creditResponse(error);
     if (creditError) return creditError;

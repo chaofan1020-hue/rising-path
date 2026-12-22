@@ -16,6 +16,7 @@ import {
   type SegmentationOverrides,
 } from '@/lib/resume-types';
 import { refineCareerPlan } from '@/lib/career-plan-refiner';
+import { commitCredits, releaseCredits } from '@/lib/credits';
 import { resolveRegionKey } from '@/lib/region-dna';
 import { applyOverrides } from '@/lib/user-segmentation';
 
@@ -35,6 +36,7 @@ interface ProcessResumeInput {
   fileOptions: ResumeFileOptions;
   initialUserInfo?: Record<string, unknown>;
   source: ResumeProcessingSource;
+  billingHoldId?: number | null;
 }
 
 interface ResumeProcessingRow {
@@ -212,6 +214,13 @@ export async function processResume(input: ProcessResumeInput): Promise<{
       .eq('user_id', input.userId);
     if (updateError) throw new Error(`保存简历画像失败: ${updateError.message}`);
 
+    if (input.billingHoldId) {
+      await commitCredits(input.billingHoldId, {
+        reason: `简历解析与画像 · ${input.fileOptions.fileName}`,
+        metadata: { resume_id: input.resumeId, profile_version: version, source: input.source },
+      });
+    }
+
     // Career-plan copy is optional cockpit flavor. Waiting for it here used to
     // keep the resume stuck in extracting_* so the cockpit looked frozen after
     // upload. Confirm the profile first; refine in the background.
@@ -271,6 +280,10 @@ export async function processResume(input: ProcessResumeInput): Promise<{
       });
     } catch (stateError) {
       console.error('Failed to persist resume processing failure:', stateError);
+    }
+
+    if (input.billingHoldId) {
+      await releaseCredits(input.billingHoldId, message);
     }
 
     throw error;

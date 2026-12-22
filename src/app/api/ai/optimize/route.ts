@@ -4,7 +4,7 @@ import type { UserSegmentation } from '@/lib/user-segmentation';
 import { getAuthContext, unauthorizedResponse, type AuthContext } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { CreditBalanceError, creditResponse, withCreditCharge } from '@/lib/credits';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import {
   OPTIMIZED_RESUME_RESPONSE_SCHEMA,
@@ -130,19 +130,11 @@ async function toStreamErrorEvent(error: unknown): Promise<{ error: string; stat
       ...(error.code ? { code: error.code } : {}),
     };
   }
-  const betaResponse = betaEntitlementResponse(error);
-  if (betaResponse) {
-    let payload: Record<string, unknown> = {};
-    try {
-      const parsed = await betaResponse.json();
-      if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>;
-    } catch {
-      // Body could not be decoded; fall back to the generic message below.
-    }
+  if (error instanceof CreditBalanceError) {
     return {
-      error: typeof payload.error === 'string' && payload.error ? payload.error : '简历优化失败',
-      status: betaResponse.status,
-      ...(typeof payload.code === 'string' && payload.code ? { code: payload.code } : {}),
+      error: error.message,
+      status: error.status,
+      code: error.code,
     };
   }
   return { error: '简历优化失败', status: 500 };
@@ -324,8 +316,8 @@ export async function POST(request: NextRequest) {
     if (error instanceof OptimizeRequestError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     return NextResponse.json(
       { error: '简历优化失败' },
       { status: 500 }
@@ -335,6 +327,26 @@ export async function POST(request: NextRequest) {
 
 // Shared optimization body for both the legacy JSON response and the SSE stream.
 async function runOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStreamEmit) {
+  const labelTarget = [context.targetCompany, context.targetPosition].filter(Boolean).join(' · ');
+  return withCreditCharge(
+    {
+      userId: context.auth.user.id,
+      metric: 'resume_optimize',
+      bizType: 'resume',
+      bizId: context.resume.id,
+      reason: labelTarget ? `ATS 简历优化 · ${labelTarget}` : 'ATS 简历优化',
+      metadata: {
+        resume_id: context.resume.id,
+        job_id: context.targetJob?.id || null,
+        target_company: context.targetCompany || null,
+        target_position: context.targetPosition,
+      },
+    },
+    () => executeOptimize(context, emit),
+  );
+}
+
+async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStreamEmit) {
   const {
     auth, client, resume, targetJob, targetCompany, targetPosition, targetRegion, jdContent, suggestions,
     resumeContent, originalData, focusKeywords, diagnosisTarget, resumeBytes, llmClient,
