@@ -6,7 +6,7 @@ import {
   type JobSyncFailureInput,
   type JobSyncRecord,
 } from '@/lib/job-sync';
-import { jobHtmlToPlainText, sanitizeJobContent } from '@/lib/job-content';
+import { cleanPlainJobText, jobHtmlToPlainText, sanitizeJobContent } from '@/lib/job-content';
 import { normalizeWorkplace, parseExperience } from '@/lib/job-connectors/utils';
 import { isTargetRegion, regionFilterDisabled, regionFilterMode } from '@/lib/job-region-scope';
 import { resolveJobDeadline } from '@/lib/job-deadline';
@@ -580,7 +580,7 @@ function extractExperience(item: JobsFeedItem): { min: number | null; max: numbe
 }
 
 export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
-  const title = text(item.title);
+  const title = cleanPlainJobText(text(item.title)) || text(item.title);
   const company = normalizeCompanyName(text(item.company_name));
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
@@ -611,13 +611,16 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     item.offices,
   ]);
   const rawCountry = normalizeFeedLocation(item.country);
-  const location = joinLocationParts([rawLocation, rawCountry]) || 'unknown';
+  const location = cleanPlainJobText(joinLocationParts([rawLocation, rawCountry])) || 'unknown';
   if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
+  // Re-run `jobHtmlToPlainText` AFTER joining array fragments so split multi-line
+  // HTML tags (e.g. Deloitte `required_skills` splitting `<p style="...\n...">`
+  // across array elements) are completely stripped before persistence or structuring.
   const requirements = required.length > 0
-    ? required.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n')
+    ? jobHtmlToPlainText(required.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n'))
     : '';
   const niceToHave = preferred.length > 0
-    ? preferred.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n')
+    ? jobHtmlToPlainText(preferred.map((value) => jobHtmlToPlainText(value)).filter(Boolean).join('\n'))
     : '';
   const rawHealth = observeJobLinkHealth(item.source_evidence);
   const closeSignal = hasFeedCloseSignal(item)

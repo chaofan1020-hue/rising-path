@@ -77,6 +77,7 @@ async function fetchWikidataP154Map(qids: string[]): Promise<Map<string, string>
 
 export interface CompanyEnrichmentCycleResult {
   enabled: boolean;
+  bootstrapped: number;
   scanned: number;
   biosFilled: number;
   logosFilled: number;
@@ -107,7 +108,7 @@ export async function runCompanyEnrichmentCycle(
   options: CompanyEnrichmentOptions = {},
 ): Promise<CompanyEnrichmentCycleResult> {
   if (!companyEnrichmentWorkerEnabled()) {
-    return { enabled: false, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: 0 };
+    return { enabled: false, bootstrapped: 0, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: 0 };
   }
 
   const minActiveJobs = Math.max(1, options.minActiveJobs ?? DEFAULT_MIN_ACTIVE_JOBS);
@@ -120,10 +121,10 @@ export async function runCompanyEnrichmentCycle(
     .select('name_key,name,active_jobs')
     .gte('active_jobs', minActiveJobs)
     .order('active_jobs', { ascending: false })
-    .limit(600);
+    .limit(1000);
 
   if (volError || !volData || volData.length === 0) {
-    return { enabled: true, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: volError ? 1 : 0 };
+    return { enabled: true, bootstrapped: 0, scanned: 0, biosFilled: 0, logosFilled: 0, domainsFilled: 0, failed: volError ? 1 : 0 };
   }
 
   const names = (volData as Array<{ name: string }>).map((v) => v.name).filter(Boolean);
@@ -139,12 +140,37 @@ export async function runCompanyEnrichmentCycle(
     }
   }
 
+  let bootstrapped = 0;
   const targets: CompanyRow[] = [];
   for (const v of volData as Array<{ name_key: string; name: string }>) {
     if (targets.length >= limit) break;
-    const comp = byKey.get(v.name_key) ?? byKey.get(v.name.trim().toLowerCase());
+    if (isKnownAggregatorOrSpamCompany(v.name)) continue;
+    let comp = byKey.get(v.name_key) ?? byKey.get(v.name.trim().toLowerCase());
+    if (!comp && apply) {
+      try {
+        const insertApi = client.from('companies') as unknown as {
+          insert?: (row: Record<string, unknown>) => {
+            select: (cols: string) => {
+              maybeSingle: () => Promise<{ data: CompanyRow | null; error: { message?: string } | null }>;
+            };
+          };
+        };
+        if (typeof insertApi.insert === 'function') {
+          const inserted = await insertApi
+            .insert({ name: v.name.trim(), logo_status: 'pending', profile_status: 'pending' })
+            .select('id,name,domain,website,description,logo_status,logo_url,wikidata_qid')
+            .maybeSingle();
+          if (!inserted.error && inserted.data?.id) {
+            comp = inserted.data;
+            byKey.set(comp.name.trim().toLowerCase(), comp);
+            bootstrapped += 1;
+          }
+        }
+      } catch {
+        // Ignore race/duplicate errors; next cycle will pick up the row.
+      }
+    }
     if (!comp || !comp.id) continue;
-    if (isKnownAggregatorOrSpamCompany(comp.name)) continue;
     const missingDesc = !comp.description || !comp.description.trim();
     const missingLogo = comp.logo_status !== 'ok' || !comp.logo_url;
     if (!missingDesc && !missingLogo) continue;
@@ -160,6 +186,7 @@ export async function runCompanyEnrichmentCycle(
 
   const result: CompanyEnrichmentCycleResult = {
     enabled: true,
+    bootstrapped,
     scanned: targets.length,
     biosFilled: 0,
     logosFilled: 0,
@@ -173,21 +200,48 @@ export async function runCompanyEnrichmentCycle(
     const missingDesc = !company.description || !company.description.trim();
     const missingLogo = company.logo_status !== 'ok' || !company.logo_url;
 
-    const resolvedDomain = company.domain?.trim() || extractRegistrableWebsiteHost(company.website);
-    if (!company.domain && resolvedDomain) {
-      patch.domain = resolvedDomain;
-    }
+    let resolvedDomain = company.domain?.trim() || extractRegistrableWebsiteHost(company.website);
 
-    if (missingDesc) {
-      const { data: jobs } = await client
+    let sampleJobs: Array<{ description: string | null; job_url: string | null }> = [];
+    if (missingDesc || !resolvedDomain) {
+      const byId = await client
         .from('jobs_v3')
         .select('description,job_url')
         .eq('company_id', company.id)
         .eq('is_active', true)
         .not('description', 'is', null)
         .order('id', { ascending: false })
-        .limit(5);
-      for (const job of (jobs ?? []) as Array<{ description: string | null; job_url: string | null }>) {
+        .limit(8);
+      sampleJobs = (byId.data ?? []) as Array<{ description: string | null; job_url: string | null }>;
+      if (sampleJobs.length === 0) {
+        const byName = await client
+          .from('jobs_v3')
+          .select('description,job_url')
+          .eq('company', company.name)
+          .eq('is_active', true)
+          .not('description', 'is', null)
+          .order('id', { ascending: false })
+          .limit(8);
+        sampleJobs = (byName.data ?? []) as Array<{ description: string | null; job_url: string | null }>;
+      }
+    }
+
+    if (!resolvedDomain) {
+      for (const job of sampleJobs) {
+        const host = extractRegistrableWebsiteHost(job.job_url);
+        if (host) {
+          resolvedDomain = host;
+          patch.domain_source = 'apply_url';
+          break;
+        }
+      }
+    }
+    if (!company.domain && resolvedDomain) {
+      patch.domain = resolvedDomain;
+    }
+
+    if (missingDesc) {
+      for (const job of sampleJobs) {
         const bio = extractCompanyBioFromJd(job.description, company.name);
         if (bio) {
           patch.description = bio;

@@ -13,6 +13,7 @@
  */
 
 import { cleanDirtyJdText } from '@/lib/job-jd-cleaner';
+import { jobHtmlToPlainText } from '@/lib/job-content';
 import { detectPollutedDescription } from '@/lib/job-description-quality';
 import {
   extractExperienceFromDescription,
@@ -909,10 +910,10 @@ function extractFacets(items: string[], fullCleanText: string, title?: string | 
  * detected as scraped nav/shell pollution.
  */
 export function structureJobNative(input: NativeStructurerInput): NativeStructuredRequirements | null {
-  const rawDescription = typeof input.description === 'string' ? input.description : '';
-  const rawRequirements = typeof input.requirements === 'string' ? input.requirements : '';
-  const rawResponsibilities = typeof input.responsibilities === 'string' ? input.responsibilities : '';
-  const rawNiceToHave = typeof input.nice_to_have === 'string' ? input.nice_to_have : '';
+  const rawDescription = typeof input.description === 'string' ? jobHtmlToPlainText(input.description) : '';
+  const rawRequirements = typeof input.requirements === 'string' ? jobHtmlToPlainText(input.requirements) : '';
+  const rawResponsibilities = typeof input.responsibilities === 'string' ? jobHtmlToPlainText(input.responsibilities) : '';
+  const rawNiceToHave = typeof input.nice_to_have === 'string' ? jobHtmlToPlainText(input.nice_to_have) : '';
   const company = typeof input.company === 'string' ? input.company.trim() : '';
 
   const cleanDesc = rawDescription && !detectPollutedDescription(rawDescription).polluted

@@ -103,8 +103,56 @@ type Outcome =
  * `lever-client-logos` 图。这三条是所有 logo 缺口中唯一有规模的来源。 */
 async function logoFromAts(applyUrl: string | null | undefined): Promise<string | null> {
   const host = hostOf(applyUrl);
+  if (!host || !applyUrl) return null;
+
+  // Subdomain-hosted ATS boards (Recruitee, Breezy, Teamtailor, Eightfold)
+  if (host.endsWith('.teamtailor.com')) {
+    const origin = `https://${host}`;
+    const feed = await fetchBuffer(`${origin}/jobs.json`, 10_000);
+    if (feed && feed.status === 200 && feed.buf.length > 0) {
+      try {
+        const json = JSON.parse(feed.buf.toString('utf8')) as { icon?: string; favicon?: string };
+        const cand = (json.icon || json.favicon || '').trim();
+        if (cand && /^https?:\/\//i.test(cand)) return cand;
+      } catch { /* fall through to page HTML */ }
+    }
+    const page = await fetchBuffer(origin, 10_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const cands = extractLogoCandidates(page.buf.toString('utf8').slice(0, 250_000), `${origin}/`);
+      if (cands[0]?.url) return cands[0].url;
+    }
+    return null;
+  }
+
+  if (host.endsWith('.recruitee.com') || host.endsWith('.breezy.hr')) {
+    const origin = `https://${host}`;
+    const page = await fetchBuffer(origin, 10_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const html = page.buf.toString('utf8').slice(0, 250_000);
+      const breezyLogo = html.match(/<img[^>]+class=["'][^"']*logo[^"']*["'][^>]+src=["'](https?:\/\/[^"']+)["']/i)?.[1]
+        || html.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["'][^>]+class=["'][^"']*logo[^"']*["']/i)?.[1];
+      if (breezyLogo && !/breezy\.hr\/images\/logo|recruitee-logo/i.test(breezyLogo)) return breezyLogo;
+      const cands = extractLogoCandidates(html, `${origin}/`);
+      const nonVendor = cands.find((c) => !/breezy\.hr\/images\/|recruitee\.com\/assets\/favicon/i.test(c.url));
+      if (nonVendor?.url) return nonVendor.url;
+    }
+    return null;
+  }
+
+  if (host.endsWith('.eightfold.ai')) {
+    const origin = `https://${host}`;
+    const page = await fetchBuffer(`${origin}/careers`, 10_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const html = page.buf.toString('utf8').slice(0, 250_000);
+      const cands = extractLogoCandidates(html, `${origin}/careers`);
+      const nonVendor = cands.find((c) => !/eightfold\.ai\/favicon/i.test(c.url));
+      if (nonVendor?.url) return nonVendor.url;
+    }
+    return null;
+  }
+
   const slug = atsSlug(applyUrl);
-  if (!host || !slug) return null;
+  if (!slug) return null;
 
   if (host.endsWith('greenhouse.io')) {
     const page = await fetchBuffer(`https://boards.greenhouse.io/embed/job_board?for=${slug}`, 15_000);
