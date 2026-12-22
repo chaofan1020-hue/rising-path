@@ -703,6 +703,10 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const requestedOffset = Number.parseInt(offsetParam ?? '', 10);
     const explicitOffset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : null;
     const offset = explicitOffset ?? (pageNumber !== null ? (pageNumber - 1) * pageLimit : 0);
+    const MAX_LISTING_OFFSET = 5_000_000;
+    if (!Number.isSafeInteger(offset) || offset > MAX_LISTING_OFFSET) {
+      return badRequest('页码超出允许范围，请使用筛选条件缩小结果集', 'INVALID_PAGE');
+    }
 
     // S2: canonical filter vocabulary (0173/0174 + 0181). The browse UI writes
     // `kind`; the legacy `job_type` is folded into the same normalizer and never
@@ -1062,11 +1066,25 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         },
       });
       if (error.message.includes('Requested range not satisfiable')) {
+        const detailsText = typeof error.details === 'string' ? error.details : '';
+        const match = /only\s+(\d+)\s+rows?/i.exec(detailsText);
+        const parsedTotal = typeof count === 'number' && Number.isFinite(count)
+          ? count
+          : match
+            ? Number.parseInt(match[1], 10)
+            : null;
         return {
           ok: true,
           body: {
             jobs: [],
-            pagination: { offset, limit: pageLimit, returned: 0, total: 0, total_is_estimate: true, has_more: false },
+            pagination: {
+              offset,
+              limit: pageLimit,
+              returned: 0,
+              total: parsedTotal ?? 0,
+              total_is_estimate: parsedTotal === null,
+              has_more: false,
+            },
           },
         };
       }
