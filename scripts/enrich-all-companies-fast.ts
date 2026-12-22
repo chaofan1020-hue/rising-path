@@ -24,6 +24,7 @@
  *     ./node_modules/.bin/tsx scripts/enrich-all-companies-fast.ts --apply [--stages=1,2,3,4,5] [--concurrency=24]
  */
 import { createHash } from 'node:crypto';
+import dns from 'node:dns/promises';
 import { config as loadDotenv } from 'dotenv';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { COMPANY_DOMAINS, extractDomainFromWebsiteUrl, extractParentCompanyName } from '@/lib/company-logo';
@@ -277,17 +278,96 @@ function commonsUrlFromWikidata(raw: string): string | null {
   return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(decodeURIComponent(file))}?width=256`;
 }
 
-async function fetchWikipediaSummary(title: string): Promise<string | null> {
+const WIKI_COMPANY_SIGNAL_RE = /\b(?:company|corporation|multinational|enterprise|firm|conglomerate|manufacturer|provider|bank|financial services|pharmaceutical|biotech|software|technology|consulting|retailer|hospital|health(?:care)? system|airline|hotel|hospitality|engineering|construction|energy|telecom|insurer|insurance|investment|holdings|subsidiary|startup|founded in \d{4}|headquartered in)\b/i;
+
+async function fetchWikipediaSummary(title: string, requireCompanySignal = false): Promise<{ extract: string; pageUrl: string } | null> {
   if (!title) return null;
   const r = await fetchBuf(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`, 6000, 'application/json', 200_000);
   if (!r || r.status !== 200 || r.buf.length === 0) return null;
   try {
-    const json = JSON.parse(r.buf.toString('utf8')) as { type?: string; extract?: string };
+    const json = JSON.parse(r.buf.toString('utf8')) as {
+      type?: string;
+      extract?: string;
+      content_urls?: { desktop?: { page?: string } };
+    };
     if (json.type === 'disambiguation') return null;
-    return json.extract?.trim() || null;
+    const extract = json.extract?.trim() || '';
+    if (!extract || extract.length < 40) return null;
+    if (requireCompanySignal && !WIKI_COMPANY_SIGNAL_RE.test(extract)) return null;
+    return {
+      extract,
+      pageUrl: json.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(title)}`,
+    };
   } catch {
     return null;
   }
+}
+
+async function searchWikidataFallback(companyName: string): Promise<string | null> {
+  const r = await fetchBuf(
+    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(companyName)}&language=en&format=json&limit=4`,
+    6000,
+    'application/json',
+    120_000,
+  );
+  if (!r || r.status !== 200 || r.buf.length === 0) return null;
+  try {
+    const json = JSON.parse(r.buf.toString('utf8')) as {
+      search?: Array<{ id?: string; label?: string; description?: string }>;
+    };
+    const normTarget = normalizeDomainCompanyName(companyName);
+    for (const item of json.search ?? []) {
+      const desc = item.description ?? '';
+      if (!WIKI_COMPANY_SIGNAL_RE.test(desc)) continue;
+      const normLabel = normalizeDomainCompanyName(item.label ?? '');
+      if (normLabel === normTarget || normLabel.startsWith(`${normTarget} `) || normTarget.startsWith(`${normLabel} `)) {
+        return item.id ?? null;
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function fetchWikidataEntitiesByQid(qids: string[]): Promise<Map<string, WikidataHit>> {
+  const out = new Map<string, WikidataHit>();
+  for (let i = 0; i < qids.length; i += 50) {
+    const chunk = qids.slice(i, i + 50);
+    const r = await fetchBuf(
+      `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(chunk.join('|'))}&props=labels|descriptions|claims|sitelinks&languages=en&format=json`,
+      10_000,
+      'application/json',
+      1_500_000,
+    );
+    if (!r || r.status !== 200 || r.buf.length === 0) continue;
+    try {
+      const json = JSON.parse(r.buf.toString('utf8')) as {
+        entities?: Record<string, {
+          labels?: { en?: { value?: string } };
+          descriptions?: { en?: { value?: string } };
+          claims?: Record<string, Array<{ mainsnak?: { datavalue?: { value?: unknown } } }>>;
+          sitelinks?: { enwiki?: { title?: string } };
+        }>;
+      };
+      for (const [qid, ent] of Object.entries(json.entities ?? {})) {
+        const website = String(ent.claims?.P856?.[0]?.mainsnak?.datavalue?.value ?? '');
+        const logoFile = String(ent.claims?.P154?.[0]?.mainsnak?.datavalue?.value ?? '');
+        const empObj = ent.claims?.P1128?.[0]?.mainsnak?.datavalue?.value as { amount?: string } | undefined;
+        const empNum = empObj?.amount ? Number(String(empObj.amount).replace(/^\+/, '')) : NaN;
+        out.set(qid, {
+          name: ent.labels?.en?.value ?? '',
+          qid,
+          desc: ent.descriptions?.en?.value ?? '',
+          website,
+          logoFile,
+          industry: '',
+          employees: Number.isFinite(empNum) && empNum > 0 ? Math.round(empNum) : null,
+          hq: '',
+          wikiTitle: ent.sitelinks?.enwiki?.title ?? '',
+        });
+      }
+    } catch { /* ignore */ }
+  }
+  return out;
 }
 
 // ------------------------------------------------------------ Stage 3: Official ATS + Website
@@ -328,28 +408,25 @@ async function extractFromAtsUrl(sampleUrl: string, companyName: string): Promis
   const host = hostOf(sampleUrl);
   if (!host) return {};
 
-  // SmartRecruiters public company JSON API
+  // SmartRecruiters careers portal HTML (gives official logo, website, description)
   if (host.endsWith('smartrecruiters.com')) {
     const slug = atsSlug(sampleUrl);
     if (!slug) return {};
-    const apiUrl = `https://api.smartrecruiters.com/v1/companies/${slug}`;
-    const r = await fetchBuf(apiUrl, 7000, 'application/json', 300_000);
-    if (r && r.status === 200 && r.buf.length > 0) {
-      try {
-        const json = JSON.parse(r.buf.toString('utf8')) as {
-          logoUrl?: string;
-          website?: string;
-          description?: string;
-        };
-        const dom = extractDomainFromWebsiteUrl(json.website);
-        return {
-          logoUrl: json.logoUrl?.trim() || null,
-          domain: dom,
-          website: dom ? `https://${dom}` : null,
-          description: isGoodBio(json.description, companyName),
-          sourceUrl: apiUrl,
-        };
-      } catch { /* fall through */ }
+    const portalUrl = `https://jobs.smartrecruiters.com/${slug}`;
+    const page = await fetchBuf(portalUrl, 7000, 'text/html', 400_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const html = page.buf.toString('utf8');
+      const cands = extractLogoCandidates(html, `${portalUrl}/`);
+      const nonVendor = cands.find((c) => !/smartrecruiters\.com\/.*(?:favicon|sr-logo|default)/i.test(c.url));
+      const dom = extractOfficialWebsiteFromHtml(html, companyName);
+      const prof = extractCompanyProfile(html, portalUrl, companyName);
+      return {
+        logoUrl: nonVendor?.url ?? null,
+        domain: dom,
+        website: dom ? `https://${dom}` : null,
+        description: isGoodBio(prof.description, companyName),
+        sourceUrl: portalUrl,
+      };
     }
     return {};
   }
@@ -488,6 +565,7 @@ async function discoverDomainViaClearbit(companyName: string): Promise<{ domain:
     return null;
   }
   const variants = companyNameVariants(companyName);
+  const targetNorm = normalizeDomainCompanyName(companyName);
   const allowedLabels = new Set<string>();
   for (const v of variants) {
     const words = normalizeDomainCompanyName(v).split(' ').filter((w) => w.length >= 2);
@@ -497,18 +575,40 @@ async function discoverDomainViaClearbit(companyName: string): Promise<{ domain:
     if (words.length >= 2) allowedLabels.add(words.filter((w) => !/^(the|and|of|for)$/.test(w)).map((w) => w[0]).join(''));
   }
 
-  for (const s of suggestions.slice(0, 4)) {
+  // Sort exact normalized name matches first
+  const ranked = [...suggestions].sort((a, b) => {
+    const ea = normalizeDomainCompanyName(String(a.name ?? '')) === targetNorm ? 0 : 1;
+    const eb = normalizeDomainCompanyName(String(b.name ?? '')) === targetNorm ? 0 : 1;
+    return ea - eb;
+  });
+
+  for (const s of ranked.slice(0, 5)) {
     const dom = typeof s.domain === 'string' ? registrableDomain(s.domain.toLowerCase()) : '';
     if (!dom || isAtsHost(dom) || SOCIAL_HOSTS.test(dom)) continue;
-    const label = dom.split('.')[0];
-    const nameMatch = normalizeDomainCompanyName(String(s.name ?? '')) === normalizeDomainCompanyName(companyName);
-    if (!nameMatch && !allowedLabels.has(label)) continue;
-    // Verify homepage title matches company (strict anti-spoof guard)
+    const label = dom.split('.')[0].replace(/[^a-z0-9]/g, '');
+    const nameMatch = normalizeDomainCompanyName(String(s.name ?? '')) === targetNorm;
+    const labelMatch = allowedLabels.has(label);
+    if (!nameMatch && !labelMatch) continue;
+
+    // Fast path: Clearbit exact company name match + brand label match + live DNS
+    // (avoids corporate Akamai/Cloudflare WAF blocking bot homepage GETs).
+    if (nameMatch && labelMatch) {
+      try {
+        const ips = await dns.resolve4(dom);
+        if (ips.length > 0) return { domain: dom, website: `https://${dom}` };
+      } catch { /* fall through to HTTP probe */ }
+    }
+
+    // Standard path: verify homepage title matches company (strict anti-spoof guard)
     const page = await fetchBuf(`https://${dom}`, 5000, 'text/html', 250_000);
-    if (!page || page.status !== 200 || page.buf.length === 0) continue;
+    if (!page) continue;
+    if ((page.status === 403 || page.status === 429) && nameMatch) {
+      return { domain: dom, website: `https://${dom}` };
+    }
+    if (page.status !== 200 || page.buf.length === 0) continue;
     const html = page.buf.toString('utf8');
     const title = titleOf(html) ?? '';
-    if (isParkedTitle(title)) continue;
+    if (isParkedTitle(title, dom)) continue;
     if (variants.some((v) => looksLikeCompany(title, v, dom))) {
       return { domain: dom, website: `https://${dom}` };
     }
@@ -532,82 +632,102 @@ async function getPlaceholderHash(name: string, probeUrl: string): Promise<strin
 }
 
 async function resolveLogoImage(ctx: EnrichContext): Promise<{ buf: Buffer; mime: string; sourceUrl: string } | null> {
-  // 1. Official ATS logo
+  // 1. Official ATS logo (highest authority, directly uploaded by employer)
   if (ctx.atsLogoCandidate) {
     const img = await fetchBuf(ctx.atsLogoCandidate, 7000, 'image/*', 2_000_000);
     const info = img && img.status === 200 ? inspectImage(img.buf) : null;
-    if (img && info && isUsableLogo(info, 'icon')) {
+    if (img && info && (info.mime === 'image/svg+xml' ? img.buf.length >= 200 : info.width >= 32 && info.height >= 24)) {
       return { buf: img.buf, mime: info.mime, sourceUrl: ctx.atsLogoCandidate };
     }
   }
 
-  // 2. Wikidata P154 Commons official logo
-  if (ctx.wikidataLogoCandidate) {
-    const img = await fetchBuf(ctx.wikidataLogoCandidate, 8000, 'image/*', 2_000_000);
-    const info = img && img.status === 200 ? inspectImage(img.buf) : null;
-    if (img && info && isUsableLogo(info, 'og')) {
-      return { buf: img.buf, mime: info.mime, sourceUrl: ctx.wikidataLogoCandidate };
-    }
-  }
-
   const domain = ctx.company.domain?.trim() || extractDomainFromWebsiteUrl(ctx.company.website);
-  if (!domain) return null;
 
-  // 3. Direct /favicon.ico (fast, >=48px)
-  const favUrl = `https://${domain}/favicon.ico`;
-  const fav = await fetchBuf(favUrl, 4500, 'image/*', 500_000);
-  if (fav && fav.status === 200 && fav.buf.length > 0) {
-    const info = inspectImage(fav.buf);
-    if (info && (info.mime === 'image/x-icon' ? info.width >= 48 : isUsableLogo(info, 'icon'))) {
-      return { buf: fav.buf, mime: info.mime, sourceUrl: favUrl };
-    }
-  }
-
-  // 4. Official homepage icon / apple-touch-icon / og:image
-  const page = await fetchBuf(`https://${domain}`, 6000, 'text/html', 350_000);
-  if (page && page.status === 200 && page.buf.length > 0) {
-    const cands = extractLogoCandidates(page.buf.toString('utf8'), `https://${domain}/`);
-    for (const c of cands.slice(0, 4)) {
-      const img = await fetchBuf(c.url, 5000, 'image/*', 2_000_000);
-      const info = img && img.status === 200 ? inspectImage(img.buf) : null;
-      if (img && info && isUsableLogo(info, c.kind)) {
-        return { buf: img.buf, mime: info.mime, sourceUrl: c.url };
+  // 2. Direct /favicon.ico (fast, >=48px)
+  if (domain) {
+    const favUrl = `https://${domain}/favicon.ico`;
+    const fav = await fetchBuf(favUrl, 4500, 'image/*', 500_000);
+    if (fav && fav.status === 200 && fav.buf.length > 0) {
+      const info = inspectImage(fav.buf);
+      if (info && (info.mime === 'image/x-icon' ? info.width >= 48 : isUsableLogo(info, 'icon'))) {
+        return { buf: fav.buf, mime: info.mime, sourceUrl: favUrl };
       }
     }
-  }
 
-  // 5. Verified-domain high-res icon fallback (self-hosted into our own bucket, placeholder-guarded)
-  const providers = [
-    {
-      name: 'google-s2',
-      url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
-      probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
-    },
-    {
-      name: 'favicon-im',
-      url: `https://favicon.im/${encodeURIComponent(domain)}?larger=true`,
-      probe: 'https://favicon.im/no-such-company-8f3a1.liorvix.invalid?larger=true',
-    },
-    {
-      name: 'unavatar',
-      url: `https://unavatar.io/${encodeURIComponent(domain)}`,
-      probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
-    },
-  ];
-  for (const p of providers) {
-    if (providerBroken.has(p.name)) continue;
-    const r = await fetchBuf(p.url, 5000, 'image/*', 1_000_000);
-    if (!r || r.status !== 200 || r.buf.length === 0) continue;
-    const info = inspectImage(r.buf);
-    if (!info) continue;
-    const usable = info.mime === 'image/svg+xml'
-      ? r.buf.length >= 600
-      : info.width >= 32 && Math.abs(info.width - info.height) <= 4;
-    if (!usable) continue;
-    const ph = await getPlaceholderHash(p.name, p.probe);
-    const hash = createHash('sha256').update(r.buf).digest('hex');
-    if (ph && hash === ph) continue;
-    return { buf: r.buf, mime: info.mime, sourceUrl: p.url };
+    // 3. Official homepage icon / apple-touch-icon / og:image
+    const page = await fetchBuf(`https://${domain}`, 5500, 'text/html', 350_000);
+    if (page && page.status === 200 && page.buf.length > 0) {
+      const cands = extractLogoCandidates(page.buf.toString('utf8'), `https://${domain}/`);
+      for (const c of cands.slice(0, 4)) {
+        const img = await fetchBuf(c.url, 5000, 'image/*', 2_000_000);
+        const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+        if (img && info && isUsableLogo(info, c.kind)) {
+          return { buf: img.buf, mime: info.mime, sourceUrl: c.url };
+        }
+      }
+    }
+
+    // 4. Verified-domain high-res square icon (>=48px, self-hosted into our bucket, placeholder-guarded)
+    const providers = [
+      {
+        name: 'google-s2',
+        url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`,
+        probe: 'https://www.google.com/s2/favicons?domain=no-such-company-8f3a1.liorvix.invalid&sz=128',
+      },
+      {
+        name: 'favicon-im',
+        url: `https://favicon.im/${encodeURIComponent(domain)}?larger=true`,
+        probe: 'https://favicon.im/no-such-company-8f3a1.liorvix.invalid?larger=true',
+      },
+      {
+        name: 'unavatar',
+        url: `https://unavatar.io/${encodeURIComponent(domain)}`,
+        probe: 'https://unavatar.io/no-such-company-8f3a1.liorvix.invalid',
+      },
+      {
+        name: 'icon-horse',
+        url: `https://icon.horse/icon/${encodeURIComponent(domain)}`,
+        probe: 'https://icon.horse/icon/no-such-company-8f3a1.liorvix.invalid',
+      },
+    ];
+    let mediumFallback: { buf: Buffer; mime: string; sourceUrl: string } | null = null;
+    for (const p of providers) {
+      if (providerBroken.has(p.name)) continue;
+      const r = await fetchBuf(p.url, 5000, 'image/*', 1_000_000);
+      if (!r || r.status !== 200 || r.buf.length === 0) continue;
+      const info = inspectImage(r.buf);
+      if (!info) continue;
+      const ph = await getPlaceholderHash(p.name, p.probe);
+      const hash = createHash('sha256').update(r.buf).digest('hex');
+      if (ph && hash === ph) continue;
+      const isHiRes = info.mime === 'image/svg+xml'
+        ? r.buf.length >= 400
+        : info.width >= 48 && Math.abs(info.width - info.height) <= 8;
+      if (isHiRes) {
+        return { buf: r.buf, mime: info.mime, sourceUrl: p.url };
+      }
+      if (!mediumFallback && info.width >= 32 && Math.abs(info.width - info.height) <= 4) {
+        mediumFallback = { buf: r.buf, mime: info.mime, sourceUrl: p.url };
+      }
+    }
+
+    // 5. Wikidata P154 Wikimedia Commons official brand logo (accepts horizontal corporate wordmarks)
+    if (ctx.wikidataLogoCandidate) {
+      const img = await fetchBuf(ctx.wikidataLogoCandidate, 8000, 'image/*', 2_000_000);
+      const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+      if (img && info && (info.mime === 'image/svg+xml' ? img.buf.length >= 200 : info.width >= 32 && info.height >= 16)) {
+        return { buf: img.buf, mime: info.mime, sourceUrl: ctx.wikidataLogoCandidate };
+      }
+    }
+
+    if (mediumFallback) return mediumFallback;
+  } else if (ctx.wikidataLogoCandidate) {
+    // No domain yet, but Wikidata gave us the official Commons brand logo
+    const img = await fetchBuf(ctx.wikidataLogoCandidate, 8000, 'image/*', 2_000_000);
+    const info = img && img.status === 200 ? inspectImage(img.buf) : null;
+    if (img && info && (info.mime === 'image/svg+xml' ? img.buf.length >= 200 : info.width >= 32 && info.height >= 16)) {
+      return { buf: img.buf, mime: info.mime, sourceUrl: ctx.wikidataLogoCandidate };
+    }
   }
 
   return null;
@@ -793,17 +913,82 @@ async function main() {
       }
     }
 
+    // 2b. For higher-volume companies still missing domain/description after exact SPARQL,
+    // use Wikidata wbsearchentities + batched wbgetentities (catches "Takeda Pharmaceutical" -> Q899133)
+    const fallbackTargets = needWd.filter(
+      (ctx) => ctx.activeJobs >= 10 && (!ctx.company.domain || !ctx.company.description) && !ctx.company.wikidata_qid,
+    );
+    if (fallbackTargets.length > 0) {
+      console.log(`  [Stage 2b] Running Wikidata search fallback for ${fallbackTargets.length} companies (>=10 jobs)...`);
+      const qidByCtx = new Map<EnrichContext, string>();
+      await mapLimit(fallbackTargets, 12, async (ctx) => {
+        const qid = await searchWikidataFallback(ctx.company.name);
+        if (qid) qidByCtx.set(ctx, qid);
+      });
+      const entMap = await fetchWikidataEntitiesByQid([...new Set(qidByCtx.values())]);
+      for (const [ctx, qid] of qidByCtx) {
+        const hit = entMap.get(qid);
+        if (!hit) continue;
+        wdHits += 1;
+        const c = ctx.company;
+        const patch: Record<string, unknown> = {};
+        const hitDom = extractDomainFromWebsiteUrl(hit.website);
+        if (!c.domain && hitDom) {
+          patch.domain = hitDom;
+          patch.domain_source = 'curated';
+          wdDomains += 1;
+        }
+        if (!c.website && hitDom) patch.website = `https://${hitDom}`;
+        if (!c.wikidata_qid && hit.qid) patch.wikidata_qid = hit.qid;
+        if (!c.employees && hit.employees) {
+          patch.employees = hit.employees;
+          const band = deriveSizeBand(hit.employees);
+          if (!c.size_band && band) patch.size_band = band;
+        }
+        const commonsLogo = commonsUrlFromWikidata(hit.logoFile);
+        if (commonsLogo) {
+          ctx.wikidataLogoCandidate = commonsLogo;
+          wdP154 += 1;
+        }
+        if (hit.wikiTitle && !c.description) {
+          ctx.wikiTitle = hit.wikiTitle;
+          wikiSummaryQueue.push(ctx);
+        }
+        if (Object.keys(patch).length > 0 && (await updateCompany(sb, c.id, patch))) {
+          Object.assign(c, patch);
+        }
+      }
+    }
+
+    // 2c. Direct Wikipedia REST summary for wikiSummaryQueue + any remaining >=5-job company
+    const directWikiTargets = needWd.filter((ctx) => !ctx.company.description && !ctx.wikiTitle && ctx.activeJobs >= 5);
     let wikiBios = 0;
     await mapLimit(wikiSummaryQueue, 16, async (ctx) => {
       if (ctx.company.description || !ctx.wikiTitle) return;
-      const summary = await fetchWikipediaSummary(ctx.wikiTitle);
-      const bio = isGoodBio(summary, ctx.company.name);
+      const summary = await fetchWikipediaSummary(ctx.wikiTitle, false);
+      const bio = isGoodBio(summary?.extract, ctx.company.name);
       if (!bio) return;
       const patch = {
         description: bio,
         profile_status: 'ok',
         enrichment_source: 'wikipedia',
-        profile_source_url: `https://en.wikipedia.org/wiki/${encodeURIComponent(ctx.wikiTitle)}`,
+        profile_source_url: summary!.pageUrl,
+      };
+      if (await updateCompany(sb, ctx.company.id, patch)) {
+        Object.assign(ctx.company, patch);
+        wikiBios += 1;
+      }
+    });
+    await mapLimit(directWikiTargets, 16, async (ctx) => {
+      if (ctx.company.description) return;
+      const summary = await fetchWikipediaSummary(ctx.company.name, true);
+      const bio = isGoodBio(summary?.extract, ctx.company.name);
+      if (!bio) return;
+      const patch = {
+        description: bio,
+        profile_status: 'ok',
+        enrichment_source: 'wikipedia',
+        profile_source_url: summary!.pageUrl,
       };
       if (await updateCompany(sb, ctx.company.id, patch)) {
         Object.assign(ctx.company, patch);

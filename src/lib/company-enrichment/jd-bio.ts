@@ -2,7 +2,7 @@ import { isUsableCompanyDescription } from './normalize';
 import { isUsableSiteDescription } from './site';
 
 const ABOUT_HEADING_RE =
-  /^(?:about\s+(?:us|the\s+company|our\s+company|.{2,60})|who\s+we\s+are|company\s+overview|our\s+company|our\s+mission)\s*:?\s*$/i;
+  /^(?:about\s+(?:us|the\s+company|our\s+company|.{2,60})|who\s+we\s+are|company\s+(?:overview|description)|our\s+company|our\s+mission|über\s+uns|unternehmensbeschreibung|wer\s+wir\s+sind|qui\s+sommes[- ]nous|à\s+propos(?:\s+de\s+.{2,50})?|over\s+ons|om\s+oss|sobre\s+nosotros|chi\s+siamo|会社概要|企業概要|회사\s*소개)\s*:?\s*$/i;
 
 const ROLE_OR_NOISE_RE =
   /\b(?:you\s+will|your\s+responsibilities|key\s+responsibilities|qualifications|requirements|minimum\s+qualifications|preferred\s+qualifications|what\s+you['’]ll\s+do|in\s+this\s+role|as\s+(?:a|an)\s+[a-z\s]{2,30}\s+you|equal\s+opportunity\s+employer|eoe|pay\s+range|base\s+salary|salary\s+range|compensation\s+range|benefits\s+include|401\(k\)|apply\s+now|(?:we\s+are|is)\s+looking\s+for|(?:is|we\s+are)\s+seeking\s+(?:a|an)|has\s+an\s+exciting\s+opportunity|the\s+ideal\s+candidate|all\s+qualified\s+applicants|the\s+mission\s+of\s+the)\b/i;
