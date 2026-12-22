@@ -25,8 +25,8 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 loadDotenv({ path: process.env.DOTENV_CONFIG_PATH || '.env.local' });
 
-const BATCH_SIZE = 500;
-const PAGE_SIZE = 1000;
+const BATCH_SIZE = 1000;
+const PAGE_SIZE = 2000;
 const DEFAULT_DRY_RUN_LIMIT = 20_000;
 
 interface CandidateRow {
@@ -36,6 +36,7 @@ interface CandidateRow {
   job_function?: string | null;
   source_system?: string | null;
   direction_code?: string | null;
+  direction_origin?: string | null;
 }
 
 function hasFlag(name: string): boolean {
@@ -82,6 +83,10 @@ async function main(): Promise<void> {
       throw new Error(`无效 --shard 范围: ${shardArg}`);
     }
   }
+  const minId = Number.parseInt(argument('min-id') ?? '', 10);
+  const maxId = Number.parseInt(argument('max-id') ?? '', 10);
+  const hasMinId = Number.isFinite(minId) && minId > 0;
+  const hasMaxId = Number.isFinite(maxId) && maxId > 0;
   const parsedLimit = Number.parseInt(argument('limit') ?? '', 10);
   const maxRows = Number.isFinite(parsedLimit) && parsedLimit > 0
     ? parsedLimit
@@ -96,7 +101,7 @@ async function main(): Promise<void> {
 
   const client = getSupabaseClient();
   let schemaReady = true;
-  let lastId = 0;
+  let lastId = hasMinId ? minId - 1 : 0;
   let scanned = 0;
   let classified = 0;
   let skipped = 0;
@@ -118,10 +123,10 @@ async function main(): Promise<void> {
     if (maxRows > 0 && scanned >= maxRows) break;
     const take = maxRows > 0 ? Math.min(PAGE_SIZE, maxRows - scanned) : PAGE_SIZE;
     const selectColumns = schemaReady
-      ? 'id,title,direction,job_function,source_system,direction_code'
+      ? 'id,title,direction,job_function,source_system,direction_code,direction_origin'
       : 'id,title,direction,job_function,source_system';
 
-    const { data, error } = await client
+    let query = client
       .from('jobs_v3')
       .select(selectColumns)
       .eq('is_active', true)
@@ -129,6 +134,10 @@ async function main(): Promise<void> {
       .gt('id', lastId)
       .order('id', { ascending: true })
       .limit(take);
+    if (hasMaxId) {
+      query = query.lte('id', maxId);
+    }
+    const { data, error } = await query;
 
     if (error) {
       if (schemaReady && isMissingColumn(error)) {
@@ -181,6 +190,14 @@ async function main(): Promise<void> {
       byCode[result.directionCode] = (byCode[result.directionCode] ?? 0) + 1;
       byOrigin[result.directionOrigin] = (byOrigin[result.directionOrigin] ?? 0) + 1;
       classified += 1;
+
+      const unchanged = row.direction_code === result.directionCode
+        && row.direction_origin === result.directionOrigin
+        && (!updateLegacyDirection || row.direction === result.direction);
+      if (unchanged) {
+        skipped += 1;
+        continue;
+      }
 
       if (result.directionOrigin === 'rule' && ruleSamples.length < sampleLimit) {
         ruleSamples.push({
