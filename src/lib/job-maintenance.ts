@@ -11,6 +11,7 @@ import { detectPollutedDescription } from '@/lib/job-description-quality';
 import { parseGreenhouseTarget } from '@/lib/job-description-enrichment';
 import { hasMatchingPhenomDetailPayload } from '@/lib/job-connectors/fetch';
 import { isRegisteredPhenomJobUrl } from '@/lib/job-connectors/company-profiles';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { jobWriteTable } from '@/lib/job-write-source';
 
 interface LinkCandidate {
@@ -30,6 +31,7 @@ interface LinkCandidate {
   experience_max_years: number | null;
   experience_text: string | null;
   region: string | null;
+  sponsorship: string | null;
 }
 
 interface LinkCheckState {
@@ -282,7 +284,7 @@ export async function maintainJobLifecycle(options: {
     ? { data: [], error: null }
     : await client
       .from(jobWriteTable())
-      .select('id,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region')
+      .select('id,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region,sponsorship')
       .in('id', jobIds)
       .eq('is_active', true)
       .not('job_url', 'is', null);
@@ -302,6 +304,7 @@ export async function maintainJobLifecycle(options: {
     experience_max_years: job.experience_max_years,
     experience_text: job.experience_text,
     region: job.region,
+    sponsorship: job.sponsorship,
     source_system: job.source_system,
     field_evidence: job.field_evidence,
   })) as LinkCandidate[];
@@ -375,6 +378,32 @@ export async function maintainJobLifecycle(options: {
             jobPatch.experience_min_years = experience.min;
             jobPatch.experience_max_years = experience.max;
             jobPatch.experience_text = experience.text;
+          }
+        }
+        if (officialContent && (!job.sponsorship || job.sponsorship.trim().toLowerCase() === 'unknown')) {
+          const parsedSponsor = parseSponsorshipFromText(officialContent);
+          if (parsedSponsor.state !== 'unknown') {
+            jobPatch.sponsorship = parsedSponsor.state;
+            const baseEvidence = (jobPatch.field_evidence as Record<string, unknown> | undefined) || job.field_evidence || {};
+            const existingFields = baseEvidence.fields && typeof baseEvidence.fields === 'object' && !Array.isArray(baseEvidence.fields)
+              ? baseEvidence.fields as Record<string, unknown>
+              : {};
+            jobPatch.field_evidence = {
+              ...baseEvidence,
+              version: typeof baseEvidence.version === 'number' ? baseEvidence.version : 1,
+              fields: {
+                ...existingFields,
+                sponsorship: {
+                  status: 'verified',
+                  source: 'official_link_description',
+                  evidence_url: page.url,
+                  evidence_kind: 'official_detail_page',
+                  verified_at: new Date().toISOString(),
+                  reason: parsedSponsor.reason,
+                  ...(parsedSponsor.quote ? { quote: parsedSponsor.quote } : {}),
+                },
+              },
+            };
           }
         }
         if (officialDetails?.location && isMissingLocationText(job.region)) {

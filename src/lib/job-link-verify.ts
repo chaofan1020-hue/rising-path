@@ -11,6 +11,7 @@ import { isDisplayableJobDescription } from '@/lib/job-content';
 import { isMissingLocationText } from '@/lib/job-location';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { jobWriteTable } from '@/lib/job-write-source';
 
@@ -49,6 +50,8 @@ export interface JobLinkVerifyTarget {
   region?: unknown;
   posted_at?: unknown;
   source_system?: unknown;
+  sponsorship?: unknown;
+  field_evidence?: unknown;
 }
 
 export interface JobLinkCheckSummary {
@@ -253,6 +256,35 @@ export async function verifyJobLink(
     const detailPatch: Record<string, unknown> = {};
     if (officialDetails?.description && officialDetails.description.length >= 160 && contentNeedsRefresh) {
       detailPatch.description = officialDetails.description;
+    }
+    const existingSponsor = typeof job.sponsorship === 'string' ? job.sponsorship.trim().toLowerCase() : '';
+    const sponsorTextSource = officialDetails?.description || (typeof job.description === 'string' ? job.description : '');
+    if ((!existingSponsor || existingSponsor === 'unknown') && sponsorTextSource) {
+      const parsedSponsor = parseSponsorshipFromText(sponsorTextSource);
+      if (parsedSponsor.state !== 'unknown') {
+        detailPatch.sponsorship = parsedSponsor.state;
+        const baseEv = job.field_evidence && typeof job.field_evidence === 'object' && !Array.isArray(job.field_evidence)
+          ? (job.field_evidence as Record<string, unknown>)
+          : { version: 1 };
+        const baseFields = baseEv.fields && typeof baseEv.fields === 'object' && !Array.isArray(baseEv.fields)
+          ? (baseEv.fields as Record<string, unknown>)
+          : {};
+        detailPatch.field_evidence = {
+          ...baseEv,
+          fields: {
+            ...baseFields,
+            sponsorship: {
+              status: 'verified',
+              source: 'official_link_description',
+              evidence_url: page.url,
+              evidence_kind: 'official_detail_page',
+              verified_at: checkedAt,
+              reason: parsedSponsor.reason,
+              ...(parsedSponsor.quote ? { quote: parsedSponsor.quote } : {}),
+            },
+          },
+        };
+      }
     }
     if (officialDetails?.requirements && !job.requirements) detailPatch.requirements = officialDetails.requirements;
     if (officialDetails?.responsibilities && !job.responsibilities) detailPatch.responsibilities = officialDetails.responsibilities;

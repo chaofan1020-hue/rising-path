@@ -136,6 +136,48 @@ const noNestedEvidence = toJobPayload(
 eq('official deadline survives missing nested field_evidence', noNestedEvidence.valid_through, '2027-02-28T23:59:59.000Z');
 eq('official deadline_source survives missing nested field_evidence', noNestedEvidence.deadline_source, 'official_payload');
 
+// 6. Verified sponsorship (`no` / `yes`) survives a list-only feed poll that sends `unknown`
+const preservedSponsorNo = toJobPayload(
+  feedRecord({ description: null, sponsorship: 'unknown' }),
+  maintainedJob({
+    description: '• This position is not eligible for Visa sponsorship • Posting Location: Beaufort, SC',
+    sponsorship: 'no',
+    field_evidence: {
+      version: 1,
+      fields: {
+        sponsorship: {
+          status: 'verified',
+          source: 'official_description',
+          reason: 'explicit_no',
+          quote: 'This position is not eligible for Visa sponsorship',
+        },
+      },
+    },
+  }),
+);
+eq('verified sponsorship=no survives feed poll with unknown', preservedSponsorNo.sponsorship, 'no');
+
+// 7. When existing row had description with explicit refusal but sponsorship was stuck at unknown,
+//    toJobPayload derives sponsorship=no and records verified evidence.
+const derivedSponsorNo = toJobPayload(
+  feedRecord({ description: null, sponsorship: 'unknown' }),
+  maintainedJob({
+    description: 'Wells Fargo is hiring a Personal Banker in Beaufort, SC. This position is not eligible for Visa sponsorship. Apply online today for full consideration.',
+    sponsorship: 'unknown',
+  }),
+);
+eq('preserved description derives sponsorship=no', derivedSponsorNo.sponsorship, 'no');
+const derivedEv = (derivedSponsorNo.field_evidence?.fields as Record<string, { status?: string; reason?: string }> | undefined)?.sponsorship;
+eq('derived sponsorship evidence status is verified', derivedEv?.status, 'verified');
+eq('derived sponsorship evidence reason is explicit_no', derivedEv?.reason, 'explicit_no');
+
+// 8. Explicit incoming sponsorship still replaces stored value
+const replacedSponsor = toJobPayload(
+  feedRecord({ sponsorship: 'yes' }),
+  maintainedJob({ sponsorship: 'no' }),
+);
+eq('explicit incoming sponsorship wins', replacedSponsor.sponsorship, 'yes');
+
 if (failures.length > 0) {
   console.log(`FAILED (${failures.length})`);
   for (const failure of failures) console.log(`  - ${failure}`);

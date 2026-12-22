@@ -36,6 +36,8 @@ const VERIFY_COLUMNS = [
   'region',
   'posted_at',
   'source_system',
+  'sponsorship',
+  'field_evidence',
   'is_active',
 ].join(',');
 

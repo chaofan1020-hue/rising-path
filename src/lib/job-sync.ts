@@ -6,6 +6,7 @@ import { jobWriteTable } from '@/lib/job-write-source';
 import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
 import { deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 import { isMissingLocationText } from '@/lib/job-location';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -172,6 +173,7 @@ export interface ExistingJob {
   salary_source?: string | null;
   location_source?: string | null;
   field_evidence?: Record<string, unknown> | null;
+  sponsorship?: string | null;
   description?: string | null;
   overview?: string | null;
   responsibilities?: string | null;
@@ -547,6 +549,50 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
     payload.deadline_source = existingDeadlineSource;
   }
 
+  // Same protection for sponsorship: list-only feeds (e.g. Workday) routinely
+  // re-sync without description, producing incoming `sponsorship: 'unknown'`.
+  // Never wipe a previously verified `yes`/`no` back to `unknown`, and when the
+  // preserved description explicitly states sponsorship eligibility, derive it
+  // so listing cards and detail drawers stay consistent.
+  const incomingSponsor = typeof payload.sponsorship === 'string' ? payload.sponsorship.trim().toLowerCase() : '';
+  const existingSponsor = typeof existing?.sponsorship === 'string' ? existing.sponsorship.trim().toLowerCase() : '';
+  const existingSponsorEv = (existing?.field_evidence?.fields as Record<string, { status?: unknown }> | undefined)?.sponsorship;
+  if ((!incomingSponsor || incomingSponsor === 'unknown')
+    && (existingSponsor === 'yes' || existingSponsor === 'no')
+    && existingSponsorEv?.status !== 'rejected_legacy') {
+    payload.sponsorship = existingSponsor;
+  }
+  const resolvedSponsor = typeof payload.sponsorship === 'string' ? payload.sponsorship.trim().toLowerCase() : '';
+  if ((!resolvedSponsor || resolvedSponsor === 'unknown')
+    && typeof payload.description === 'string'
+    && isDisplayableJobDescription(payload.description)) {
+    const parsedSponsor = parseSponsorshipFromText(payload.description);
+    if (parsedSponsor.state !== 'unknown') {
+      payload.sponsorship = parsedSponsor.state;
+      const baseEv = (payload.field_evidence && typeof payload.field_evidence === 'object' && !Array.isArray(payload.field_evidence))
+        ? payload.field_evidence
+        : { version: 1 };
+      const baseFields = (baseEv.fields && typeof baseEv.fields === 'object' && !Array.isArray(baseEv.fields))
+        ? (baseEv.fields as Record<string, unknown>)
+        : {};
+      payload.field_evidence = {
+        ...baseEv,
+        fields: {
+          ...baseFields,
+          sponsorship: {
+            status: 'verified',
+            source: 'official_description',
+            evidence_url: payload.job_url || payload.source_url || null,
+            evidence_kind: 'official_detail_page',
+            verified_at: new Date().toISOString(),
+            reason: parsedSponsor.reason,
+            ...(parsedSponsor.quote ? { quote: parsedSponsor.quote } : {}),
+          },
+        },
+      };
+    }
+  }
+
   if (existing && isDisplayableJobDescription(existing.description) && payload.description === existing.description) {
     // Routine sync where description did not change: keep existing stored
     // requirements_structured (including any historical llm or native-v2 data).
@@ -667,7 +713,7 @@ export async function syncJobRecords(
   // that record before inserting so the unique source/id index remains useful.
   for (const batch of chunks(externalIds, EXISTING_EXTERNAL_ID_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('external_job_id', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('external_job_id', batch),
       '查询岗位外部 ID',
     );
     if (error) throw new Error(`查询岗位外部 ID 失败: ${error.message}`);
@@ -694,7 +740,7 @@ export async function syncJobRecords(
   // oversized URL that surfaces as a generic fetch failure.
   for (const batch of chunks(urls, EXISTING_JOB_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, field_evidence, is_active, is_closed').in('job_url', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('job_url', batch),
       '查询岗位',
     );
     if (error) throw new Error(`查询岗位失败: ${error.message}`);

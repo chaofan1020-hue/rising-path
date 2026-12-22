@@ -14,6 +14,7 @@ import {
 } from '@/lib/job-connectors/utils';
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
+import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recordJobSyncRunProgress } from '@/lib/job-sync-dashboard';
 
@@ -41,6 +42,7 @@ type Job = {
   valid_through: string | null;
   posted_at: string | null;
   deadline_source: string | null;
+  sponsorship: string | null;
   field_evidence: Record<string, unknown> | null;
 };
 
@@ -302,6 +304,18 @@ function preparePatch(
     fields.push('posted_at');
   }
 
+  const currentSponsor = text(job.sponsorship).toLowerCase();
+  let parsedSponsor: ReturnType<typeof parseSponsorshipFromText> | null = null;
+  if ((!currentSponsor || currentSponsor === 'unknown') && (details.description || job.description)) {
+    const parsed = parseSponsorshipFromText(details.description || job.description);
+    if (parsed.state !== 'unknown') {
+      parsedSponsor = parsed;
+      patch.sponsorship = parsed.state;
+      fields.push('sponsorship');
+      fieldSources.sponsorship = 'official_link_description';
+    }
+  }
+
   const now = new Date().toISOString();
   const previousFields = job.field_evidence?.fields && typeof job.field_evidence.fields === 'object' && !Array.isArray(job.field_evidence.fields)
     ? job.field_evidence.fields as Record<string, unknown>
@@ -314,6 +328,12 @@ function preparePatch(
       evidence_url: pageUrl,
       evidence_kind: 'official_detail_page',
       verified_at: now,
+      ...(field === 'sponsorship' && parsedSponsor
+        ? {
+          reason: parsedSponsor.reason,
+          ...(parsedSponsor.quote ? { quote: parsedSponsor.quote } : {}),
+        }
+        : {}),
     };
   }
   if (reviewMissingFields) {
@@ -365,7 +385,7 @@ async function activeCompanyJobs(
   for (;;) {
     let query = client
       .from('jobs_v3')
-      .select('id,external_job_id,title,company,job_url,description,requirements,responsibilities,region,location_source,workplace_type,employment_category,job_type,experience_min_years,experience_max_years,experience_text,salary_range,salary_source,valid_through,deadline_source,posted_at,field_evidence')
+      .select('id,external_job_id,title,company,job_url,description,requirements,responsibilities,region,location_source,workplace_type,employment_category,job_type,experience_min_years,experience_max_years,experience_text,salary_range,salary_source,valid_through,deadline_source,posted_at,sponsorship,field_evidence')
       .eq('source_system', 'collector_feed')
       .eq('company', company)
       .eq('is_active', true)
