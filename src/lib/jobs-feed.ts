@@ -668,7 +668,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     ? resolvedDeadline
     : null;
   const feedSourceType = text(item.source_evidence?.source_type || item.source_type).toLowerCase();
-  const officialFeedPayload = /(?:official[_ -]?ats|oracle[_ -]?hcm|greenhouse|lever|ashby|workday|smartrecruiters|icims|taleo|successfactors|mckinsey|amazon|apple|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
+  const officialFeedPayload = /(?:official[_ -]?ats|oracle[_ -]?hcm|greenhouse|lever|ashby|teamtailor|recruitee|breezy|workday|smartrecruiters|icims|taleo|successfactors|mckinsey|amazon|apple|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
   const officialDescriptionTrusted = Boolean(description) && (officialFeedPayload || hasOfficialCompanyHost(company, sourceUrl));
 
   let salary = normalizeSalary(item, company, sourceUrl);

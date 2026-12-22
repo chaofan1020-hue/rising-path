@@ -28,7 +28,15 @@ VENDOR_BASE = {
     "greenhouse": "https://boards.greenhouse.io/{token}",
     "lever": "https://jobs.lever.co/{token}",
     "ashby": "https://jobs.ashbyhq.com/{token}",
+    "teamtailor": "https://{token}.teamtailor.com/jobs",
+    "recruitee": "https://{token}.recruitee.com/",
+    "breezy": "https://{token}.breezy.hr/",
 }
+
+# X2-3 (E5): per-adapter instant kill-switch (comma-separated vendor names, e.g. "breezy").
+BULK_DISABLED_VENDORS = frozenset(
+    v.strip().lower() for v in os.getenv("BULK_DISABLED_VENDORS", "").split(",") if v.strip()
+)
 
 BULK_BOARDS_ENABLED = os.getenv("BULK_BOARDS_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 BULK_BOARD_WRITE = os.getenv("BULK_BOARD_WRITE", "false").lower() in {"1", "true", "yes", "on"}
@@ -79,6 +87,12 @@ BULK_GH_DELTA_MIN_JOBS = int(os.getenv("BULK_GH_DELTA_MIN_JOBS", "") or 500)
 BULK_GH_DELTA_MAX_DETAILS = int(os.getenv("BULK_GH_DELTA_MAX_DETAILS", "") or 60)
 BULK_GH_DELTA_CONCURRENCY = int(os.getenv("BULK_GH_DELTA_CONCURRENCY", "") or 6)
 
+# X2-3 (E5): Breezy /json listing omits descriptions; hydrate only new/updated/missing-body
+# postings via their public JobPosting JSON-LD detail page (bounded per tick).
+BULK_BREEZY_DELTA_ENABLED = os.getenv("BULK_BREEZY_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_BREEZY_DELTA_MAX_DETAILS = int(os.getenv("BULK_BREEZY_DELTA_MAX_DETAILS", "") or 25)
+BULK_BREEZY_DELTA_CONCURRENCY = int(os.getenv("BULK_BREEZY_DELTA_CONCURRENCY", "") or 4)
+
 # X1-1 (O1): per-vendor aggregate rate-limit protection across N concurrent shards.
 # Empirically measured 2026-12-21 on 47.83.172.45: Greenhouse enforces ~500 req/min
 # per IP (429 tripped at req #498 in 26.8s); Ashby (329/min) and Lever (207/min)
@@ -89,6 +103,9 @@ VENDOR_AGGREGATE_SPACING = {
     "greenhouse": float(os.getenv("BULK_GH_AGGREGATE_SPACING", "") or 0.125),
     "ashby": float(os.getenv("BULK_ASHBY_AGGREGATE_SPACING", "") or 0.10),
     "lever": float(os.getenv("BULK_LEVER_AGGREGATE_SPACING", "") or 0.20),
+    "teamtailor": float(os.getenv("BULK_TEAMTAILOR_AGGREGATE_SPACING", "") or 0.15),
+    "recruitee": float(os.getenv("BULK_RECRUITEE_AGGREGATE_SPACING", "") or 0.50),
+    "breezy": float(os.getenv("BULK_BREEZY_AGGREGATE_SPACING", "") or 0.25),
 }
 
 
@@ -247,9 +264,17 @@ def _board_source(board: AtsBoard, fetch_content: bool = True) -> tuple[str, dic
         config = {"board_token": board.token, "fetch_content": fetch_content}
     elif board.vendor == "lever":
         config = {"site": board.token}
+    elif board.vendor in {"teamtailor", "recruitee", "breezy"}:
+        config = {"slug": board.token}
     else:
         config = {"board_name": board.token}
     return source_url, config
+
+
+def _use_breezy_delta(board: Any, *, enabled: bool | None = None) -> bool:
+    if enabled is None:
+        enabled = BULK_BREEZY_DELTA_ENABLED
+    return bool(enabled) and getattr(board, "vendor", None) == "breezy"
 
 
 def _wants_content(board: AtsBoard) -> bool:
@@ -311,9 +336,13 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             # X1-2 (O3): big Greenhouse boards fetch lightweight list first and
             # hydrate only new/updated/missing-body job IDs via single-job API.
             use_gh_delta = _use_gh_delta(board, fetch_content)
+            use_breezy_delta = _use_breezy_delta(board)
             if use_gh_delta:
                 effective_fetch_content = False
                 etag_mode = "delta"
+            elif use_breezy_delta:
+                effective_fetch_content = False
+                etag_mode = "breezy_delta"
             else:
                 # The bulk lane calls this with fetch_content=False for every vendor,
                 # but a list-only Greenhouse poll cannot produce a description at all.
@@ -421,6 +450,33 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                                 existing_item = known.find(None, ext_id, company.id) if ext_id else None
                                 if existing_item is None or not (existing_item.description and existing_item.description.strip()):
                                     jobs_to_write.append(raw)
+                elif use_breezy_delta and hasattr(connector, "fetch_job_details"):
+                    delta_candidates = []
+                    for raw in raw_jobs:
+                        ext_id = str(raw.external_job_id) if raw.external_job_id else None
+                        existing_item = known.find(None, ext_id, company.id) if ext_id else None
+                        if _needs_gh_detail(raw, existing_item):
+                            delta_candidates.append(raw)
+                    max_details = max(1, BULK_BREEZY_DELTA_MAX_DETAILS)
+                    delta_batch = delta_candidates[:max_details]
+                    delta_remaining = max(0, len(delta_candidates) - len(delta_batch))
+                    if delta_batch:
+                        hydrated = asyncio.run(
+                            connector.fetch_job_details(
+                                delta_batch,
+                                concurrency=BULK_BREEZY_DELTA_CONCURRENCY,
+                            )
+                        )
+                        delta_fetched = len(hydrated)
+                        for raw in delta_batch:
+                            ext_id = str(raw.external_job_id) if raw.external_job_id else None
+                            detail_raw = hydrated.get(ext_id) if ext_id else None
+                            if detail_raw is not None:
+                                jobs_to_write.append(detail_raw)
+                            else:
+                                existing_item = known.find(None, ext_id, company.id) if ext_id else None
+                                if existing_item is None or not (existing_item.description and existing_item.description.strip()):
+                                    jobs_to_write.append(raw)
                 else:
                     jobs_to_write = list(raw_jobs)
 
@@ -459,7 +515,10 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 # request does carry one (or delta hydrated it), the row is no
                 # longer a shell, so the flag is recomputed rather than sticky.
                 has_body = bool(raw.description and raw.description.strip())
-                job.is_list_only = (not (effective_fetch_content or use_gh_delta)) or not has_body
+                if board.vendor == "greenhouse":
+                    job.is_list_only = (not (effective_fetch_content or use_gh_delta)) or not has_body
+                else:
+                    job.is_list_only = not has_body
                 if created:
                     new_count += 1
                 elif before != (
@@ -590,7 +649,14 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
     }
 
 
-VENDOR_SPACING = {"greenhouse": 0.1, "ashby": 0.25, "lever": 0.5}
+VENDOR_SPACING = {
+    "greenhouse": 0.1,
+    "ashby": 0.25,
+    "lever": 0.5,
+    "teamtailor": 0.25,
+    "recruitee": 0.5,
+    "breezy": 0.4,
+}
 
 # A tick must finish inside its 60 s beat. One very large board used to hold the
 # whole tick open: measured 2026-12-01, greenhouse/spacex (3,219 jobs) took 89.7 s,
@@ -617,7 +683,9 @@ JITTER_FRACTION = float(os.getenv("BULK_INTERVAL_JITTER", "") or 0.08)
 # 2026-12-01 against live boards: greenhouse (listing and content=true), lever
 # (3/3 sampled), ashby. A 304 costs one round-trip and zero bytes, versus 2.7-54 MB
 # for the full board, so unchanged boards stop costing bandwidth.
-ETAG_VENDORS = frozenset(os.getenv("BULK_ETAG_VENDORS", "greenhouse,lever,ashby").split(","))
+ETAG_VENDORS = frozenset(
+    os.getenv("BULK_ETAG_VENDORS", "greenhouse,lever,ashby,teamtailor,recruitee,breezy").split(",")
+)
 ETAG_TTL_SECONDS = 7 * 24 * 3600
 # Safety net: every Nth poll for a board ignores the cached etag and downloads the
 # whole payload again. A 304 is authoritative by protocol, but if a vendor ever
@@ -735,6 +803,8 @@ def poll_due_boards(
                 AtsBoard.status == "active",
                 AtsBoard.next_poll_at <= datetime.now(timezone.utc),
             )
+            if BULK_DISABLED_VENDORS:
+                stmt = stmt.where(AtsBoard.vendor.notin_(BULK_DISABLED_VENDORS))
             if is_sharded:
                 stmt = stmt.where(
                     text("mod(abs(hashtext(ats_boards.token)::bigint), :shard_count) = :shard").bindparams(

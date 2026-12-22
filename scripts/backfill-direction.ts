@@ -70,6 +70,18 @@ async function main(): Promise<void> {
   const write = hasFlag('write') && !hasFlag('dry-run');
   const redo = hasFlag('redo');
   const updateLegacyDirection = hasFlag('update-legacy-direction');
+  const shardArg = argument('shard');
+  let shardIdx = 0;
+  let shardTotal = 1;
+  if (shardArg) {
+    const m = /^(\d+)\/(\d+)$/.exec(shardArg);
+    if (!m) throw new Error(`无效 --shard 参数: ${shardArg}（示例 --shard=0/4）`);
+    shardIdx = Number.parseInt(m[1], 10);
+    shardTotal = Number.parseInt(m[2], 10);
+    if (shardTotal < 1 || shardIdx < 0 || shardIdx >= shardTotal) {
+      throw new Error(`无效 --shard 范围: ${shardArg}`);
+    }
+  }
   const parsedLimit = Number.parseInt(argument('limit') ?? '', 10);
   const maxRows = Number.isFinite(parsedLimit) && parsedLimit > 0
     ? parsedLimit
@@ -145,6 +157,9 @@ async function main(): Promise<void> {
     }> = [];
 
     for (const row of rows) {
+      if (shardTotal > 1 && row.id % shardTotal !== shardIdx) {
+        continue;
+      }
       const legacy = (row.direction ?? '').trim() || 'empty';
       legacyByDirection[legacy] = (legacyByDirection[legacy] ?? 0) + 1;
 
@@ -196,6 +211,9 @@ async function main(): Promise<void> {
         if (applyError) throw new Error(`apply_direction 失败：${applyError.message}`);
         written += typeof applied === 'number' ? applied : chunk.length;
       }
+    }
+    if (scanned % 25_000 === 0) {
+      console.error(`[direction shard=${shardIdx}/${shardTotal}] scanned=${scanned} classified=${classified} written=${written}`);
     }
   }
 

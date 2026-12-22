@@ -95,7 +95,9 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
     if m_days:
         days = min(max(int(m_days.group(1)), 1), 3650)
         return (ref - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    iso_candidate = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    iso_candidate = re.sub(r"\s+(?:UTC|GMT)$", "+00:00", raw, flags=re.IGNORECASE)
+    if iso_candidate.endswith("Z"):
+        iso_candidate = iso_candidate[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(iso_candidate)
         if dt.tzinfo is None:
@@ -5531,8 +5533,574 @@ class IBMCareersConnector(Connector):
         return jobs
 
 
+class TeamtailorConnector(Connector):
+    """X2-3 (E5): Public Teamtailor JSON Feed 1.1 adapter with embedded schema.org JobPosting."""
+
+    default_max_pages = 20
+
+    _EMPLOYMENT_MAP = {
+        "FULL_TIME": "Full-time",
+        "PART_TIME": "Part-time",
+        "CONTRACTOR": "Contract",
+        "TEMPORARY": "Temporary",
+        "INTERN": "Internship",
+        "VOLUNTEER": "Volunteer",
+        "PER_DIEM": "Per Diem",
+        "OTHER": None,
+    }
+
+    @staticmethod
+    def _parse_locations(job_location: Any) -> tuple[str | None, list[str]]:
+        if not job_location:
+            return None, []
+        entries = job_location if isinstance(job_location, list) else [job_location]
+        formatted: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            addr = entry.get("address") if isinstance(entry.get("address"), dict) else entry
+            if not isinstance(addr, dict):
+                continue
+            parts: list[str] = []
+            for key in ("addressLocality", "addressRegion", "addressCountry"):
+                val = addr.get(key)
+                if isinstance(val, dict):
+                    val = val.get("name") or val.get("value")
+                text = str(val or "").strip(" ,;|")
+                if text and text.casefold() not in {p.casefold() for p in parts}:
+                    parts.append(text)
+            if parts:
+                formatted.append(", ".join(parts))
+        unique = list(dict.fromkeys(formatted))
+        if not unique:
+            return None, []
+        return unique[0], unique[1:]
+
+    @classmethod
+    def _normalize_employment(cls, raw: Any) -> str | None:
+        if isinstance(raw, list):
+            raw = next((item for item in raw if str(item or "").strip()), None)
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        upper = re.sub(r"[\s-]+", "_", text.upper())
+        if upper in cls._EMPLOYMENT_MAP:
+            return cls._EMPLOYMENT_MAP[upper]
+        return text
+
+    @classmethod
+    def _build_raw_job(cls, slug: str, source_url: str, item: dict[str, Any]) -> RawJob | None:
+        jp = item.get("_jobposting") if isinstance(item.get("_jobposting"), dict) else {}
+        ident = jp.get("identifier") if isinstance(jp.get("identifier"), dict) else {}
+        ext_id = str(ident.get("value") or item.get("id") or "").strip()
+        if not ext_id:
+            return None
+        title = str(item.get("title") or jp.get("title") or "").strip()
+        if not title:
+            return None
+        url = str(item.get("url") or source_url).strip()
+        description = _decode_official_html_text(jp.get("description") or item.get("content_html"))
+        primary_loc, extra_locs = cls._parse_locations(jp.get("jobLocation"))
+        dept = None
+        for cand in (jp.get("occupationalCategory"), item.get("department")):
+            if isinstance(cand, str) and cand.strip():
+                dept = cand.strip()
+                break
+        payload = _official_listing_payload(
+            {
+                "teamtailor_slug": slug,
+                "teamtailor_id": item.get("id"),
+                "title": title,
+                "url": url,
+                "direct_apply": jp.get("directApply"),
+            },
+            description,
+        )
+        sources = dict(payload.get("structured_field_sources") or {})
+        posted = _normalize_iso_date(jp.get("datePosted") or item.get("date_published"))
+        if posted:
+            payload["date_posted"] = posted
+            sources["date_posted"] = "official_payload"
+        valid_through = _normalize_iso_date(jp.get("validThrough"))
+        if valid_through:
+            payload["valid_through"] = valid_through
+            sources["valid_through"] = "official_payload"
+        emp = cls._normalize_employment(jp.get("employmentType"))
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        loc_type = str(jp.get("jobLocationType") or "").strip().upper()
+        if loc_type == "TELECOMMUTE":
+            payload["workplace_type"] = "Remote"
+            sources["workplace_type"] = "official_payload"
+        salary = _format_jsonld_salary(jp.get("baseSalary"))
+        if salary:
+            payload["salary_range"] = salary
+            sources["salary_range"] = "official_payload"
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if description:
+            sources["description"] = "official_description"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, description, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            host = (urlparse(source_url or "").hostname or "").lower()
+            if host.endswith(".teamtailor.com"):
+                slug = host[: -len(".teamtailor.com")]
+        if not slug:
+            raise ValueError("Teamtailor requires slug")
+        max_pages = max(1, min(int(config.get("max_pages", self.default_max_pages)), 50))
+        next_url: str | None = str(config.get("api_url") or f"https://{slug}.teamtailor.com/jobs.json")
+        seen_urls: set[str] = set()
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        raw_count = 0
+        page_idx = 0
+        while next_url and next_url not in seen_urls and page_idx < max_pages:
+            seen_urls.add(next_url)
+            if page_idx == 0:
+                data = await self.get_json(next_url)
+            else:
+                # Subsequent pages must not send page-1 ETag or overwrite page-1 ETag.
+                prev_state = _CONDITIONAL.get()
+                page_timeout = float(prev_state.get("timeout") or 30) if prev_state else 30.0
+                token = set_conditional_get({"timeout": page_timeout})
+                try:
+                    data = await self.get_json(next_url)
+                finally:
+                    reset_conditional_get(token)
+            page_idx += 1
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise ValueError(f"Teamtailor board {slug} did not return a JSON Feed items list")
+            items = data["items"]
+            for item in items:
+                if not isinstance(item, dict):
+                    invalid += 1
+                    continue
+                raw_count += 1
+                raw = self._build_raw_job(slug, source_url, item)
+                if not raw or not raw.external_job_id:
+                    invalid += 1
+                    continue
+                jobs_by_id.setdefault(raw.external_job_id, raw)
+            cand_next = data.get("next_url")
+            next_url = str(cand_next).strip() if isinstance(cand_next, str) and cand_next.strip() else None
+            if not items:
+                break
+
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if raw_count == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Teamtailor board {slug} returned an empty job snapshot")
+        official_count = len(jobs)
+        duplicate = max(raw_count - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", next_url is None)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
+class RecruiteeConnector(Connector):
+    """X2-3 (E5): Public Recruitee /api/offers/ adapter with rich native structured fields."""
+
+    _EMPLOYMENT_MAP = {
+        "fulltime_permanent": "Full-time",
+        "fulltime_fixed_term": "Full-time",
+        "fulltime": "Full-time",
+        "parttime_permanent": "Part-time",
+        "parttime_fixed_term": "Part-time",
+        "parttime": "Part-time",
+        "working_student": "Part-time",
+        "internship": "Internship",
+        "traineeship": "Internship",
+        "apprenticeship": "Apprenticeship",
+        "freelance_permanent": "Contract",
+        "freelance_temporary": "Contract",
+        "freelance": "Contract",
+        "contract": "Contract",
+        "temporary": "Temporary",
+        "volunteer": "Volunteer",
+    }
+
+    _EXPERIENCE_MAP = {
+        "student": "Entry-level",
+        "entry_level": "Entry-level",
+        "mid_level": "Mid-level",
+        "mid_senior_level": "Mid-Senior",
+        "senior_level": "Senior",
+        "executive": "Executive",
+    }
+
+    @staticmethod
+    def _format_salary(salary: Any) -> str | None:
+        if not isinstance(salary, dict):
+            return None
+        currency = str(salary.get("currency") or "").strip().upper()
+        if not currency:
+            return None
+
+        def _num(x: Any) -> str | None:
+            if x in (None, ""):
+                return None
+            try:
+                f = float(str(x).replace(",", "").strip())
+                if not math.isfinite(f) or f <= 0:
+                    return None
+                return f"{int(round(f)):,}" if abs(f - round(f)) < 1e-6 else f"{f:,.2f}"
+            except (TypeError, ValueError):
+                return None
+
+        lo = _num(salary.get("min"))
+        hi = _num(salary.get("max"))
+        amount = f"{lo} - {hi}" if (lo and hi) else (lo or hi)
+        if not amount:
+            return None
+        period = str(salary.get("period") or "").strip().lower()
+        return f"{currency} {amount}" + (f" / {period}" if period else "")
+
+    @staticmethod
+    def _workplace(offer: dict[str, Any]) -> str | None:
+        remote = offer.get("remote") is True
+        hybrid = offer.get("hybrid") is True
+        on_site = offer.get("on_site") is True
+        if hybrid or (remote and on_site):
+            return "Hybrid"
+        if remote:
+            return "Remote"
+        if on_site:
+            return "On-site"
+        return None
+
+    @staticmethod
+    def _locations(offer: dict[str, Any]) -> tuple[str | None, list[str]]:
+        parts: list[str] = []
+        for key in ("city", "state_name", "country"):
+            val = str(offer.get(key) or "").strip(" ,;|")
+            if val and val.casefold() not in {p.casefold() for p in parts}:
+                parts.append(val)
+        primary = ", ".join(parts) if parts else (str(offer.get("location") or "").strip() or None)
+        extra: list[str] = []
+        raw_locs = offer.get("locations")
+        if isinstance(raw_locs, list):
+            for loc in raw_locs:
+                if not isinstance(loc, dict):
+                    continue
+                lp: list[str] = []
+                for key in ("city", "state_name", "country"):
+                    val = str(loc.get(key) or "").strip(" ,;|")
+                    if val and val.casefold() not in {p.casefold() for p in lp}:
+                        lp.append(val)
+                label = ", ".join(lp) if lp else str(loc.get("name") or "").strip()
+                if label and (not primary or label.casefold() != primary.casefold()):
+                    extra.append(label)
+        return primary, list(dict.fromkeys(extra))
+
+    @classmethod
+    def _build_raw_job(cls, slug: str, source_url: str, offer: dict[str, Any]) -> RawJob | None:
+        status = str(offer.get("status") or "published").strip().lower()
+        if status and status != "published":
+            return None
+        ext_id = str(offer.get("id") or "").strip()
+        title = str(offer.get("title") or "").strip()
+        if not ext_id or not title:
+            return None
+        url = str(offer.get("careers_url") or source_url).strip()
+        desc_part = _decode_official_html_text(offer.get("description"))
+        req_part = _decode_official_html_text(offer.get("requirements"))
+        parts: list[str] = []
+        if desc_part:
+            parts.append(desc_part)
+        if req_part and (not desc_part or req_part not in desc_part):
+            parts.append(f"Requirements\n{req_part}")
+        description = "\n\n".join(parts) or None
+        primary_loc, extra_locs = cls._locations(offer)
+        dept = str(offer.get("department") or "").strip() or None
+        payload = _official_listing_payload(
+            {
+                "recruitee_slug": slug,
+                "recruitee_id": offer.get("id"),
+                "title": title,
+                "url": url,
+                "apply_url": str(offer.get("careers_apply_url") or "").strip() or None,
+                "city": str(offer.get("city") or "").strip() or None,
+                "country": str(offer.get("country") or "").strip() or None,
+                "country_code": str(offer.get("country_code") or "").strip().upper() or None,
+                "category_code": offer.get("category_code"),
+                "education_code": offer.get("education_code"),
+            },
+            description,
+        )
+        sources = dict(payload.get("structured_field_sources") or {})
+        posted = _normalize_iso_date(offer.get("published_at") or offer.get("created_at"))
+        if posted:
+            payload["date_posted"] = posted
+            sources["date_posted"] = "official_payload"
+        valid_through = _normalize_iso_date(offer.get("close_at"))
+        if valid_through:
+            payload["valid_through"] = valid_through
+            sources["valid_through"] = "official_payload"
+        workplace = cls._workplace(offer)
+        if workplace:
+            payload["workplace_type"] = workplace
+            sources["workplace_type"] = "official_payload"
+        emp_code = str(offer.get("employment_type_code") or "").strip().lower()
+        emp = cls._EMPLOYMENT_MAP.get(emp_code)
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        exp_code = str(offer.get("experience_code") or "").strip().lower()
+        exp = cls._EXPERIENCE_MAP.get(exp_code)
+        if exp:
+            payload["experience_level"] = exp
+            sources["experience_level"] = "official_payload"
+        salary = cls._format_salary(offer.get("salary"))
+        if salary:
+            payload["salary_range"] = salary
+            sources["salary_range"] = "official_payload"
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if description:
+            sources["description"] = "official_description"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, description, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            host = (urlparse(source_url or "").hostname or "").lower()
+            if host.endswith(".recruitee.com"):
+                slug = host[: -len(".recruitee.com")]
+        if not slug:
+            raise ValueError("Recruitee requires slug")
+        api_url = str(config.get("api_url") or f"https://{slug}.recruitee.com/api/offers/")
+        data = await self.get_json(api_url)
+        offers = data.get("offers") if isinstance(data, dict) else None
+        if not isinstance(offers, list):
+            raise ValueError(f"Recruitee board {slug} did not return an offers list")
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        raw_count = 0
+        for offer in offers:
+            if not isinstance(offer, dict):
+                invalid += 1
+                continue
+            status = str(offer.get("status") or "published").strip().lower()
+            if status and status != "published":
+                continue
+            raw_count += 1
+            raw = self._build_raw_job(slug, source_url, offer)
+            if not raw or not raw.external_job_id:
+                invalid += 1
+                continue
+            jobs_by_id.setdefault(raw.external_job_id, raw)
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if raw_count == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Recruitee board {slug} returned an empty job snapshot")
+        official_count = len(jobs)
+        duplicate = max(raw_count - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
+class BreezyConnector(Connector):
+    """X2-3 (E5): Public Breezy HR /json adapter with delta JSON-LD detail hydration."""
+
+    @staticmethod
+    def _format_loc(loc: Any) -> str | None:
+        if not isinstance(loc, dict):
+            return None
+        city = str(loc.get("city") or "").strip(" ,;|")
+        state_obj = loc.get("state")
+        state = str(state_obj.get("id") or state_obj.get("name") or "").strip(" ,;|") if isinstance(state_obj, dict) else str(state_obj or "").strip(" ,;|")
+        country_obj = loc.get("country")
+        country = str(country_obj.get("name") or country_obj.get("id") or "").strip(" ,;|") if isinstance(country_obj, dict) else str(country_obj or "").strip(" ,;|")
+        parts: list[str] = []
+        for val in (city, state, country):
+            if val and val.casefold() not in {p.casefold() for p in parts}:
+                parts.append(val)
+        if parts:
+            return ", ".join(parts)
+        raw_name = str(loc.get("name") or "").strip()
+        return raw_name or None
+
+    @classmethod
+    def _build_raw_job(cls, slug: str, source_url: str, item: dict[str, Any]) -> RawJob | None:
+        ext_id = str(item.get("id") or item.get("friendly_id") or "").strip()
+        title = str(item.get("name") or "").strip()
+        if not ext_id or not title:
+            return None
+        url = str(item.get("url") or source_url).strip()
+        loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
+        primary_loc = cls._format_loc(loc_obj)
+        extra_locs: list[str] = []
+        for sub in (item.get("locations") or []):
+            label = cls._format_loc(sub)
+            if label and (not primary_loc or label.casefold() != primary_loc.casefold()):
+                extra_locs.append(label)
+        extra_locs = list(dict.fromkeys(extra_locs))
+        dept = str(item.get("department") or "").strip() or None
+        payload: dict[str, Any] = {
+            "breezy_slug": slug,
+            "breezy_id": ext_id,
+            "friendly_id": item.get("friendly_id"),
+            "title": title,
+            "url": url,
+            "published_date": item.get("published_date"),
+        }
+        sources: dict[str, str] = {}
+        posted = _normalize_iso_date(item.get("published_date"))
+        if posted:
+            payload["date_posted"] = posted
+            sources["date_posted"] = "official_payload"
+        type_obj = item.get("type") if isinstance(item.get("type"), dict) else {}
+        emp = str(type_obj.get("name") or "").strip()
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        if loc_obj.get("is_remote") is True:
+            payload["workplace_type"] = "Remote"
+            sources["workplace_type"] = "official_payload"
+        salary_raw = str(item.get("salary") or "").strip()
+        if salary_raw and re.search(r"\d", salary_raw):
+            payload["salary_range"] = salary_raw
+            sources["salary_range"] = "official_payload"
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if isinstance(loc_obj.get("city"), str) and loc_obj["city"].strip():
+            payload["city"] = loc_obj["city"].strip()
+        country_obj = loc_obj.get("country") if isinstance(loc_obj.get("country"), dict) else {}
+        if isinstance(country_obj.get("name"), str) and country_obj["name"].strip():
+            payload["country"] = country_obj["name"].strip()
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, None, payload)
+
+    async def fetch_job_details(
+        self,
+        raw_jobs: list[RawJob],
+        concurrency: int = 4,
+        timeout: float = 20.0,
+    ) -> dict[str, RawJob]:
+        """Hydrate Breezy posting bodies via official public JobPosting JSON-LD pages."""
+        if not raw_jobs:
+            return {}
+        sem = asyncio.Semaphore(max(1, int(concurrency or 4)))
+        results: dict[str, RawJob] = {}
+        headers = {"User-Agent": get_settings().crawler_user_agent}
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
+            async def _fetch_one(raw: RawJob) -> None:
+                if not raw.external_job_id or not raw.url:
+                    return
+                async with sem:
+                    try:
+                        desc, meta = await fetch_public_detail(raw.url, timeout=timeout, client=client)
+                        if not desc or not str(desc).strip():
+                            return
+                        merged = dict(raw.payload or {})
+                        sources = dict(merged.get("structured_field_sources") or {})
+                        meta_sources = meta.get("structured_field_sources") if isinstance(meta.get("structured_field_sources"), dict) else {}
+                        for field in ("date_posted", "valid_through", "employment_type", "workplace_type", "salary_range"):
+                            if meta.get(field) and not merged.get(field):
+                                merged[field] = meta[field]
+                                if meta_sources.get(field):
+                                    sources[field] = meta_sources[field]
+                        sources["description"] = "official_description"
+                        merged["structured_field_sources"] = sources
+                        merged = _official_listing_payload(merged, desc)
+                        results[str(raw.external_job_id)] = RawJob(
+                            raw.external_job_id,
+                            raw.title,
+                            raw.url,
+                            raw.location or meta.get("detail_location"),
+                            raw.department or meta.get("detail_department"),
+                            desc,
+                            merged,
+                        )
+                    except Exception:  # noqa: BLE001 - single disappeared job must not fail board
+                        return
+
+            await asyncio.gather(*(_fetch_one(raw) for raw in raw_jobs))
+        return results
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            host = (urlparse(source_url or "").hostname or "").lower()
+            if host.endswith(".breezy.hr"):
+                slug = host[: -len(".breezy.hr")]
+        if not slug:
+            raise ValueError("Breezy requires slug")
+        api_url = str(config.get("api_url") or f"https://{slug}.breezy.hr/json")
+        data = await self.get_json(api_url)
+        if not isinstance(data, list):
+            raise ValueError(f"Breezy board {slug} did not return a job list")
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        raw_count = 0
+        for item in data:
+            if not isinstance(item, dict):
+                invalid += 1
+                continue
+            raw_count += 1
+            raw = self._build_raw_job(slug, source_url, item)
+            if not raw or not raw.external_job_id:
+                invalid += 1
+                continue
+            jobs_by_id.setdefault(raw.external_job_id, raw)
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if raw_count == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Breezy board {slug} returned an empty job snapshot")
+        official_count = len(jobs)
+        duplicate = max(raw_count - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
 CONNECTORS: dict[str, Connector] = {
-    "greenhouse": GreenhouseConnector(), "lever": LeverConnector(), "ashby": AshbyConnector(), "goldman_sachs": GoldmanSachsConnector(), "talentbrew": TalentBrewConnector(),
+    "greenhouse": GreenhouseConnector(), "lever": LeverConnector(), "ashby": AshbyConnector(),
+    "teamtailor": TeamtailorConnector(), "recruitee": RecruiteeConnector(), "breezy": BreezyConnector(),
+    "goldman_sachs": GoldmanSachsConnector(), "talentbrew": TalentBrewConnector(),
     "workday": WorkdayConnector(), "smartrecruiters": SmartRecruitersConnector(), "symphony_talent": SymphonyTalentConnector(), "oracle_hcm": OracleHCMConnector(), "avature": AvatureConnector(), "beesite": BeesiteConnector(), "talent_gateway": TalentGatewayConnector(), "rss": RssConnector(), "eightfold": EightfoldConnector(), "icims": ICIMSConnector(),
     "public_feed": PublicFeedConnector(), "accenture": AccentureConnector(), "amazon": AmazonJobsConnector(), "google": GoogleCareersConnector(), "microsoft": MicrosoftCareersConnector(), "apple": AppleCareersConnector(), "meta": MetaCareersConnector(), "phenom": PhenomConnector(), "bain": BainConnector(), "mckinsey": McKinseyConnector(), "rothschild_web": RothschildWebConnector(), "sitemap": SitemapConnector(), "jibe": JibeConnector(),
     "official": OfficialConnector(), "shopify": ShopifyCareersConnector(), "ibm": IBMCareersConnector(),

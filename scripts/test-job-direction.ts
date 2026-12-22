@@ -72,6 +72,10 @@ const nonFinanceTitles: Array<{ title: string; department?: string | null; job_f
   { title: 'Associate' },
   { title: 'Administrative Assistant' },
   { title: 'Stationary Engineer' },
+  { title: 'Senior Civil Engineer', job_function: 'engineering' },
+  { title: 'Mechanical Engineer II', job_function: 'engineering' },
+  { title: 'Manufacturing Engineer', department: 'Engineering' },
+  { title: 'Enterprise Sales Engineer', job_function: 'sales' },
 ];
 for (const sample of nonFinanceTitles) {
   const result = classifyDirection(sample);

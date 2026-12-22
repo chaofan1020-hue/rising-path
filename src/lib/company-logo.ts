@@ -110,6 +110,7 @@ const JOB_BOARD_HOSTS = new Set([
   'ashbyhq.com', 'avature.net', 'greenhouse.io', 'lever.co', 'myworkdayjobs.com',
   'oraclecloud.com', 'tal.net', 'workdayjobs.com', 'eightfold.ai', 'smartrecruiters.com',
   'icims.com', 'jobvite.com', 'bamboohr.com', 'workable.com', 'linkedin.com',
+  'teamtailor.com', 'recruitee.com', 'breezy.hr',
 ]);
 
 const SECOND_LEVEL_COUNTRY_TLDS = new Set(['co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'com.sg', 'co.nz']);

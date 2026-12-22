@@ -30,6 +30,7 @@ TIER_INTERVAL = {"S": 243, "A": 378, "B": 840, "C": 1740}
 ATS_DOMAINS = {
     "greenhouse.io", "lever.co", "ashbyhq.com", "workday.com", "myworkdayjobs.com",
     "icims.com", "taleo.net", "successfactors.com", "jobvite.com", "smartrecruiters.com",
+    "teamtailor.com", "recruitee.com", "breezy.hr",
 }
 SUFFIXES = {
     "inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "co", "company",
@@ -100,7 +101,7 @@ def import_rows(rows: list[dict[str, str]], apply: bool) -> dict:
             if not name:
                 stats["skipped_no_name"] += 1
                 continue
-            if vendor not in {"greenhouse", "lever", "ashby"}:
+            if vendor not in {"greenhouse", "lever", "ashby", "teamtailor", "recruitee", "breezy"}:
                 stats["skipped_vendor"] += 1
                 continue
 
