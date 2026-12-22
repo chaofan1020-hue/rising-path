@@ -144,10 +144,10 @@ async function mapLimit<T>(items: T[], concurrency: number, fn: (item: T, idx: n
   await Promise.all(workers);
 }
 
-async function selectAll<T>(sb: SupabaseClient, table: string, cols: string): Promise<T[]> {
+async function selectAll<T>(sb: SupabaseClient, table: string, cols: string, orderCol: string): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await sb.from(table).select(cols).range(from, from + 999);
+    const { data, error } = await sb.from(table).select(cols).order(orderCol, { ascending: true }).range(from, from + 999);
     if (error) throw new Error(`selectAll(${table}) failed: ${error.message}`);
     const page = (data ?? []) as T[];
     out.push(...page);
@@ -301,6 +301,34 @@ async function fetchWikipediaSummary(title: string, requireCompanySignal = false
   } catch {
     return null;
   }
+}
+
+async function searchWikipediaFallback(companyName: string): Promise<{ extract: string; pageUrl: string } | null> {
+  // 1. Direct exact title summary
+  const direct = await fetchWikipediaSummary(companyName, true);
+  if (direct) return direct;
+  // 2. Wikipedia search API for close title match (e.g. "Takeda Pharmaceutical" -> "Takeda Pharmaceutical Company", "Hilton" -> "Hilton Worldwide")
+  const r = await fetchBuf(
+    `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(`${companyName} company`)}&srlimit=3&format=json`,
+    6000,
+    'application/json',
+    100_000,
+  );
+  if (!r || r.status !== 200 || r.buf.length === 0) return null;
+  try {
+    const json = JSON.parse(r.buf.toString('utf8')) as { query?: { search?: Array<{ title?: string }> } };
+    const normTarget = normalizeDomainCompanyName(companyName);
+    for (const hit of json.query?.search ?? []) {
+      const title = hit.title?.trim() ?? '';
+      if (!title) continue;
+      const normTitle = normalizeDomainCompanyName(title);
+      if (normTitle === normTarget || normTitle.startsWith(`${normTarget} `) || normTarget.startsWith(`${normTitle} `)) {
+        const sum = await fetchWikipediaSummary(title, true);
+        if (sum) return sum;
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
 }
 
 async function searchWikidataFallback(companyName: string): Promise<string | null> {
@@ -777,11 +805,12 @@ async function main() {
   console.log(`=== Fast Company Enrichment Pipeline (${APPLY ? 'APPLY' : 'DRY-RUN'}, stages=${[...STAGES].join(',')}, concurrency=${CONCURRENCY}) ===`);
 
   const [volRows, compRows] = await Promise.all([
-    selectAll<{ name_key: string; name: string; active_jobs: number }>(sb, 'company_job_volume', 'name_key,name,active_jobs'),
+    selectAll<{ name_key: string; name: string; active_jobs: number }>(sb, 'company_job_volume', 'name_key,name,active_jobs', 'name_key'),
     selectAll<CompanyRow>(
       sb,
       'companies',
       'id,name,domain,domain_source,website,logo_url,logo_status,description,industry,employees,size_band,hq_country,wikidata_qid,profile_status,profile_source_url,enrichment_source',
+      'id',
     ),
   ]);
 
@@ -914,14 +943,14 @@ async function main() {
     }
 
     // 2b. For higher-volume companies still missing domain/description after exact SPARQL,
-    // use Wikidata wbsearchentities + batched wbgetentities (catches "Takeda Pharmaceutical" -> Q899133)
+    // use polite Wikidata wbsearchentities (concurrency=4 to respect Wikidata rate limits)
     const fallbackTargets = needWd.filter(
-      (ctx) => ctx.activeJobs >= 10 && (!ctx.company.domain || !ctx.company.description) && !ctx.company.wikidata_qid,
+      (ctx) => ctx.activeJobs >= 15 && (!ctx.company.domain || !ctx.company.description) && !ctx.company.wikidata_qid,
     );
     if (fallbackTargets.length > 0) {
-      console.log(`  [Stage 2b] Running Wikidata search fallback for ${fallbackTargets.length} companies (>=10 jobs)...`);
+      console.log(`  [Stage 2b] Running polite Wikidata search fallback for ${fallbackTargets.length} companies (>=15 jobs)...`);
       const qidByCtx = new Map<EnrichContext, string>();
-      await mapLimit(fallbackTargets, 12, async (ctx) => {
+      await mapLimit(fallbackTargets, 4, async (ctx) => {
         const qid = await searchWikidataFallback(ctx.company.name);
         if (qid) qidByCtx.set(ctx, qid);
       });
@@ -960,10 +989,10 @@ async function main() {
       }
     }
 
-    // 2c. Direct Wikipedia REST summary for wikiSummaryQueue + any remaining >=5-job company
+    // 2c. Direct + search Wikipedia REST summary for wikiSummaryQueue + remaining >=5-job companies
     const directWikiTargets = needWd.filter((ctx) => !ctx.company.description && !ctx.wikiTitle && ctx.activeJobs >= 5);
     let wikiBios = 0;
-    await mapLimit(wikiSummaryQueue, 16, async (ctx) => {
+    await mapLimit(wikiSummaryQueue, 8, async (ctx) => {
       if (ctx.company.description || !ctx.wikiTitle) return;
       const summary = await fetchWikipediaSummary(ctx.wikiTitle, false);
       const bio = isGoodBio(summary?.extract, ctx.company.name);
@@ -979,9 +1008,9 @@ async function main() {
         wikiBios += 1;
       }
     });
-    await mapLimit(directWikiTargets, 16, async (ctx) => {
+    await mapLimit(directWikiTargets, 8, async (ctx) => {
       if (ctx.company.description) return;
-      const summary = await fetchWikipediaSummary(ctx.company.name, true);
+      const summary = await searchWikipediaFallback(ctx.company.name);
       const bio = isGoodBio(summary?.extract, ctx.company.name);
       if (!bio) return;
       const patch = {
