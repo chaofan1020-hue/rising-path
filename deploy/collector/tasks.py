@@ -124,10 +124,9 @@ celery_app.conf.beat_schedule = {
     # Recover a task lost before execution, a stale running record, or a
     # source batch that was incomplete because of a transient upstream error.
     "reconcile-crawls": {"task": "app.tasks.reconcile_crawls", "schedule": crontab(minute="*/15")},
-    # Citadel's career sitemap is a public XML file (~1s). Poll it every five
-    # minutes so new roles reach the downstream feed with title, URL, location
-    # and department even while Cloudflare blocks HTML detail pages.
-    "crawl-citadel-sitemap": {"task": "app.tasks.crawl_citadel_sitemap", "schedule": crontab(minute="*/5")},
+    # Citadel's career sitemap has been returning Cloudflare 403 since 2026-11-13;
+    # keep a daily probe instead of hammering every 5 minutes (255+ failed runs/day).
+    "crawl-citadel-sitemap": {"task": "app.tasks.crawl_citadel_sitemap", "schedule": crontab(hour=4, minute=15)},
     # Keep the remaining restricted official sources fresh from this server.
     "crawl-priority-official": {"task": "app.tasks.crawl_priority_official", "schedule": crontab(minute=17)},
     "repair-job-details": {"task": "app.tasks.repair_job_details_task", "schedule": crontab(minute=5)},
