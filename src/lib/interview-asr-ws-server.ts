@@ -8,7 +8,6 @@ import {
   estimatePcmDurationSeconds,
   recordAiUsageEvent,
 } from '@/lib/ai-usage';
-import { reserveCredits, settleCreditsActual, type CreditReservation } from '@/lib/credits';
 import {
   INTERVIEW_ASR_WS_PATH,
   buildDoubaoAsrAudioFrame,
@@ -36,7 +35,6 @@ const AUTH_PROTOCOL_PREFIX = 'rising-path-auth.';
 const MAX_QUEUED_AUDIO_BYTES = 1024 * 1024;
 const MAX_AUDIO_BYTES_PER_CONNECTION = 64 * 1024 * 1024;
 const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_MS || 30 * 60 * 1000);
-const ASR_CREDIT_BLOCK_MINUTES = 0.25;
 // Keep the authenticated proxy alive during long pauses or multi-minute interviewer turns.
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
@@ -198,9 +196,6 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
   let currentStreamFullText = '';
   let turnCommittedSegments: string[] = [];
 
-  const creditReservations: CreditReservation[] = [];
-  let reservedCreditBlocks = 0;
-  let creditBlocked = false;
   const releasedStreams = new WeakSet<WebSocket>();
   const suppressedCloses = new WeakSet<WebSocket>();
   const usageRequestId = createAiUsageRequestId();
@@ -305,14 +300,6 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       durationMs: Date.now() - startedAt,
       errorMessage: lastError,
     });
-    const actualMinutes = status === 'success' && inputAudioSeconds !== null ? inputAudioSeconds / 60 : 0;
-    await Promise.all(creditReservations.map((reservation, index) => settleCreditsActual(
-      reservation,
-      Math.max(0, Math.min(ASR_CREDIT_BLOCK_MINUTES, actualMinutes - index * ASR_CREDIT_BLOCK_MINUTES)),
-      status === 'success' ? 'committed' : 'released',
-      status === 'success' ? `语音识别 ${inputAudioSeconds?.toFixed(1) || '0.0'} 秒，按实际时长结算` : '语音识别失败，已退回预留积分',
-    )));
-    creditReservations.length = 0;
   };
 
   const scheduleUpstreamIdleClose = () => {
@@ -634,29 +621,6 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
     }, timeoutMs);
   };
 
-  const reserveCreditBlockAsync = (blockIndex: number) => {
-    void reserveCredits({
-      userId,
-      metric: 'asr_minutes',
-      units: ASR_CREDIT_BLOCK_MINUTES,
-      idempotencyKey: `${usageRequestId}:${blockIndex}`,
-      metadata: {
-        feature: 'interview_asr_realtime',
-        session_id: ticketSessionId,
-        credit_block: blockIndex,
-      },
-    }).then((reservation) => {
-      if (reservation) creditReservations.push(reservation);
-    }).catch((error) => {
-      creditBlocked = true;
-      const message = error instanceof Error ? error.message : '实时 ASR 积分不足';
-      lastError = message;
-      sendJSON(client, { type: 'error', error: message });
-      closeUpstream(true);
-      client.close(1008, 'Realtime ASR credits unavailable');
-    });
-  };
-
   client.on('message', (raw, isBinary) => {
     touch();
     if (isBinary) {
@@ -664,7 +628,6 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         sendJSON(client, { type: 'error', error: '请先启动当前面试语音会话' });
         return;
       }
-      if (creditBlocked) return;
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
       audioBytes += chunk.byteLength;
       if (audioBytes > MAX_AUDIO_BYTES_PER_CONNECTION) {
@@ -675,13 +638,6 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         return;
       }
 
-      const audioSeconds = estimatePcmDurationSeconds(audioBytes, 16000, 1, 16) || 0;
-      const audioMinutes = audioSeconds / 60;
-      const requiredCreditBlocks = Math.max(1, Math.ceil(audioMinutes / ASR_CREDIT_BLOCK_MINUTES));
-      while (reservedCreditBlocks < requiredCreditBlocks) {
-        reservedCreditBlocks += 1;
-        reserveCreditBlockAsync(reservedCreditBlocks);
-      }
       sendPcmToUpstream(chunk);
       return;
     }
@@ -730,7 +686,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       }
       closeUpstream(true);
     } else if (message.type === 'listen' || message.type === 'resume') {
-      if (!started || finishing || creditBlocked) return;
+      if (!started || finishing) return;
       committing = false;
       if (message.type === 'listen') {
         turnCommittedSegments = [];

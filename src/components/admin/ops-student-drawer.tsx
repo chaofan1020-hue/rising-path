@@ -22,6 +22,7 @@ import { useAdminPermissions } from '@/components/admin-shell';
 import { invalidateAdminCache, useAdminQuery } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 import { studentPublicCode } from '@/lib/admin-student-identity';
+import { ADMIN_GRANT_SCENARIOS, resolveAdminGrantScenario } from '@/lib/credit-labels';
 import type { StudentTelemetry } from '@/lib/admin-student-telemetry';
 
 type DrawerTab = 'overview' | 'credits' | 'resumes' | 'interviews' | 'applications';
@@ -54,7 +55,16 @@ interface StudentDetailPayload {
 interface CreditDetailPayload {
   data: {
     account: { balance: number | string } | null;
-    ledger: Array<{ id: number; delta: number | string; balance_after: number | string; reason: string | null; metric: string | null; created_at: string }>;
+    ledger: Array<{
+      id: number;
+      entry_type?: string;
+      category_label?: string;
+      delta: number | string;
+      balance_after: number | string;
+      reason: string | null;
+      metric: string | null;
+      created_at: string;
+    }>;
   };
 }
 
@@ -80,7 +90,8 @@ export function OpsStudentDrawer({
 
   const [tab, setTab] = useState<DrawerTab>('overview');
   const [grantAmount, setGrantAmount] = useState('100');
-  const [grantReason, setGrantReason] = useState('管理员手动发放');
+  const [grantScenario, setGrantScenario] = useState<string>('campaign');
+  const [grantReason, setGrantReason] = useState('运营活动赠送积分');
   const [granting, setGranting] = useState(false);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -118,8 +129,10 @@ export function OpsStudentDrawer({
 
   const handleGrant = async (amountOverride?: number) => {
     if (!userId) return;
+    const sc = resolveAdminGrantScenario(grantScenario);
     const amt = amountOverride ?? Number(grantAmount);
-    if (!Number.isFinite(amt) || amt <= 0) { setErr('请输入大于 0 的积分数值'); return; }
+    if (!Number.isInteger(amt) || amt === 0) { setErr('请输入非零整数积分'); return; }
+    if (amt < 0 && sc.entryType !== 'admin_adjust') { setErr('扣减积分请选择「人工调账」'); return; }
     setGranting(true);
     setErr('');
     setNotice('');
@@ -127,13 +140,19 @@ export function OpsStudentDrawer({
       const res = await fetch('/api/admin/credits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, amount: amt, reason: grantReason.trim() || '管理员手动发放' }),
+        body: JSON.stringify({
+          userId,
+          amount: amt,
+          entryType: sc.entryType,
+          grantCategory: sc.id,
+          reason: grantReason.trim() || sc.defaultReason,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error?.message || '发放失败');
       invalidateAdminCache('/api/admin/credits');
       await creditsQ.reload(true);
-      setNotice(`已成功发放 +${amt} 积分`);
+      setNotice(`已成功${amt > 0 ? `发放 +${amt}` : `调整 ${amt}`} 积分（${sc.label}）`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : '发放失败');
     } finally {
@@ -208,8 +227,24 @@ export function OpsStudentDrawer({
             />
 
             {canGrant ? (
-              <div className="ops-inset flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex items-center gap-2 text-[13.5px] font-semibold"><Coins className="h-4 w-4" style={{ color: 'var(--ops-ink)' }} />快捷赠送积分：</div>
+              <div className="ops-inset space-y-2.5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13.5px] font-semibold"><Coins className="h-4 w-4" style={{ color: 'var(--ops-ink)' }} />快捷赠送积分：</div>
+                  <select
+                    value={grantScenario}
+                    onChange={(e) => {
+                      const next = resolveAdminGrantScenario(e.target.value);
+                      setGrantScenario(next.id);
+                      setGrantReason(next.defaultReason);
+                    }}
+                    className="ops-input h-8 w-28 text-xs"
+                    aria-label="赠送场景"
+                  >
+                    {ADMIN_GRANT_SCENARIOS.filter((s) => s.entryType !== 'admin_adjust').map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
+                  </select>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {[50, 100, 300, 500].map((preset) => (
                     <button key={preset} type="button" disabled={granting} onClick={() => void handleGrant(preset)} className="ops-btn ops-btn-sm">+{preset}</button>
@@ -263,11 +298,25 @@ export function OpsStudentDrawer({
           <div className="space-y-3">
             {canGrant ? (
               <div className="ops-inset space-y-2.5 p-3">
-                <div className="text-xs font-semibold">手动发放积分</div>
+                <div className="text-xs font-semibold">手动发放 / 调整积分</div>
                 <div className="flex flex-wrap gap-2">
-                  <input type="number" value={grantAmount} onChange={(e) => setGrantAmount(e.target.value)} placeholder="数量" className="ops-input w-28 tabular-nums" />
-                  <input type="text" value={grantReason} onChange={(e) => setGrantReason(e.target.value)} placeholder="发放原因备注" className="ops-input flex-1" />
-                  <button type="button" disabled={granting} onClick={() => void handleGrant()} className="ops-btn ops-btn-primary"><Plus className="h-3.5 w-3.5" />{granting ? '发放中…' : '立即发放'}</button>
+                  <select
+                    value={grantScenario}
+                    onChange={(e) => {
+                      const next = resolveAdminGrantScenario(e.target.value);
+                      setGrantScenario(next.id);
+                      setGrantReason(next.defaultReason);
+                    }}
+                    className="ops-input w-28"
+                    aria-label="发放场景"
+                  >
+                    {ADMIN_GRANT_SCENARIOS.map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
+                  </select>
+                  <input type="number" step="1" value={grantAmount} onChange={(e) => setGrantAmount(e.target.value)} placeholder="整数" className="ops-input w-24 tabular-nums" />
+                  <input type="text" value={grantReason} onChange={(e) => setGrantReason(e.target.value)} placeholder="发放原因备注（用户可见）" className="ops-input flex-1" />
+                  <button type="button" disabled={granting} onClick={() => void handleGrant()} className="ops-btn ops-btn-primary"><Plus className="h-3.5 w-3.5" />{granting ? '处理中…' : '立即执行'}</button>
                 </div>
               </div>
             ) : null}
@@ -277,11 +326,12 @@ export function OpsStudentDrawer({
                 <AdminEmptyState title="暂无积分流水" />
               ) : (
                 <table className="ops-table">
-                  <thead><tr><th>时间</th><th>变动</th><th>余额</th><th>事由</th></tr></thead>
+                  <thead><tr><th>时间</th><th>类型</th><th>变动</th><th>余额</th><th>事由</th></tr></thead>
                   <tbody>
                     {creditsQ.data.data.ledger.slice(0, 25).map((item) => (
                       <tr key={item.id}>
                         <td className="text-xs" style={{ color: 'var(--ops-muted)' }}>{shortTime(item.created_at)}</td>
+                        <td className="whitespace-nowrap text-xs">{item.category_label || item.entry_type || '—'}</td>
                         <td className={Number(item.delta) >= 0 ? 'font-semibold text-emerald-600' : 'text-rose-600'}>{Number(item.delta) >= 0 ? `+${fmt(item.delta)}` : fmt(item.delta)}</td>
                         <td>{fmt(item.balance_after)}</td>
                         <td className="text-xs" style={{ color: 'var(--ops-muted)' }}>{item.reason || item.metric || '—'}</td>

@@ -4,7 +4,13 @@ import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { betaEntitlementResponse } from '@/lib/beta-entitlements';
-import { assertCreditsAvailable } from '@/lib/credits';
+import { creditResponse } from '@/lib/credits';
+import {
+  assertCanStartInterview,
+  recordInterviewActivityAndEnsureHold,
+  settleInterviewSessionBilling,
+  startInterviewBillingHold,
+} from '@/lib/interview-billing';
 import { buildDNABlock, type CompanyDNA } from '@/lib/company-dna';
 import { getCompanyDNA } from '@/lib/company-dna-service';
 import { buildSegmentBlock, type UserSegmentation } from '@/lib/user-segmentation';
@@ -499,10 +505,10 @@ export async function POST(request: NextRequest) {
         .eq('is_active', true)
         .or(targetRegionPostgrestClauses().join(','))
         .single();
-      const [resumeAccess, { data: job, error: jobError }] = await Promise.all([
+      const [resumeAccess, { data: job, error: jobError }, interviewPrecheck] = await Promise.all([
         resumeAccessPromise,
         jobPromise,
-        assertCreditsAvailable({ userId: auth.user.id, metric: 'interview_turn', units: 1 }),
+        assertCanStartInterview(auth.user.id),
       ]);
       if (!resumeAccess.ok) {
         return new Response(JSON.stringify({ error: resumeAccess.error }), { status: resumeAccess.status });
@@ -636,6 +642,26 @@ export async function POST(request: NextRequest) {
       }
 
       const currentSessionId = session.id;
+      try {
+        await startInterviewBillingHold({
+          userId: auth.user.id,
+          sessionId: currentSessionId,
+          targetCompany: company,
+          initialMinutes: interviewPrecheck.initialHoldMinutes,
+        });
+      } catch (holdError) {
+        await client
+          .from('interview_sessions')
+          .update({
+            status: 'completed',
+            ended_reason: 'billing_failed',
+            completed_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', currentSessionId)
+          .eq('user_id', auth.user.id);
+        throw holdError;
+      }
       const encoder = new TextEncoder();
       let fullContent = '';
       const openingContent = buildFastOpening(
@@ -774,6 +800,11 @@ export async function POST(request: NextRequest) {
               .eq('id', currentSessionId)
               .eq('user_id', auth.user.id)
               .eq('revision', 0);
+            await settleInterviewSessionBilling({
+              sessionId: currentSessionId,
+              userId: auth.user.id,
+              reasonTag: 'opening_error',
+            });
             sendSseEvent(controller, encoder, 'error', { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable });
             controller.close();
           }
@@ -807,6 +838,11 @@ export async function POST(request: NextRequest) {
     if (!clientRequestId) {
       return new Response(JSON.stringify({ error: '缺少请求幂等键' }), { status: 400 });
     }
+
+    await recordInterviewActivityAndEnsureHold({
+      sessionId,
+      userId: auth.user.id,
+    });
 
     // A retry of the same client request must not invoke the provider again.
     // The last request id is intentionally kept on the session as a fast path;
@@ -1432,6 +1468,11 @@ export async function POST(request: NextRequest) {
           if (turnAction === 'round_end') {
             sendSseEvent(controller, encoder, 'round.ended', { roundEnd: true, round: currentRound }, { requestId: clientRequestId, revision: nextRevision });
           } else if (turnAction === 'session_complete') {
+            await settleInterviewSessionBilling({
+              sessionId,
+              userId: auth.user.id,
+              reasonTag: isManualEnd ? 'manual' : earlyExit ? 'eliminated' : isTimeout ? 'timeout' : 'round_end',
+            });
             sendSseEvent(controller, encoder, 'session.completed', {
               endedReason: isManualEnd ? 'manual' : earlyExit ? 'eliminated' : isTimeout ? 'timeout' : 'round_end',
               earlyExit,
@@ -1455,9 +1496,9 @@ export async function POST(request: NextRequest) {
             .update({ active_request_id: null, active_request_started_at: null, updated_at: new Date().toISOString() })
             .eq('id', sessionId)
             .eq('active_request_id', clientRequestId);
-            const betaError = betaEntitlementResponse(error);
-            sendSseEvent(controller, encoder, 'error', betaError
-              ? { error: (await betaError.json()).error, code: 'CREDITS_UNAVAILABLE', retryable: false }
+            const creditErr = creditResponse(error) || betaEntitlementResponse(error);
+            sendSseEvent(controller, encoder, 'error', creditErr
+              ? { error: (await creditErr.json()).error, code: 'CREDITS_UNAVAILABLE', retryable: false }
               : { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, { requestId: clientRequestId, revision: currentRevision });
           controller.close();
         }
@@ -1473,8 +1514,8 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Interview chat error:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error) || betaEntitlementResponse(error);
+    if (creditErr) return creditErr;
     return new Response(JSON.stringify({ error: '服务器错误' }), { status: 500 });
   }
 }

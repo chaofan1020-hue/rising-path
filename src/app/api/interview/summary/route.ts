@@ -4,7 +4,8 @@ import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { interviewSummaryRequestSchema } from '@/lib/interview-contracts';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
+import { creditResponse } from '@/lib/credits';
+import { settleInterviewSessionBilling } from '@/lib/interview-billing';
 import { INTERVIEWERS, getPersona, ARCHETYPE_PARAMS, ROUND_ROLE_INFO, GAUNTLET_SCRIPTS } from '@/lib/interviewers';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
@@ -165,6 +166,11 @@ export async function POST(request: NextRequest) {
       (m) => m.role === 'candidate' && m.content?.trim() && !isSkippedCandidateMessage(m.content),
     );
     if (!hasCandidateAnswer) {
+      await settleInterviewSessionBilling({
+        sessionId,
+        userId: auth.user.id,
+        reasonTag: 'summary_skipped_zero_answer',
+      });
       const skipped = new ReadableStream({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ skipped: true, done: true })}\n\n`));
@@ -414,9 +420,6 @@ ${jsonSpec}
             resumeId: session.resume_id,
             interviewSessionId: sessionId,
             metadata: { language, eliminated_round: eliminatedRound ?? null },
-            // The candidate already paid per interview turn + ASR/TTS; generating the
-            // closing report must never trap them with insufficient credits or double-charge on retry.
-            chargeCredits: false,
           }, (text) => {
             fullContent += text;
             enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
@@ -498,14 +501,20 @@ ${jsonSpec}
             throw new Error(saveReportError?.message || '报告生成状态已变更');
           }
 
-          enqueue(encoder.encode(`data: ${JSON.stringify({ report, stats, history, score: overallScore, done: true })}\n\n`));
+          const billing = await settleInterviewSessionBilling({
+            sessionId,
+            userId: auth.user.id,
+            reasonTag: 'summary_completed',
+          });
+
+          enqueue(encoder.encode(`data: ${JSON.stringify({ report, stats, history, score: overallScore, billing, done: true })}\n\n`));
           closeOnce();
         } catch (error) {
           console.error('Summary stream error:', error);
           await releaseGenerationClaim();
-          const betaError = betaEntitlementResponse(error);
-          const payload = betaError
-            ? { error: (await betaError.json()).error }
+          const creditErr = creditResponse(error);
+          const payload = creditErr
+            ? { error: (await creditErr.json()).error }
             : { error: '报告生成失败，请重试' };
           enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
           closeOnce();
@@ -516,8 +525,8 @@ ${jsonSpec}
     return new Response(readableStream, { headers: sseHeaders });
   } catch (error) {
     console.error('Interview summary error:', error);
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
+    const creditErr = creditResponse(error);
+    if (creditErr) return creditErr;
     return new Response(JSON.stringify({ error: '服务器错误' }), { status: 500 });
   }
 }

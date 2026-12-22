@@ -8,8 +8,6 @@ import {
   recordAiUsageError,
   recordAiUsageEvent,
 } from '@/lib/ai-usage';
-import { betaEntitlementResponse } from '@/lib/beta-entitlements';
-import { reserveCredits, settleCredits } from '@/lib/credits';
 import { extractSessionAsrHotwords } from '@/lib/interview-asr-hotwords';
 import { parseInterviewContextDigest } from '@/lib/interview-context-memory';
 import { parseInterviewVoiceRoute, resolveInterviewVoiceRoute } from '@/lib/interview-voice-routing';
@@ -52,15 +50,8 @@ export async function POST(request: NextRequest) {
 
     const requestId = createAiUsageRequestId();
     const startedAt = Date.now();
-    const audioPayload = audioBase64.includes(',') ? audioBase64.split(',').at(-1) || '' : audioBase64;
-    const estimatedMinutes = Math.max(1 / 60, Math.min(5, Buffer.byteLength(audioPayload, 'base64') / 32_000 / 60));
-    const reservation = await reserveCredits({
-      userId: auth.user.id,
-      metric: 'asr_minutes',
-      units: estimatedMinutes,
-      idempotencyKey: requestId,
-      metadata: { feature: 'interview_asr', session_id: parsedSessionId },
-    });
+    // Voice recognition cost is included in the unified per-minute `interview_minute`
+    // session billing; only internal telemetry is recorded here.
 
     const sessionLanguage: 'zh' | 'en' = session.language === 'en' ? 'en' : 'zh';
     const hotwords = extractSessionAsrHotwords({
@@ -103,11 +94,9 @@ export async function POST(request: NextRequest) {
         },
         durationMs: Date.now() - startedAt,
       });
-      await settleCredits(reservation, 'committed');
 
       return NextResponse.json({ text: result.text, silence: !result.text.trim() });
     } catch (error) {
-      await settleCredits(reservation, 'released');
       await recordAiUsageError({
         userId: auth.user.id,
         feature: 'interview_asr',
@@ -130,8 +119,6 @@ export async function POST(request: NextRequest) {
       throw error;
     }
   } catch (error) {
-    const betaResponse = betaEntitlementResponse(error);
-    if (betaResponse) return betaResponse;
     const message = error instanceof Error ? error.message : '语音识别失败';
     const isSilence =
       message.includes('no valid speech')

@@ -7,7 +7,6 @@ import {
   estimatePcmDurationSeconds,
   recordAiUsageEvent,
 } from '@/lib/ai-usage';
-import { reserveCredits, settleCreditsActual, type CreditReservation } from '@/lib/credits';
 import {
   getDoubaoTtsModel,
   getDoubaoTtsSampleRate,
@@ -148,7 +147,6 @@ interface ActiveTtsRequest {
   firstAudioAt: number | null;
   settled: boolean;
   abortController: AbortController;
-  creditReservation: CreditReservation | null;
 }
 
 function isClientRequestId(value: unknown): value is string {
@@ -202,13 +200,6 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       phase: 'interviewer_playback',
       errorMessage,
     });
-    await settleCreditsActual(
-      request.creditReservation,
-      status === 'success' && outputAudioSeconds !== null ? outputAudioSeconds / 60 : 0,
-      status === 'success' ? 'committed' : 'released',
-      status === 'success' ? `语音合成 ${outputAudioSeconds?.toFixed(1) || '0.0'} 秒，按实际时长结算` : '语音合成失败，已退回预留积分',
-    );
-    request.creditReservation = null;
   };
 
   const settleRequest = (
@@ -243,26 +234,7 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       return;
     }
 
-    let reservation: CreditReservation | null = null;
-    try {
-      reservation = await reserveCredits({
-        userId,
-        metric: 'tts_minutes',
-        units: Math.max(1 / 60, Math.min(5, item.text.length / 12 / 60)),
-        idempotencyKey: item.requestId,
-        metadata: { feature: 'interview_tts_realtime', session_id: ticketSessionId },
-      });
-    } catch (error) {
-      sendJSON(client, {
-        type: 'error',
-        requestId: item.requestId,
-        error: error instanceof Error ? error.message : '实时 TTS 积分不足',
-      });
-      return;
-    }
-
     if (client.readyState !== WebSocket.OPEN) {
-      await settleCreditsActual(reservation, 0, 'released', 'TTS 连接已关闭');
       return;
     }
 
@@ -280,7 +252,6 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       firstAudioAt: null,
       settled: false,
       abortController: new AbortController(),
-      creditReservation: reservation,
     };
     activeRequest = active;
 
