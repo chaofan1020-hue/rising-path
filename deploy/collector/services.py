@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.workday_pacing import WorkdayCooldown, workday_is_paused
-from app.connectors import AppleCareersConnector, BeesiteConnector, EightfoldConnector, MicrosoftCareersConnector, OracleHCMConnector, RawJob, ShopifyCareersConnector, WorkdayConnector, fetch_public_detail, get_connector
+from app.connectors import AppleCareersConnector, BeesiteConnector, EightfoldConnector, MicrosoftCareersConnector, OracleHCMConnector, RawJob, ShopifyCareersConnector, SmartRecruitersConnector, WorkdayConnector, fetch_public_detail, get_connector
 from app.enrichment import extract_with_llm
 from app.models import Company, CompanySource, CrawlRun, Job, JobLifecycleEvent, JobStatus, SyncEvent
 from app.structured_extract import (
@@ -2719,6 +2719,10 @@ async def _fetch_missing_detail(job: Job, config: dict, semaphore: asyncio.Semap
                 payload = dict(detailed.payload or {})
             elif detail_source_type == "shopify":
                 detailed = await ShopifyCareersConnector.fetch_detail(client, raw, config)
+                description = detailed.description
+                payload = dict(detailed.payload or {})
+            elif detail_source_type == "smartrecruiters":
+                detailed = await SmartRecruitersConnector.fetch_detail(client, raw, config)
                 description = detailed.description
                 payload = dict(detailed.payload or {})
             elif detail_source_type in DETAIL_PAGE_SOURCES:

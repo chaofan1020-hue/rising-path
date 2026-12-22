@@ -1432,6 +1432,23 @@ class SmartRecruitersConnector(Connector):
             country = str(location.get("country") or "").strip()
             full_location = str(location.get("fullLocation") or "").strip()
             location_text = ", ".join(part for part in [city, region, country] if part) or (full_location or None)
+            payload = dict(job)
+            payload["company_identifier"] = company
+            posted_iso = _normalize_iso_date(job.get("releasedDate"))
+            if posted_iso:
+                payload["posted_date"] = posted_iso
+            emp_obj = job.get("typeOfEmployment") if isinstance(job.get("typeOfEmployment"), dict) else {}
+            emp_label = str(emp_obj.get("label") or "").strip()
+            if emp_label:
+                payload["employment_type"] = emp_label
+            exp_obj = job.get("experienceLevel") if isinstance(job.get("experienceLevel"), dict) else {}
+            exp_label = str(exp_obj.get("label") or "").strip()
+            if exp_label:
+                payload["experience_level"] = exp_label
+            if location.get("remote") is True:
+                payload["workplace_type"] = "Remote"
+            elif location.get("hybrid") is True:
+                payload["workplace_type"] = "Hybrid"
             mapped.append(RawJob(
                 job_id or str(job.get("uuid") or ""),
                 job.get("name", "Untitled"),
@@ -1439,9 +1456,80 @@ class SmartRecruitersConnector(Connector):
                 location_text,
                 department.get("label"),
                 None,
-                job,
+                payload,
             ))
         return mapped
+
+    @classmethod
+    async def fetch_detail(
+        cls,
+        client: httpx.AsyncClient,
+        raw: RawJob,
+        config: dict[str, Any],
+    ) -> RawJob:
+        """Fetch full structured job ad directly from SmartRecruiters public JSON detail API."""
+        company = (
+            str(raw.payload.get("company_identifier") or "").strip()
+            or smartrecruiters_company(raw.url, config)
+        )
+        job_id = str(raw.external_job_id or "").strip()
+        if not company or not job_id:
+            return raw
+        detail_url = f"https://api.smartrecruiters.com/v1/companies/{company}/postings/{job_id}"
+        response = await client.get(detail_url, timeout=25)
+        if response.status_code in (404, 410):
+            return RawJob(
+                raw.external_job_id,
+                raw.title,
+                raw.url,
+                raw.location,
+                raw.department,
+                "This job is no longer available.",
+                {**raw.payload, "detail_status": "detail_unavailable", "detail_http_status": response.status_code},
+            )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            return raw
+        job_ad = data.get("jobAd") if isinstance(data.get("jobAd"), dict) else {}
+        sections = job_ad.get("sections") if isinstance(job_ad.get("sections"), dict) else {}
+        parts: list[str] = []
+        for sec_key in ("companyDescription", "jobDescription", "qualifications", "additionalInformation"):
+            sec = sections.get(sec_key)
+            if not isinstance(sec, dict):
+                continue
+            title = str(sec.get("title") or "").strip()
+            body = _decode_official_html_text(sec.get("text")) or ""
+            if body:
+                parts.append(f"{title}\n{body}" if title else body)
+        description = "\n\n".join(parts).strip() or raw.description
+        payload = {**raw.payload}
+        posted_iso = _normalize_iso_date(data.get("releasedDate"))
+        if posted_iso:
+            payload["posted_date"] = posted_iso
+        emp_obj = data.get("typeOfEmployment") if isinstance(data.get("typeOfEmployment"), dict) else {}
+        if emp_obj.get("label"):
+            payload["employment_type"] = str(emp_obj["label"]).strip()
+        exp_obj = data.get("experienceLevel") if isinstance(data.get("experienceLevel"), dict) else {}
+        if exp_obj.get("label"):
+            payload["experience_level"] = str(exp_obj["label"]).strip()
+        loc_obj = data.get("location") if isinstance(data.get("location"), dict) else {}
+        if loc_obj.get("remote") is True:
+            payload["workplace_type"] = "Remote"
+        elif loc_obj.get("hybrid") is True:
+            payload["workplace_type"] = "Hybrid"
+        if data.get("applyUrl"):
+            payload["apply_url"] = str(data["applyUrl"]).strip()
+        payload["detail_source"] = "smartrecruiters_api"
+        return RawJob(
+            raw.external_job_id,
+            str(data.get("name") or raw.title),
+            raw.url,
+            raw.location,
+            raw.department,
+            description,
+            payload,
+        )
 
 
 class SymphonyTalentConnector(Connector):
