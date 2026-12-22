@@ -458,6 +458,7 @@ export async function POST(request: NextRequest) {
       jobDescription,
       jobId,
       resumeId,
+      optimizationId,
       answer,
       language: requestedLanguage,
       mode = 'single',
@@ -498,6 +499,14 @@ export async function POST(request: NextRequest) {
       // them serial made every opening wait for two database round trips before
       // it could create a session or warm the realtime sockets.
       const resumeAccessPromise = requireConfirmedResume(client, resumeId, auth.user.id);
+      const optimizationPromise = optimizationId
+        ? client
+            .from('resume_optimizations')
+            .select('id, resume_id, job_id, target_company, target_position, reviewed_content, optimized_content, edited_content')
+            .eq('id', optimizationId)
+            .eq('user_id', auth.user.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null });
       const jobPromise = client
         .from(jobReadTable())
         .select('id, title, company, description, requirements, region, direction')
@@ -505,8 +514,9 @@ export async function POST(request: NextRequest) {
         .eq('is_active', true)
         .or(targetRegionPostgrestClauses().join(','))
         .single();
-      const [resumeAccess, { data: job, error: jobError }, interviewPrecheck] = await Promise.all([
+      const [resumeAccess, { data: optimizationRecord, error: optimizationError }, { data: job, error: jobError }, interviewPrecheck] = await Promise.all([
         resumeAccessPromise,
+        optimizationPromise,
         jobPromise,
         assertCanStartInterview(auth.user.id),
       ]);
@@ -516,6 +526,14 @@ export async function POST(request: NextRequest) {
       const confirmedResume = resumeAccess.resume;
       const confirmedResumeId = confirmedResume.id;
       const confirmedProfileVersion = Number(confirmedResume.profile_version);
+      if (optimizationId) {
+        if (optimizationError || !optimizationRecord) {
+          return new Response(JSON.stringify({ error: '所选 ATS 优化简历版本不存在或无权访问' }), { status: 404 });
+        }
+        if (Number(optimizationRecord.resume_id) !== confirmedResumeId) {
+          return new Response(JSON.stringify({ error: '所选 ATS 优化版本与当前简历不匹配，请重新选择' }), { status: 409 });
+        }
+      }
       let language: VoiceLanguage = requestedLanguage ?? 'zh';
       let jdText = '';
       let selectedJobId: number | null = null;
@@ -584,6 +602,12 @@ export async function POST(request: NextRequest) {
       const script = isGauntlet ? GAUNTLET_SCRIPTS[rounds] ?? null : null;
       const firstRole: RoundRole | null = script ? script[0] : null;
 
+      const optimizedResumePayload = optimizationRecord
+        ? (optimizationRecord.reviewed_content ?? optimizationRecord.optimized_content ?? null)
+        : null;
+      const optimizedResumeText = optimizationRecord && typeof optimizationRecord.edited_content === 'string' && optimizationRecord.edited_content.trim()
+        ? optimizationRecord.edited_content
+        : null;
       const contextDigest = buildInterviewContextDigest({
         language,
         company,
@@ -593,8 +617,17 @@ export async function POST(request: NextRequest) {
         jobRequirements: resolvedJob.requirements,
         dna: dnaResult?.dna ?? null,
         profile: confirmedResume.profile,
+        optimizedResume: optimizedResumePayload,
+        resumeSource: optimizationRecord
+          ? {
+              kind: 'ats_optimized',
+              optimizationId: Number(optimizationRecord.id),
+              targetCompany: typeof optimizationRecord.target_company === 'string' ? optimizationRecord.target_company : undefined,
+              targetPosition: typeof optimizationRecord.target_position === 'string' ? optimizationRecord.target_position : undefined,
+            }
+          : { kind: 'original' },
         segmentation: resumeSegmentation,
-        resumeText: typeof confirmedResume.parsed_content === 'string' ? confirmedResume.parsed_content : null,
+        resumeText: optimizedResumeText || (typeof confirmedResume.parsed_content === 'string' ? confirmedResume.parsed_content : null),
       });
       const openingLedger = emptyInterviewFactLedger();
       const dnaSnapshot = dnaResult?.dna ?? null;

@@ -62,4 +62,52 @@ assert.ok(prompt.includes('Relevant resume evidence'));
 assert.ok(prompt.includes('120,000'));
 assert.ok(prompt.length <= 6_000);
 
+const atsDigest = buildInterviewContextDigest({
+  language: 'en',
+  company: 'Northrop Grumman',
+  title: 'Principal Engineer Industrial',
+  direction: 'Industrial Engineering',
+  jobDescription: 'Lead lean manufacturing optimization and throughput modeling across sites.',
+  jobRequirements: 'Six Sigma, Lean Manufacturing, Discrete Event Simulation.',
+  profile: {
+    workExperience: [{
+      company: 'Legacy Plant',
+      role: 'Engineer',
+      highlights: ['Worked on factory floor'],
+    }],
+    skills: ['Excel'],
+  },
+  optimizedResume: {
+    summary: 'Industrial engineer specializing in lean manufacturing and throughput modeling.',
+    experience: [{
+      company: 'Legacy Plant',
+      title: 'Senior Industrial Engineer',
+      period: '2023 - 2025',
+      highlights: ['Cut cycle time by 24% via discrete event simulation across 3 assembly lines'],
+    }],
+    skills: ['Six Sigma', 'Discrete Event Simulation', 'Lean Manufacturing'],
+  },
+  resumeSource: {
+    kind: 'ats_optimized',
+    optimizationId: 88,
+    targetCompany: 'Northrop Grumman',
+    targetPosition: 'Principal Engineer Industrial',
+  },
+  segmentation: null,
+});
+
+assert.equal(atsDigest.candidate.resumeSource?.kind, 'ats_optimized');
+assert.equal(atsDigest.candidate.resumeSource?.optimizationId, 88);
+assert.equal(parseInterviewContextDigest(atsDigest)?.candidate.resumeSource?.optimizationId, 88);
+assert.ok(atsDigest.candidate.skills.includes('Six Sigma'));
+assert.ok(atsDigest.candidate.evidence.some((item) => item.content.includes('Cut cycle time by 24%')));
+
+const atsPrompt = buildInterviewMemoryPrompt({
+  digest: atsDigest,
+  ledger: emptyInterviewFactLedger(),
+  currentIntent: 'metric_attribution',
+});
+assert.ok(atsPrompt.includes('Resume version: ATS-optimized resume'));
+assert.ok(atsPrompt.includes('Cut cycle time by 24%'));
+
 console.log('interview context memory checks passed');

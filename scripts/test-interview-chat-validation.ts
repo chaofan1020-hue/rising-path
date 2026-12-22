@@ -11,10 +11,15 @@ import {
 const valid = interviewChatRequestSchema.parse({
   jobDescription: 'Data analyst role',
   resumeId: 1,
+  optimizationId: 42,
   mode: 'gauntlet',
   totalRounds: 4,
   targetCompany: 'IBM',
 });
+assert.equal(valid.optimizationId, 42);
+assert.equal(interviewChatRequestSchema.parse({ optimizationId: null }).optimizationId, null);
+assert.equal(interviewChatRequestSchema.safeParse({ optimizationId: 0 }).success, false);
+assert.equal(interviewChatRequestSchema.safeParse({ optimizationId: -5 }).success, false);
 assert.equal(valid.language, undefined);
 assert.equal(interviewChatRequestSchema.parse({ language: 'zh' }).language, 'zh');
 assert.equal(interviewChatRequestSchema.parse({ language: 'en' }).language, 'en');

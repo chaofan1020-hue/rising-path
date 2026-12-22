@@ -11,6 +11,13 @@ export interface InterviewEvidence {
   keywords: string[];
 }
 
+export interface InterviewResumeSource {
+  kind: 'ats_optimized' | 'original';
+  optimizationId?: number;
+  targetCompany?: string;
+  targetPosition?: string;
+}
+
 export interface InterviewContextDigest {
   version: 1;
   language: InterviewContextLanguage;
@@ -33,6 +40,7 @@ export interface InterviewContextDigest {
     baseline: string;
     skills: string[];
     evidence: InterviewEvidence[];
+    resumeSource?: InterviewResumeSource;
   };
 }
 
@@ -61,6 +69,8 @@ interface BuildDigestInput {
   jobRequirements?: string | null;
   dna?: CompanyDNA | null;
   profile?: unknown;
+  optimizedResume?: unknown;
+  resumeSource?: InterviewResumeSource | null;
   segmentation?: UserSegmentation | null;
   resumeText?: string | null;
 }
@@ -256,9 +266,94 @@ function digestCompanyDNA(dna?: CompanyDNA | null): InterviewContextDigest['comp
   };
 }
 
+function collectOptimizedResumeEvidence(optimizedResume: unknown): { evidence: InterviewEvidence[]; skills: string[] } {
+  const source = asRecord(optimizedResume);
+  if (!Object.keys(source).length) return { evidence: [], skills: [] };
+  const evidence: InterviewEvidence[] = [];
+
+  const summary = text(source.summary);
+  if (summary) {
+    const item = makeEvidence('resume', evidence.length, 'ATS Summary', [summary]);
+    if (item) evidence.push(item);
+  }
+
+  asArray(source.experience).forEach((entry) => {
+    const rec = asRecord(entry);
+    const company = text(rec.company);
+    const title = text(rec.title) || text(rec.role);
+    const values = valuesFromEntry(entry, ['title', 'role', 'company', 'location', 'period', 'highlights']);
+    const item = makeEvidence(
+      'experience',
+      evidence.length,
+      ['ATS Experience', company, title].filter(Boolean).join(': '),
+      values,
+    );
+    if (item) evidence.push(item);
+  });
+
+  asArray(source.projects).forEach((entry) => {
+    const rec = asRecord(entry);
+    const name = text(rec.name);
+    const role = text(rec.role);
+    const values = valuesFromEntry(entry, ['name', 'role', 'period', 'description', 'highlights']);
+    const item = makeEvidence(
+      'project',
+      evidence.length,
+      ['ATS Project', name, role].filter(Boolean).join(': '),
+      values,
+    );
+    if (item) evidence.push(item);
+  });
+
+  asArray(source.education).forEach((entry) => {
+    const rec = asRecord(entry);
+    const school = text(rec.school);
+    const major = text(rec.major) || text(rec.degree);
+    const values = valuesFromEntry(entry, ['school', 'degree', 'major', 'period', 'gpa']);
+    const item = makeEvidence(
+      'education',
+      evidence.length,
+      ['Education', school, major].filter(Boolean).join(': '),
+      values,
+    );
+    if (item) evidence.push(item);
+  });
+
+  const skills = unique([
+    ...asArray(source.skills).flatMap((item) => typeof item === 'string' ? [item] : valuesFromEntry(item, ['name', 'skill', 'category'])),
+    ...asArray(source.certifications).map(text),
+  ], 24);
+  if (skills.length > 0) {
+    const item = makeEvidence('skills', evidence.length, 'ATS Skills', skills);
+    if (item) evidence.push(item);
+  }
+  return { evidence, skills };
+}
+
+function normalizeResumeSource(value: unknown): InterviewResumeSource | undefined {
+  const source = asRecord(value);
+  const kind = source.kind === 'ats_optimized' ? 'ats_optimized' : source.kind === 'original' ? 'original' : null;
+  if (!kind) return undefined;
+  const optId = Number(source.optimizationId);
+  const targetCompany = compact(text(source.targetCompany), 120);
+  const targetPosition = compact(text(source.targetPosition), 160);
+  return {
+    kind,
+    ...(Number.isInteger(optId) && optId > 0 ? { optimizationId: optId } : {}),
+    ...(targetCompany ? { targetCompany } : {}),
+    ...(targetPosition ? { targetPosition } : {}),
+  };
+}
+
 export function buildInterviewContextDigest(input: BuildDigestInput): InterviewContextDigest {
+  const optimizedEvidence = collectOptimizedResumeEvidence(input.optimizedResume);
   const profileEvidence = collectProfileEvidence(input.profile);
-  const evidence = uniqueEvidence([...profileEvidence.evidence, ...collectResumeEvidence(input.resumeText)]).slice(0, MAX_EVIDENCE_COUNT);
+  const combinedEvidence = optimizedEvidence.evidence.length > 0
+    ? [...optimizedEvidence.evidence, ...profileEvidence.evidence, ...collectResumeEvidence(input.resumeText)]
+    : [...profileEvidence.evidence, ...collectResumeEvidence(input.resumeText)];
+  const evidence = uniqueEvidence(combinedEvidence).slice(0, MAX_EVIDENCE_COUNT);
+  const skills = unique([...optimizedEvidence.skills, ...profileEvidence.skills], 24);
+  const resumeSource = normalizeResumeSource(input.resumeSource);
   const description = compact(input.jobDescription || '', 1_500);
   const requirements = compact(input.jobRequirements || '', 1_500);
   const keywords = tokenize(`${input.title || ''} ${input.direction || ''} ${description} ${requirements}`).slice(0, 28);
@@ -276,8 +371,9 @@ export function buildInterviewContextDigest(input: BuildDigestInput): InterviewC
     company: digestCompanyDNA(input.dna),
     candidate: {
       baseline: baselineFrom(input.segmentation),
-      skills: profileEvidence.skills,
+      skills,
       evidence,
+      ...(resumeSource ? { resumeSource } : {}),
     },
   };
   return boundDigest(digest);
@@ -364,6 +460,7 @@ export function parseInterviewContextDigest(value: unknown): InterviewContextDig
       baseline: compact(text(candidate.baseline), 500),
       skills: unique(asArray(candidate.skills).map(text), 24),
       evidence,
+      ...(normalizeResumeSource(candidate.resumeSource) ? { resumeSource: normalizeResumeSource(candidate.resumeSource) } : {}),
     },
   });
 }
@@ -464,6 +561,9 @@ export function buildInterviewMemoryPrompt(input: BuildMemoryPromptInput): strin
   const { digest, ledger } = input;
   const evidence = relevantEvidence(digest, input.currentIntent, input.currentAnswer);
   const focus = digest.company.focusAreas.map((area) => `${area.dimension}: ${formatList(area.probes, 3)}`).join('\n');
+  const resumeSourceNote = digest.candidate.resumeSource?.kind === 'ats_optimized'
+    ? `Resume version: ATS-optimized resume${[digest.candidate.resumeSource.targetCompany, digest.candidate.resumeSource.targetPosition].filter(Boolean).length ? ` (tailored for ${[digest.candidate.resumeSource.targetCompany, digest.candidate.resumeSource.targetPosition].filter(Boolean).join(' - ')})` : ''}; anchor questions on the rewritten achievements, metrics, and role-aligned skills below.`
+    : '';
   const lines = [
     `Role: ${digest.role.company}${digest.role.title ? ` | ${digest.role.title}` : ''}${digest.role.direction ? ` | ${digest.role.direction}` : ''}`,
     digest.role.description ? `Role context: ${digest.role.description}` : '',
@@ -473,6 +573,7 @@ export function buildInterviewMemoryPrompt(input: BuildMemoryPromptInput): strin
     focus ? `Priority dimensions:\n${focus}` : '',
     digest.company.vocabulary.length ? `Company vocabulary: ${formatList(digest.company.vocabulary, 10)}` : '',
     digest.candidate.baseline ? `Candidate baseline: ${digest.candidate.baseline}` : '',
+    resumeSourceNote,
     digest.candidate.skills.length ? `Candidate skills: ${formatList(digest.candidate.skills, 16)}` : '',
     evidence.length ? `Relevant resume evidence:\n${evidence.map((item) => `- [${item.id}] ${item.label}: ${item.content}`).join('\n')}` : '',
     ledger.coveredIntents.length ? `Already tested intents: ${formatList(ledger.coveredIntents, 18)}` : '',

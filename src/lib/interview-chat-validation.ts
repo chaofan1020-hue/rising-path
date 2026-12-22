@@ -10,6 +10,7 @@ export const interviewChatRequestSchema = z.object({
   jobDescription: z.string().max(20_000).optional(),
   jobId: z.number().int().positive().optional(),
   resumeId: z.number().int().positive().optional(),
+  optimizationId: z.number().int().positive().nullable().optional(),
   answer: z.string().max(10_000).optional(),
   language: z.enum(['zh', 'en']).optional(),
   mode: z.enum(['single', 'gauntlet']).default('single'),
