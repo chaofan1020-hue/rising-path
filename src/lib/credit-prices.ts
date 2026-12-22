@@ -12,16 +12,13 @@ export type CreditPriceRule = {
 /** Seed defaults used only until the live catalog loads. */
 export const CREDIT_COST_FALLBACKS: CreditMetricCost = {
   resume_parse: 20,
-  ai_match: 8,
   resume_optimize: 15,
   resume_score: 5,
-  interview_turn: 12,
-  asr_minutes: 4,
-  tts_minutes: 4,
+  interview_minute: 10,
   application_profile: 20,
   application_prefill: 8,
-  career_plan_refine: 3,
   networking_recommendation: 3,
+  resume_translate: 5,
 };
 
 export function formatCreditCost(value: number): string {

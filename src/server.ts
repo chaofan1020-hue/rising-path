@@ -6,6 +6,7 @@ import { attachInterviewTTSWebSocket } from './lib/interview-tts-ws-server';
 import { startResumeProcessingWorker } from './lib/resume-processing-worker';
 import { startJobBackgroundWorker } from './lib/job-background-worker';
 import { startApplicationProfileWorker } from './lib/application-profile-worker';
+import { startCreditMaintenanceWorker } from './lib/credit-maintenance-worker';
 
 const dev = process.env.NODE_ENV !== 'production';
 const hostname = process.env.HOSTNAME || '0.0.0.0';
@@ -34,6 +35,7 @@ if (workerOnly) {
   startResumeProcessingWorker();
   startJobBackgroundWorker();
   startApplicationProfileWorker();
+  startCreditMaintenanceWorker();
 
   // The workers schedule themselves with unref'd timers, so without an HTTP
   // server nothing would keep the process alive.

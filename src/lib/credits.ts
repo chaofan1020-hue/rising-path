@@ -1,27 +1,48 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
-import { isLocalDevAuthEnabled } from '@/lib/dev-auth';
 
 export type CreditMetric =
   | 'resume_parse'
-  | 'ai_match'
   | 'resume_optimize'
   | 'resume_score'
-  | 'interview_turn'
-  | 'asr_minutes'
-  | 'tts_minutes'
+  | 'interview_minute'
   | 'application_profile'
   | 'application_prefill'
-  | 'career_plan_refine'
   | 'networking_recommendation'
-  | 'ai_text';
+  | 'resume_translate';
 
-export interface CreditReservation {
-  reservationId: number;
+export type CreditLedgerEntryType =
+  | 'signup_grant'
+  | 'admin_grant'
+  | 'purchase'
+  | 'purchase_refund'
+  | 'consume'
+  | 'consume_refund'
+  | 'admin_adjust'
+  // Legacy v1 types (read-only historical display)
+  | 'grant'
+  | 'reserve'
+  | 'refund'
+  | 'adjustment';
+
+export interface CreditHold {
+  holdId: number;
   metric: CreditMetric;
   units: number;
   credits: number;
-  remaining: number;
+  available: number;
+  frozen: number;
+  replayed?: boolean;
+}
+
+export interface CreditCommitResult {
+  ok: boolean;
+  code: string;
+  holdId: number;
+  ledgerId: number | null;
+  credits: number;
+  available: number;
+  frozen: number;
 }
 
 export class CreditBalanceError extends Error {
@@ -40,8 +61,19 @@ export class CreditBalanceError extends Error {
 
 export const SIGNUP_WELCOME_CREDITS = 300;
 
-export function isCreditsEnforced(): boolean {
-  return process.env.CREDITS_ENFORCED?.trim().toLowerCase() === 'true';
+function messageForCode(code: string): string {
+  switch (code) {
+    case 'CREDIT_INSUFFICIENT':
+      return '当前可用积分不足，请充值或联系管理员补充积分';
+    case 'CREDIT_METRIC_NOT_CONFIGURED':
+      return '当前功能计费规则未启用';
+    case 'CREDIT_REQUEST_TOO_LARGE':
+      return '本次请求超过单次使用上限';
+    case 'HOLD_ALREADY_RELEASED':
+      return '该请求已释放，请发起新请求';
+    default:
+      return '当前积分服务暂时不可用，请稍后重试';
+  }
 }
 
 export async function grantSignupWelcomeCredits(userId?: string | null): Promise<void> {
@@ -56,121 +88,176 @@ export async function grantSignupWelcomeCredits(userId?: string | null): Promise
   }
 }
 
-/**
- * The environment value is the fallback for deployments that have not run the
- * settings migration yet. Once present, the database value is the operational
- * switch used by the admin console.
- */
-async function isCreditEnforcementEnabled(): Promise<boolean> {
-  if (isLocalDevAuthEnabled()) return false;
-  const fallback = isCreditsEnforced();
-  try {
-    const { data, error } = await getSupabaseClient()
-      .from('platform_settings')
-      .select('setting_value')
-      .eq('setting_key', 'credits_enforced')
-      .maybeSingle();
-    if (error) {
-      console.error('[Credits] Failed to read enforcement setting:', error.message);
-      return fallback;
-    }
-    const value = data?.setting_value;
-    if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.enabled === 'boolean') {
-      return value.enabled;
-    }
-  } catch (error) {
-    console.error('[Credits] Failed to read enforcement setting:', error);
-  }
-  return fallback;
-}
-
-export function metricForFeature(feature: string): CreditMetric {
-  if (feature === 'ai_match') return 'ai_match';
-  if (feature === 'resume_optimize') return 'resume_optimize';
-  if (feature === 'resume_score') return 'resume_score';
-  if (feature === 'interview_chat' || feature === 'interview_summary') return 'interview_turn';
-  if (feature === 'interview_asr' || feature === 'interview_asr_realtime') return 'asr_minutes';
-  if (feature === 'interview_tts' || feature === 'interview_tts_realtime') return 'tts_minutes';
-  if (feature === 'application_profile') return 'application_profile';
-  if (feature === 'application_prefill') return 'application_prefill';
-  if (feature === 'career_plan_refine') return 'career_plan_refine';
-  if (feature === 'networking_recommendation') return 'networking_recommendation';
-  if (feature === 'resume_profile_extraction' || feature === 'resume_profile' || feature === 'resume_parse') return 'resume_parse';
-  return 'ai_text';
-}
-
-function messageForCode(code: string): string {
-  switch (code) {
-    case 'CREDIT_INSUFFICIENT': return '当前积分不足，请联系管理员补充积分';
-    case 'CREDIT_METRIC_NOT_CONFIGURED': return '当前能力暂未开放';
-    case 'CREDIT_REQUEST_TOO_LARGE': return '本次请求超过单次使用上限';
-    default: return '当前积分服务暂时不可用';
-  }
-}
-
-export async function reserveCredits(input: {
+export async function holdCredits(input: {
   userId?: string | null;
   metric: CreditMetric;
   units?: number;
   idempotencyKey?: string;
+  bizType?: string;
+  bizId?: string | number | null;
+  ttlSeconds?: number;
   metadata?: Record<string, unknown>;
-}): Promise<CreditReservation | null> {
-  if (!input.userId || !(await isCreditEnforcementEnabled())) return null;
+}): Promise<CreditHold> {
+  if (!input.userId) {
+    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', '未识别用户身份，无法扣减积分', 401, 0);
+  }
   const units = input.units ?? 1;
-  const { data, error } = await getSupabaseClient().rpc('reserve_credits', {
+  const { data, error } = await getSupabaseClient().rpc('credit_hold', {
     p_user_id: input.userId,
     p_metric: input.metric,
     p_units: units,
     p_idempotency_key: input.idempotencyKey || randomUUID(),
-    p_require_beta: false,
+    p_biz_type: input.bizType || null,
+    p_biz_id: input.bizId === undefined || input.bizId === null ? null : String(input.bizId),
+    p_ttl_seconds: input.ttlSeconds ?? 600,
     p_metadata: input.metadata || {},
   });
-  if (error) throw new Error(`积分检查失败: ${error.message}`);
+  if (error) throw new Error(`积分冻结失败: ${error.message}`);
   const row = Array.isArray(data) ? data[0] : data;
-  if (!row?.allowed) {
-    const code = String(row?.code || 'CREDIT_UNAVAILABLE');
-    throw new CreditBalanceError(code, messageForCode(code), 429, Number(row?.remaining || 0));
+  if (!row?.r_allowed) {
+    const code = String(row?.r_code || 'CREDIT_UNAVAILABLE');
+    throw new CreditBalanceError(code, messageForCode(code), 429, Number(row?.r_available || 0));
   }
   return {
-    reservationId: Number(row.reservation_id),
+    holdId: Number(row.r_hold_id),
     metric: input.metric,
-    units,
-    credits: Number(row.credits || 0),
-    remaining: Number(row.remaining || 0),
+    units: Number(row.r_units || units),
+    credits: Number(row.r_credits || 0),
+    available: Number(row.r_available || 0),
+    frozen: Number(row.r_frozen || 0),
+    replayed: String(row.r_code) === 'IDEMPOTENT_REPLAY',
   };
 }
 
-export async function settleCredits(reservation: CreditReservation | null, status: 'committed' | 'released'): Promise<void> {
-  if (!reservation) return;
-  const { error } = await getSupabaseClient().rpc('settle_credits', {
-    p_reservation_id: reservation.reservationId,
-    p_status: status,
+export async function extendCreditHold(input: {
+  holdId: number;
+  additionalUnits: number;
+  ttlSeconds?: number;
+}): Promise<{
+  allowed: boolean;
+  code: string;
+  units: number;
+  credits: number;
+  available: number;
+  frozen: number;
+}> {
+  const { data, error } = await getSupabaseClient().rpc('credit_hold_extend', {
+    p_hold_id: input.holdId,
+    p_additional_units: input.additionalUnits,
+    p_ttl_seconds: input.ttlSeconds ?? 1800,
   });
-  if (error) console.error('[Credits] settle failed:', error.message);
+  if (error) throw new Error(`续冻积分失败: ${error.message}`);
+  const row = Array.isArray(data) ? data[0] : data;
+  return {
+    allowed: Boolean(row?.r_allowed),
+    code: String(row?.r_code || 'CREDIT_UNAVAILABLE'),
+    units: Number(row?.r_units || 0),
+    credits: Number(row?.r_credits || 0),
+    available: Number(row?.r_available || 0),
+    frozen: Number(row?.r_frozen || 0),
+  };
 }
 
-export async function settleCreditsActual(
-  reservation: CreditReservation | null,
-  actualUnits: number,
-  status: 'committed' | 'released' = 'committed',
+export async function commitCredits(
+  holdOrId: CreditHold | number | null | undefined,
+  options?: {
+    actualUnits?: number;
+    reason?: string;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<CreditCommitResult | null> {
+  const holdId = typeof holdOrId === 'number' ? holdOrId : holdOrId?.holdId;
+  if (!holdId) return null;
+  const { data, error } = await getSupabaseClient().rpc('credit_commit', {
+    p_hold_id: holdId,
+    p_actual_units: options?.actualUnits === undefined ? null : Math.max(0, options.actualUnits),
+    p_reason: options?.reason || null,
+    p_metadata: options?.metadata || {},
+  });
+  if (error) {
+    console.error('[Credits] commit failed:', error.message, { holdId });
+    return null;
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  return {
+    ok: Boolean(row?.r_ok),
+    code: String(row?.r_code || 'UNKNOWN'),
+    holdId,
+    ledgerId: row?.r_ledger_id ? Number(row.r_ledger_id) : null,
+    credits: Number(row?.r_credits || 0),
+    available: Number(row?.r_available || 0),
+    frozen: Number(row?.r_frozen || 0),
+  };
+}
+
+export async function releaseCredits(
+  holdOrId: CreditHold | number | null | undefined,
   reason?: string,
 ): Promise<void> {
-  if (!reservation) return;
-  const { error } = await getSupabaseClient().rpc('settle_credits_actual', {
-    p_reservation_id: reservation.reservationId,
-    p_actual_units: Number.isFinite(actualUnits) ? Math.max(0, actualUnits) : 0,
-    p_status: status,
+  const holdId = typeof holdOrId === 'number' ? holdOrId : holdOrId?.holdId;
+  if (!holdId) return;
+  const { error } = await getSupabaseClient().rpc('credit_release', {
+    p_hold_id: holdId,
     p_reason: reason || null,
   });
-  if (error) console.error('[Credits] actual settle failed:', error.message);
+  if (error) console.error('[Credits] release failed:', error.message, { holdId });
+}
+
+export async function expireStaleCreditHolds(limit = 200): Promise<number> {
+  const { data, error } = await getSupabaseClient().rpc('credit_expire_stale_holds', {
+    p_limit: limit,
+  });
+  if (error) {
+    console.error('[Credits] expire stale holds failed:', error.message);
+    return 0;
+  }
+  return Number(data || 0);
+}
+
+/**
+ * Standard business-level billing wrapper:
+ *   1. Freezes the required credits into `frozen_balance` (no ledger row written)
+ *   2. Executes `work` (including LLM call, JSON parsing, validation, and DB persistence)
+ *   3. Commits exactly ONE immutable `consume` row into `credit_ledger` ONLY when `work` succeeds
+ *   4. On ANY thrown error, releases the freeze cleanly so the user is charged 0 and sees 0 ledger noise
+ */
+export async function withCreditCharge<T>(
+  input: {
+    userId: string;
+    metric: CreditMetric;
+    units?: number;
+    idempotencyKey?: string;
+    bizType?: string;
+    bizId?: string | number | null;
+    ttlSeconds?: number;
+    reason?: string;
+    metadata?: Record<string, unknown>;
+  },
+  work: (hold: CreditHold) => Promise<T>,
+): Promise<T> {
+  const hold = await holdCredits(input);
+  try {
+    const result = await work(hold);
+    await commitCredits(hold, {
+      reason: input.reason,
+      metadata: input.metadata,
+    });
+    return result;
+  } catch (error) {
+    const releaseReason = error instanceof Error ? error.message.slice(0, 200) : 'execution_failed';
+    await releaseCredits(hold, releaseReason);
+    throw error;
+  }
 }
 
 export async function assertCreditsAvailable(input: {
   userId?: string | null;
   metric: CreditMetric;
   units?: number;
-}): Promise<void> {
-  if (!input.userId || !(await isCreditEnforcementEnabled())) return;
+}): Promise<{ balance: number; unitCost: number; required: number }> {
+  if (!input.userId) {
+    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', '未识别用户身份', 401, 0);
+  }
   const units = input.units ?? 1;
   const client = getSupabaseClient();
   const [{ data: account, error: accountError }, { data: rule, error: ruleError }] = await Promise.all([
@@ -178,21 +265,30 @@ export async function assertCreditsAvailable(input: {
     client.from('credit_price_rules').select('credit_cost,enabled,max_units_per_request').eq('metric', input.metric).maybeSingle(),
   ]);
   if (accountError || ruleError) throw new Error('积分预检失败');
-  if (!rule?.enabled) throw new CreditBalanceError('CREDIT_METRIC_NOT_CONFIGURED', messageForCode('CREDIT_METRIC_NOT_CONFIGURED'));
+  if (!rule?.enabled) {
+    throw new CreditBalanceError('CREDIT_METRIC_NOT_CONFIGURED', messageForCode('CREDIT_METRIC_NOT_CONFIGURED'));
+  }
   if (rule.max_units_per_request !== null && Number(rule.max_units_per_request) < units) {
     throw new CreditBalanceError('CREDIT_REQUEST_TOO_LARGE', messageForCode('CREDIT_REQUEST_TOO_LARGE'));
   }
   const balance = Number(account?.balance || 0);
-  const charge = Number(rule.credit_cost || 0) * units;
-  if (balance < charge) throw new CreditBalanceError('CREDIT_INSUFFICIENT', messageForCode('CREDIT_INSUFFICIENT'), 429, balance);
+  const unitCost = Number(rule.credit_cost || 0);
+  const required = Number((unitCost * units).toFixed(4));
+  if (balance < required) {
+    throw new CreditBalanceError('CREDIT_INSUFFICIENT', messageForCode('CREDIT_INSUFFICIENT'), 429, balance);
+  }
+  return { balance, unitCost, required };
 }
 
 export function creditResponse(error: unknown): Response | null {
   if (!(error instanceof CreditBalanceError)) return null;
-  return Response.json({
-    data: null,
-    error: error.message,
-    code: error.code,
-    remaining: error.remaining,
-  }, { status: error.status });
+  return Response.json(
+    {
+      data: null,
+      error: error.message,
+      code: error.code,
+      remaining: error.remaining,
+    },
+    { status: error.status },
+  );
 }

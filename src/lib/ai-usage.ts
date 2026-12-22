@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
-import { metricForFeature, reserveCredits, settleCredits } from '@/lib/credits';
 import type {
   TextGenerationOptions,
   TextMessage,
@@ -87,8 +86,6 @@ export interface TrackedTextGenerationContext {
   phase?: string | null;
   fallback?: boolean;
   retryCount?: number | null;
-  /** Set false when the feature is already covered by earlier billed steps (e.g. end-of-interview summary). */
-  chargeCredits?: boolean;
 }
 
 export interface TrackedTextGenerationResult {
@@ -110,10 +107,8 @@ export type TrackedTextBatchItemResult =
   | { ok: false; error: unknown };
 
 /**
- * Run several bounded text generations under one feature reservation. This is
- * used by batch workflows that need parallelism without charging one request
- * per internal model call. Each child call still gets its own usage event and
- * provider request id for observability.
+ * Run several bounded text generations under one observability batch id.
+ * Pure telemetry: billing is strictly owned by business use-case routes.
  */
 export async function consumeTrackedTextBatch(
   client: TextProviderClient,
@@ -121,18 +116,7 @@ export async function consumeTrackedTextBatch(
   concurrency: number,
 ): Promise<TrackedTextBatchItemResult[]> {
   if (items.length === 0) return [];
-  const firstContext = items[0].context;
-  const reservationId = createAiUsageRequestId();
-  const reservation = await reserveCredits({
-    userId: firstContext.userId,
-    metric: metricForFeature(firstContext.feature),
-    idempotencyKey: reservationId,
-    metadata: {
-      feature: firstContext.feature,
-      phase: firstContext.phase || null,
-      batch_size: items.length,
-    },
-  });
+  const batchId = createAiUsageRequestId();
   const results: TrackedTextBatchItemResult[] = new Array(items.length);
   const workerCount = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
   let cursor = 0;
@@ -164,7 +148,7 @@ export async function consumeTrackedTextBatch(
         inputTokens: latestUsage?.inputTokens,
         outputTokens: latestUsage?.outputTokens,
         totalTokens: latestUsage?.totalTokens,
-        metadata: { ...item.context.metadata, batch_reservation_id: reservationId },
+        metadata: { ...item.context.metadata, batch_id: batchId },
         durationMs: totalMs,
         totalMs,
         ttfbMs: firstContentAt === null ? null : firstContentAt - startedAt,
@@ -189,7 +173,7 @@ export async function consumeTrackedTextBatch(
         inputTokens: latestUsage?.inputTokens,
         outputTokens: latestUsage?.outputTokens,
         totalTokens: latestUsage?.totalTokens,
-        metadata: { ...item.context.metadata, batch_reservation_id: reservationId },
+        metadata: { ...item.context.metadata, batch_id: batchId },
         durationMs: Date.now() - startedAt,
         totalMs: Date.now() - startedAt,
         ttfbMs: firstContentAt === null ? null : firstContentAt - startedAt,
@@ -208,8 +192,6 @@ export async function consumeTrackedTextBatch(
     }
   };
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  const hasSuccess = results.some((result) => result?.ok);
-  await settleCredits(reservation, hasSuccess ? 'committed' : 'released');
   return results;
 }
 
@@ -221,12 +203,6 @@ export async function invokeTrackedTextGeneration(
 ): Promise<TrackedTextGenerationResult> {
   const requestId = createAiUsageRequestId();
   const startedAt = Date.now();
-  const reservation = await reserveCredits({
-    userId: context.userId,
-    metric: metricForFeature(context.feature),
-    idempotencyKey: requestId,
-    metadata: { feature: context.feature, phase: context.phase || null },
-  });
 
   try {
     const chunk = await client.invoke(messages, { ...options, requestId });
@@ -248,10 +224,8 @@ export async function invokeTrackedTextGeneration(
       fallback: context.fallback,
       retryCount: context.retryCount,
     });
-    await settleCredits(reservation, 'committed');
     return { content: chunk.content, usage, requestId, ttfbMs: null, totalMs: Date.now() - startedAt };
   } catch (error) {
-    await settleCredits(reservation, 'released');
     await recordAiUsageError({
       ...context,
       requestId,
@@ -277,14 +251,6 @@ export async function consumeTrackedTextStream(
 ): Promise<TrackedTextGenerationResult> {
   const requestId = createAiUsageRequestId();
   const startedAt = Date.now();
-  const reservation = context.chargeCredits === false
-    ? null
-    : await reserveCredits({
-      userId: context.userId,
-      metric: metricForFeature(context.feature),
-      idempotencyKey: requestId,
-      metadata: { feature: context.feature, phase: context.phase || null },
-    });
   let latestUsage: TextUsage | null = null;
   let content = '';
   let firstContentAt: number | null = null;
@@ -318,7 +284,6 @@ export async function consumeTrackedTextStream(
       fallback: context.fallback,
       retryCount: context.retryCount,
     });
-    await settleCredits(reservation, 'committed');
 
     return {
       content,
@@ -328,7 +293,6 @@ export async function consumeTrackedTextStream(
       totalMs: Date.now() - startedAt,
     };
   } catch (error) {
-    await settleCredits(reservation, 'released');
     await recordAiUsageError({
       ...context,
       requestId,
@@ -563,12 +527,6 @@ export async function runTrackedTextGeneration(
   const requestId = createAiUsageRequestId();
   const startedAt = Date.now();
   let latestUsage: TextUsage | null = null;
-  const reservation = await reserveCredits({
-    userId: context.userId,
-    metric: metricForFeature(context.feature),
-    idempotencyKey: requestId,
-    metadata: { feature: context.feature, phase: context.phase || null },
-  });
 
   try {
     let content = '';
@@ -593,7 +551,6 @@ export async function runTrackedTextGeneration(
       },
       durationMs: Date.now() - startedAt,
     });
-    await settleCredits(reservation, 'committed');
 
     return {
       content,
@@ -603,7 +560,6 @@ export async function runTrackedTextGeneration(
       totalMs: Date.now() - startedAt,
     };
   } catch (error) {
-    await settleCredits(reservation, 'released');
     await recordAiUsageError({
       ...context,
       requestId,
