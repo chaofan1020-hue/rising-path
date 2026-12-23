@@ -38,6 +38,13 @@ import { MAX_STATE_FILTERS, inspectStateFilters } from '@/lib/job-state-filter';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
 import { buildJobsListCacheKey, getJobsListCached } from '@/lib/jobs-list-cache';
+import { loadJobSearchDirectory } from '@/lib/job-search-directory';
+import {
+  applyJobSearchPlanToQuery,
+  parseJobSearchQuery,
+  rankJobSearchRows,
+  type ParsedJobSearchPlan,
+} from '@/lib/job-smart-search';
 import {
   READY_FIRST_FIRST_PAGE_CUSHION,
   demoteIncompleteJobs,
@@ -572,6 +579,7 @@ type ListingQueryOptions = {
   targetIndex: boolean;
   countryIndex: boolean;
   city: boolean;
+  broadSearchFallback?: boolean;
 };
 
 function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | null {
@@ -729,6 +737,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || canonical.posted !== null;
 
     const company = searchParams.get('company')?.trim() || '';
+    const searchPlan: ParsedJobSearchPlan | null = search
+      ? parseJobSearchQuery(search, await loadJobSearchDirectory())
+      : null;
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
     const excludeAggregators = blockAggregatorsEnabled() && status !== 'all' && status !== 'closed';
     const applyReadyFirst = !liteSummary && shouldApplyReadyFirstGate({
@@ -741,7 +752,17 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     });
     const firstPageCushion = applyReadyFirst && offset === 0 ? READY_FIRST_FIRST_PAGE_CUSHION : 0;
     const aggregatorCushion = excludeAggregators ? 12 : 0;
-    const fetchLimit = Math.min(pageLimit + Math.max(firstPageCushion, aggregatorCushion), 115);
+    const needsRelevanceWindow = Boolean(
+      searchPlan
+      && sort === 'relevance'
+      && offset === 0
+      && (searchPlan.intent === 'keyword' || (searchPlan.intent === 'compound' && searchPlan.companyNames.length === 0)),
+    );
+    const searchRankTarget = needsRelevanceWindow ? Math.min(Math.max(pageLimit * 3, 120), 160) : 0;
+    const fetchLimit = Math.max(
+      searchRankTarget,
+      Math.min(pageLimit + Math.max(firstPageCushion, aggregatorCushion), 115),
+    );
     const rangeEnd = offset + fetchLimit;
     const regionListingFilter = configuredRegionListingFilter(regions);
     // Summary requests only need the card columns plus the heavy columns fetched
@@ -755,7 +776,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // text or ILIKE predicate forces a scan, which is the case the original
     // planned-count comment warned about. So: exact when everything is
     // indexable, planned otherwise.
-    const textFiltered = Boolean(search) || Boolean(company) || exactCompanies.length > 0;
+    const indexableExactCompanySearch = searchPlan?.intent === 'exact_company'
+      && searchPlan.companyNames.length > 0
+      && !company
+      && exactCompanies.length === 0;
+    const textFiltered = (Boolean(search) && !indexableExactCompanySearch)
+      || Boolean(company)
+      || exactCompanies.length > 0;
     // Subdivision picks are ILIKE predicates over `region` in every case, so the
     // count for them stays a planner estimate.
     // Wide sponsorship filters (`supported` expands into a multi-country OR of
@@ -801,7 +828,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           .order('updated_at', { ascending: false, nullsFirst: false })
           .order('created_at', { ascending: false })
           .order('id', { ascending: false });
-      } else if (sort === 'posted') {
+      } else if (sort === 'posted' || sort === 'new' || sort === 'latest') {
         query = query
           .order('posted_at', { ascending: false, nullsFirst: false })
           .order('created_at', { ascending: false })
@@ -897,9 +924,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (exactCompanies.length > 0) query = query.in('company', exactCompanies);
       if (company) query = query.ilike('company', `%${escapePostgrestSearchTerm(company)}%`);
 
-      if (search) {
-        const safeSearch = escapePostgrestSearchTerm(search);
-        query = query.or(`title.ilike.%${safeSearch}%,company.ilike.%${safeSearch}%`);
+      if (searchPlan) {
+        query = applyJobSearchPlanToQuery(query, searchPlan, {
+          hasCityColumn: options.city,
+          broadFallback: options.broadSearchFallback,
+        });
       }
 
       if (regions.length > 0) {
@@ -1032,6 +1061,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       result = await buildQuery(options);
     }
 
+    if (!result.error && searchPlan && searchPlan.allowBroadFallback && offset === 0 && (result.data?.length ?? 0) === 0) {
+      // If a strict word-boundary or compound search yielded 0 rows (e.g., partial
+      // spelling like "micros"), retry once with a broader substring pass.
+      const fallbackResult = await buildQuery({ ...options, broadSearchFallback: true });
+      if (!fallbackResult.error && (fallbackResult.data?.length ?? 0) > 0) {
+        result = fallbackResult;
+      }
+    }
+
     if (!result.error) {
       if (options.listingView) listingViewRetryAt = 0;
       if (options.regionIndex && regionListingFilter) regionListingRetryAt = 0;
@@ -1140,9 +1178,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         }
       }
     }
-    const orderedRows = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
-      ? demoteIncompleteJobs(jobRows)
+    const rankedRows = searchPlan
+      ? rankJobSearchRows(jobRows, searchPlan, sort)
       : jobRows;
+    const orderedRows = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
+      ? demoteIncompleteJobs(rankedRows)
+      : rankedRows;
     const hasMore = jobRows.length > pageLimit
       || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
     const filteredJobs = orderedRows.slice(0, pageLimit);
