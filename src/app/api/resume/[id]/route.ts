@@ -9,19 +9,22 @@ import { deleteResumeFile } from '@/lib/resume-storage';
 import { hasValidAdminSession } from '@/lib/admin-auth';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 // PATCH /api/resume/[id] —— 用户手动修正画像并选择是否确认
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
     const client = auth.client;
     const { id } = await params;
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const { overrides, profile, confirm, targetRole } = body as {
       overrides?: SegmentationOverrides;
       profile?: Pick<ResumeProfile, 'intention'>;
@@ -30,12 +33,30 @@ export async function PATCH(
     };
 
     if (confirm !== undefined && typeof confirm !== 'boolean') {
-      return NextResponse.json({ error: 'confirm 必须是布尔值' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'confirm must be a boolean',
+            'zh-TW': 'confirm 必須是布林值',
+            'zh-CN': 'confirm 必须是布尔值',
+          }),
+        },
+        { status: 400 },
+      );
     }
     const confirmRequested = confirm === true;
 
     if ((!overrides || typeof overrides !== 'object') && (!profile || typeof profile !== 'object')) {
-      return NextResponse.json({ error: '缺少画像修正内容' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Missing profile updates',
+            'zh-TW': '缺少畫像修正內容',
+            'zh-CN': '缺少画像修正内容',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const normalizedOverrides: SegmentationOverrides = overrides && typeof overrides === 'object' ? overrides : {};
@@ -45,7 +66,16 @@ export async function PATCH(
       for (const field of intentionFields) {
         const value = profileIntention[field];
         if (value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.length > 120))) {
-          return NextResponse.json({ error: `无效的求职意向字段: ${field}` }, { status: 400 });
+          return NextResponse.json(
+            {
+              error: pickLocale(locale, {
+                en: `Invalid career preference field: ${field}`,
+                'zh-TW': `無效的求職意向欄位: ${field}`,
+                'zh-CN': `无效的求职意向字段: ${field}`,
+              }),
+            },
+            { status: 400 },
+          );
         }
       }
       if (profileIntention.visaByRegion !== undefined) {
@@ -53,32 +83,86 @@ export async function PATCH(
         if (!isRecord(visaByRegion) || Object.entries(visaByRegion).some(([region, value]) => (
           !resolveRegionKey(region) || typeof value !== 'string' || value.trim().length === 0
         ))) {
-          return NextResponse.json({ error: '无效的地区身份状态' }, { status: 400 });
+          return NextResponse.json(
+            {
+              error: pickLocale(locale, {
+                en: 'Invalid regional work authorization status',
+                'zh-TW': '無效的地區身分狀態',
+                'zh-CN': '无效的地区身份状态',
+              }),
+            },
+            { status: 400 },
+          );
         }
       }
       for (const field of ['workAuthorization', 'availableFrom', 'salaryExpectation'] as const) {
         const value = profileIntention[field];
         if (value !== undefined && (typeof value !== 'string' || value.length > 200)) {
-          return NextResponse.json({ error: `无效的求职意向字段: ${field}` }, { status: 400 });
+          return NextResponse.json(
+            {
+              error: pickLocale(locale, {
+                en: `Invalid career preference field: ${field}`,
+                'zh-TW': `無效的求職意向欄位: ${field}`,
+                'zh-CN': `无效的求职意向字段: ${field}`,
+              }),
+            },
+            { status: 400 },
+          );
         }
       }
     }
 
     const validStages = ['junior', 'senior', 'experienced', 'returning_intern'];
     if (normalizedOverrides.careerStage && !validStages.includes(normalizedOverrides.careerStage)) {
-      return NextResponse.json({ error: '无效的求职阶段' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid career stage',
+            'zh-TW': '無效的求職階段',
+            'zh-CN': '无效的求职阶段',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (normalizedOverrides.schoolTier && ![1, 2, 3].includes(normalizedOverrides.schoolTier)) {
-      return NextResponse.json({ error: '无效的院校层级' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid university tier',
+            'zh-TW': '無效的院校層級',
+            'zh-CN': '无效的院校层级',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (normalizedOverrides.majorMatch && !['aligned', 'related', 'unrelated'].includes(normalizedOverrides.majorMatch)) {
-      return NextResponse.json({ error: '无效的专业匹配度' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid major alignment',
+            'zh-TW': '無效的專業匹配度',
+            'zh-CN': '无效的专业匹配度',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (normalizedOverrides.regions) {
       if (!Array.isArray(normalizedOverrides.regions) || normalizedOverrides.regions.some((region) => (
         !resolveRegionKey(region) && !['us', 'uk', 'sg', 'cn_t1', 'cn_t2'].includes(region)
       ))) {
-        return NextResponse.json({ error: '无效的地区' }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Invalid target region',
+              'zh-TW': '無效的地區',
+              'zh-CN': '无效的地区',
+            }),
+          },
+          { status: 400 },
+        );
       }
       normalizedOverrides.regions = normalizedOverrides.regions
         .map((region) => (['us', 'uk', 'sg', 'cn_t1', 'cn_t2'].includes(region) ? region : resolveRegionKey(region)))
@@ -94,13 +178,31 @@ export async function PATCH(
       .single();
 
     if (fetchError || !resume) {
-      return NextResponse.json({ error: '简历不存在或无权访问' }, { status: 404 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Resume not found or access denied',
+            'zh-TW': '履歷不存在或無權存取',
+            'zh-CN': '简历不存在或无权访问',
+          }),
+        },
+        { status: 404 },
+      );
     }
 
     const currentProfile = resume.profile as ResumeProfile | null;
     const currentVersion = Math.max(0, Number(resume.profile_version || 0));
     if (!currentProfile || currentVersion < 1) {
-      return NextResponse.json({ error: '简历画像版本尚未生成，暂时不能确认' }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Resume profile version has not been generated yet and cannot be confirmed',
+            'zh-TW': '履歷畫像版本尚未產生，暫時無法確認',
+            'zh-CN': '简历画像版本尚未生成，暂时不能确认',
+          }),
+        },
+        { status: 409 },
+      );
     }
 
     const { data: currentVersionRecord, error: currentVersionError } = await client
@@ -115,7 +217,16 @@ export async function PATCH(
       throw new Error(`读取当前画像版本失败: ${currentVersionError.message}`);
     }
     if (!currentVersionRecord) {
-      return NextResponse.json({ error: '当前画像版本记录不存在，请重新解析简历' }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Current profile version record not found. Please re-parse your resume.',
+            'zh-TW': '目前畫像版本紀錄不存在，請重新解析履歷',
+            'zh-CN': '当前画像版本记录不存在，请重新解析简历',
+          }),
+        },
+        { status: 409 },
+      );
     }
 
     const currentOverrides: SegmentationOverrides = isRecord(currentVersionRecord.overrides)
@@ -142,11 +253,24 @@ export async function PATCH(
       : resume.segmentation;
     const next = current ? { ...current } : null;
     if (!next) {
-      return NextResponse.json({ error: '简历画像尚未生成，暂时不能确认' }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Resume profile has not been generated yet and cannot be confirmed',
+            'zh-TW': '履歷畫像尚未產生，暫時無法確認',
+            'zh-CN': '简历画像尚未生成，暂时不能确认',
+          }),
+        },
+        { status: 409 },
+      );
     }
     if (normalizedOverrides.careerStage) {
       next.careerStage = normalizedOverrides.careerStage;
-      next.careerStageReason = '用户手动修正';
+      next.careerStageReason = pickLocale(locale, {
+        en: 'Updated manually by user',
+        'zh-TW': '使用者手動修正',
+        'zh-CN': '用户手动修正',
+      });
     }
     if (normalizedOverrides.schoolTier) next.schoolTier = normalizedOverrides.schoolTier;
     if (normalizedOverrides.majorMatch) next.majorMatch = normalizedOverrides.majorMatch;
@@ -169,12 +293,18 @@ export async function PATCH(
     );
 
     const stageLabel: Record<string, string> = {
-      junior: '低年级（实习预备）',
-      senior: '高年级（校招全职）',
-      experienced: '社招（在职跳槽）',
-      returning_intern: '实习转正',
+      junior: pickLocale(locale, { en: 'Early-career (Internship prep)', 'zh-TW': '低年級（實習預備）', 'zh-CN': '低年级（实习预备）' }),
+      senior: pickLocale(locale, { en: 'New Grad (Full-time campus)', 'zh-TW': '高年級（校招全職）', 'zh-CN': '高年级（校招全职）' }),
+      experienced: pickLocale(locale, { en: 'Experienced', 'zh-TW': '社招（在職跳槽）', 'zh-CN': '社招（在职跳槽）' }),
+      returning_intern: pickLocale(locale, { en: 'Return-offer intern', 'zh-TW': '實習轉正', 'zh-CN': '实习转正' }),
     };
-    next.summary = `${stageLabel[next.careerStage] || next.careerStage} × Tier${next.schoolTier}院校 × ${(next.regions || []).length}个目标地区${next.experienceQuality?.internshipCount ? ` × ${next.experienceQuality.internshipCount}段实习` : ''}${confirmRequested ? '（已确认）' : '（待确认）'}`;
+    const regionCount = (next.regions || []).length;
+    const internCount = next.experienceQuality?.internshipCount || 0;
+    next.summary = locale === 'en'
+      ? `${stageLabel[next.careerStage] || next.careerStage} · Tier ${next.schoolTier} school · ${regionCount} target ${regionCount === 1 ? 'region' : 'regions'}${internCount ? ` · ${internCount} ${internCount === 1 ? 'internship' : 'internships'}` : ''} (${confirmRequested ? 'Confirmed' : 'Pending confirmation'})`
+      : locale === 'zh-TW'
+        ? `${stageLabel[next.careerStage] || next.careerStage} × Tier${next.schoolTier}院校 × ${regionCount}個目標地區${internCount ? ` × ${internCount}段實習` : ''}${confirmRequested ? '（已確認）' : '（待確認）'}`
+        : `${stageLabel[next.careerStage] || next.careerStage} × Tier${next.schoolTier}院校 × ${regionCount}个目标地区${internCount ? ` × ${internCount}段实习` : ''}${confirmRequested ? '（已确认）' : '（待确认）'}`;
 
     const now = new Date().toISOString();
     const version = currentVersion + 1;
@@ -301,7 +431,16 @@ export async function PATCH(
     });
   } catch (error) {
     console.error('Error updating resume profile:', error);
-    return NextResponse.json({ error: '更新画像失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to update career profile',
+          'zh-TW': '更新畫像失敗',
+          'zh-CN': '更新画像失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
@@ -309,6 +448,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const locale = resolveRequestLocale(request);
   const isAdminRequest = await hasValidAdminSession(request);
   if (isAdminRequest) {
     const permissionError = await requireAdminPermission(request, ADMIN_PERMISSIONS.configWrite);
@@ -316,7 +456,7 @@ export async function DELETE(
   }
   try {
     const auth = isAdminRequest ? null : await getAuthContext(request);
-    if (!isAdminRequest && !auth) return unauthorizedResponse();
+    if (!isAdminRequest && !auth) return unauthorizedResponse(request, locale);
     const client = isAdminRequest
       ? (await import('@/storage/database/supabase-client')).getSupabaseClient()
       : auth!.client;
@@ -327,7 +467,20 @@ export async function DELETE(
       .select('id,file_key,file_name,user_id')
       .eq('id', id)
       .maybeSingle();
-    if (!resumeToDelete) return NextResponse.json({ error: '简历不存在或无权访问' }, { status: 404 });
+    if (!resumeToDelete) {
+      return NextResponse.json(
+        {
+          error: isAdminRequest
+            ? '简历不存在或无权访问'
+            : pickLocale(locale, {
+              en: 'Resume not found or access denied',
+              'zh-TW': '履歷不存在或無權存取',
+              'zh-CN': '简历不存在或无权访问',
+            }),
+        },
+        { status: 404 },
+      );
+    }
 
     let matchDelete = client
       .from('ai_matches')
@@ -378,6 +531,17 @@ export async function DELETE(
     if (isAdminRequest) {
       await recordAdminAuditFailure({ request, action: 'resume.delete', resourceType: 'resume', error });
     }
-    return NextResponse.json({ error: '删除简历失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: isAdminRequest
+          ? '删除简历失败'
+          : pickLocale(locale, {
+            en: 'Failed to delete resume',
+            'zh-TW': '刪除履歷失敗',
+            'zh-CN': '删除简历失败',
+          }),
+      },
+      { status: 500 },
+    );
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 
 export type CreditMetric =
   | 'resume_parse'
@@ -61,20 +62,55 @@ export class CreditBalanceError extends Error {
 
 export const SIGNUP_WELCOME_CREDITS = 300;
 
-function messageForCode(code: string): string {
+export function creditMessageForCode(code: string, locale: AppLocale = 'en'): string {
   switch (code) {
     case 'CREDIT_INSUFFICIENT':
-      return '当前可用积分不足，请充值或联系管理员补充积分';
+      return pickLocale(locale, {
+        en: 'Insufficient credits. Please top up or contact support.',
+        'zh-TW': '目前可用積分不足，請儲值或聯繫管理員補充積分',
+        'zh-CN': '当前可用积分不足，请充值或联系管理员补充积分',
+      });
     case 'CREDIT_METRIC_NOT_CONFIGURED':
-      return '当前功能计费规则未启用';
+      return pickLocale(locale, {
+        en: 'Credit billing for this feature is not enabled.',
+        'zh-TW': '目前功能計費規則未啟用',
+        'zh-CN': '当前功能计费规则未启用',
+      });
     case 'CREDIT_REQUEST_TOO_LARGE':
-      return '本次请求超过单次使用上限';
+      return pickLocale(locale, {
+        en: 'This request exceeds the single-request credit limit.',
+        'zh-TW': '本次請求超過單次使用上限',
+        'zh-CN': '本次请求超过单次使用上限',
+      });
     case 'HOLD_ALREADY_RELEASED':
-      return '该请求已释放，请发起新请求';
+      return pickLocale(locale, {
+        en: 'This credit hold has already been released. Please submit a new request.',
+        'zh-TW': '該請求已釋放，請發起新請求',
+        'zh-CN': '该请求已释放，请发起新请求',
+      });
+    case 'INVALID_CREDIT_REQUEST':
+      return pickLocale(locale, {
+        en: 'Unable to verify your account for credit billing.',
+        'zh-TW': '未識別使用者身分，無法扣減積分',
+        'zh-CN': '未识别用户身份，无法扣减积分',
+      });
     default:
-      return '当前积分服务暂时不可用，请稍后重试';
+      return pickLocale(locale, {
+        en: 'Credits service is temporarily unavailable. Please try again later.',
+        'zh-TW': '目前積分服務暫時不可用，請稍後重試',
+        'zh-CN': '当前积分服务暂时不可用，请稍后重试',
+      });
   }
 }
+
+const KNOWN_CREDIT_ERROR_CODES = new Set([
+  'CREDIT_INSUFFICIENT',
+  'CREDIT_METRIC_NOT_CONFIGURED',
+  'CREDIT_REQUEST_TOO_LARGE',
+  'HOLD_ALREADY_RELEASED',
+  'INVALID_CREDIT_REQUEST',
+  'CREDIT_UNAVAILABLE',
+]);
 
 export async function grantSignupWelcomeCredits(userId?: string | null): Promise<void> {
   if (!userId) return;
@@ -97,9 +133,11 @@ export async function holdCredits(input: {
   bizId?: string | number | null;
   ttlSeconds?: number;
   metadata?: Record<string, unknown>;
+  locale?: AppLocale;
 }): Promise<CreditHold> {
+  const locale: AppLocale = input.locale ?? 'en';
   if (!input.userId) {
-    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', '未识别用户身份，无法扣减积分', 401, 0);
+    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', creditMessageForCode('INVALID_CREDIT_REQUEST', locale), 401, 0);
   }
   const units = input.units ?? 1;
   const { data, error } = await getSupabaseClient().rpc('credit_hold', {
@@ -116,7 +154,7 @@ export async function holdCredits(input: {
   const row = Array.isArray(data) ? data[0] : data;
   if (!row?.r_allowed) {
     const code = String(row?.r_code || 'CREDIT_UNAVAILABLE');
-    throw new CreditBalanceError(code, messageForCode(code), 429, Number(row?.r_available || 0));
+    throw new CreditBalanceError(code, creditMessageForCode(code, locale), 429, Number(row?.r_available || 0));
   }
   return {
     holdId: Number(row.r_hold_id),
@@ -232,6 +270,7 @@ export async function withCreditCharge<T>(
     ttlSeconds?: number;
     reason?: string;
     metadata?: Record<string, unknown>;
+    locale?: AppLocale;
   },
   work: (hold: CreditHold) => Promise<T>,
 ): Promise<T> {
@@ -254,9 +293,11 @@ export async function assertCreditsAvailable(input: {
   userId?: string | null;
   metric: CreditMetric;
   units?: number;
+  locale?: AppLocale;
 }): Promise<{ balance: number; unitCost: number; required: number }> {
+  const locale: AppLocale = input.locale ?? 'en';
   if (!input.userId) {
-    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', '未识别用户身份', 401, 0);
+    throw new CreditBalanceError('INVALID_CREDIT_REQUEST', creditMessageForCode('INVALID_CREDIT_REQUEST', locale), 401, 0);
   }
   const units = input.units ?? 1;
   const client = getSupabaseClient();
@@ -266,26 +307,29 @@ export async function assertCreditsAvailable(input: {
   ]);
   if (accountError || ruleError) throw new Error('积分预检失败');
   if (!rule?.enabled) {
-    throw new CreditBalanceError('CREDIT_METRIC_NOT_CONFIGURED', messageForCode('CREDIT_METRIC_NOT_CONFIGURED'));
+    throw new CreditBalanceError('CREDIT_METRIC_NOT_CONFIGURED', creditMessageForCode('CREDIT_METRIC_NOT_CONFIGURED', locale));
   }
   if (rule.max_units_per_request !== null && Number(rule.max_units_per_request) < units) {
-    throw new CreditBalanceError('CREDIT_REQUEST_TOO_LARGE', messageForCode('CREDIT_REQUEST_TOO_LARGE'));
+    throw new CreditBalanceError('CREDIT_REQUEST_TOO_LARGE', creditMessageForCode('CREDIT_REQUEST_TOO_LARGE', locale));
   }
   const balance = Number(account?.balance || 0);
   const unitCost = Number(rule.credit_cost || 0);
   const required = Number((unitCost * units).toFixed(4));
   if (balance < required) {
-    throw new CreditBalanceError('CREDIT_INSUFFICIENT', messageForCode('CREDIT_INSUFFICIENT'), 429, balance);
+    throw new CreditBalanceError('CREDIT_INSUFFICIENT', creditMessageForCode('CREDIT_INSUFFICIENT', locale), 429, balance);
   }
   return { balance, unitCost, required };
 }
 
-export function creditResponse(error: unknown): Response | null {
+export function creditResponse(error: unknown, locale?: AppLocale): Response | null {
   if (!(error instanceof CreditBalanceError)) return null;
+  const message = locale && KNOWN_CREDIT_ERROR_CODES.has(error.code)
+    ? creditMessageForCode(error.code, locale)
+    : error.message;
   return Response.json(
     {
       data: null,
-      error: error.message,
+      error: message,
       code: error.code,
       remaining: error.remaining,
     },

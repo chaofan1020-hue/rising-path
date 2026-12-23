@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { resolveRegionKey, type RegionKey } from '@/lib/region-dna';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 function normalizeDisplayName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -27,7 +28,10 @@ function normalizePreferredRegion(value: unknown): RegionKey | null {
   return resolveRegionKey(value);
 }
 
-function profileData(profile: { id: string; display_name: string | null; avatar_url: string | null; preferred_region?: string | null; updated_at: string | null } | null, email: string | null) {
+function profileData(
+  profile: { id: string; display_name: string | null; avatar_url: string | null; preferred_region?: string | null; updated_at: string | null } | null,
+  email: string | null,
+) {
   return {
     id: profile?.id || null,
     email,
@@ -39,8 +43,9 @@ function profileData(profile: { id: string; display_name: string | null; avatar_
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
 
   const { data, error } = await auth.client
     .from('profiles')
@@ -53,23 +58,51 @@ export async function GET(request: NextRequest) {
       message: error.message,
       hint: error.hint,
     });
-    return NextResponse.json({ data: null, error: { code: 'PROFILE_QUERY_FAILED', message: '读取个人资料失败' } }, { status: 500 });
+    return NextResponse.json(
+      {
+        data: null,
+        error: {
+          code: 'PROFILE_QUERY_FAILED',
+          message: pickLocale(locale, {
+            en: 'Failed to load profile',
+            'zh-TW': '讀取個人資料失敗',
+            'zh-CN': '读取个人资料失败',
+          }),
+        },
+      },
+      { status: 500 },
+    );
   }
 
   return NextResponse.json({ data: profileData(data, auth.user.email || null), error: null });
 }
 
 export async function PATCH(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
 
   try {
     const body = await request.json() as Record<string, unknown>;
+    locale = resolveRequestLocale(request, body.locale);
     const hasDisplayName = Object.prototype.hasOwnProperty.call(body, 'displayName');
     const hasAvatarUrl = Object.prototype.hasOwnProperty.call(body, 'avatarUrl');
     const hasPreferredRegion = Object.prototype.hasOwnProperty.call(body, 'preferredRegion');
     if (!hasDisplayName && !hasAvatarUrl && !hasPreferredRegion) {
-      return NextResponse.json({ data: null, error: { code: 'PROFILE_UPDATE_EMPTY', message: '没有需要保存的资料' } }, { status: 400 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'PROFILE_UPDATE_EMPTY',
+            message: pickLocale(locale, {
+              en: 'No profile fields provided to save',
+              'zh-TW': '沒有需要儲存的資料',
+              'zh-CN': '没有需要保存的资料',
+            }),
+          },
+        },
+        { status: 400 },
+      );
     }
 
     const update: { id: string; display_name?: string | null; avatar_url?: string | null; preferred_region?: RegionKey | null; updated_at: string } = {
@@ -81,14 +114,40 @@ export async function PATCH(request: NextRequest) {
       const rawAvatarUrl = body.avatarUrl;
       const avatarUrl = normalizeAvatarUrl(rawAvatarUrl);
       if (typeof rawAvatarUrl === 'string' && rawAvatarUrl.trim() && !avatarUrl) {
-        return NextResponse.json({ data: null, error: { code: 'PROFILE_AVATAR_INVALID', message: '头像链接必须是有效的 http(s) 地址' } }, { status: 400 });
+        return NextResponse.json(
+          {
+            data: null,
+            error: {
+              code: 'PROFILE_AVATAR_INVALID',
+              message: pickLocale(locale, {
+                en: 'Avatar URL must be a valid http(s) link',
+                'zh-TW': '頭像連結必須是有效的 http(s) 位址',
+                'zh-CN': '头像链接必须是有效的 http(s) 地址',
+              }),
+            },
+          },
+          { status: 400 },
+        );
       }
       update.avatar_url = avatarUrl;
     }
     if (hasPreferredRegion) {
       const preferredRegion = normalizePreferredRegion(body.preferredRegion);
       if (body.preferredRegion !== null && body.preferredRegion !== '' && !preferredRegion) {
-        return NextResponse.json({ data: null, error: { code: 'PROFILE_REGION_INVALID', message: '无效的求职地区' } }, { status: 400 });
+        return NextResponse.json(
+          {
+            data: null,
+            error: {
+              code: 'PROFILE_REGION_INVALID',
+              message: pickLocale(locale, {
+                en: 'Invalid target region',
+                'zh-TW': '無效的求職地區',
+                'zh-CN': '无效的求职地区',
+              }),
+            },
+          },
+          { status: 400 },
+        );
       }
       update.preferred_region = preferredRegion;
     }
@@ -103,6 +162,19 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ data: profileData(data, auth.user.email || null), error: null });
   } catch (error) {
     console.error('[Account] Profile update failed:', error);
-    return NextResponse.json({ data: null, error: { code: 'PROFILE_UPDATE_FAILED', message: '保存个人资料失败' } }, { status: 500 });
+    return NextResponse.json(
+      {
+        data: null,
+        error: {
+          code: 'PROFILE_UPDATE_FAILED',
+          message: pickLocale(locale, {
+            en: 'Failed to save profile',
+            'zh-TW': '儲存個人資料失敗',
+            'zh-CN': '保存个人资料失败',
+          }),
+        },
+      },
+      { status: 500 },
+    );
   }
 }

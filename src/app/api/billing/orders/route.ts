@@ -9,6 +9,7 @@ import { cancelOpenOrder, findOpenOrder, getCheckoutSnapshot } from '@/lib/billi
 import { paymentExpiryDate } from '@/lib/billing-status';
 import { paymentReturnUrl } from '@/lib/payment-handoff';
 import { normalizePaymentReturnPath } from '@/lib/payment-return';
+import { pickLocale, resolveRequestLocale, type AppLocale } from '@/lib/request-locale';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 const CHANNELS = new Set<BillingPaymentChannel>(['alipay_page']);
@@ -21,22 +22,42 @@ function providerFor(channel: BillingPaymentChannel): BillingProviderName {
   return channel === 'alipay_page' ? 'alipay' : 'manual_beta';
 }
 
-function localizedPlanName(name: unknown): string {
+function localizedPlanName(name: unknown, locale: AppLocale = 'en'): string {
   if (!name || typeof name !== 'object') return '';
   const values = name as Record<string, string>;
-  return values['zh-CN'] || values.en || values['zh-TW'] || '';
+  return pickLocale(locale, {
+    en: values.en || values['zh-TW'] || values['zh-CN'] || '',
+    'zh-TW': values['zh-TW'] || values['zh-CN'] || values.en || '',
+    'zh-CN': values['zh-CN'] || values['zh-TW'] || values.en || '',
+  });
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
   const { data, error } = await getSupabaseClient()
     .from('billing_orders')
     .select('id,order_no,plan_code,status,provider,amount,amount_minor,currency,credits_granted,metadata,paid_at,refunded_at,created_at,updated_at')
     .eq('user_id', auth.user.id)
     .order('created_at', { ascending: false })
     .limit(50);
-  if (error) return NextResponse.json({ data: null, error: { code: 'BILLING_ORDERS_QUERY_FAILED', message: '读取订单失败' } }, { status: 500 });
+  if (error) {
+    return NextResponse.json(
+      {
+        data: null,
+        error: {
+          code: 'BILLING_ORDERS_QUERY_FAILED',
+          message: pickLocale(locale, {
+            en: 'Failed to load orders',
+            'zh-TW': '讀取訂單失敗',
+            'zh-CN': '读取订单失败',
+          }),
+        },
+      },
+      { status: 500 },
+    );
+  }
   return NextResponse.json({
     data: (data || []).map((item) => {
       const amountMinor = item.amount_minor === null ? null : Number(item.amount_minor);
@@ -54,27 +75,83 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
   const config = getBillingConfig();
-  if (!config.enabled) return NextResponse.json({ data: null, error: { code: 'BILLING_DISABLED', message: '支付功能尚未开放' } }, { status: 503 });
+  if (!config.enabled) {
+    return NextResponse.json(
+      {
+        data: null,
+        error: {
+          code: 'BILLING_DISABLED',
+          message: pickLocale(locale, {
+            en: 'Payments are not available yet',
+            'zh-TW': '付款功能尚未開放',
+            'zh-CN': '支付功能尚未开放',
+          }),
+        },
+      },
+      { status: 503 },
+    );
+  }
 
   try {
     const body = await request.json() as Record<string, unknown>;
+    locale = resolveRequestLocale(request, body.locale);
     const planCode = typeof body.planCode === 'string' ? body.planCode.trim() : '';
     const channel = typeof body.channel === 'string' ? body.channel as BillingPaymentChannel : null;
     const returnPath = normalizePaymentReturnPath(body.returnPath);
     if (body.amount != null || body.amountMinor != null || body.credits != null || body.price != null || body.displayAmountMinor != null) {
-      return NextResponse.json({ data: null, error: { code: 'AMOUNT_NOT_CLIENT_SETTABLE', message: '支付金额由套餐决定，不能由页面提交' } }, { status: 400 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'AMOUNT_NOT_CLIENT_SETTABLE',
+            message: pickLocale(locale, {
+              en: 'Payment amount is determined by the plan and cannot be submitted by the client',
+              'zh-TW': '付款金額由方案決定，不能由頁面提交',
+              'zh-CN': '支付金额由套餐决定，不能由页面提交',
+            }),
+          },
+        },
+        { status: 400 },
+      );
     }
     if (!/^[a-z0-9_\-]{2,80}$/i.test(planCode) || !channel || !CHANNELS.has(channel)) {
-      return NextResponse.json({ data: null, error: { code: 'INVALID_BILLING_ORDER', message: '套餐或支付方式无效' } }, { status: 400 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'INVALID_BILLING_ORDER',
+            message: pickLocale(locale, {
+              en: 'Invalid plan or payment method',
+              'zh-TW': '方案或付款方式無效',
+              'zh-CN': '套餐或支付方式无效',
+            }),
+          },
+        },
+        { status: 400 },
+      );
     }
     const providerName = providerFor(channel);
     const readiness = getBillingReadiness();
     const providerReadiness = providerName === 'wechat' ? readiness.wechat : readiness.alipay;
     if (!providerReadiness.enabled || !providerReadiness.configured) {
-      return NextResponse.json({ data: null, error: { code: 'BILLING_PROVIDER_DISABLED', message: '支付渠道尚未配置完成' } }, { status: 503 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'BILLING_PROVIDER_DISABLED',
+            message: pickLocale(locale, {
+              en: 'This payment channel is not configured yet',
+              'zh-TW': '付款管道尚未設定完成',
+              'zh-CN': '支付渠道尚未配置完成',
+            }),
+          },
+        },
+        { status: 503 },
+      );
     }
     const clientIp = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip')?.trim() || '';
     const currency = config.defaultCurrency;
@@ -87,15 +164,56 @@ export async function POST(request: NextRequest) {
       .eq('is_active', true)
       .maybeSingle();
     if (planError) throw new Error(planError.message);
-    if (!plan) return NextResponse.json({ data: null, error: { code: 'BILLING_PLAN_NOT_FOUND', message: '套餐不存在或已下架' } }, { status: 404 });
+    if (!plan) {
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'BILLING_PLAN_NOT_FOUND',
+            message: pickLocale(locale, {
+              en: 'Plan not found or no longer available',
+              'zh-TW': '方案不存在或已下架',
+              'zh-CN': '套餐不存在或已下架',
+            }),
+          },
+        },
+        { status: 404 },
+      );
+    }
     if (plan.plan_type === 'subscription') {
-      return NextResponse.json({ data: null, error: { code: 'BILLING_PLAN_NOT_PAYABLE', message: '订阅套餐尚未开放自动续费' } }, { status: 409 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'BILLING_PLAN_NOT_PAYABLE',
+            message: pickLocale(locale, {
+              en: 'Auto-renewing subscriptions are not available yet',
+              'zh-TW': '訂閱方案尚未開放自動續費',
+              'zh-CN': '订阅套餐尚未开放自动续费',
+            }),
+          },
+        },
+        { status: 409 },
+      );
     }
     const amountMinor = Number(plan.amount_minor);
     const displayAmountMinor = planCatalogUsdCents(plan);
     const credits = Number(plan.credits);
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !Number.isFinite(credits) || credits <= 0) {
-      return NextResponse.json({ data: null, error: { code: 'BILLING_PLAN_NOT_PAYABLE', message: '当前套餐暂不可购买' } }, { status: 409 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'BILLING_PLAN_NOT_PAYABLE',
+            message: pickLocale(locale, {
+              en: 'This plan is currently unavailable for purchase',
+              'zh-TW': '目前方案暫不可購買',
+              'zh-CN': '当前套餐暂不可购买',
+            }),
+          },
+        },
+        { status: 409 },
+      );
     }
 
     const openOrder = await findOpenOrder(auth.user.id);
@@ -111,7 +229,20 @@ export async function POST(request: NextRequest) {
       }
       const cancelled = await cancelOpenOrder(openOrder.id, auth.user.id);
       if (cancelled.code === 'BILLING_ORDER_ALREADY_PAID') {
-        return NextResponse.json({ data: cancelled.checkout, error: { code: 'BILLING_ORDER_ALREADY_PAID', message: '已有订单完成支付' } }, { status: 409 });
+        return NextResponse.json(
+          {
+            data: cancelled.checkout,
+            error: {
+              code: 'BILLING_ORDER_ALREADY_PAID',
+              message: pickLocale(locale, {
+                en: 'An existing order has already been paid',
+                'zh-TW': '已有訂單完成付款',
+                'zh-CN': '已有订单完成支付',
+              }),
+            },
+          },
+          { status: 409 },
+        );
       }
     }
 
@@ -166,7 +297,7 @@ export async function POST(request: NextRequest) {
         notifyUrl,
         returnUrl: paymentReturnUrl(returnPath),
         clientIp,
-        description: localizedPlanName(plan.name) || planCode,
+        description: localizedPlanName(plan.name, locale) || planCode,
         expiresAt,
       });
       createdMerchantOrderNo = payment.merchantOrderNo;
@@ -196,8 +327,34 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Billing] order creation failed:', error instanceof Error ? error.message : error);
     if (error instanceof BillingProviderDisabledError) {
-      return NextResponse.json({ data: null, error: { code: 'BILLING_PROVIDER_DISABLED', message: '支付渠道尚未配置完成' } }, { status: 503 });
+      return NextResponse.json(
+        {
+          data: null,
+          error: {
+            code: 'BILLING_PROVIDER_DISABLED',
+            message: pickLocale(locale, {
+              en: 'This payment channel is not configured yet',
+              'zh-TW': '付款管道尚未設定完成',
+              'zh-CN': '支付渠道尚未配置完成',
+            }),
+          },
+        },
+        { status: 503 },
+      );
     }
-    return NextResponse.json({ data: null, error: { code: 'BILLING_ORDER_CREATE_FAILED', message: '创建支付订单失败' } }, { status: 502 });
+    return NextResponse.json(
+      {
+        data: null,
+        error: {
+          code: 'BILLING_ORDER_CREATE_FAILED',
+          message: pickLocale(locale, {
+            en: 'Failed to create payment order',
+            'zh-TW': '建立付款訂單失敗',
+            'zh-CN': '创建支付订单失败',
+          }),
+        },
+      },
+      { status: 502 },
+    );
   }
 }

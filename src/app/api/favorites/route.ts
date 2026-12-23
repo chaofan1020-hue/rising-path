@@ -14,6 +14,7 @@ import {
   lookupCompanySponsorship,
   toCompanySponsorshipHistory,
 } from '@/lib/company-sponsorship-service';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -280,9 +281,10 @@ async function hydrateFavoriteJobs(
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const { data, error } = await auth.client
       .from('favorites')
@@ -308,17 +310,38 @@ export async function GET(request: NextRequest) {
     );
   } catch (error) {
     console.error('Error fetching favorites:', error);
-    return NextResponse.json({ error: '获取收藏失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to load saved jobs',
+          'zh-TW': '取得收藏失敗',
+          'zh-CN': '获取收藏失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 export async function POST(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const jobId = await readJobId(request);
-    if (!jobId) return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
+    if (!jobId) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid job ID',
+            'zh-TW': '職位 ID 無效',
+            'zh-CN': '岗位 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
+    }
 
     const { data: job, error: jobError } = await auth.client
       .from(jobReadTable())
@@ -327,7 +350,18 @@ export async function POST(request: NextRequest) {
       .eq('is_active', true)
       .maybeSingle();
     if (jobError) throw new Error(`检查岗位失败: ${jobError.message}`);
-    if (!job) return NextResponse.json({ error: '岗位不存在或已下架' }, { status: 404 });
+    if (!job) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Job not found or no longer active',
+            'zh-TW': '職位不存在或已下架',
+            'zh-CN': '岗位不存在或已下架',
+          }),
+        },
+        { status: 404 },
+      );
+    }
 
     const { data, error } = await auth.client
       .from('favorites')
@@ -350,17 +384,38 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ favorite: data }, { status: 201 });
   } catch (error) {
     console.error('Error creating favorite:', error);
-    return NextResponse.json({ error: '收藏岗位失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to save job',
+          'zh-TW': '收藏職位失敗',
+          'zh-CN': '收藏岗位失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 export async function DELETE(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const jobId = await readJobId(request);
-    if (!jobId) return NextResponse.json({ error: '岗位 ID 无效' }, { status: 400 });
+    if (!jobId) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid job ID',
+            'zh-TW': '職位 ID 無效',
+            'zh-CN': '岗位 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
+    }
 
     const { error } = await auth.client
       .from('favorites')
@@ -372,6 +427,15 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ success: true, job_id: jobId });
   } catch (error) {
     console.error('Error deleting favorite:', error);
-    return NextResponse.json({ error: '取消收藏失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to remove saved job',
+          'zh-TW': '取消收藏失敗',
+          'zh-CN': '取消收藏失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

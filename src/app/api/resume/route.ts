@@ -12,15 +12,17 @@ import {
 import { processResume } from '@/lib/resume-processing';
 import { deleteResumeFile, uploadResumeFile } from '@/lib/resume-storage';
 import { creditResponse, holdCredits, releaseCredits } from '@/lib/credits';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   try {
     const isAdmin = await hasValidAdminSession(request);
     if (isAdmin) {
       return NextResponse.json({ error: '管理员请使用 /api/admin/resumes 获取脱敏分页数据' }, { status: 403 });
     }
     const auth = isAdmin ? null : await getAuthContext(request);
-    if (!isAdmin && !auth) return unauthorizedResponse();
+    if (!isAdmin && !auth) return unauthorizedResponse(request, locale);
     const client = isAdmin ? getSupabaseClient() : auth!.client;
     let query = client.from('resumes').select('*');
     if (auth) query = query.eq('user_id', auth.user.id);
@@ -33,26 +35,63 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     console.error('Error fetching resumes:', error);
-    return NextResponse.json({ error: '获取简历列表失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to load resumes',
+          'zh-TW': '取得履歷列表失敗',
+          'zh-CN': '获取简历列表失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 export async function POST(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
     const client = auth.client;
     const formData = await request.formData();
     const fileEntry = formData.get('file');
 
     if (!(fileEntry instanceof File)) {
-      return NextResponse.json({ error: '未提供文件' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'No file provided',
+            'zh-TW': '未提供檔案',
+            'zh-CN': '未提供文件',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (fileEntry.size === 0) {
-      return NextResponse.json({ error: '文件内容为空' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'File is empty',
+            'zh-TW': '檔案內容為空',
+            'zh-CN': '文件内容为空',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (fileEntry.size > MAX_RESUME_FILE_SIZE_BYTES) {
-      return NextResponse.json({ error: '简历文件不能超过 10MB' }, { status: 413 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Resume file cannot exceed 10MB',
+            'zh-TW': '履歷檔案不能超過 10MB',
+            'zh-CN': '简历文件不能超过 10MB',
+          }),
+        },
+        { status: 413 },
+      );
     }
 
     const fileName = fileEntry.name.trim() || 'resume';
@@ -62,14 +101,29 @@ export async function POST(request: NextRequest) {
     };
     if (!isSupportedResumeFile(fileOptions)) {
       return NextResponse.json(
-        { error: '不支持的文件格式，目前仅支持 PDF、DOCX 和 TXT' },
+        {
+          error: pickLocale(locale, {
+            en: 'Unsupported file format. Only PDF, DOCX, and TXT are supported.',
+            'zh-TW': '不支援的檔案格式，目前僅支援 PDF、DOCX 和 TXT',
+            'zh-CN': '不支持的文件格式，目前仅支持 PDF、DOCX 和 TXT',
+          }),
+        },
         { status: 400 },
       );
     }
 
     const buffer = Buffer.from(await fileEntry.arrayBuffer());
     if (!hasSupportedResumeFileSignature(buffer, fileOptions)) {
-      return NextResponse.json({ error: '文件内容与声明格式不匹配' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'File contents do not match the declared file format',
+            'zh-TW': '檔案內容與宣告格式不符',
+            'zh-CN': '文件内容与声明格式不匹配',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const billingHold = await holdCredits({
@@ -79,6 +133,7 @@ export async function POST(request: NextRequest) {
       bizType: 'resume',
       ttlSeconds: 900,
       metadata: { file_name: fileName },
+      locale,
     });
 
     const storedUserInfo = { file_type: fileEntry.type };
@@ -91,7 +146,11 @@ export async function POST(request: NextRequest) {
         .insert({
           file_key: fileKey,
           file_name: fileName,
-          parsed_content: '正在解析简历内容...',
+          parsed_content: pickLocale(locale, {
+            en: 'Parsing resume content...',
+            'zh-TW': '正在解析履歷內容...',
+            'zh-CN': '正在解析简历内容...',
+          }),
           user_info: storedUserInfo,
           user_id: auth.user.id,
           processing_status: 'uploaded',
@@ -136,8 +195,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ resume: sanitizeResumeRecord(resumeData) });
   } catch (error) {
     console.error('Error uploading resume:', error);
-    const creditsResponse = creditResponse(error);
+    const creditsResponse = creditResponse(error, locale);
     if (creditsResponse) return creditsResponse;
-    return NextResponse.json({ error: '上传简历失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to upload resume',
+          'zh-TW': '上傳履歷失敗',
+          'zh-CN': '上传简历失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

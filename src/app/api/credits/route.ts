@@ -3,6 +3,7 @@ import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { classifyCreditLedgerEntry } from '@/lib/credit-labels';
 import { mapCreditPriceRows } from '@/lib/credit-prices';
 import { grantSignupWelcomeCredits } from '@/lib/credits';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store, max-age=0, must-revalidate' };
@@ -73,8 +74,9 @@ function filterSeamlessUserLedger(rows: RawLedgerRow[]): RawLedgerRow[] {
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
   await grantSignupWelcomeCredits(auth.user.id);
 
   const pageParam = Number(request.nextUrl.searchParams.get('page') || 1);
@@ -100,7 +102,17 @@ export async function GET(request: NextRequest) {
 
   if (summaryRes.error || pricesRes.error || ledgerRes.error) {
     return NextResponse.json(
-      { data: null, error: { code: 'CREDIT_QUERY_FAILED', message: '读取积分信息失败' } },
+      {
+        data: null,
+        error: {
+          code: 'CREDIT_QUERY_FAILED',
+          message: pickLocale(locale, {
+            en: 'Failed to load credits information',
+            'zh-TW': '讀取積分資訊失敗',
+            'zh-CN': '读取积分信息失败',
+          }),
+        },
+      },
       { status: 500, headers: NO_STORE },
     );
   }
@@ -114,12 +126,15 @@ export async function GET(request: NextRequest) {
     return Number(n.toFixed(2));
   };
   const pageLedger = cleanedLedger.slice(start, start + pageSize).map((row) => {
-    const classified = classifyCreditLedgerEntry({
-      entry_type: row.entry_type,
-      metric: row.metric,
-      reason: row.reason,
-      metadata: row.metadata || {},
-    });
+    const classified = classifyCreditLedgerEntry(
+      {
+        entry_type: row.entry_type,
+        metric: row.metric,
+        reason: row.reason,
+        metadata: row.metadata || {},
+      },
+      locale,
+    );
     return {
       id: row.id,
       ledger_version: Number(row.ledger_version ?? 1),
@@ -140,6 +155,7 @@ export async function GET(request: NextRequest) {
 
   const activePrices = mapCreditPriceRows(
     (pricesRes.data || []).filter((row) => !RETIRED_METRICS.has(String(row.metric || ''))),
+    locale,
   );
 
   return NextResponse.json(
