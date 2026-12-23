@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   classifyCompanyQualityTier,
+  diversifyPageByCompany,
   isMarqueeSTierBrand,
   qualityRankingEnabled,
   tierToRank,
@@ -101,5 +102,23 @@ eq(
   'C',
   'small incomplete company gets Tier C',
 );
+
+// Diversity pass caps each company at 2 on page 1 without losing overflow rows
+const diversified = diversifyPageByCompany(
+  [
+    { id: 1, company: 'Google' },
+    { id: 2, company: 'Google' },
+    { id: 3, company: 'Google' },
+    { id: 4, company: 'Stripe' },
+    { id: 5, company: 'NVIDIA' },
+  ],
+  2,
+);
+assert.deepEqual(
+  diversified.map((x) => x.id),
+  [1, 2, 4, 5, 3],
+  'diversifyPageByCompany caps company at 2 and preserves overflow',
+);
+passed += 1;
 
 console.log(`test-company-quality-tier: ${passed}/${passed} assertions passed`);

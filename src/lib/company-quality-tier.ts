@@ -246,3 +246,29 @@ export function classifyCompanyQualityTier(input: CompanyQualityInput): CompanyQ
 export function getMarqueeSTierKeys(): string[] {
   return [...new Set([...S_TIER_KEYS, ...S_TIER_EXACT_LOWER])].sort();
 }
+
+/**
+ * Stable per-company diversity pass for page-1 browse windows:
+ * surfaces up to `maxPerCompany` (default 2) rows per company in their original
+ * quality+freshness order, then appends any overflow rows so no row is lost.
+ */
+export function diversifyPageByCompany<T extends { company?: string | null }>(
+  rows: readonly T[],
+  maxPerCompany = 2,
+): T[] {
+  const cap = Math.max(1, maxPerCompany);
+  const seen = new Map<string, number>();
+  const primary: T[] = [];
+  const overflow: T[] = [];
+  for (const row of rows) {
+    const key = String(row.company ?? '').trim().toLowerCase() || '__unknown__';
+    const count = seen.get(key) ?? 0;
+    if (count < cap) {
+      seen.set(key, count + 1);
+      primary.push(row);
+    } else {
+      overflow.push(row);
+    }
+  }
+  return [...primary, ...overflow];
+}

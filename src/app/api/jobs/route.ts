@@ -5,7 +5,7 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
 import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
-import { qualityRankingEnabled } from '@/lib/company-quality-tier';
+import { diversifyPageByCompany, qualityRankingEnabled } from '@/lib/company-quality-tier';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
@@ -758,6 +758,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     });
     const firstPageCushion = applyReadyFirst && offset === 0 ? READY_FIRST_FIRST_PAGE_CUSHION : 0;
     const aggregatorCushion = excludeAggregators ? 12 : 0;
+    const applyQualityDiversity = qualityRankingEnabled()
+      && (diverseFeed || sort === 'relevance')
+      && !search
+      && !company
+      && exactCompanies.length === 0
+      && offset === 0;
+    const qualityDiversityTarget = applyQualityDiversity ? Math.min(Math.max(pageLimit * 4, 100), 120) : 0;
     const needsRelevanceWindow = Boolean(
       searchPlan
       && sort === 'relevance'
@@ -767,6 +774,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const searchRankTarget = needsRelevanceWindow ? Math.min(Math.max(pageLimit * 3, 120), 160) : 0;
     const fetchLimit = Math.max(
       searchRankTarget,
+      qualityDiversityTarget,
       Math.min(pageLimit + Math.max(firstPageCushion, aggregatorCushion), 115),
     );
     const rangeEnd = offset + fetchLimit;
@@ -829,18 +837,22 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         .from(source)
         .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
 
-      if (diverseFeed) {
+      if (diverseFeed || sort === 'relevance') {
         if (options.qualityTier) {
           // Stage U3-2: surface recent S/A-tier global marquee & licensed-sponsor
-          // employers ahead of long-tail boards while preserving freshness & cap=2 diversity.
+          // employers ahead of long-tail boards while preserving freshness.
           query = query
             .order('company_tier_rank', { ascending: false })
             .order('posted_at', { ascending: false, nullsFirst: false })
             .order('updated_at', { ascending: false, nullsFirst: false })
             .order('id', { ascending: false });
-        } else {
+        } else if (diverseFeed) {
           query = query
             .order('updated_at', { ascending: false, nullsFirst: false })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false });
+        } else {
+          query = query
             .order('created_at', { ascending: false })
             .order('id', { ascending: false });
         }
@@ -1205,9 +1217,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const rankedRows = searchPlan
       ? rankJobSearchRows(jobRows, searchPlan, sort)
       : jobRows;
-    const orderedRows = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
+    const orderedBase = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
       ? demoteIncompleteJobs(rankedRows)
       : rankedRows;
+    const orderedRows = applyQualityDiversity
+      ? diversifyPageByCompany(orderedBase, 2)
+      : orderedBase;
     const hasMore = jobRows.length > pageLimit
       || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
     const filteredJobs = orderedRows.slice(0, pageLimit);
