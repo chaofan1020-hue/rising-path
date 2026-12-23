@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.workday_pacing import WorkdayCooldown, workday_is_paused
-from app.connectors import AppleCareersConnector, BeesiteConnector, EightfoldConnector, MicrosoftCareersConnector, OracleHCMConnector, RawJob, ShopifyCareersConnector, SmartRecruitersConnector, WorkdayConnector, fetch_public_detail, get_connector
+from app.connectors import AppleCareersConnector, BeesiteConnector, EightfoldConnector, MicrosoftCareersConnector, OracleHCMConnector, RawJob, ShopifyCareersConnector, SmartRecruitersConnector, SuccessFactorsConnector, WorkdayConnector, fetch_public_detail, get_connector
 from app.enrichment import extract_with_llm
 from app.models import Company, CompanySource, CrawlRun, Job, JobLifecycleEvent, JobStatus, SyncEvent
 from app.structured_extract import (
@@ -2677,7 +2677,7 @@ def _exclude_parked_blocked_details(statement, *, already_joined: bool):
 
 DETAIL_PAGE_SOURCES = {
     "amazon", "avature", "beesite", "eightfold", "goldman_sachs", "google", "microsoft", "mckinsey", "oracle_hcm",
-    "rothschild_web", "sitemap", "smartrecruiters", "symphony_talent", "talentbrew", "talent_gateway", "meta", "apple", "phenom", "jibe",
+    "rothschild_web", "sitemap", "smartrecruiters", "successfactors", "symphony_talent", "talentbrew", "talent_gateway", "meta", "apple", "phenom", "jibe",
     # Some RSS feeds (Jefferies, Two Sigma, and Evercore) carry canonical job
     # URLs in each entry. Those URLs can be hydrated like any other public
     # detail page; the feed URL itself is never treated as a detail page.
@@ -2725,6 +2725,10 @@ async def _fetch_missing_detail(job: Job, config: dict, semaphore: asyncio.Semap
                 detailed = await SmartRecruitersConnector.fetch_detail(client, raw, config)
                 description = detailed.description
                 payload = dict(detailed.payload or {})
+            elif detail_source_type == "successfactors":
+                detailed = await SuccessFactorsConnector.fetch_detail(client, raw, config)
+                description = detailed.description
+                payload = dict(detailed.payload or {})
             elif detail_source_type in DETAIL_PAGE_SOURCES:
                 detail_headers = None
                 if detail_source_type == "apple":
@@ -2741,7 +2745,7 @@ async def _fetch_missing_detail(job: Job, config: dict, semaphore: asyncio.Semap
                 return None
             # Carry structured values from connectors through the repair result
             # so the database row is hydrated consistently with the body.
-            if detail_source_type in {"workday", "oracle_hcm", "shopify"}:
+            if detail_source_type in {"workday", "oracle_hcm", "shopify", "successfactors"}:
                 if detailed.location:
                     payload["detail_location"] = detailed.location
                 if detailed.department:

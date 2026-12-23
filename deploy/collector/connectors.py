@@ -250,6 +250,7 @@ class _TalentBrewParser(HTMLParser):
         self.filter_attrs: dict[str, str] = {}
         self.jobs: list[dict[str, str]] = []
         self.in_job = False
+        self.job_mode = ""  # "legacy" or "generic"
         self.job_depth = 0
         self.current: dict[str, str] = {}
         self.tag_stack: list[tuple[str, str | None, str | None]] = []
@@ -260,9 +261,17 @@ class _TalentBrewParser(HTMLParser):
             self.search_attrs = values
         elif values.get("id") == "search-filters":
             self.filter_attrs = values
-        classes = values.get("class", "").split()
-        if tag == "li" and "section3__search-results-li" in classes:
-            self.in_job, self.job_depth, self.current, self.tag_stack = True, 1, {}, []
+        classes = set(values.get("class", "").split())
+        if tag == "li" and not self.in_job:
+            if "section3__search-results-li" in classes:
+                self.in_job, self.job_mode, self.job_depth, self.current, self.tag_stack = True, "legacy", 1, {}, []
+                return
+            # Modern Radancy/TalentBrew job cards are <li> elements containing
+            # an anchor with data-job-id (Arm, Intuit, L'Oreal, L3Harris, UHG).
+            self.in_job, self.job_mode, self.job_depth, self.current, self.tag_stack = True, "generic", 1, {}, []
+            cat = values.get("data-category", "").strip()
+            if cat and cat.casefold() != "multiple categories":
+                self.current["department"] = cat
             return
         if not self.in_job:
             return
@@ -271,24 +280,39 @@ class _TalentBrewParser(HTMLParser):
         parent_context = self.tag_stack[-1][1] if self.tag_stack else None
         context = parent_context
         target: str | None = None
-        if tag == "a" and "section3__search-results-a" in classes:
-            self.current["url"] = values.get("href", "")
-            self.current["id"] = values.get("data-job-id", "")
-        if tag == "h2" and "section3__job-title" in classes:
-            target = "title"
-        elif tag == "span" and "job-location" in classes:
-            context = "location"
-        elif tag == "span" and "job-category" in classes:
-            context = "department"
-        elif tag == "span" and "section3__job-info" in classes:
-            target = parent_context
+        if self.job_mode == "legacy":
+            if tag == "a" and "section3__search-results-a" in classes:
+                self.current["url"] = values.get("href", "")
+                self.current["id"] = values.get("data-job-id", "")
+            if tag == "h2" and "section3__job-title" in classes:
+                target = "title"
+            elif tag == "span" and "job-location" in classes:
+                context = "location"
+            elif tag == "span" and "job-category" in classes:
+                context = "department"
+            elif tag == "span" and "section3__job-info" in classes:
+                target = parent_context
+        else:
+            if tag == "a" and values.get("data-job-id") and values.get("href"):
+                self.current["url"] = values.get("href", "")
+                self.current["id"] = values.get("data-job-id", "")
+                if values.get("data-title"):
+                    self.current["data_title"] = values["data-title"].strip()
+                context = "anchor"
+                target = "anchor_text"
+            elif tag in {"h2", "h3"} and parent_context == "anchor":
+                target = "title"
+            elif tag == "span" and ({"job-location", "location"} & classes):
+                target = "location"
+            elif tag == "span" and ({"job-category", "category"} & classes):
+                target = "department"
         if tag not in self.void_tags:
             self.tag_stack.append((tag, context, target))
 
     def handle_data(self, data: str) -> None:
         if not self.in_job or not self.tag_stack:
             return
-        text = data.strip()
+        text = re.sub(r"\s+", " ", unescape(data)).strip()
         target = self.tag_stack[-1][2]
         if text and target:
             self.current[target] = f"{self.current.get(target, '')} {text}".strip()
@@ -300,9 +324,17 @@ class _TalentBrewParser(HTMLParser):
             self.tag_stack.pop()
         self.job_depth -= 1
         if tag == "li" and self.job_depth == 0:
-            if self.current.get("title") and self.current.get("url"):
+            if self.job_mode == "generic":
+                title = (self.current.get("title") or self.current.get("data_title") or self.current.get("anchor_text") or "").strip()
+                if title:
+                    self.current["title"] = title
+                dept = (self.current.get("department") or "").strip()
+                if dept.casefold() in {"multiple categories", "all categories"}:
+                    self.current.pop("department", None)
+            if self.current.get("title") and self.current.get("url") and (self.job_mode == "legacy" or self.current.get("id")):
                 self.jobs.append(self.current)
             self.in_job = False
+            self.job_mode = ""
             self.current, self.tag_stack = {}, []
 
 
@@ -1026,24 +1058,40 @@ class TalentBrewConnector(Connector):
         }
 
     async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
-        async with httpx.AsyncClient(headers={"User-Agent": get_settings().crawler_user_agent}, timeout=30, follow_redirects=True) as client:
+        ua = str(config.get("user_agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        max_pages = max(1, min(int(config.get("max_pages", 600)), 1000))
+        headers = {"User-Agent": ua, "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9"}
+        async with httpx.AsyncClient(headers=headers, timeout=float(config.get("timeout", 45)), follow_redirects=True) as client:
             response = await client.get(source_url)
             response.raise_for_status()
             parser = _TalentBrewParser(); parser.feed(response.text)
             if not parser.search_attrs:
                 raise ValueError("TalentBrew search page did not contain public search-result metadata")
-            pages = int(parser.search_attrs.get("data-total-pages") or 1)
+            pages = min(max(int(parser.search_attrs.get("data-total-pages") or 1), 1), max_pages)
+            expected_raw = parser.search_attrs.get("data-total-results")
+            expected = int(expected_raw) if expected_raw and expected_raw.isdigit() else None
             all_jobs = list(parser.jobs)
-            results_url = config.get("results_url") or f"{source_url.rstrip('/')}/results"
-            for page in range(2, pages + 1):
-                result_response = await client.get(results_url, params=self._request_params(parser.search_attrs, parser.filter_attrs, page))
+            results_url = config.get("results_url") or f"{str(response.url).rstrip('/')}/results"
+            start_page = 1 if not all_jobs else 2
+            ajax_headers = {"X-Requested-With": "XMLHttpRequest", "Referer": str(response.url), "Accept": "application/json, text/javascript, */*; q=0.01"}
+            for page in range(start_page, pages + 1):
+                result_response = await client.get(results_url, params=self._request_params(parser.search_attrs, parser.filter_attrs, page), headers=ajax_headers)
                 result_response.raise_for_status()
                 fragment = result_response.json().get("results", "")
                 page_parser = _TalentBrewParser(); page_parser.feed(fragment)
+                if not page_parser.jobs:
+                    break
                 all_jobs.extend(page_parser.jobs)
         unique: dict[str, dict[str, str]] = {job.get("id") or job["url"]: job for job in all_jobs}
-        return [RawJob(job.get("id") or None, job["title"], urljoin(source_url, job["url"]), job.get("location") or None,
-                       job.get("department") or None, None, {"talentbrew_job_id": job.get("id")}) for job in unique.values()]
+        total = len(unique)
+        base_url = str(response.url)
+        return [RawJob(job.get("id") or None, job["title"], urljoin(base_url, job["url"]), job.get("location") or None,
+                       job.get("department") or None, None, {
+                           "talentbrew_job_id": job.get("id"),
+                           "source_reported_count": total,
+                           "source_expected_count": expected or total,
+                           "source_complete": expected is None or total >= int(expected * 0.9),
+                       }) for job in unique.values()]
 
 
 def _greenhouse_metadata_value(metadata: Any, pattern: str) -> str | None:
@@ -2832,8 +2880,14 @@ class EightfoldConnector(Connector):
         api_host = str(config.get("api_host") or urlparse(raw.url).hostname or "").rstrip("/")
         if not position_id or not api_host or not domain:
             raise ValueError("Eightfold detail requires position ID, api_host and domain")
-        endpoint = str(config.get("detail_api_url") or f"https://{api_host}/api/pcsx/position_details")
-        response = await client.get(endpoint, params={"position_id": position_id, "domain": domain, "hl": str(config.get("language") or "en")})
+        raw_template = str(config.get("detail_api_url") or f"https://{api_host}/api/pcsx/position_details")
+        if "{position_id}" in raw_template:
+            endpoint = raw_template.format(position_id=position_id)
+            params: dict[str, Any] = {"domain": domain}
+        else:
+            endpoint = raw_template
+            params = {"position_id": position_id, "domain": domain, "hl": str(config.get("language") or "en")}
+        response = await client.get(endpoint, params=params)
         response.raise_for_status()
         body = response.json()
         data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else body
@@ -6099,6 +6153,480 @@ class BreezyConnector(Connector):
         return jobs
 
 
+class TikTokCareersConnector(Connector):
+    """Fetch public job postings from ByteDance / TikTok's official careers JSON API."""
+
+    default_api_url = "https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts"
+
+    @staticmethod
+    def _location_from_city_info(city_info: Any) -> str | None:
+        if not isinstance(city_info, dict):
+            return None
+        parts: list[str] = []
+        node: Any = city_info
+        seen_nodes = 0
+        while isinstance(node, dict) and seen_nodes < 6:
+            seen_nodes += 1
+            label = str(node.get("en_name") or node.get("i18n_name") or node.get("name") or "").strip()
+            if label and label not in parts:
+                parts.append(label)
+            node = node.get("parent")
+        return ", ".join(parts) or None
+
+    @classmethod
+    def _build_raw_job(cls, post: dict[str, Any], public_url_template: str) -> RawJob | None:
+        job_id = str(post.get("id") or "").strip()
+        title = str(post.get("title") or "").strip()
+        if not job_id or not title:
+            return None
+        url = public_url_template.format(job_id=job_id)
+        primary_location = cls._location_from_city_info(post.get("city_info"))
+        additional_locations: list[str] = []
+        city_list = post.get("city_list")
+        if isinstance(city_list, list):
+            for entry in city_list:
+                loc = cls._location_from_city_info(entry)
+                if not loc:
+                    continue
+                if not primary_location:
+                    primary_location = loc
+                elif loc != primary_location and loc not in additional_locations:
+                    additional_locations.append(loc)
+
+        department: str | None = None
+        for key in ("job_category", "department_info"):
+            info = post.get(key)
+            if isinstance(info, dict):
+                label = str(info.get("en_name") or info.get("i18n_name") or info.get("name") or "").strip()
+                if label:
+                    department = label
+                    break
+
+        desc_part = str(post.get("description") or "").strip()
+        req_part = str(post.get("requirement") or "").strip()
+        sections: list[str] = []
+        if desc_part:
+            sections.append(desc_part)
+        if req_part:
+            sections.append(f"Requirements\n{req_part}")
+        description = "\n\n".join(sections) or None
+
+        payload: dict[str, Any] = _official_listing_payload(post, description)
+        sources: dict[str, str] = dict(payload.get("structured_field_sources") or {})
+        if description:
+            payload["detail_status"] = "fetched_json"
+            sources["description"] = "official_payload"
+        if additional_locations:
+            payload["additional_locations"] = additional_locations
+
+        recruit = post.get("recruit_type")
+        if isinstance(recruit, dict):
+            rname = str(recruit.get("en_name") or recruit.get("i18n_name") or recruit.get("name") or "").strip().lower()
+            if "intern" in rname:
+                payload["employment_type"] = "Internship"
+                sources["employment_type"] = "official_payload"
+            elif rname in {"regular", "experienced", "campus", "graduate", "full-time", "full time"}:
+                payload["employment_type"] = "Full-time"
+                sources["employment_type"] = "official_payload"
+        payload["structured_field_sources"] = sources
+        return RawJob(job_id, title, url, primary_location, department, description, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        api_url = str(config.get("api_url") or self.default_api_url).strip()
+        website_path = str(config.get("website_path") or "tiktok").strip()
+        portal_type = int(config.get("portal_type", 2))
+        portal_entrance = int(config.get("portal_entrance", 1))
+        page_size = max(10, min(int(config.get("page_size", 50)), 100))
+        max_pages = max(1, min(int(config.get("max_pages", 200)), 500))
+        public_url_template = str(config.get("detail_url_template") or "https://lifeattiktok.com/search/{job_id}")
+        headers = {
+            "User-Agent": str(config.get("user_agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "website-path": website_path,
+        }
+        jobs_by_id: dict[str, RawJob] = {}
+        reported_total: int | None = None
+        invalid = 0
+        raw_count = 0
+        async with httpx.AsyncClient(headers=headers, timeout=float(config.get("timeout", 30)), follow_redirects=True) as client:
+            offset = 0
+            for _ in range(max_pages):
+                body = {"limit": page_size, "offset": offset, "portal_type": portal_type, "portal_entrance": portal_entrance}
+                response = await client.post(api_url, json=body)
+                response.raise_for_status()
+                envelope = response.json()
+                data = envelope.get("data") if isinstance(envelope, dict) else None
+                if not isinstance(data, dict):
+                    raise ValueError("TikTok careers API returned unexpected envelope")
+                if reported_total is None and isinstance(data.get("count"), int):
+                    reported_total = data["count"]
+                posts = data.get("job_post_list") or []
+                if not isinstance(posts, list) or not posts:
+                    break
+                for post in posts:
+                    if not isinstance(post, dict):
+                        invalid += 1
+                        continue
+                    raw_count += 1
+                    raw = self._build_raw_job(post, public_url_template)
+                    if not raw or not raw.external_job_id:
+                        invalid += 1
+                        continue
+                    jobs_by_id.setdefault(raw.external_job_id, raw)
+                offset += len(posts)
+                if reported_total is not None and offset >= reported_total:
+                    break
+                if len(posts) < page_size:
+                    break
+
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            raise ValueError("TikTok careers API returned an empty job snapshot")
+        official_count = reported_total or len(jobs)
+        duplicate = max(raw_count - len(jobs) - invalid, 0)
+        complete = reported_total is None or len(jobs) >= int(reported_total * 0.95)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", len(jobs))
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", complete)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", max(official_count - len(jobs), 0))
+            job.payload.setdefault("source_count_basis", "publisher_reported" if reported_total is not None else "complete_official_list")
+        return jobs
+
+
+class _SuccessFactorsListingParser(HTMLParser):
+    """Parse SAP SuccessFactors RMK (Jobs2Web) both table (`data-row`) and tile (`job-tile`) search pages."""
+
+    void_tags = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.jobs: list[dict[str, str]] = []
+        self._in_item = False
+        self._item_tag = ""
+        self._depth = 0
+        self._current: dict[str, str] = {}
+        self._target_stack: list[str | None] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        values = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(values.get("class", "").split())
+        if not self._in_item:
+            if (tag == "tr" and "data-row" in classes) or (tag == "li" and "job-tile" in classes):
+                self._in_item = True
+                self._item_tag = tag
+                self._depth = 1
+                self._current = {}
+                if values.get("data-url"):
+                    self._current["url"] = values["data-url"].strip()
+                self._target_stack = []
+            return
+        if tag not in self.void_tags:
+            self._depth += 1
+        target: str | None = None
+        if tag == "a" and ("jobTitle-link" in classes or "/job/" in values.get("href", "")):
+            href = values.get("href", "").strip()
+            if href and not self._current.get("url"):
+                self._current["url"] = href
+            if not self._current.get("title"):
+                target = "title"
+        elif {"jobLocation", "jobGeoLocation"} & classes or values.get("data-careersite-propertyid") == "location":
+            if not self._current.get("location"):
+                target = "location"
+        elif {"jobDate", "job-date"} & classes or values.get("data-careersite-propertyid") == "date":
+            if not self._current.get("date"):
+                target = "date"
+        elif {"jobDepartment", "jobFacility"} & classes or values.get("data-careersite-propertyid") == "department":
+            if not self._current.get("department"):
+                target = "department"
+        if tag not in self.void_tags:
+            self._target_stack.append(target)
+
+    def handle_data(self, data: str) -> None:
+        if not self._in_item or not self._target_stack:
+            return
+        target = self._target_stack[-1]
+        if not target:
+            return
+        text = re.sub(r"\s+", " ", unescape(data)).strip()
+        if text:
+            self._current[target] = f"{self._current.get(target, '')} {text}".strip()
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._in_item:
+            return
+        tag = tag.lower()
+        if tag != self._item_tag and self._target_stack:
+            self._target_stack.pop()
+        self._depth -= 1
+        if tag == self._item_tag and self._depth <= 0:
+            if self._current.get("url") and self._current.get("title"):
+                self.jobs.append(self._current)
+            self._in_item = False
+            self._item_tag = ""
+            self._current = {}
+            self._target_stack = []
+
+
+class SuccessFactorsConnector(Connector):
+    """Fetch public job listings and details from SAP SuccessFactors RMK (Jobs2Web) portals."""
+
+    _ID_RE = re.compile(r"/(\d+)/?(?:[?#].*)?$")
+    _TOTAL_RE = re.compile(r"Results\s*(?:<b>)?\s*\d[\d,]*\s*[–-]\s*\d[\d,]*(?:</b>)?\s*of\s*(?:<b>)?([\d,]+)(?:</b>)?", re.I)
+
+    @classmethod
+    def _extract_job_id(cls, url: str) -> str:
+        match = cls._ID_RE.search(url.strip())
+        if match:
+            return match.group(1)
+        return urlparse(url).path.strip("/")
+
+    @staticmethod
+    def _extract_sf_detail_html(html: str) -> tuple[str | None, dict[str, Any]]:
+        """Extract clean JD and explicit RMK metadata from a SuccessFactors detail page."""
+        meta: dict[str, Any] = {}
+        sources: dict[str, str] = {}
+        description: str | None = None
+
+        # 1) Prefer JSON-LD JobPosting if the tenant embeds it
+        jp = _JsonLdParser()
+        jp.feed(html)
+        for doc in jp.documents:
+            items = doc if isinstance(doc, list) else [doc]
+            for item in items:
+                if isinstance(item, dict) and (item.get("@type") == "JobPosting" or (isinstance(item.get("@type"), list) and "JobPosting" in item.get("@type"))):
+                    if item.get("description"):
+                        vp = _VisibleTextParser()
+                        vp.feed(str(item["description"]))
+                        description = vp.text or str(item["description"]).strip()
+                        sources["description"] = "official_payload"
+                    if item.get("datePosted"):
+                        iso = _normalize_iso_date(item["datePosted"])
+                        if iso:
+                            meta["date_posted"] = iso
+                            sources["date_posted"] = "official_payload"
+                    if item.get("validThrough"):
+                        iso = _normalize_iso_date(item["validThrough"])
+                        if iso:
+                            meta["valid_through"] = iso
+                            sources["valid_through"] = "official_payload"
+                    loc = item.get("jobLocation")
+                    if isinstance(loc, list):
+                        loc = next((x for x in loc if isinstance(x, dict)), None)
+                    addr = loc.get("address") if isinstance(loc, dict) else None
+                    if isinstance(addr, dict):
+                        parts = [str(addr.get(k) or "").strip() for k in ("addressLocality", "addressRegion", "addressCountry")]
+                        parts = [p for p in parts if p]
+                        if parts:
+                            meta["detail_location"] = ", ".join(dict.fromkeys(parts))
+                    break
+
+        # 2) Extract RMK <span class="jobdescription">...</span> or data-careersite-propertyid="description"
+        if not description:
+            m_desc = re.search(
+                r'<(?:span|div)[^>]*(?:class="[^"]*\bjobdescription\b[^"]*"|data-careersite-propertyid="description")[^>]*>([\s\S]*?)</(?:span|div)>\s*(?:</div>|</section>|\s*<div[^>]*class="[^"]*joblayouttoken|\s*<p[^>]*class="job-location")',
+                html,
+                re.I,
+            )
+            if not m_desc:
+                m_desc = re.search(
+                    r'<(?:span|div)[^>]*(?:class="[^"]*\bjobdescription\b[^"]*"|data-careersite-propertyid="description")[^>]*>([\s\S]*?)</span>',
+                    html,
+                    re.I,
+                )
+            if m_desc:
+                vp = _VisibleTextParser()
+                vp.feed(m_desc.group(1))
+                text = vp.text.strip()
+                if len(text) >= 80:
+                    description = text
+                    sources["description"] = "official_description"
+
+        # 3) Extract explicit labelled RMK fields (title / location / date / department)
+        for pat in (
+            r'data-careersite-propertyid="title"[^>]*>([\s\S]*?)</(?:span|div|h1|h2)>',
+            r'itemprop="title"[^>]*>([\s\S]*?)</(?:span|div|h1|h2)>',
+        ):
+            m_title = re.search(pat, html, re.I)
+            if m_title:
+                val = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", unescape(m_title.group(1)))).strip()
+                if val and len(val) <= 220:
+                    meta["detail_title"] = val
+                    break
+        if not meta.get("detail_location"):
+            for pat in (
+                r'data-careersite-propertyid="location"[^>]*>([\s\S]*?)</(?:span|div|p)>',
+                r'class="[^"]*\b(?:jobGeoLocation|jobLocation|job-location)\b[^"]*"[^>]*>([\s\S]*?)</(?:span|div|p)>',
+                r'<meta[^>]+name="location"[^>]+content="([^"]+)"',
+            ):
+                m_loc = re.search(pat, html, re.I)
+                if m_loc:
+                    val = re.sub(r"<[^>]+>", " ", unescape(m_loc.group(1)))
+                    val = re.sub(r"\s+", " ", val).strip(" ,;|-")
+                    if val and len(val) <= 200:
+                        meta["detail_location"] = val
+                        break
+        if not meta.get("detail_location"):
+            loc_parts: list[str] = []
+            for prop in ("city", "state", "country"):
+                m_p = re.search(rf'data-careersite-propertyid="{prop}"[^>]*>([\s\S]*?)</(?:span|div|p)>', html, re.I)
+                if m_p:
+                    v = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", unescape(m_p.group(1)))).strip(" ,;|-")
+                    if v and v not in loc_parts:
+                        loc_parts.append(v)
+            if loc_parts:
+                meta["detail_location"] = ", ".join(loc_parts)
+        if not meta.get("detail_department"):
+            m_dept = re.search(r'data-careersite-propertyid="(?:department|facility)"[^>]*>([\s\S]*?)</(?:span|div|p)>', html, re.I)
+            if m_dept:
+                val = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", unescape(m_dept.group(1)))).strip()
+                if val and len(val) <= 160:
+                    meta["detail_department"] = val
+        if not meta.get("date_posted"):
+            m_date = re.search(r'data-careersite-propertyid="date"[^>]*>([\s\S]*?)</(?:span|div|p)>', html, re.I)
+            if m_date:
+                iso = _normalize_iso_date(re.sub(r"<[^>]+>", "", unescape(m_date.group(1))).strip())
+                if iso:
+                    meta["date_posted"] = iso
+                    sources["date_posted"] = "official_description"
+
+        if sources:
+            meta["structured_field_sources"] = sources
+        return description, meta
+
+    @classmethod
+    async def fetch_detail(cls, client: httpx.AsyncClient, raw: RawJob, config: dict[str, Any]) -> RawJob:
+        headers = {
+            "User-Agent": str(config.get("user_agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        response = await client.get(raw.url, headers=headers)
+        response.raise_for_status()
+        description, meta = cls._extract_sf_detail_html(response.text)
+        if not description:
+            vp = _VisibleTextParser()
+            vp.feed(response.text)
+            if len(vp.text.strip()) >= 120:
+                description = vp.text.strip()
+        payload = dict(raw.payload or {})
+        payload.update(meta)
+        payload["detail_status"] = "fetched_html" if description else "detail_unavailable"
+        payload["detail_url"] = str(response.url)
+        return RawJob(
+            raw.external_job_id,
+            meta.get("detail_title") or raw.title,
+            str(response.url),
+            meta.get("detail_location") or raw.location,
+            meta.get("detail_department") or raw.department,
+            description,
+            payload,
+        )
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        parsed = urlparse(source_url)
+        base = f"{parsed.scheme or 'https'}://{parsed.netloc}".rstrip("/")
+        mode = str(config.get("mode") or "auto").strip().lower()
+        max_pages = max(1, min(int(config.get("max_pages", 600)), 1000))
+        headers = {
+            "User-Agent": str(config.get("user_agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        jobs_by_id: dict[str, RawJob] = {}
+        reported_total: int | None = None
+
+        async def _crawl_paginated(client: httpx.AsyncClient, path_prefix: str) -> tuple[list[dict[str, str]], int | None]:
+            collected: list[dict[str, str]] = []
+            seen_urls: set[str] = set()
+            total_found: int | None = None
+            startrow = 0
+            for _ in range(max_pages):
+                url = f"{base}{path_prefix}?q=&sortColumn=referencedate&sortDirection=desc&startrow={startrow}"
+                resp = await client.get(url)
+                resp.raise_for_status()
+                if total_found is None:
+                    m_tot = self._TOTAL_RE.search(resp.text)
+                    if m_tot:
+                        total_found = int(m_tot.group(1).replace(",", ""))
+                parser = _SuccessFactorsListingParser()
+                parser.feed(resp.text)
+                if not parser.jobs:
+                    break
+                added = 0
+                for item in parser.jobs:
+                    full_url = urljoin(base, item["url"])
+                    if full_url in seen_urls:
+                        continue
+                    seen_urls.add(full_url)
+                    collected.append({**item, "url": full_url})
+                    added += 1
+                if added == 0:
+                    break
+                startrow += len(parser.jobs)
+                if total_found is not None and startrow >= total_found:
+                    break
+            return collected, total_found
+
+        async with httpx.AsyncClient(headers=headers, timeout=float(config.get("timeout", 30)), follow_redirects=True) as client:
+            raw_items: list[dict[str, str]] = []
+            if mode in {"search", "auto"}:
+                raw_items, reported_total = await _crawl_paginated(client, str(config.get("search_path") or "/search/"))
+            if not raw_items and mode in {"tile", "auto"}:
+                raw_items, reported_total = await _crawl_paginated(client, str(config.get("tile_path") or "/tile-search-results/"))
+            if not raw_items and mode in {"sitemap", "auto"}:
+                sitemap_url = str(config.get("sitemap_url") or f"{base}/sitemap.xml")
+                resp = await client.get(sitemap_url)
+                resp.raise_for_status()
+                locs = re.findall(r"<loc>\s*([^<]+/job/[^<]+)\s*</loc>", resp.text, re.I)
+                for loc in dict.fromkeys(locs):
+                    slug_parts = [p for p in urlparse(loc).path.split("/") if p]
+                    # RMK URLs look like /job/{City}-{Title-Words}/{id}/
+                    slug_label = unquote(slug_parts[-2]) if len(slug_parts) >= 2 and slug_parts[-1].isdigit() else "Job Opening"
+                    title = re.sub(r"[-_]+", " ", slug_label).strip() or "Job Opening"
+                    raw_items.append({"url": loc.strip(), "title": title})
+                reported_total = len(raw_items)
+
+        for item in raw_items:
+            ext_id = self._extract_job_id(item["url"])
+            if not ext_id:
+                continue
+            payload: dict[str, Any] = _official_listing_payload(item, None)
+            if item.get("date"):
+                iso = _normalize_iso_date(item["date"])
+                if iso:
+                    payload["date_posted"] = iso
+            jobs_by_id.setdefault(
+                ext_id,
+                RawJob(
+                    ext_id,
+                    item["title"],
+                    item["url"],
+                    item.get("location") or None,
+                    item.get("department") or None,
+                    None,
+                    payload,
+                ),
+            )
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            raise ValueError(f"SuccessFactors portal {base} returned an empty job snapshot")
+        official_count = reported_total or len(jobs)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", len(jobs))
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", reported_total is None or len(jobs) >= int(reported_total * 0.9))
+            job.payload.setdefault("source_invalid_count", 0)
+            job.payload.setdefault("source_duplicate_count", max(len(raw_items) - len(jobs), 0))
+            job.payload.setdefault("source_missing_count", max(official_count - len(jobs), 0))
+            job.payload.setdefault("source_count_basis", "publisher_reported" if reported_total is not None else "complete_official_list")
+        return jobs
+
+
 CONNECTORS: dict[str, Connector] = {
     "greenhouse": GreenhouseConnector(), "lever": LeverConnector(), "ashby": AshbyConnector(),
     "teamtailor": TeamtailorConnector(), "recruitee": RecruiteeConnector(), "breezy": BreezyConnector(),
@@ -6106,6 +6634,7 @@ CONNECTORS: dict[str, Connector] = {
     "workday": WorkdayConnector(), "smartrecruiters": SmartRecruitersConnector(), "symphony_talent": SymphonyTalentConnector(), "oracle_hcm": OracleHCMConnector(), "avature": AvatureConnector(), "beesite": BeesiteConnector(), "talent_gateway": TalentGatewayConnector(), "rss": RssConnector(), "eightfold": EightfoldConnector(), "icims": ICIMSConnector(),
     "public_feed": PublicFeedConnector(), "accenture": AccentureConnector(), "amazon": AmazonJobsConnector(), "google": GoogleCareersConnector(), "microsoft": MicrosoftCareersConnector(), "apple": AppleCareersConnector(), "meta": MetaCareersConnector(), "phenom": PhenomConnector(), "bain": BainConnector(), "mckinsey": McKinseyConnector(), "rothschild_web": RothschildWebConnector(), "sitemap": SitemapConnector(), "jibe": JibeConnector(),
     "official": OfficialConnector(), "shopify": ShopifyCareersConnector(), "ibm": IBMCareersConnector(),
+    "tiktok": TikTokCareersConnector(), "successfactors": SuccessFactorsConnector(),
 }
 
 

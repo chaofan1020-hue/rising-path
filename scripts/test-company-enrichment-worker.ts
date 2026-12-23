@@ -133,6 +133,7 @@ async function main() {
   assert.equal(updates[0].id, 101);
   assert.equal(updates[0].patch.domain, 'acmerobotics.com');
   assert.equal(updates[0].patch.logo_status, 'ok');
+  assert.ok(['S', 'A', 'B', 'C'].includes(String(updates[0].patch.quality_tier)));
   assert.ok(String(updates[0].patch.logo_url).includes('supabase.liorvix.com/storage/v1/object/public/risingpath-assets/company-logos/'));
   assert.ok(String(updates[0].patch.description).includes('Acme Robotics builds autonomous'));
 
