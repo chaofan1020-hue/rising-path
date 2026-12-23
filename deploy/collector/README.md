@@ -38,6 +38,7 @@ docker exec -i global-jobs-db-1 psql -U jobs -d jobs -X -c \
 | 2026-12-21 16:06 | `connectors.py` + `services.py` + `bulk_poll.py` | `.bak-q3-20261221-160655` | Stage Q3：Phenom 地点清洗 + RSS 2.0 错位修复 + 生命周期三守卫 + Workday/Lever/Ashby/JSON-LD 零额外请求全字段映射 + GH 大板上限 `1000→2500` |
 | 2026-12-21 16:31 | `bulk_poll.py` + `connectors.py` + `tasks.py` + `docker-compose.yml` | `.bak-x1-20261221-163134` | Stage X1：`N=3` 分片调度（PG `hashtext` 隔离 + 独立锁 + 分厂商全局速率护栏，实测峰值 `1,061 板/分`、429=0）+ 变更率自适应轮询（`BULK_ADAPTIVE_SCHEDULE`）+ Greenhouse `≥500` 岗大板差量拉取（`BULK_GH_DELTA_ENABLED`，带宽降 92–95%、p50 `2.2s`） |
 | 2026-12-22 14:20 | `workday_pacing.py` + `tasks.py` | `.bak-pod-cooldown-20261222-*` / `.bak-citadel-throttle-20261222-*` | 补全 `wd116` 到 `FRONT_DOOR_PODS` 并将 Workday 429 冷却由全局改为按 `wdN` pod 隔离（默认 15 分钟），解除 39 家 Workday 大厂阻塞；`crawl-citadel-sitemap` 由每 5 分钟降为每日 04:15 探测；库内调高 Lockheed Martin `max_pages` `300→800`、停用 State Street 失效副源与已并入 Grok Build 的 Cursor 死源 |
+| 2026-12-23 11:18 | `main.py` | `.bak-board-summary-20261223-*` | 新增只读聚合接口 `GET /dashboard/board-health/summary`（~91ms），供 `/admin` 监控 6 大 ATS 厂商全部 7,159 块批量看板与前 50 块异常/停用看板明细 |
 
 `bulk_poll.py`、`services.py`、`connectors.py` 是本目录中的参考副本，与服务器上 `/opt/global-jobs/app/` 下的同名文件一致。
 `janitor.py` 是**宿主机脚本**（不烘进镜像，改完即生效），部署位置 `/opt/global-jobs/janitor.py`。

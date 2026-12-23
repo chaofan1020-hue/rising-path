@@ -14,6 +14,7 @@ import {
   type DashboardStatus,
   type FieldCoverage,
 } from '@/lib/job-sync-dashboard';
+import { fetchUpstreamBulkBoardSummary } from '@/lib/job-source-telemetry';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 function minutesEnv(name: string, fallback: number): number {
@@ -471,14 +472,15 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
 }
 
 export async function loadJobSyncDashboard(client = getSupabaseClient()) {
-  const [sourceQuery, stateQuery, counts, failureData, logos, liveRunQuery, historicalQuery] = await Promise.all([
-    client.from('job_company_sources').select('*').eq('is_active', true).order('active_jobs', { ascending: false }).order('company_name'),
-    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at'),
+  const [sourceQuery, stateQuery, counts, failureData, logos, liveRunQuery, historicalQuery, bulkBoards] = await Promise.all([
+    client.from('job_company_sources').select('*').eq('is_active', true).order('active_jobs', { ascending: false }).order('company_name').limit(2000),
+    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at').limit(1000),
     loadCounts(client),
     loadFailureCounts(client),
     loadLogos(client),
     client.from('job_sync_runs').select('id,source_system,company_name,company_id,mode,status,cursor_before,cursor_after,current_stage,current_company_name,current_page,current_cursor,has_more,total_candidates,processed_candidates,remaining_candidates,last_heartbeat_at,stop_reason,pages,received,upserted,closed,skipped,row_failures,fatal_failures,started_at').eq('status', 'running').order('started_at', { ascending: false }).limit(30),
     client.from('job_historical_field_reviews').select('company_name,source_system,status,cursor_job_id,total_candidates,processed_candidates,remaining_candidates,updated_jobs,unavailable_fields,skipped_jobs,failed_jobs,last_error,last_heartbeat_at,next_run_at,lease_expires_at').order('updated_at', { ascending: false }),
+    fetchUpstreamBulkBoardSummary(),
   ]);
   if (sourceQuery.error) throw new Error(`读取公司来源台账失败: ${sourceQuery.error.message}`);
   if (stateQuery.error) throw new Error(`读取岗位同步状态失败: ${stateQuery.error.message}`);
@@ -624,6 +626,7 @@ export async function loadJobSyncDashboard(client = getSupabaseClient()) {
       nextRunAt: row.next_run_at,
     })),
     companies,
+    bulkBoards,
   };
 }
 
