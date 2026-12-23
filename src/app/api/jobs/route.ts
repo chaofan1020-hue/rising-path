@@ -5,6 +5,7 @@ import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissio
 import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-content';
 import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
+import { qualityRankingEnabled } from '@/lib/company-quality-tier';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
@@ -132,6 +133,7 @@ let regionListingRetryAt = 0;
 let targetRegionRetryAt = 0;
 let countryIndexRetryAt = 0;
 let cityColumnRetryAt = 0;
+let qualityTierRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
@@ -579,12 +581,16 @@ type ListingQueryOptions = {
   targetIndex: boolean;
   countryIndex: boolean;
   city: boolean;
+  qualityTier: boolean;
   broadSearchFallback?: boolean;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | null {
   const code = error.code || '';
   const message = error.message || '';
+  if ((code === '42703' || code === 'PGRST204') && /\bcompany_tier_rank\b/i.test(message)) {
+    return 'qualityTier';
+  }
   if ((code === '42703' || code === 'PGRST204') && /\bcity\b/i.test(message)) {
     return 'city';
   }
@@ -824,10 +830,20 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
 
       if (diverseFeed) {
-        query = query
-          .order('updated_at', { ascending: false, nullsFirst: false })
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false });
+        if (options.qualityTier) {
+          // Stage U3-2: surface recent S/A-tier global marquee & licensed-sponsor
+          // employers ahead of long-tail boards while preserving freshness & cap=2 diversity.
+          query = query
+            .order('company_tier_rank', { ascending: false })
+            .order('posted_at', { ascending: false, nullsFirst: false })
+            .order('updated_at', { ascending: false, nullsFirst: false })
+            .order('id', { ascending: false });
+        } else {
+          query = query
+            .order('updated_at', { ascending: false, nullsFirst: false })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false });
+        }
       } else if (sort === 'posted' || sort === 'new' || sort === 'latest') {
         query = query
           .order('posted_at', { ascending: false, nullsFirst: false })
@@ -1009,6 +1025,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       targetIndex: Date.now() >= targetRegionRetryAt,
       countryIndex: Date.now() >= countryIndexRetryAt,
       city: Date.now() >= cityColumnRetryAt,
+      qualityTier: qualityRankingEnabled() && Date.now() >= qualityTierRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -1017,7 +1034,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // retried against the same structure once, because PostgREST only needs a
     // moment to reload after a migration's `notify pgrst`.
     let schemaCacheRetried = false;
-    for (let attempt = 0; attempt < 4 && result.error; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && result.error; attempt += 1) {
       const missing = detectMissingStructure(result.error);
       if (!missing) break;
       const isSchemaCache = result.error.code === 'PGRST204' || result.error.code === 'PGRST205';
@@ -1027,6 +1044,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      if (missing === 'qualityTier' && options.qualityTier) {
+        qualityTierRetryAt = retryAt;
+        options.qualityTier = false;
+        result = await buildQuery(options);
+        continue;
+      }
       // The canonical view may not carry the 0191 `city` column yet. Since every
       // row on such a schema has city = NULL, retry without the column instead
       // of downgrading canonical filtering (which would change the result set).
@@ -1076,6 +1099,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (options.targetIndex && targetScopeRequested) targetRegionRetryAt = 0;
       if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
       if (options.city) cityColumnRetryAt = 0;
+      if (options.qualityTier) qualityTierRetryAt = 0;
     }
 
     // If the canonical view is missing (rollback / rolling deploy), `sort=salary`
