@@ -352,6 +352,20 @@ def test_bulk_poll_wiring_for_x2_vendors() -> None:
     assert bulk_poll._use_breezy_delta(types.SimpleNamespace(vendor="teamtailor"), enabled=True) is False
 
 
+def test_teamtailor_strips_leaked_html_in_location() -> None:
+    primary, extra = connectors.TeamtailorConnector._parse_locations([
+        {
+            "address": {
+                "addressLocality": 'Resende</span> - <span class="region">RJ',
+                "addressRegion": "BR",
+                "addressCountry": "Brazil &amp; LatAm",
+            }
+        }
+    ])
+    assert primary == "Resende - RJ, BR, Brazil & LatAm", primary
+    assert extra == []
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

@@ -5566,9 +5566,11 @@ class TeamtailorConnector(Connector):
                 val = addr.get(key)
                 if isinstance(val, dict):
                     val = val.get("name") or val.get("value")
-                text = str(val or "").strip(" ,;|")
-                if text and text.casefold() not in {p.casefold() for p in parts}:
-                    parts.append(text)
+                raw_text = unescape(str(val or ""))
+                clean_text = re.sub(r"</?[a-zA-Z][^>]{0,120}>", " ", raw_text)
+                clean_text = re.sub(r"\s+", " ", clean_text).strip(" ,;|")
+                if clean_text and clean_text.casefold() not in {p.casefold() for p in parts}:
+                    parts.append(clean_text)
             if parts:
                 formatted.append(", ".join(parts))
         unique = list(dict.fromkeys(formatted))

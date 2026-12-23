@@ -11,7 +11,27 @@
  *      like "San Francisco, CA".
  */
 
+import { decodeHtmlEntitiesDeep } from './job-content';
+
 export type JobLocationLocale = 'zh-CN' | 'zh-TW' | 'en';
+
+const LOCATION_HTML_TAG_RE = /<\/?(?:span|div|p|br|a|b|strong|em|i|small|font|label|li|ul|ol|sup|sub)\b[^>]*>/gi;
+
+/**
+ * Strip leaked HTML tags (e.g. `Resende</span> - <span class="region">RJ, BR, Brazil`)
+ * and decode HTML entities (`&amp;`, `&#x27;`, `&nbsp;`) from a raw location string.
+ */
+export function stripLocationHtml(value: string | null | undefined): string {
+  const raw = String(value ?? '');
+  if (!raw) return '';
+  const decoded = decodeHtmlEntitiesDeep(raw);
+  return decoded
+    .replace(LOCATION_HTML_TAG_RE, ' ')
+    .replace(/[\u00a0\u200b\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,;:])/g, '$1')
+    .trim();
+}
 
 const MISSING_LOCATION_TOKENS = new Set([
   '未注明',
@@ -330,7 +350,7 @@ export function stripCityBuildingSuffix(location: string, city: string | null | 
 }
 
 function cleanCommaSegments(chunk: string): string {
-  const trimmed = cleanWorkdaySiteCodeLocation(chunk);
+  const trimmed = cleanWorkdaySiteCodeLocation(stripLocationHtml(chunk));
   if (isMissingLocationText(trimmed)) return '';
   if (BULK_LOCATIONS_RE.test(trimmed)) return trimmed;
 
@@ -349,10 +369,11 @@ function cleanCommaSegments(chunk: string): string {
 
 /**
  * Clean one location field (locale-neutral): drops placeholder tokens like
- * "未注明"/"unknown" and deduplicates repeated fragments ("Melbourne, Melbourne" -> "Melbourne").
+ * "未注明"/"unknown", strips leaked HTML tags/entities, and deduplicates
+ * repeated fragments ("Melbourne, Melbourne" -> "Melbourne").
  */
 export function cleanJobLocation(value: string | null | undefined): string {
-  const text = (value ?? '').trim();
+  const text = stripLocationHtml(value);
   if (isMissingLocationText(text)) return '';
   if (!MULTI_SITE_SPLIT_RE.test(text)) return cleanCommaSegments(text);
 
@@ -374,7 +395,7 @@ export function cleanJobLocation(value: string | null | undefined): string {
  * cleaning each item so card lists never keep "Melbourne, Melbourne" or "未注明".
  */
 export function parseJobLocations(raw: string | null | undefined): string[] {
-  const text = (raw ?? '').trim();
+  const text = stripLocationHtml(raw);
   if (isMissingLocationText(text)) return [];
 
   let parts = text.split(MULTI_SITE_SPLIT_RE).map((part) => part.trim()).filter(Boolean);
@@ -534,4 +555,187 @@ export function extractCityFromLocation(raw: string | null | undefined): string 
   }
 
   return null;
+}
+
+const PLACEHOLDER_BULK_RE = /^(?:\d+\s*locations?|multiple\s+(?:locations?|cities|offices)|various\s+locations?|location\s+tbd|tbd|unknown|not\s+specified|unspecified)$/i;
+
+export function isBulkOrPlaceholderLocation(raw: string | null | undefined): boolean {
+  const text = stripLocationHtml(raw);
+  if (!text) return true;
+  return isMissingLocationText(text) || PLACEHOLDER_BULK_RE.test(text);
+}
+
+const WORKDAY_MULTI_WORD_PLACES: ReadonlyArray<[RegExp, string]> = [
+  [/\bUnited States of America\b/gi, ', United States'],
+  [/\bUnited States\b/gi, ', United States'],
+  [/\bUnited Kingdom\b/gi, ', United Kingdom'],
+  [/\bUnited Arab Emirates\b/gi, ', United Arab Emirates'],
+  [/\bRepublic of Korea\b/gi, ', South Korea'],
+  [/\bSouth Korea\b/gi, ', South Korea'],
+  [/\bNew Zealand\b/gi, ', New Zealand'],
+  [/\bHong Kong\b/gi, ', Hong Kong'],
+  [/\bPuerto Rico\b/gi, ', Puerto Rico'],
+  [/\bSaudi Arabia\b/gi, ', Saudi Arabia'],
+  [/\bSouth Africa\b/gi, ', South Africa'],
+  [/\bCzech Republic\b/gi, ', Czech Republic'],
+  [/\bCosta Rica\b/gi, ', Costa Rica'],
+  [/\bNew South Wales\b/gi, ', New South Wales'],
+  [/\bWestern Australia\b/gi, ', Western Australia'],
+  [/\bNorth Rhine Westphalia\b/gi, ', North Rhine-Westphalia'],
+  [/\bBritish Columbia\b/gi, ', British Columbia'],
+  [/\bNew York\b/gi, 'New York'],
+  [/\bSan Francisco\b/gi, 'San Francisco'],
+  [/\bLos Angeles\b/gi, 'Los Angeles'],
+  [/\bBuenos Aires\b/gi, ', Buenos Aires'],
+  [/\bSao Paulo\b/gi, ', Sao Paulo'],
+  [/\bTamil Nadu\b/gi, ', Tamil Nadu'],
+  [/\bAbu Dhabi\b/gi, 'Abu Dhabi'],
+  [/\bNorth Carolina\b/gi, ', North Carolina'],
+  [/\bSouth Carolina\b/gi, ', South Carolina'],
+  [/\bNew Jersey\b/gi, ', New Jersey'],
+  [/\bNew Mexico\b/gi, ', New Mexico'],
+  [/\bNew Hampshire\b/gi, ', New Hampshire'],
+  [/\bWest Virginia\b/gi, ', West Virginia'],
+  [/\bRhode Island\b/gi, ', Rhode Island'],
+];
+
+const WORKDAY_TRAILING_STATES = new Set([
+  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS',
+  'KY', 'LA', 'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ', 'NM', 'NY', 'NC',
+  'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC', 'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
+  'ON', 'QC', 'BC', 'AB', 'MB', 'SK', 'NS', 'NB', 'NSW', 'VIC', 'QLD', 'WA', 'SA',
+]);
+
+const WORKDAY_COUNTRY_SUFFIX_RE = /\s+(Australia|Austria|Belgium|Brazil|Bulgaria|Canada|Chile|China|Colombia|Croatia|Cyprus|Czechia|Denmark|Egypt|Estonia|Finland|France|Germany|Greece|Hungary|India|Indonesia|Ireland|Israel|Italy|Japan|Kenya|Korea|Latvia|Lithuania|Luxembourg|Malaysia|Mexico|Netherlands|Nigeria|Norway|Pakistan|Peru|Philippines|Poland|Portugal|Romania|Russia|Serbia|Singapore|Slovakia|Slovenia|Spain|Sweden|Switzerland|Taiwan|Thailand|Turkey|Ukraine|Vietnam|USA|UK)$/i;
+const WORKDAY_LEADING_COUNTRY_RE = /^(Australia|Austria|Belgium|Brazil|Bulgaria|Canada|Chile|China|Colombia|Croatia|Denmark|Egypt|Estonia|Finland|France|Germany|Greece|Hungary|India|Indonesia|Ireland|Israel|Italy|Japan|Korea|Malaysia|Mexico|Netherlands|Norway|Philippines|Poland|Portugal|Romania|Singapore|Spain|Sweden|Switzerland|Taiwan|Thailand|Turkey|Ukraine|Vietnam|USA|US|UK|GB)\s+(.+)$/i;
+const WORKDAY_US_STATE_FULL_RE = /\s+(Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|Ohio|Oklahoma|Oregon|Pennsylvania|Tennessee|Texas|Utah|Vermont|Virginia|Washington|Wisconsin|Wyoming)(?:,|$)/i;
+const WORKDAY_SKIP_SLUG_RE = /^(?:remote|multiple[-_\s]*locations?|various[-_\s]*locations?|flexible|virtual|field|home[-_\s]*office|tbd|any[-_\s]*location|global|worldwide|national|nationwide|\d+)$/i;
+
+function titleCaseIfAllCaps(text: string): string {
+  if (!/[A-Z]/.test(text) || /[a-z]/.test(text)) return text;
+  return text.toLowerCase().replace(/\b([a-z])/g, (_, c: string) => c.toUpperCase());
+}
+
+/**
+ * Deterministically extract the primary location embedded in a Workday job URL
+ * path (`/job/<location-slug>/<title-slug>`) when the feed only reports
+ * `"2 Locations"` / `"10 Locations"`.
+ *
+ * Examples:
+ * - `.../job/Baton-Rouge-LA/...` -> `"Baton Rouge, LA"`
+ * - `.../job/Aachen-North-Rhine-Westphalia-Germany/...` -> `"Aachen, North Rhine-Westphalia, Germany"`
+ * - `.../job/Australia-Amberley/...` -> `"Amberley, Australia"`
+ * - `.../job/AU-NSW-MACQUARIE-PARK-12--1/...` -> `"Macquarie Park, NSW, Australia"`
+ * - `.../job/Bengaluru-India/...` -> `"Bengaluru, India"`
+ */
+export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): string | null {
+  const raw = String(jobUrl ?? '').trim();
+  if (!raw || !/myworkdayjobs\.com/i.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  const jobIdx = segments.findIndex((seg) => seg.toLowerCase() === 'job' || seg.toLowerCase() === 'jobs');
+  if (jobIdx < 0 || jobIdx + 2 >= segments.length) return null;
+
+  let slug = '';
+  try {
+    slug = decodeURIComponent(segments[jobIdx + 1]).trim();
+  } catch {
+    slug = segments[jobIdx + 1].trim();
+  }
+  if (!slug || slug.length < 2 || slug.length > 90) return null;
+  if (WORKDAY_SKIP_SLUG_RE.test(slug)) return null;
+
+  // Handle coded site prefixes like `AU-NSW-MACQUARIE-PARK-12--1` or `US-CT-EAST-HARTFORD-...`
+  const codedPrefix = slug.match(/^([A-Z]{2})-([A-Z0-9]{2,3})-(.+)$/);
+  if (codedPrefix) {
+    const cityRest = codedPrefix[3]
+      .replace(/--+\d*$/, '')
+      .replace(/-+/g, ' ')
+      .replace(/\s+\d+$/, '')
+      .trim();
+    const cleaned = cleanWorkdaySiteCodeLocation(`${codedPrefix[1]}-${codedPrefix[2]}-${cityRest}`);
+    if (cleaned && !isBulkOrPlaceholderLocation(cleaned)) return cleaned;
+  }
+
+  // Strip leading street-number/building codes like `10160-Washington-DC` or `1EW-LEMOORE-CA`
+  let normalized = slug
+    .replace(/^(?:\d{3,6}|[0-9][A-Z]{1,3})[-_]+/, '')
+    .replace(/---+/g, ', ')
+    .replace(/--+/g, ', ')
+    .replace(/[_]+/g, ' ')
+    .replace(/-/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!normalized || WORKDAY_SKIP_SLUG_RE.test(normalized)) return null;
+
+  // Handle trailing 2-letter US/CA/AU state code (e.g. `Baton Rouge LA`, `ABINGTON PA`, `Arlington VA`)
+  const trailingStateMatch = normalized.match(/^(.+?)\s+([A-Z]{2})$/);
+  if (trailingStateMatch && WORKDAY_TRAILING_STATES.has(trailingStateMatch[2])) {
+    const cityPart = titleCaseIfAllCaps(trailingStateMatch[1].trim());
+    if (cityPart.length >= 2) {
+      normalized = `${cityPart}, ${trailingStateMatch[2]}`;
+    }
+  } else {
+    normalized = titleCaseIfAllCaps(normalized);
+  }
+
+  // Insert commas around well-known multi-word countries/states
+  for (const [re, repl] of WORKDAY_MULTI_WORD_PLACES) {
+    normalized = normalized.replace(re, repl);
+  }
+
+  // Insert comma before trailing single-word country (`Bengaluru India` -> `Bengaluru, India`,
+  // `Aachen, North Rhine-Westphalia Germany` -> `Aachen, North Rhine-Westphalia, Germany`)
+  const countryTail = normalized.match(WORKDAY_COUNTRY_SUFFIX_RE);
+  if (countryTail) {
+    const idx = normalized.length - countryTail[0].length;
+    const prefix = normalized.slice(0, idx).trim();
+    if (prefix.length >= 2 && !prefix.endsWith(',')) {
+      normalized = `${prefix}, ${countryTail[1]}`;
+    }
+  }
+
+  // Insert comma before US state full name (`Allentown Pennsylvania, United States` -> `Allentown, Pennsylvania, United States`)
+  normalized = normalized.replace(WORKDAY_US_STATE_FULL_RE, ', $1,');
+
+  // Reorder leading-country slugs (`Australia Amberley` -> `Amberley, Australia`; `Israel Haifa` -> `Haifa, Israel`)
+  if (!normalized.includes(',')) {
+    const leadMatch = normalized.match(WORKDAY_LEADING_COUNTRY_RE);
+    if (leadMatch) {
+      const country = leadMatch[1];
+      const rest = leadMatch[2].trim();
+      if (rest.length >= 2) {
+        normalized = `${rest}, ${country}`;
+      }
+    }
+  }
+
+  const finalCleaned = cleanJobLocation(normalized.replace(/^,\s*/, '').replace(/,\s*,+/g, ', ').replace(/,\s*$/, ''));
+  if (!finalCleaned || finalCleaned.length < 2 || isBulkOrPlaceholderLocation(finalCleaned)) return null;
+  return finalCleaned;
+}
+
+const DESC_HEADER_LOC_RE = /(?:^|\n)\s*(?:primary\s+)?location\s*[:：]\s*([^\n|]{3,90})/i;
+const DESC_HEADER_STOP_RE = /\s+(?:job\s+id|requisition|req\s+id|date\s+posted|company\s+name|profession|job\s+schedule|department|work\s+model|remote\s*:)\b.*$/i;
+
+/**
+ * Conservatively extract an explicit labelled `Location: ...` header near the
+ * top of a job description when the structured location is `"N Locations"` or unknown.
+ */
+export function extractDescriptionHeaderLocation(description: string | null | undefined): string | null {
+  const head = stripLocationHtml(String(description ?? '').slice(0, 900));
+  if (!head) return null;
+  const match = head.match(DESC_HEADER_LOC_RE);
+  if (!match) return null;
+  const candidate = match[1].replace(DESC_HEADER_STOP_RE, '').trim().replace(/[.;,:\s]+$/, '');
+  if (!candidate || candidate.length < 3 || candidate.length > 80) return null;
+  if (isBulkOrPlaceholderLocation(candidate)) return null;
+  if (/\b(?:we are|you will|responsibilities|experience|apply|salary|benefits)\b/i.test(candidate)) return null;
+  return cleanJobLocation(candidate) || null;
 }

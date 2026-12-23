@@ -8,7 +8,12 @@ import {
 } from '@/lib/job-sync';
 import { cleanPlainJobText, jobHtmlToPlainText, sanitizeJobContent } from '@/lib/job-content';
 import { normalizeWorkplace, parseExperience } from '@/lib/job-connectors/utils';
-import { isTargetRegion, regionFilterDisabled, regionFilterMode } from '@/lib/job-region-scope';
+import {
+  isTargetMarketAllowed,
+  isTargetRegion,
+  regionFilterDisabled,
+  regionFilterMode,
+} from '@/lib/job-region-scope';
 import { resolveJobDeadline } from '@/lib/job-deadline';
 import { fieldEvidence as buildFieldEvidence } from '@/lib/job-field-provenance';
 import { hasOfficialCompanyHost, isCompanyFieldEvidenceTrusted } from '@/lib/job-company-field-rules';
@@ -29,7 +34,12 @@ import {
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
 import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
-import { extractCityFromLocation } from '@/lib/job-location';
+import {
+  extractCityFromLocation,
+  extractDescriptionHeaderLocation,
+  extractWorkdayUrlLocation,
+  isBulkOrPlaceholderLocation,
+} from '@/lib/job-location';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
 export const JOBS_FEED_SOURCE = 'collector_feed';
@@ -581,15 +591,16 @@ function extractExperience(item: JobsFeedItem): { min: number | null; max: numbe
 
 export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const title = cleanPlainJobText(text(item.title)) || text(item.title);
-  const company = normalizeCompanyName(text(item.company_name));
+  const sourceKey = text(item.source_key);
+  const company = normalizeCompanyName(text(item.company_name), sourceKey);
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
-  if (atsOnlyFeed() && !text(item.source_key)) return null;
+  if (atsOnlyFeed() && !sourceKey) return null;
   if (
     blockAggregatorsEnabled()
     && isBlockedAggregatorSource({
       company,
-      sourceKey: text(item.source_key),
+      sourceKey,
       sourceUrl,
       applyUrl: text(item.apply_url),
     })
@@ -604,15 +615,25 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const required = list(item.required_skills);
   const preferred = list(item.preferred_skills);
   // Prefer the actual listing location, enrich it with official office data,
-  // and remove redundant fragments such as "Toronto, Toronto, Canada".
-  const rawLocation = joinLocationParts([
+  // strip leaked HTML tags/entities, and rescue Workday "N Locations" rows
+  // deterministically from the official URL slug or JD header.
+  const rawLocationJoined = joinLocationParts([
     item.location,
     item.official_location,
     item.offices,
   ]);
   const rawCountry = normalizeFeedLocation(item.country);
+  const rescuedLocation = isBulkOrPlaceholderLocation(rawLocationJoined) && !rawCountry
+    ? (extractWorkdayUrlLocation(text(item.apply_url) || sourceUrl)
+      || extractDescriptionHeaderLocation(description))
+    : null;
+  const rawLocation = rescuedLocation || rawLocationJoined;
   const location = cleanPlainJobText(joinLocationParts([rawLocation, rawCountry])) || 'unknown';
-  if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
+  if (regionFilterMode() === 'market') {
+    if (!isTargetMarketAllowed({ location, country: rawCountry, jobUrl: text(item.apply_url) || sourceUrl, description })) {
+      return null;
+    }
+  } else if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
   // Re-run `jobHtmlToPlainText` AFTER joining array fragments so split multi-line
   // HTML tags (e.g. Deloitte `required_skills` splitting `<p style="...\n...">`
   // across array elements) are completely stripped before persistence or structuring.
@@ -806,8 +827,8 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     // Structured city, parsed upstream from the ATS location (migration 0191).
     // `region` stays the display string: filters, country_code and SEO all read
     // it, so the city is stored next to it rather than replacing it.
-    city: (text(item.city) || extractCityFromLocation(location) || '').substring(0, 80) || null,
-    city_source: (text(item.city)
+    city: (cleanPlainJobText(text(item.city)).replace(/[<>/]+$/g, '').trim() || extractCityFromLocation(location) || '').substring(0, 80) || null,
+    city_source: (cleanPlainJobText(text(item.city)).replace(/[<>/]+$/g, '').trim()
       ? text(item.city_source)
       : extractCityFromLocation(location)
         ? 'region_parsed'
@@ -869,7 +890,7 @@ export function normalizeSkipReason(item: JobsFeedItem): string | null {
   if (
     blockAggregatorsEnabled()
     && isBlockedAggregatorSource({
-      company: normalizeCompanyName(text(item.company_name)),
+      company: normalizeCompanyName(text(item.company_name), text(item.source_key)),
       sourceKey: text(item.source_key),
       sourceUrl: text(item.source_url),
       applyUrl: text(item.apply_url),
@@ -877,13 +898,22 @@ export function normalizeSkipReason(item: JobsFeedItem): string | null {
   ) {
     return 'blocked_aggregator';
   }
-  if (!regionFilterDisabled() && !isTargetRegion(
-    [
-      normalizeFeedLocation(item.location),
-      normalizeFeedLocation(item.offices),
-      normalizeFeedLocation(item.official_location),
-    ].filter(Boolean).join(', '),
-    normalizeFeedLocation(item.country),
+  const skipRawLoc = [
+    normalizeFeedLocation(item.location),
+    normalizeFeedLocation(item.offices),
+    normalizeFeedLocation(item.official_location),
+  ].filter(Boolean).join(', ');
+  const skipRawCountry = normalizeFeedLocation(item.country);
+  if (regionFilterMode() === 'market') {
+    if (!isTargetMarketAllowed({
+      location: skipRawLoc,
+      country: skipRawCountry,
+      jobUrl: text(item.apply_url) || text(item.source_url),
+      description: text(item.description),
+    })) return 'outside_target_region';
+  } else if (!regionFilterDisabled() && !isTargetRegion(
+    skipRawLoc,
+    skipRawCountry,
   )) return 'outside_target_region';
   return null;
 }

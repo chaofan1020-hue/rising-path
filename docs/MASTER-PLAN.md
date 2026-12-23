@@ -484,6 +484,21 @@
 | **Stage I1** | **I1-1** | **全站用户端与后端 API 国际化（默认英文 + 繁體中文 / 简体中文切换）**：① `liorvix-web` 新建零依赖 `js/i18n.js` + `js/i18n-mod.js` + 分域三语词典 `js/locales/*.js`（切换顺序固定 `English → 繁體中文 → 简体中文`，默认 `en`，同步 `lrx_lang`/`locale` 存储与 Cookie）；② 首页（`home.html`）、关于（`about.html`/`about.js`）、登录（`login.html`）与工作台全部视图（`index.html`、`bridge.js`、`js/*.js`）默认英文化并支持无刷新实时切语、ALTCHA 联动与多端语言切换器；③ 根仓新增 `src/lib/request-locale.ts`，将用户端 `/api/auth/*`、`/api/jobs/*`、`/api/ai/*`、`/api/interview/*`、`/api/resume/*`、`/api/credits/*`、`/api/billing/*`、`/auth/callback` 及 AI 诊断/推荐/面试默认输出统一升级为默认英文并响应 `X-Liorvix-Locale`/`locale` 切换（`/admin` 运营后台暂保持中文） | 双仓 | ① `liorvix-web` `node scripts/check-i18n.mjs` 0 漏键 / 0 英文残余中文 / 0 繁體简字泄漏；② `node --check` 与 Playwright `--project=mock` 全绿（含三语切换与 1440/390 亮暗双主题校验）；③ 根仓 `pnpm run validate` 与核心单测全绿 | 双仓独立 `git revert`；无 DB 迁移 | ✅ **已完成（2026-12-23）**：前端新增 `js/i18n.js`、`js/i18n-mod.js` 与 6 个三语词典包（2,433 组 `en`/`zh-TW`/`zh-CN` 词条，`check-i18n.mjs` 0 错误、全部 JS `node --check` 通过、Playwright `--project=mock` 17 套 82/82 用例全绿含 `i18n.spec.ts`、1440/390 亮暗双主题截图核验 0 溢出 0 裁切）；根仓新增 `src/lib/request-locale.ts` 并贯通全部用户端 API 与 AI 输出（`src/` 0 TS 错误、`check:i18n`、`lint:build`、`test:ats-engine` 37/37、`test:credits`、`test:job-recommendations`、`test:job-card-v2`、`test:interview-*`、`test:auth-*` 全绿） |
 | **Stage R1** | **R1-1** | **每日新增岗位单表 Excel 自动邮件推送与 `/admin` 管理页**：① 新增 `0200_admin_daily_job_reports.sql`（配置表与运行历史幂等防重表及回滚脚本）；② 新增 `src/lib/smtp-mailer.ts`、`src/lib/daily-job-report.ts`（ExcelJS 单张总表 14 列 + 附件超限自动降级后台下载链接）与零轮询精准 `setTimeout` 调度器 `src/lib/daily-job-report-worker.ts`（接入 `src/server.ts`，改配置即刻重算）；③ 新增 `/api/admin/daily-job-report`（配置/发送/下载）与 `/admin/reports` 管理后台界面（收件邮箱管理、时间/窗口/筛选配置、一键下载与测试发送、发送记录） | 根仓 + DB | `test:daily-job-report`、迁移幂等检查、`pnpm run lint:build`、`src/` TS 0 错误全绿；后台界面亮暗主题正常且无越权 | 执行 `rollback_0200_admin_daily_job_reports.sql` + `git revert <sha>` | ✅ **本地已完成并过检（2026-12-23，待推送上线与生产建表）**：`test:daily-job-report`（时间窗口/零轮询调度/配置校验/单表14列xlsx/本地Mock SMTP发信）、`lint:build`、`check:i18n` 与 `src/` TS 0 错误全绿 |
 
+#### 岗位数据库“高级化与精准化”四步升级路线图（Stage U1–U4 · 2026-12-23 拍板 · 严格串行 WIP ≤ 2）
+
+> **已锁原则（D11–D13）**：① 地区硬白名单：保留美/加、全欧（含中东欧，排除 RU/BY）、澳/新、日/韩/新/港/台，彻底清除并拦截中国大陆、印度、巴西及全部拉美/非洲/非目标亚太中东；无国家标注岗位优先确定性反解地址，实在无法解析的仅保留优质企业。② 直接清除护工/宠物医院/牙科/维修/保洁/学区等非白领本地生活服务源并正名脏公司名。③ 零 AI 客观企业定级（S/A/B/C）+ 高清本土化 Logo + 全球名企靶向补库。
+
+| 阶段 | 卡号 | 任务内容 | 归属 | 验收标准 | 回滚方案 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Stage U1** | **U1-1** | **地区硬白名单 + Workday/无标注地点反解 + 脏公司名正名 + 蓝领拦截 + HTML 乱码根治（代码层）**：升级 `job-region-scope.ts`（`market` 白名单模式）、`job-location.ts`（Workday URL 地点反解 + HTML 标签/实体清洗）、`job-company-name.ts`（隐藏名企板正名）、`job-aggregator-filter.ts`（非白领本地服务源拦截）、`jobs-feed.ts` 与上游 `TeamtailorConnector` | 根仓 + 上游 | 新增单测全绿、`pnpm run validate` / `lint:build` / `src/` TS 0 错误；单测断言拦截 CN/IN/BR、放行 US/CA/EU(含中东欧)/AU/NZ/JP/KR/SG/HK/TW、反解 Workday `N Locations`、正名 Optiver/Samsara/Nebius/Fivetran/Third Bridge 等、清洗 `<span>` 与 `&amp;` 且保留 Ashby 占位标题 | 关 `JOBS_FEED_REGION_FILTER=all` / `JOBS_BLOCK_LOCAL_SERVICE=false` + `git revert` | ✅ **已完成并过检（2026-12-23）**：`test-u1-job-hygiene` 111/111、5 项既有岗位单测、`test_x2_collector` 7/7、`test_q3_collector` 30/30、`check:i18n`、`lint:build` 与 `src/` TS 0 错误全绿 |
+| **Stage U1** | **U1-2** | **生产三步制净化执行（地址反解 + 地区白名单清库 + 蓝领清退 + 脏名正名 + 乱码清洗）**：上游封禁已核实非白领板；生产按 dry-run → 外键保护/备份 → 执行顺序完成 Workday/无标注地址反解、脏公司名合并正名、HTML 乱码修复、非目标国与非白领源物理清理（保护用户收藏/投递外键）并刷新 `refresh_job_facets()` | 上游 + 根仓 + 生产 DB | 生产在招 CN/IN/BR/LatAm/非洲/非目标亚太 = **0**；`NULL country_code` 显著下降且残余仅优质企业；HTML 标签/实体乱码 = **0**；公网 API 第 1–5 页零印度/巴西/蓝领/脏名，facets 实时对齐 | 留存上游 blocked 板清单与清理备份；无破坏性 DDL | 🔄 进行中 |
+| **Stage U2** | **U2-1** | **Logo 100% 本土化（消灭外链裂图）+ 缺图企业大扫荡**：将仍在直连 `google.com/s2/favicons`（61 家）与 `commons.wikimedia.org`（23 家）的 2.15 万岗全部转存自有对象存储；对正名后及 Recruitee/Greenhouse 缺图公司反查真域名并抓取高清图标入自有桶 | 根仓 + 生产 DB | 外链 Google/Wikimedia Logo = **0**；在招岗位加权 Logo 覆盖率 **`≥ 98.5%`**；自有桶抽样 HTTP 200 且无 0 字节裂图 | 更新 `companies.logo_url` 前留快照表可回滚 | ⏳ 待开工 |
+| **Stage U2** | **U2-2** | **S/A 级名企低清小图标高清升级 + 增量 Worker 本土化改造**：筛出自有桶 `< 1KB` 或低分辨率模糊图标的名企升级高清版本；升级 `company-enrichment-worker.ts` 以后新增公司一律落自有存储桶不再写 Google Favicon 外链 | 根仓 + 生产 DB | Top 500 活跃企业 100% 高清自有桶 Logo；worker 单测全绿 | `git revert` + 快照回滚 | ⏳ 待开工 |
+| **Stage U3** | **U3-1** | **零 AI 企业品质定级引擎（S / A / B / C）**：建立客观多信号企业定级（Fortune 500 / S&P 500 / FTSE 100 / DAX 40 / CAC 40 / ASX 100 / Nikkei 225 / 顶级投行量化咨询 / 独角兽榜单 + `listed_status` + 官方持牌 Sponsor + 规模/Logo 完整度），落库 `companies.quality_tier`（可空新列 + 索引）并自动增量维护 | 根仓 + DB | 迁移幂等含回滚脚本；全库活跃公司定级覆盖 100%；S/A 级人工抽检 100 家零误评 | `rollback` 删列 + `git revert` | ⏳ 待开工 |
+| **Stage U3** | **U3-2** | **默认岗位列表排序升级（新鲜度 × 企业段位 × 完整度）**：在不破坏筛选与分页性能前提下，升级 `/api/jobs` 默认推荐排序（保留 `sort=posted` 纯时间排序），让首页与列表前排优先展示近期新鲜且 S/A 级、有高清 Logo 与薪资/签证证据的优质岗位（同公司 cap=2） | 双仓（主根仓） | 公网默认第 1–5 页 S/A 级名企占比显著抬升、100% 有高清自有 Logo、响应 P95 保持稳健、单测与 Playwright 全绿 | 特性开关 `JOBS_QUALITY_RANKING=false` 一键回退 | ⏳ 待开工 |
+| **Stage U4** | **U4-1** | **全球留学求职目标名企主名单（1,500–2,000 家）对撞缺口审计**：整理北美/欧洲/澳新/日韩新港台核心名企清单与现有库对撞，输出按地区与 ATS 分类的高优先级缺口企业表（重点补齐 Netflix/Tesla/ByteDance/Atlassian/PwC/HSBC/LVMH/Siemens/Unilever/CBA/Shopee/DBS 等） | 根仓 | 产出可审计缺口清单与 ATS 分布统计，明确首批接入 100+ 顶级缺口名企 | 只读审计产物 | ⏳ 待开工 |
+| **Stage U4** | **U4-2** | **企业级 ATS 连接器扩充与名企靶向接入**：按公司接入 Runbook 补强企业级适配器（SAP SuccessFactors / Avature / Eightfold / 重点大厂官网直连），分批上线缺口 S 级全球名企与校招/实习专项板 | 上游 + 根仓 | 每批上线前干跑齐全率 ≥ 90%、零中介/零重复、稳定跑 3 周期后公网抽检有高清 Logo 与干净字段 | 按公司/板独立停用 | ⏳ 待开工 |
+
 ---
 
 ## 5. AI 协作防乱开发流程（六条铁律 · 必须遵守）
@@ -527,6 +542,9 @@
 | **D8** | **聚合站与外包中介处理口径** | **只保留 100% 雇主直招，彻底取消并清除 `Jobgether` 等聚合站、外包中介与零工平台**（上游停采 + 存量清理下架 + 入库硬拦截黑名单） | ✅ 已定（2026-12-21） |
 | **D9** | **岗位扩量目标区域优先级** | **集中资源做北美（US/CA）、欧洲（UK/DE/FR/NL/北欧等）、澳洲（AU/NZ）及亚洲热门城市（日本/韩国/新加坡）；中国大陆岗位暂缓扩量** | ✅ 已定（2026-12-21） |
 | **D10** | **岗位字段与结构化技术路线** | **不做常驻 LLM 结构化（关停 `jd-llm-v2` 省成本去幻觉），全面聚焦「上游源头直取 + 系统原生零 AI 规则回填 + 主动结构化分栏」** | ✅ 已定（2026-12-21） |
+| **D11** | **目标国家/地区硬白名单与无标注地点策略** | **只保留北美（US/CA）、全欧（含中东欧，排除 RU/BY）、澳新（AU/NZ）、日/韩/新/港/台（JP/KR/SG/HK/TW）；中国大陆（CN）、印度（IN）、巴西（BR）及全部拉美/非洲/非目标亚太中东一律清理并在入库硬拦截；无国家标注岗位优先确定性反解地址，实在无法解析的仅保留优质雇主** | ✅ 已定（2026-12-23） |
+| **D12** | **非白领本地生活服务源处理口径** | **直接清除护工/宠物医院/牙科/维修/保洁/学区/教会/地方政府等非留学生白领求职源**（上游封禁 + 入库拦截 + 生产物理清理保护外键） | ✅ 已定（2026-12-23） |
+| **D13** | **数据库高级化推进顺序** | **严格串行四步：U1（地区白名单+清杂源/脏名+修乱码）→ U2（Logo 高清本土化）→ U3（企业客观定级+首页排序升级）→ U4（全球名企靶向补库）** | ✅ 已定（2026-12-23） |
 
 ---
 

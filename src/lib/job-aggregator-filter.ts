@@ -22,6 +22,7 @@
 
 export const DEMOTE_AGGREGATORS_FLAG = 'JOBS_DEMOTE_AGGREGATORS';
 export const BLOCK_AGGREGATORS_FLAG = 'JOBS_BLOCK_AGGREGATORS';
+export const BLOCK_LOCAL_SERVICE_FLAG = 'JOBS_BLOCK_LOCAL_SERVICE';
 
 /**
  * Exact normalized (lowercase, single-space) company names confirmed as
@@ -270,6 +271,135 @@ export function blockAggregatorsEnabled(
   return isEnabledByDefault(BLOCK_AGGREGATORS_FLAG, env);
 }
 
+export function blockLocalServiceEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return isEnabledByDefault(BLOCK_LOCAL_SERVICE_FLAG, env);
+}
+
+/**
+ * D12 audited non-white-collar / hyper-local service boards (home health aides,
+ * veterinary chains, dental clinics, roofing/plumbing/HVAC, car washes,
+ * self-storage, K-12 school districts, churches, local clinics, cannabis retail,
+ * commercial cleaning, fitness chains).
+ * Every entry was verified on live production rows; medtech/biotech/pharma/SaaS
+ * (e.g. LightForce Orthodontics, Stryker, Medtronic) are strictly preserved.
+ */
+const LOCAL_SERVICE_SOURCE_KEYS = new Set([
+  'greenhouse:bayada',
+  'greenhouse:eosfitness',
+  'greenhouse:veterinaryemergencygroupst',
+  'greenhouse:westernveterinarypartnersllc',
+  'greenhouse:guidepostmontessori',
+  'greenhouse:benchmarkpt',
+  'greenhouse:veterinarypracticepartners',
+  'lever:21hhs',
+  'greenhouse:dental365',
+  'greenhouse:lakefieldveterinarygroup',
+  'greenhouse:crestwoodcareers',
+  'lever:momentshospice-2',
+  'lever:givinghhc',
+  'greenhouse:cityoffortworth',
+  'greenhouse:veritasvetpartners',
+  'greenhouse:elitedentalpartnersllc',
+  'greenhouse:successacademycharterschool',
+  'greenhouse:luminaryhospice',
+  'ashby:small-door-veterinary',
+  'lever:highbarhealth',
+  'greenhouse:phynetdermatology',
+  'lever:lansingschools',
+  'lever:lunaphysicaltherapy',
+  'lever:springoakliving',
+  'greenhouse:athomehealth',
+  'lever:bonedry',
+  'teamtailor:bluestorm',
+  'greenhouse:zetacharterschools',
+  'lever:happyhiller',
+  'greenhouse:kolmacintegratedbehavioralhealth',
+  'lever:appletreedental',
+  'ashby:apple-roofing',
+  'greenhouse:storycannabis',
+  'lever:p3vetpartners',
+  'lever:apexaba',
+  'lever:carolinacenterforaba',
+  'greenhouse:sudstop',
+  'lever:bloomwellcare',
+  'greenhouse:choosebettercare',
+  'greenhouse:mcs',
+  'greenhouse:optimadermatologycareers',
+  'lever:life',
+  'greenhouse:3mgroofing',
+  'greenhouse:leadingedgespecializeddentistry',
+  'greenhouse:frontierdermatologyprovidercareers',
+  'greenhouse:pcdm',
+  'greenhouse:hvacrntl',
+  'teamtailor:tahoetruckeeusd',
+  'lever:kippsocal',
+  'greenhouse:dentalook',
+  'greenhouse:bassabatherapy',
+  'greenhouse:democracypreppublicschools',
+  'greenhouse:respirehomecareservices',
+  'greenhouse:physiciansandproviders',
+  'greenhouse:brookecharterschools',
+  'greenhouse:storespace',
+  'lever:lcbcchurch',
+  'breezy:dovelewis-veterinary-emergency-and-specialty-hospital',
+  'greenhouse:elite',
+  'breezy:practice-positions',
+  'teamtailor:clydemunrodentalgroup',
+  'greenhouse:neda',
+  'greenhouse:junoveterinary',
+  'lever:nolapublicschools',
+  'greenhouse:platinumdermphysicians',
+  'greenhouse:charliehealthbehavioralhealthoperations',
+  'greenhouse:eastern-pennsylvania-veterinary-medical-center',
+  'greenhouse:lighthousebehavioralhealthsolutions',
+  'greenhouse:lex',
+  'greenhouse:obrienveterinarygroup',
+  'teamtailor:doverparkhospice-1726647805',
+  'breezy:waves-express-car-wash',
+  'lever:teambuilders',
+  'teamtailor:jobsinfitness',
+  'greenhouse:vcsg',
+  'greenhouse:vivvi',
+  'recruitee:tierklinikoberhaching',
+  'greenhouse:totalbond',
+  'teamtailor:roycedentalgroup',
+  'lever:freedomprep',
+  'breezy:city-of-gulfport',
+  'breezy:empyrean-hospice',
+  'greenhouse:geniussportssn',
+  'greenhouse:seafireresortltd',
+  'breezy:storage-scholars',
+  'greenhouse:arizonaliverhealth',
+  'greenhouse:otterbein',
+  'greenhouse:strategichr',
+]);
+
+const LOCAL_SERVICE_NAME_ALLOWLIST = new Set([
+  'lightforce orthodontics',
+  'genius sports',
+  'apple',
+]);
+
+const LOCAL_SERVICE_NAME_PATTERN = /\b(?:veterinary|vet\s+partners|vet\s+group|animal\s+hospital|home\s+health\s+care|home\s+health\s+services|home\s+care|homecare|hospice|senior\s+living|assisted\s+living|skilled\s+nursing|dental\s+partners|dental\s+group|dental\s+management|dentistry|dental365|dentalook|roofing|plumbing|hvac\s+rntl|heating,?\s+cooling|car\s+wash|self\s+storage|school\s+district|public\s+schools|charter\s+schools|unified\s+school|city\s+of\s+[a-z]+|county\s+of\s+[a-z]+|church|aba\s+therapy|autism\s+therapy|physical\s+therapy|behavioral\s+health|dermatology|cannabis|montessori|early\s+learning|eos\s+fitness|jobs\s+in\.\s*fitness|commercial\s*&\s*office\s*cleaning|tierärztliche\s+klinik|tierklinik)\b/i;
+
+export function isNonWhiteCollarLocalServiceCompany(company: string | null | undefined): boolean {
+  const key = normalizeCompanyBlockKey(company);
+  if (!key || LOCAL_SERVICE_NAME_ALLOWLIST.has(key)) return false;
+  return LOCAL_SERVICE_NAME_PATTERN.test(key);
+}
+
+export function isBlockedLocalServiceSourceKey(sourceKey: string | null | undefined): boolean {
+  const key = (sourceKey ?? '').trim().toLowerCase();
+  if (!key) return false;
+  return LOCAL_SERVICE_SOURCE_KEYS.has(key);
+}
+
+export function getBlockedLocalServiceSourceKeys(): string[] {
+  return [...LOCAL_SERVICE_SOURCE_KEYS].sort();
+}
+
 export function normalizeCompanyBlockKey(company: string | null | undefined): string {
   return (company ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -331,12 +461,19 @@ export function isBlockedAggregatorUrl(rawUrl: string | null | undefined): boole
  * a known aggregator, staffing/recruiting agency, commission/gig spammer, or
  * ATS demo board based on company name, ATS source key, or URL.
  */
-export function isBlockedAggregatorSource(input: AggregatorSourceInput): boolean {
+export function isBlockedAggregatorSource(
+  input: AggregatorSourceInput,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
   if (isKnownAggregatorOrSpamCompany(input.company)) return true;
   if (isBlockedAggregatorSourceKey(input.sourceKey)) return true;
   if (isBlockedAggregatorUrl(input.sourceUrl)) return true;
   if (isBlockedAggregatorUrl(input.jobUrl)) return true;
   if (isBlockedAggregatorUrl(input.applyUrl)) return true;
+  if (blockLocalServiceEnabled(env)) {
+    if (isBlockedLocalServiceSourceKey(input.sourceKey)) return true;
+    if (isNonWhiteCollarLocalServiceCompany(input.company)) return true;
+  }
   return false;
 }
 

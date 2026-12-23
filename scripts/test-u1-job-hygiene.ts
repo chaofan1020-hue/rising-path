@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import {
+  cleanJobLocation,
+  extractDescriptionHeaderLocation,
+  extractWorkdayUrlLocation,
+  stripLocationHtml,
+} from '@/lib/job-location';
+import {
+  detectMarketDecision,
+  isAllowedTargetCountryCode,
+  isTargetMarketAllowed,
+  regionFilterMode,
+} from '@/lib/job-region-scope';
+import { normalizeCompanyName } from '@/lib/job-company-name';
+import {
+  blockLocalServiceEnabled,
+  isBlockedAggregatorSource,
+  isNonWhiteCollarLocalServiceCompany,
+} from '@/lib/job-aggregator-filter';
+import { cleanPlainJobText } from '@/lib/job-content';
+import { normalizeFeedItem, normalizeSkipReason, type JobsFeedItem } from '@/lib/jobs-feed';
+
+let passed = 0;
+function eq<T>(actual: T, expected: T, msg: string) {
+  assert.equal(actual, expected, msg);
+  passed += 1;
+}
+function ok(cond: unknown, msg: string) {
+  assert.ok(cond, msg);
+  passed += 1;
+}
+
+// 1. HTML tag & entity stripping in locations + placeholder preservation in titles
+eq(
+  stripLocationHtml('Resende</span> - <span class="region">RJ, BR, Brazil'),
+  'Resende - RJ, BR, Brazil',
+  'strips leaked Teamtailor span tags',
+);
+eq(
+  cleanJobLocation('Resende</span> - <span class="region">RJ, BR, Brazil'),
+  'Resende - RJ, BR, Brazil',
+  'cleanJobLocation strips HTML tags',
+);
+eq(
+  cleanJobLocation('London &amp; Remote&#x27;s Hub'),
+  "London & Remote's Hub",
+  'cleanJobLocation decodes entities',
+);
+eq(
+  cleanPlainJobText('<insert your dream job here>'),
+  '<insert your dream job here>',
+  'preserves intentional Ashby angle-bracket placeholder titles',
+);
+eq(
+  cleanPlainJobText('Senior Engineer &amp; Architect&nbsp;II'),
+  'Senior Engineer & Architect II',
+  'decodes HTML entities in job titles',
+);
+
+// 2. Workday "N Locations" URL + JD header location rescue
+eq(
+  extractWorkdayUrlLocation('https://capitalone.wd12.myworkdayjobs.com/capital_one/job/Baton-Rouge-LA/Full-Time-Branch-Ambassador_R123'),
+  'Baton Rouge, LA',
+  'rescues US city+state from Workday URL',
+);
+eq(
+  extractWorkdayUrlLocation('https://jj.wd5.myworkdayjobs.com/jj/job/Aachen-North-Rhine-Westphalia-Germany/Commercial-Lead_R1'),
+  'Aachen, North Rhine-Westphalia, Germany',
+  'rescues Germany location from Workday URL',
+);
+eq(
+  extractWorkdayUrlLocation('https://ngc.wd1.myworkdayjobs.com/Northrop_Grumman_External_Site/job/Australia-Amberley/Engineer_R1'),
+  'Amberley, Australia',
+  'rescues leading-country Australia from Workday URL',
+);
+eq(
+  extractWorkdayUrlLocation('https://micron.wd1.myworkdayjobs.com/External/job/Bengaluru-India/Engineer_JR1'),
+  'Bengaluru, India',
+  'rescues India from Workday URL so market gate rejects it',
+);
+eq(
+  extractWorkdayUrlLocation('https://salesforce.wd12.myworkdayjobs.com/External_Career_Site/job/Argentina---Buenos-Aires/AE_JR1'),
+  'Argentina, Buenos Aires',
+  'rescues Argentina from triple-dash Workday URL',
+);
+eq(
+  extractWorkdayUrlLocation('https://abbott.wd5.myworkdayjobs.com/abbottcareers/job/Belgium---Flemish-Brabant---Zaventem/Engineer_1'),
+  'Belgium, Flemish Brabant, Zaventem',
+  'rescues Belgium from triple-dash Workday URL',
+);
+eq(
+  extractWorkdayUrlLocation('https://globalhr.wd5.myworkdayjobs.com/rec_rtx_ext_gateway/job/AU-NSW-MACQUARIE-PARK-12--1/Eng_1'),
+  'Macquarie Park, NSW, Australia',
+  'rescues coded Workday AU site prefix',
+);
+eq(
+  extractDescriptionHeaderLocation('Location: Chennai, Tamil Nadu, India Job ID: R0108077 Date Posted: 2026-01-07'),
+  'Chennai, Tamil Nadu, India',
+  'extracts explicit Location: header from Hitachi JD',
+);
+eq(
+  extractDescriptionHeaderLocation('Location: Cheonan-si, Chungcheongnam-do, Republic of Korea Job ID: R0153565'),
+  'Cheonan-si, Chungcheongnam-do, Republic of Korea',
+  'extracts Korea Location: header from JD',
+);
+
+// 3. D11 Target Market Whitelist (US/CA, Europe incl. CEE excl. RU/BY, AU/NZ, JP/KR/SG/HK/TW)
+eq(regionFilterMode({ JOBS_FEED_REGION_FILTER: 'market' }), 'market', 'parses market mode');
+for (const allowCc of ['US', 'CA', 'GB', 'DE', 'FR', 'NL', 'PL', 'RO', 'CZ', 'HU', 'UA', 'EE', 'AU', 'NZ', 'JP', 'KR', 'SG', 'HK', 'TW']) {
+  ok(isAllowedTargetCountryCode(allowCc), `allows target country ${allowCc}`);
+}
+for (const denyCc of ['CN', 'IN', 'BR', 'MX', 'CO', 'AR', 'MY', 'PH', 'VN', 'TH', 'ID', 'AE', 'IL', 'SA', 'ZA', 'NG', 'EG', 'RU', 'BY']) {
+  ok(!isAllowedTargetCountryCode(denyCc), `blocks excluded country ${denyCc}`);
+}
+eq(detectMarketDecision({ location: 'Warsaw, Poland' }), 'allow', 'allows CEE Poland');
+eq(detectMarketDecision({ location: 'Taipei, Taiwan, China' }), 'allow', 'allows Taiwan even with China suffix');
+eq(detectMarketDecision({ location: 'Hong Kong, China' }), 'allow', 'allows Hong Kong even with China suffix');
+eq(detectMarketDecision({ location: 'Shanghai, China' }), 'reject', 'rejects Mainland China');
+eq(detectMarketDecision({ location: 'Beijing', country: 'CN' }), 'reject', 'rejects CN Mainland');
+eq(detectMarketDecision({ location: 'Bengaluru, Karnataka, India' }), 'reject', 'rejects India');
+eq(detectMarketDecision({ location: 'Indianapolis, IN', country: 'US' }), 'allow', 'allows Indianapolis, IN (US state)');
+eq(detectMarketDecision({ location: 'São Paulo, Brazil' }), 'reject', 'rejects Brazil');
+eq(detectMarketDecision({ location: 'LATAM' }), 'reject', 'rejects LATAM');
+eq(detectMarketDecision({ location: 'Melaka' }), 'reject', 'rejects Malaysia Melaka');
+eq(detectMarketDecision({ location: 'DLF CYBERCITY 12B' }), 'reject', 'rejects India office DLF Cybercity');
+eq(
+  detectMarketDecision({
+    location: '10 Locations',
+    jobUrl: 'https://micron.wd1.myworkdayjobs.com/External/job/Bengaluru-India/Eng_1',
+  }),
+  'reject',
+  'rejects Workday 10 Locations whose URL points to Bengaluru, India',
+);
+eq(
+  detectMarketDecision({
+    location: '10 Locations',
+    jobUrl: 'https://jj.wd5.myworkdayjobs.com/jj/job/Aachen-North-Rhine-Westphalia-Germany/Role_1',
+  }),
+  'allow',
+  'allows Workday 10 Locations whose URL points to Germany',
+);
+eq(detectMarketDecision({ location: 'Remote' }), 'unknown', 'pure Remote is unknown');
+ok(isTargetMarketAllowed({ location: 'Remote' }), 'pure Remote allowed for direct employers');
+
+// 4. Dirty company name restoration (with and without sourceKey)
+eq(normalizeCompanyName('Work at Samsara: Apply to open roles today'), 'Samsara', 'normalizes Work at Samsara');
+eq(normalizeCompanyName('Find your role: Open positions at Nebius'), 'Nebius', 'normalizes Nebius tagline');
+eq(normalizeCompanyName('Experience ownership, impact, and recognition at Fivetran'), 'Fivetran', 'normalizes Fivetran tagline');
+eq(normalizeCompanyName('Open Positions - FanDuel'), 'FanDuel', 'normalizes Open Positions - FanDuel');
+eq(normalizeCompanyName('Precisely International Jobs - Want to join our team? See job openings'), 'Precisely', 'normalizes Precisely');
+eq(normalizeCompanyName('Cockroach Labs - Open positions.'), 'Cockroach Labs', 'normalizes Cockroach Labs');
+eq(normalizeCompanyName('Epirus Open Roles: Direct Your Energy'), 'Epirus', 'normalizes Epirus');
+eq(normalizeCompanyName('Jobs in Trading, Quant & Tech', 'greenhouse:optiverus'), 'Optiver', 'resolves Optiver via source_key');
+eq(normalizeCompanyName('Current vacancies', 'greenhouse:thirdbridge'), 'Third Bridge', 'resolves Third Bridge via source_key');
+eq(normalizeCompanyName('Poland and Central-Eastern Europe', 'greenhouse:xebiacee'), 'Xebia', 'resolves Xebia via source_key');
+
+// 5. D12 Local service / non-white-collar filter (zero false positives)
+eq(blockLocalServiceEnabled({}), true, 'local service block enabled by default');
+eq(blockLocalServiceEnabled({ JOBS_BLOCK_LOCAL_SERVICE: 'false' }), false, 'rollback flag disables local service block');
+for (const localCo of [
+  'BAYADA Home Health Care',
+  'EoS Fitness',
+  'Veterinary Emergency Group',
+  'Dental365',
+  'Bone Dry Roofing',
+  'Hiller Plumbing, Heating, Cooling & Electrical',
+  'Lansing School District',
+  'Sud Stop Car Wash',
+  'Store Space Self Storage',
+  'Tierärztliche Klinik Oberhaching Partnerschaftsgesellschaft',
+]) {
+  ok(isNonWhiteCollarLocalServiceCompany(localCo), `blocks non-white-collar local service: ${localCo}`);
+}
+for (const keepCo of [
+  'LightForce Orthodontics',
+  'Stryker',
+  'Johnson & Johnson',
+  'Medtronic',
+  'Pfizer',
+  'Google',
+  'Apple',
+  'Genius Sports',
+  'Optiver',
+]) {
+  ok(!isNonWhiteCollarLocalServiceCompany(keepCo), `preserves white-collar/medtech employer: ${keepCo}`);
+}
+ok(
+  isBlockedAggregatorSource({ company: 'Genius Sports', sourceKey: 'greenhouse:geniussportssn' }),
+  'blocks gig Statistician Network board via sourceKey without blocking Genius Sports corporate',
+);
+
+// 6. End-to-end feed item normalization under JOBS_FEED_REGION_FILTER=market
+const prevRegionFilter = process.env.JOBS_FEED_REGION_FILTER;
+try {
+  process.env.JOBS_FEED_REGION_FILTER = 'market';
+
+  const optiverItem: JobsFeedItem = {
+    id: 'opt-1',
+    external_job_id: 'opt-1',
+    source_key: 'greenhouse:optiverus',
+    title: 'Quantitative Trader &amp; Researcher',
+    company_name: 'Jobs in Trading, Quant & Tech',
+    source_url: 'https://job-boards.greenhouse.io/optiverus/jobs/1',
+    location: 'Chicago, IL, United States',
+    country: 'United States',
+    description: 'Trade global markets.',
+    status: 'open',
+  };
+  const normOptiver = normalizeFeedItem(optiverItem);
+  ok(normOptiver !== null, 'accepts US Optiver job in market mode');
+  eq(normOptiver?.company, 'Optiver', 'restores Optiver company name on ingest');
+  eq(normOptiver?.title, 'Quantitative Trader & Researcher', 'decodes title HTML entity on ingest');
+
+  const workdayRescueItem: JobsFeedItem = {
+    id: 'wd-1',
+    external_job_id: 'wd-1',
+    source_key: 'workday:jj',
+    title: 'Commercial Strategy Lead',
+    company_name: 'Johnson & Johnson',
+    source_url: 'https://jj.wd5.myworkdayjobs.com/jj/job/Aachen-North-Rhine-Westphalia-Germany/Commercial-Strategy-Lead_R1',
+    location: '10 Locations',
+    description: 'Lead EU strategy.',
+    status: 'open',
+  };
+  const normWd = normalizeFeedItem(workdayRescueItem);
+  ok(normWd !== null, 'rescues and accepts Workday Germany 10 Locations job');
+  eq(normWd?.region, 'Aachen, North Rhine-Westphalia, Germany', 'stores rescued Workday location instead of 10 Locations');
+
+  const indiaItem: JobsFeedItem = {
+    id: 'in-1',
+    external_job_id: 'in-1',
+    source_key: 'greenhouse:stripe',
+    title: 'Software Engineer',
+    company_name: 'Stripe',
+    source_url: 'https://stripe.com/jobs/1',
+    location: 'Bengaluru, India',
+    country: 'India',
+    description: 'Build payments.',
+    status: 'open',
+  };
+  eq(normalizeFeedItem(indiaItem), null, 'market mode rejects India job');
+  eq(normalizeSkipReason(indiaItem), 'outside_target_region', 'skip reason is outside_target_region');
+
+  const cnItem: JobsFeedItem = { ...indiaItem, id: 'cn-1', location: 'Shanghai, China', country: 'China' };
+  eq(normalizeFeedItem(cnItem), null, 'market mode rejects Mainland China job');
+
+  const twItem: JobsFeedItem = { ...indiaItem, id: 'tw-1', location: 'Taipei, Taiwan', country: 'Taiwan' };
+  ok(normalizeFeedItem(twItem) !== null, 'market mode accepts Taiwan job');
+
+  const bayadaItem: JobsFeedItem = {
+    id: 'bay-1',
+    external_job_id: 'bay-1',
+    source_key: 'greenhouse:bayada',
+    title: 'Home Health Aide',
+    company_name: 'BAYADA Home Health Care',
+    source_url: 'https://job-boards.greenhouse.io/bayada/jobs/1',
+    location: 'Philadelphia, PA, United States',
+    country: 'United States',
+    description: 'Caregiver.',
+    status: 'open',
+  };
+  eq(normalizeFeedItem(bayadaItem), null, 'rejects BAYADA Home Health Care');
+  eq(normalizeSkipReason(bayadaItem), 'blocked_aggregator', 'skip reason is blocked_aggregator');
+} finally {
+  if (prevRegionFilter === undefined) delete process.env.JOBS_FEED_REGION_FILTER;
+  else process.env.JOBS_FEED_REGION_FILTER = prevRegionFilter;
+}
+
+console.log(`test-u1-job-hygiene: ${passed}/${passed} assertions passed`);

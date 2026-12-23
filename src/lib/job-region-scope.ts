@@ -1,3 +1,10 @@
+import {
+  extractDescriptionHeaderLocation,
+  extractWorkdayUrlLocation,
+  isBulkOrPlaceholderLocation,
+  stripLocationHtml,
+} from './job-location';
+
 export const TARGET_REGION_KEYWORDS: Record<string, string[]> = {
   north_america: [
     'North America', 'North-American', 'NorthAmerican', 'Americas',
@@ -46,17 +53,180 @@ const TARGET_PATTERNS: Array<[string, RegExp]> = [
  *   a full reconcile pass can measure exactly how many records and which
  *   countries the filter is discarding before the switch is flipped.
  */
-export type RegionFilterMode = 'target' | 'all' | 'count';
+export type RegionFilterMode = 'target' | 'all' | 'count' | 'market';
 
 export function regionFilterMode(env: Record<string, string | undefined> = process.env): RegionFilterMode {
   const raw = String(env.JOBS_FEED_REGION_FILTER ?? '').trim().toLowerCase();
-  if (raw === 'all' || raw === 'count') return raw;
+  if (raw === 'all' || raw === 'count' || raw === 'market') return raw;
   return 'target';
 }
 
 /** True when the ingestion gate must stop discarding non-target regions. */
 export function regionFilterDisabled(env: Record<string, string | undefined> = process.env): boolean {
   return regionFilterMode(env) === 'all';
+}
+
+/**
+ * D11 global target markets whitelist (2026-12-23):
+ * - North America: US, CA
+ * - Europe (Western + Northern + Southern + Central/Eastern Europe; excludes RU/BY)
+ * - Oceania: AU, NZ
+ * - Asia target hubs: JP, KR, SG, HK, TW (explicitly excludes Mainland CN, IN, BR, LatAm, Africa, ME/other Asia)
+ */
+export const TARGET_MARKET_COUNTRY_CODES: ReadonlySet<string> = new Set([
+  // North America
+  'US', 'CA',
+  // Europe (incl. Central & Eastern Europe; excludes RU, BY)
+  'GB', 'DE', 'FR', 'NL', 'ES', 'SE', 'PL', 'IE', 'IT', 'CH', 'PT', 'BE', 'NO',
+  'RO', 'FI', 'DK', 'AT', 'CZ', 'HU', 'UA', 'BG', 'LT', 'GR', 'LU', 'RS', 'SK',
+  'CY', 'HR', 'EE', 'LV', 'MT', 'SI', 'MK', 'AL', 'MD', 'IS', 'BA', 'XK', 'ME',
+  'MC', 'AD', 'SM',
+  // Oceania
+  'AU', 'NZ',
+  // Asia target hubs (Hong Kong & Taiwan included; Mainland China CN excluded)
+  'JP', 'KR', 'SG', 'HK', 'TW',
+]);
+
+export function isAllowedTargetCountryCode(code: string | null | undefined): boolean {
+  const clean = String(code ?? '').trim().toUpperCase();
+  return clean.length === 2 && TARGET_MARKET_COUNTRY_CODES.has(clean);
+}
+
+const TARGET_MARKET_TEXT_RE = new RegExp(
+  `\\b(`
+  + `united states|usa|u\\.s\\.a?\\.?|canada|ontario|british columbia|alberta|quebec|québec|manitoba|nova scotia|toronto|vancouver|montreal|montréal|ottawa|calgary|waterloo|new york|san francisco|los angeles|seattle|chicago|boston|austin|dallas|houston|atlanta|denver|miami|philadelphia|washington|palo alto|mountain view|san diego|san jose|raleigh|charlotte|minneapolis|detroit|phoenix|portland|salt lake city|pittsburgh|columbus|nashville|indianapolis|arlington|bellevue|cambridge|sunnyvale|cupertino|menlo park|santa clara|redmond|irvine|jersey city|hoboken|stamford|north america|`
+  + `united kingdom|u\\.k\\.?|uk|england|scotland|wales|northern ireland|london|manchester|edinburgh|bristol|glasgow|birmingham|leeds|oxford|cambridge|belfast|cardiff|reading|`
+  + `germany|deutschland|berlin|munich|münchen|frankfurt|hamburg|stuttgart|cologne|köln|dusseldorf|düsseldorf|aachen|leipzig|dresden|karlsruhe|bonn|`
+  + `france|paris|lyon|marseille|toulouse|nice|nantes|bordeaux|lille|strasbourg|`
+  + `netherlands|holland|amsterdam|rotterdam|utrecht|eindhoven|the hague|den haag|delft|`
+  + `spain|españa|madrid|barcelona|valencia|seville|sevilla|malaga|málaga|bilbao|boadilla del monte|`
+  + `sweden|sverige|stockholm|gothenburg|göteborg|malmo|malmö|uppsala|`
+  + `poland|polska|warsaw|warszawa|krakow|kraków|wroclaw|wrocław|gdansk|gdańsk|poznan|poznań|katowice|lodz|łódź|`
+  + `ireland|dublin|cork|galway|limerick|`
+  + `italy|italia|milan|milano|rome|roma|turin|torino|bologna|florence|firenze|naples|napoli|venice|`
+  + `switzerland|schweiz|suisse|zurich|zürich|geneva|genève|basel|bern|lausanne|zug|`
+  + `portugal|lisbon|lisboa|porto|braga|`
+  + `belgium|belgië|belgique|brussels|bruxelles|antwerp|ghent|leuven|zaventem|`
+  + `norway|norge|oslo|bergen|trondheim|stavanger|`
+  + `romania|românia|bucharest|bucurești|cluj|timisoara|iasi|`
+  + `finland|suomi|helsinki|espoo|tampere|turku|oulu|`
+  + `denmark|danmark|copenhagen|københavn|aarhus|odense|`
+  + `austria|österreich|vienna|wien|graz|linz|salzburg|`
+  + `czech republic|czechia|prague|praha|brno|ostrava|`
+  + `hungary|magyarország|budapest|debrecen|`
+  + `ukraine|kyiv|kiev|lviv|kharkiv|odesa|`
+  + `bulgaria|sofia|plovdiv|varna|`
+  + `lithuania|vilnius|kaunas|`
+  + `greece|athens|thessaloniki|`
+  + `luxembourg|serbia|belgrade|novi sad|slovakia|bratislava|cyprus|nicosia|limassol|croatia|zagreb|split|estonia|tallinn|tartu|latvia|riga|malta|slovenia|ljubljana|iceland|reykjavik|albania|tirana|moldova|north macedonia|skopje|bosnia|sarajevo|montenegro|monaco|andorra|europe|european union|eu|eea|emea|`
+  + `australia|sydney|melbourne|brisbane|perth|adelaide|canberra|hobart|gold coast|macquarie park|new south wales|victoria|queensland|western australia|new zealand|auckland|wellington|christchurch|anz|`
+  + `japan|tokyo|osaka|yokohama|nagoya|fukuoka|kyoto|sapporo|shibuya|minato|shinjuku|`
+  + `south korea|republic of korea|seoul|busan|incheon|pangyo|seongnam|suwon|cheonan|daejeon|`
+  + `singapore|sgp|woodlands|changi|jurong|`
+  + `hong kong|kowloon|central,? hk|`
+  + `taiwan|taipei|hsinchu|taichung|kaohsiung|taoyuan|new taipei|`
+  + `alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|west virginia|wisconsin|wyoming`
+  + `)\\b`,
+  'i',
+);
+
+const US_STATE_COMMA_RE = /,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)(?:\b|$)/;
+const CA_PROVINCE_COMMA_RE = /,\s*(?:ON|QC|BC|AB|MB|SK|NS|NB|NL|PE)(?:\b|$)/;
+const AU_STATE_COMMA_RE = /,\s*(?:NSW|VIC|QLD|SA|TAS|ACT|NT)(?:\b|$)/;
+
+const NON_TARGET_MARKET_TEXT_RE = new RegExp(
+  `\\b(`
+  // India
+  + `india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
+  // Brazil & Latin America
+  + `brazil|brasil|são paulo|sao paulo|rio de janeiro|belo horizonte|curitiba|porto alegre|florianopolis|florianópolis|campinas|recife|salvador|fortaleza|brasilia|brasília|resende|`
+  + `latin america|latam|south america|mexico|méxico|mexico city|ciudad de méxico|cdmx|guadalajara|monterrey|tijuana|querétaro|queretaro|puebla|cancun|cancún|`
+  + `colombia|bogota|bogotá|medellin|medellín|cali|barranquilla|`
+  + `argentina|buenos aires|cordoba|córdoba|rosario|mendoza|`
+  + `chile|santiago|valparaiso|peru|perú|lima|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|el salvador|honduras|nicaragua|bolivia|paraguay|venezuela|caracas|`
+  // Mainland China (explicitly excluded per D11; HK & TW are allowed)
+  + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|shenyang|harbin|中国|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|`
+  // Other Asia & Middle East
+  + `malaysia|kuala lumpur|penang|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|`
+  + `philippines|manila|makati|taguig|bgc|cebu|pasig|quezon city|davao|`
+  + `vietnam|ho chi minh|hanoi|da nang|`
+  + `thailand|bangkok|chiang mai|phuket|`
+  + `indonesia|jakarta|bandung|surabaya|bali|`
+  + `pakistan|karachi|lahore|islamabad|bangladesh|dhaka|sri lanka|colombo|nepal|kathmandu|cambodia|myanmar|mongolia|`
+  + `israel|tel aviv|haifa|jerusalem|herzliya|petah tikva|ra'anana|beer sheva|yokneam|rehovot|`
+  + `united arab emirates|u\\.a\\.e\\.?|uae|dubai|abu dhabi|sharjah|saudi arabia|riyadh|jeddah|dammam|qatar|doha|kuwait|bahrain|oman|muscat|jordan|amman|lebanon|beirut|iraq|egypt|cairo|alexandria,? egypt|`
+  + `turkey|türkiye|istanbul|ankara|izmir|armenia|yerevan|azerbaijan|baku|kazakhstan|almaty|astana|uzbekistan|tashkent|tbilisi|`
+  // Africa
+  + `africa|south africa|johannesburg|cape town|pretoria|durban|nigeria|lagos|abuja|kenya|nairobi|morocco|casablanca|rabat|tunisia|tunis|ghana|accra|ethiopia|addis ababa|tanzania|uganda|rwanda|kigali|angola|algeria|senegal|mauritius|`
+  // Sanctioned Europe
+  + `russia|russian federation|moscow|saint petersburg|st\\. petersburg|novosibirsk|belarus|minsk`
+  + `)\\b`,
+  'i',
+);
+
+export interface MarketDecisionInput {
+  location?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  jobUrl?: string | null;
+  description?: string | null;
+}
+
+/**
+ * Evaluate D11 global target market policy:
+ * - `'allow'`: explicitly inside US/CA, Europe (incl. CEE, excl. RU/BY), AU/NZ, JP/KR/SG/HK/TW.
+ * - `'reject'`: explicitly in excluded market (CN Mainland, IN, BR, LatAm, Africa, non-target Asia/ME, RU/BY).
+ * - `'unknown'`: genuinely ambiguous / global / remote without country evidence.
+ */
+export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'reject' | 'unknown' {
+  const cc = String(input.countryCode ?? '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(cc)) {
+    return TARGET_MARKET_COUNTRY_CODES.has(cc) ? 'allow' : 'reject';
+  }
+
+  let locText = stripLocationHtml(input.location);
+  const countryText = stripLocationHtml(input.country);
+
+  if (isBulkOrPlaceholderLocation(locText) && !countryText) {
+    const rescued = extractWorkdayUrlLocation(input.jobUrl)
+      || extractDescriptionHeaderLocation(input.description);
+    if (rescued) locText = rescued;
+  }
+
+  const combined = [locText, countryText].filter(Boolean).join(', ').trim();
+  if (!combined) return 'unknown';
+
+  // Check exact 2-letter ISO code in `country` field (excluding ambiguous US state codes when no non-US cue)
+  if (/^[A-Za-z]{2}$/.test(countryText)) {
+    const iso = countryText.toUpperCase();
+    if (TARGET_MARKET_COUNTRY_CODES.has(iso)) return 'allow';
+    if (iso === 'CN' || iso === 'IN' || iso === 'BR' || iso === 'MX' || iso === 'MY' || iso === 'PH' || iso === 'VN' || iso === 'TH' || iso === 'ID' || iso === 'AE' || iso === 'IL' || iso === 'SA' || iso === 'ZA' || iso === 'RU' || iso === 'BY') {
+      // Guard `IN` (Indiana) when location clearly has a US cue
+      if (iso === 'IN' && /\b(?:united states|usa|u\.s\.|indianapolis|bloomington|fort wayne|indiana)\b/i.test(locText)) {
+        return 'allow';
+      }
+      return 'reject';
+    }
+  }
+
+  const hasTarget = TARGET_MARKET_TEXT_RE.test(combined)
+    || US_STATE_COMMA_RE.test(combined)
+    || CA_PROVINCE_COMMA_RE.test(combined)
+    || AU_STATE_COMMA_RE.test(combined);
+  const hasNonTarget = NON_TARGET_MARKET_TEXT_RE.test(combined);
+
+  // Guard "Hong Kong, China" / "Taiwan, China" — HK and TW are explicitly ALLOWED per D11.
+  if (hasNonTarget && /\b(?:hong kong|taiwan|taipei|kowloon|hsinchu)\b/i.test(combined)) {
+    return 'allow';
+  }
+  // Guard "Georgia, United States" / "Indianapolis, IN" / multi-site with explicit US/EU target.
+  if (hasTarget) return 'allow';
+  if (hasNonTarget) return 'reject';
+  return 'unknown';
+}
+
+export function isTargetMarketAllowed(input: MarketDecisionInput): boolean {
+  return detectMarketDecision(input) !== 'reject';
 }
 
 export function getTargetRegion(location?: string | null, country?: string | null): string | null {
