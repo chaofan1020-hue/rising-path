@@ -1,7 +1,12 @@
 import { jobExperienceMinYears } from '@/lib/ai-match-experience';
 import { userNeedsSponsorship, type MatchJobType, type SponsorshipFilter } from '@/lib/ai-match-filters';
 import { expandRoleAliases, roleFamilyFromText, roleMatchLevel, roleScore, normalizeRoleText } from '@/lib/ai-match-role-aliases';
-import { REGION_DNA, resolveRegionKey, type RegionKey } from '@/lib/region-dna';
+import {
+  getLocalizedRegionKeySignals,
+  getLocalizedRegionName,
+  resolveRegionKey,
+  type RegionKey,
+} from '@/lib/region-dna';
 import {
   collectResumeSkills as collectResumeSkillsV2,
   deriveTargetProfile,
@@ -171,20 +176,22 @@ function trackFit(track: JobTrack, stage?: CareerStage | null): number {
 }
 
 function localized(locale: MatchLocale | undefined, values: Record<'zh-CN' | 'zh-TW' | 'en', string>): string {
-  if (locale === 'en') return values.en;
   if (locale === 'zh-TW') return values['zh-TW'];
-  return values['zh-CN'];
+  if (locale === 'zh-CN') return values['zh-CN'];
+  return values.en;
 }
 
-function regionHiringAdvice(job: FeatureJob, locale: MatchLocale = 'zh-CN'): string | null {
+function regionHiringAdvice(job: FeatureJob, locale: MatchLocale = 'en'): string | null {
   const key = resolveRegionKey(job.region);
   if (!key) return null;
-  const dna = REGION_DNA[key];
-  const signals = dna.keySignals.slice(0, 2).join(locale === 'en' ? ', ' : '、');
+  const regionName = getLocalizedRegionName(key, locale);
+  const signals = getLocalizedRegionKeySignals(key, locale)
+    .slice(0, 2)
+    .join(locale === 'en' ? ', ' : '、');
   return localized(locale, {
-    'zh-CN': `按${dna.name}招聘习惯，投递前优先核对：${signals}。`,
-    'zh-TW': `按${dna.name}招聘習慣，投遞前優先核對：${signals}。`,
-    en: `For ${dna.nameEn} hiring, confirm these signals before applying: ${signals}.`,
+    'zh-CN': `按${regionName}招聘习惯，投递前优先核对：${signals}。`,
+    'zh-TW': `按${regionName}招聘習慣，投遞前優先核對：${signals}。`,
+    en: `For ${regionName} hiring, confirm these signals before applying: ${signals}.`,
   });
 }
 
@@ -368,7 +375,7 @@ function scoreMatchFeaturesV1(job: FeatureJob, context: FeatureContext): MatchFe
 export function buildFeatureExplanation(
   job: FeatureJob,
   features: MatchFeatureScore,
-  locale: MatchLocale = 'zh-CN',
+  locale: MatchLocale = 'en',
 ): { match_reason: string; evidence: string[]; key_gaps: string[]; suggestions: string } {
   const title = job.title || localized(locale, { 'zh-CN': '该岗位', 'zh-TW': '該職位', en: 'this role' });
   const match_reason = features.roleFit === 'direct'

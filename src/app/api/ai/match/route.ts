@@ -3,6 +3,7 @@ import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { jobReadTable } from '@/lib/job-read-source';
 import { jobTypesForCareerStage } from '@/lib/ai-match-filters';
 import type { RecommendationCandidateRow } from '@/lib/job-recommendations';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import { evaluateSingleJobMatchV2 } from '@/lib/single-job-match-v2';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
@@ -27,19 +28,33 @@ function positiveInteger(value: unknown): number | null {
  * Free, zero LLM, zero credits, and 1:1 aligned with GET /api/jobs/recommendations.
  */
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const jobId = positiveInteger(request.nextUrl.searchParams.get('jobId'));
     const resumeId = positiveInteger(request.nextUrl.searchParams.get('resumeId'));
     if (resumeId === null) {
-      return NextResponse.json({ error: '简历 ID 必须有效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'A valid resume ID is required',
+            'zh-TW': '履歷 ID 必須有效',
+            'zh-CN': '简历 ID 必须有效',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (jobId === null) {
       return NextResponse.json(
         {
-          error: '批量 AI 选岗历史已下线，请使用 GET /api/jobs/recommendations 获取免费为你推荐，或传入 jobId 查看单岗评估',
+          error: pickLocale(locale, {
+            en: 'Batch AI match history has been retired. Use GET /api/jobs/recommendations for free recommendations, or pass jobId for a single-job evaluation.',
+            'zh-TW': '批次 AI 選崗歷史已下線，請使用 GET /api/jobs/recommendations 取得免費為你推薦，或傳入 jobId 查看單崗評估',
+            'zh-CN': '批量 AI 选岗历史已下线，请使用 GET /api/jobs/recommendations 获取免费为你推荐，或传入 jobId 查看单岗评估',
+          }),
           code: 'AI_MATCH_BATCH_RETIRED',
           replacement: '/api/jobs/recommendations',
         },
@@ -47,7 +62,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const resumeAccess = await requireConfirmedResume(auth.client, resumeId, auth.user.id);
+    const resumeAccess = await requireConfirmedResume(auth.client, resumeId, auth.user.id, locale);
     if (!resumeAccess.ok) {
       return NextResponse.json({ error: resumeAccess.error }, { status: resumeAccess.status });
     }
@@ -75,6 +90,7 @@ export async function GET(request: NextRequest) {
       jobRow as unknown as RecommendationCandidateRow,
       { profile, segmentation, jobTypes },
       profileVersion,
+      locale,
     );
 
     return NextResponse.json(
@@ -88,17 +104,31 @@ export async function GET(request: NextRequest) {
     );
   } catch (error) {
     console.error('[SingleJobMatchV2] GET failed:', error);
-    return NextResponse.json({ error: '读取单岗评分失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to load job match evaluation',
+          'zh-TW': '讀取單崗評分失敗',
+          'zh-CN': '读取单岗评分失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 /**
  * POST /api/ai/match — retired under R-4 (replaced by free GET /api/jobs/recommendations).
  */
-export async function POST() {
+export async function POST(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
   return NextResponse.json(
     {
-      error: '批量 AI 选岗与付费选岗报告已下线，请在岗位列表使用免费的「为你推荐」',
+      error: pickLocale(locale, {
+        en: 'Batch AI matching has been retired. Use the free Recommended Jobs feed in the jobs list instead.',
+        'zh-TW': '批次 AI 選崗與付費選崗報告已下線，請在職位列表使用免費的「為你推薦」',
+        'zh-CN': '批量 AI 选岗与付费选岗报告已下线，请在岗位列表使用免费的「为你推荐」',
+      }),
       code: 'AI_MATCH_BATCH_RETIRED',
       replacement: '/api/jobs/recommendations',
     },

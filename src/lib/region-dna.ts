@@ -320,6 +320,51 @@ export function resolveRegionKey(input?: string | null): RegionKey | null {
 }
 
 // 构建地区规则 prompt 块（面试官标尺 / ATS 优化共用）
+const REGION_KEY_SIGNALS_EN: Record<RegionKey, string[]> = {
+  us: ['work authorization / visa status', 'LeetCode readiness', 'US location availability', 'exact tech stack keywords'],
+  uk: ['visa status', 'university tier (G5 / Russell Group)', 'PSW eligibility', 'degree classification (First / 2:1)'],
+  sg: ['local Singapore experience', 'English fluency', 'Southeast Asia market context', 'EP eligibility'],
+  ca: ['work permit status', 'co-op experience', 'local Canadian projects', 'academic standing'],
+  hk: ['Mainland China business context', 'target university', 'finance / IB internship', 'bilingual English & Chinese'],
+  au: ['local Australian experience', 'finance internship', 'networking referrals', 'APAC dual-track applications'],
+  cn_t1: ['university tier', 'internship brand recognition', 'tech stack match', 'structured Chinese communication'],
+  cn_t2: ['local ties / relocation readiness', 'local internship or project', 'long-term stability signal'],
+};
+
+const REGION_KEY_SIGNALS_TW: Record<RegionKey, string[]> = {
+  us: ['簽證狀態', 'LeetCode 進度', '是否人在美國', 'Tech Stack 關鍵詞'],
+  uk: ['簽證狀態', '學校等級（G5/羅素集團）', '有無 PSW', '學術排名（First/2:1）'],
+  sg: ['新加坡本地經驗', '英文程度', '東南亞市場理解', 'EP 工簽匹配度'],
+  ca: ['工簽狀態', 'co-op 經歷', '加拿大本地專案', '成績門檻'],
+  hk: ['大陸背景', '目標校', '投行/金融實習', '中英文能力'],
+  au: ['澳洲本地經歷', '金融實習', 'Networking', '亞太雙申'],
+  cn_t1: ['學校檔次', '實習公司檔次', '技術棧匹配度', '中文邏輯表達'],
+  cn_t2: ['是否本地人（隱性地域偏好）', '本地實習/專案', '長期留任意願'],
+};
+
+const REGION_NAME_TW: Record<RegionKey, string> = {
+  us: '美國（矽谷/紐約）',
+  uk: '英國',
+  sg: '新加坡',
+  ca: '加拿大',
+  hk: '香港',
+  au: '澳洲',
+  cn_t1: '中國大陸一線（北上深杭）',
+  cn_t2: '中國大陸二三線（新一線/省會）',
+};
+
+export function getLocalizedRegionName(key: RegionKey, locale: 'en' | 'zh-TW' | 'zh-CN' = 'en'): string {
+  if (locale === 'en') return REGION_DNA[key].nameEn;
+  if (locale === 'zh-TW') return REGION_NAME_TW[key] || REGION_DNA[key].name;
+  return REGION_DNA[key].name;
+}
+
+export function getLocalizedRegionKeySignals(key: RegionKey, locale: 'en' | 'zh-TW' | 'zh-CN' = 'en'): string[] {
+  if (locale === 'en') return REGION_KEY_SIGNALS_EN[key] || REGION_DNA[key].keySignals;
+  if (locale === 'zh-TW') return REGION_KEY_SIGNALS_TW[key] || REGION_DNA[key].keySignals;
+  return REGION_DNA[key].keySignals;
+}
+
 export function buildRegionBlock(key: RegionKey, lang: 'zh' | 'en' = 'zh'): string {
   const dna = REGION_DNA[key];
   if (lang === 'en') {
@@ -328,7 +373,7 @@ export function buildRegionBlock(key: RegionKey, lang: 'zh' | 'en' = 'zh'): stri
       `- ATS preferences: ${dna.atsPreferences.join('; ')}`,
       `- Interview rhythm: ${dna.interviewRhythm.join('; ')}`,
       `- Visa context: ${dna.visaNotes}`,
-      `- Key resume signals: ${dna.keySignals.join(', ')}`,
+      `- Key resume signals: ${(REGION_KEY_SIGNALS_EN[key] || dna.keySignals).join(', ')}`,
     ].join('\n');
   }
   return [

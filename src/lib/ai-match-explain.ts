@@ -10,6 +10,7 @@ import type { TrackedTextBatchItem, TrackedTextBatchItemResult } from '@/lib/ai-
 import type { TextProviderClient } from '@/lib/ai/text-provider';
 import { isDisplayableJobDeadline, isJobDeadlineExpired } from '@/lib/job-deadline';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
+import { normalizeAppLocale } from '@/lib/request-locale';
 import type { UserSegmentation } from '@/lib/resume-types';
 
 /**
@@ -66,10 +67,7 @@ export interface ExplainRow extends ExplainText {
 }
 
 export function requestLocale(value: unknown): MatchLocale {
-  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (normalized === 'en' || normalized.startsWith('en-')) return 'en';
-  if (normalized === 'zh-tw' || normalized === 'zh-hant') return 'zh-TW';
-  return 'zh-CN';
+  return normalizeAppLocale(value) ?? 'en';
 }
 
 export function languageInstruction(locale: MatchLocale): string {

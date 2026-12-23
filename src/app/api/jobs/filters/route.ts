@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient, getSupabaseCredentials, getSupabaseServiceRoleKey } from '@/storage/database/supabase-client';
 import { requireJobAccess } from '@/lib/job-access';
 import { enforceGuestJobRateLimit, isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
+import { pickLocale, resolveRequestLocale, type AppLocale } from '@/lib/request-locale';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -50,14 +51,43 @@ type FilterFacets = {
 // Fixed display order: the markets this product actually targets first, then
 // the rest of the world by volume.
 const CONTINENT_ORDER = ['north_america', 'europe', 'asia', 'oceania', 'south_america', 'africa'];
-const CONTINENT_LABELS: Record<string, string> = {
-  north_america: '北美',
-  south_america: '南美',
-  europe: '欧洲',
-  asia: '亚洲',
-  africa: '非洲',
-  oceania: '大洋洲',
+const CONTINENT_LABELS: Record<AppLocale, Record<string, string>> = {
+  en: {
+    north_america: 'North America',
+    south_america: 'South America',
+    europe: 'Europe',
+    asia: 'Asia',
+    africa: 'Africa',
+    oceania: 'Oceania',
+  },
+  'zh-TW': {
+    north_america: '北美',
+    south_america: '南美',
+    europe: '歐洲',
+    asia: '亞洲',
+    africa: '非洲',
+    oceania: '大洋洲',
+  },
+  'zh-CN': {
+    north_america: '北美',
+    south_america: '南美',
+    europe: '欧洲',
+    asia: '亚洲',
+    africa: '非洲',
+    oceania: '大洋洲',
+  },
 };
+
+function localizeFacets(facets: FilterFacets, locale: AppLocale): FilterFacets {
+  const labels = CONTINENT_LABELS[locale] || CONTINENT_LABELS.en;
+  return {
+    ...facets,
+    continents: facets.continents.map((continent) => ({
+      ...continent,
+      label: labels[continent.value] || continent.value,
+    })),
+  };
+}
 
 let cached: { at: number; facets: FilterFacets } | null = null;
 
@@ -237,6 +267,7 @@ function unavailableFacets() {
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   try {
     const denied = await requireJobAccess(request);
     if (denied) {
@@ -246,8 +277,8 @@ export async function GET(request: NextRequest) {
     }
 
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-      return NextResponse.json(cached.facets, {
-        headers: { 'Cache-Control': 'private, max-age=60' },
+      return NextResponse.json(localizeFacets(cached.facets, locale), {
+        headers: { 'Cache-Control': 'private, max-age=60', Vary: 'x-liorvix-locale, Cookie' },
       });
     }
 
@@ -305,7 +336,7 @@ export async function GET(request: NextRequest) {
     const continents: ContinentFacet[] = [...byContinent.entries()]
       .map(([value, bucket]) => ({
         value,
-        label: CONTINENT_LABELS[value] || value,
+        label: CONTINENT_LABELS.en[value] || value,
         jobs: bucket.jobs,
         countries: bucket.countries,
       }))
@@ -331,11 +362,20 @@ export async function GET(request: NextRequest) {
     };
     cached = { at: Date.now(), facets };
 
-    return NextResponse.json(facets, {
-      headers: { 'Cache-Control': 'private, max-age=60' },
+    return NextResponse.json(localizeFacets(facets, locale), {
+      headers: { 'Cache-Control': 'private, max-age=60', Vary: 'x-liorvix-locale, Cookie' },
     });
   } catch (error) {
     console.error('Error building job filter facets:', error);
-    return NextResponse.json({ error: '读取地区筛选项失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to load location filters',
+          'zh-TW': '讀取地區篩選項失敗',
+          'zh-CN': '读取地区筛选项失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

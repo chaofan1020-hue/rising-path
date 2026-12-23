@@ -23,7 +23,6 @@ import {
 } from '@/lib/job-recommendation-context';
 import {
   RECOMMENDATION_CACHE_TTL_MS,
-  RECOMMENDATION_DISCLAIMER,
   RECOMMENDATION_RATE_LIMIT,
   RECOMMENDATION_RETRIEVAL_LIMIT,
   RECOMMENDATION_SCORE_VERSION,
@@ -34,12 +33,15 @@ import {
   isMarketAllowedForRecommendations,
   jobRecommendationsEnabled,
   rankRecommendationCandidates,
+  recommendationDisclaimer,
+  recommendationScopeNote,
   shouldShowScoreForMarkets,
   type CachedRecommendationEntry,
   type CachedRecommendationPayload,
   type RecommendationCandidateRow,
   type RecommendationStatus,
 } from '@/lib/job-recommendations';
+import { pickLocale, resolveRequestLocale, type AppLocale } from '@/lib/request-locale';
 import { getUserResume } from '@/lib/resume-selection';
 import type { ResumeProfile, UserSegmentation } from '@/lib/resume-types';
 
@@ -115,6 +117,7 @@ interface CompanyMasterRow {
 
 function emptyPayload(
   status: RecommendationStatus,
+  locale: AppLocale,
   extra: Record<string, unknown> = {},
   elapsedMs = 0,
 ): NextResponse {
@@ -123,7 +126,7 @@ function emptyPayload(
       status,
       items: [],
       meta: {
-        disclaimer: RECOMMENDATION_DISCLAIMER,
+        disclaimer: recommendationDisclaimer(locale),
         scoreVersion: RECOMMENDATION_SCORE_VERSION,
         showScore: false,
         cached: false,
@@ -350,6 +353,7 @@ async function persistRecommendationsCache(
     resumeId: number;
     profileVersion: number;
     cacheKey: string;
+    locale: AppLocale;
     filters: Record<string, unknown>;
     payload: CachedRecommendationPayload;
     requestId: string;
@@ -363,7 +367,7 @@ async function persistRecommendationsCache(
       resume_id: params.resumeId,
       resume_profile_version: params.profileVersion,
       preview: false,
-      locale: 'zh-CN',
+      locale: params.locale,
       kind: 'recommendations',
       cache_key: params.cacheKey,
       filters: params.filters,
@@ -428,11 +432,12 @@ async function retrieveCandidatesV8Light(
 
 export async function GET(request: NextRequest) {
   const startedAt = Date.now();
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   const auth = await getAuthContext(request);
-  if (!auth) return unauthorizedResponse();
+  if (!auth) return unauthorizedResponse(request, locale);
 
   if (!jobRecommendationsEnabled()) {
-    return emptyPayload('disabled', { resumeId: null }, Date.now() - startedAt);
+    return emptyPayload('disabled', locale, { resumeId: null }, Date.now() - startedAt);
   }
 
   const rate = await consumeAuthRateLimit(
@@ -444,7 +449,11 @@ export async function GET(request: NextRequest) {
   if (!rate.allowed) {
     return NextResponse.json(
       {
-        error: '请求过于频繁，请稍后再试',
+        error: pickLocale(locale, {
+          en: 'Too many requests. Please try again later.',
+          'zh-TW': '請求過於頻繁，請稍後再試',
+          'zh-CN': '请求过于频繁，请稍后再试',
+        }),
         code: 'RATE_LIMITED',
         retryAfterSeconds: rate.retryAfterSeconds,
       },
@@ -461,7 +470,14 @@ export async function GET(request: NextRequest) {
     const parsed = Number(rawResumeId);
     if (!Number.isInteger(parsed) || parsed <= 0) {
       return NextResponse.json(
-        { error: 'resumeId 必须为正整数', code: 'INVALID_RESUME_ID' },
+        {
+          error: pickLocale(locale, {
+            en: 'resumeId must be a positive integer',
+            'zh-TW': 'resumeId 必須為正整數',
+            'zh-CN': 'resumeId 必须为正整数',
+          }),
+          code: 'INVALID_RESUME_ID',
+        },
         { status: 400 },
       );
     }
@@ -470,13 +486,14 @@ export async function GET(request: NextRequest) {
   try {
     const resume = await getUserResume(auth.client, auth.user.id, rawResumeId);
     if (!resume) {
-      return emptyPayload('no_resume', { resumeId: null }, Date.now() - startedAt);
+      return emptyPayload('no_resume', locale, { resumeId: null }, Date.now() - startedAt);
     }
 
     const processingStatus = typeof resume.processing_status === 'string' ? resume.processing_status : null;
     if (processingStatus !== 'ready') {
       return emptyPayload(
         'parsing',
+        locale,
         { resumeId: resume.id, processingStatus },
         Date.now() - startedAt,
       );
@@ -492,6 +509,7 @@ export async function GET(request: NextRequest) {
     ) {
       return emptyPayload(
         'needs_confirmation',
+        locale,
         {
           resumeId: resume.id,
           profileVersion: Number.isInteger(profileVersion) && profileVersion > 0 ? profileVersion : null,
@@ -505,11 +523,16 @@ export async function GET(request: NextRequest) {
     if (!isMarketAllowedForRecommendations(ctx.markets)) {
       return emptyPayload(
         'market_unavailable',
+        locale,
         {
           resumeId: resume.id,
           profileVersion,
           markets: ctx.markets,
-          reason: '当前目标市场暂未开启推荐分，请使用相关岗位筛选查看最新职位',
+          reason: pickLocale(locale, {
+            en: 'Recommendation scores are not yet enabled for your target market. Use the job filters to browse the latest openings.',
+            'zh-TW': '目前目標市場暫未開啟推薦分，請使用相關職位篩選查看最新職缺',
+            'zh-CN': '当前目标市场暂未开启推荐分，请使用相关岗位筛选查看最新职位',
+          }),
         },
         Date.now() - startedAt,
       );
@@ -523,6 +546,7 @@ export async function GET(request: NextRequest) {
       scoreVersion: RECOMMENDATION_SCORE_VERSION,
       markets: ctx.markets,
       showScore,
+      locale,
     });
 
     // 1. Check 6h cache unless caller explicitly requested refresh=1
@@ -553,8 +577,8 @@ export async function GET(request: NextRequest) {
               markets: ctx.markets,
               scoreVersion: cached.payload.score_version,
               showScore,
-              disclaimer: RECOMMENDATION_DISCLAIMER,
-              scopeNote: '按简历全市场估算 Top30，不受当前列表筛选条件影响',
+              disclaimer: recommendationDisclaimer(locale),
+              scopeNote: recommendationScopeNote(locale),
               cached: true,
               cachedAt: cached.createdAt,
               retrievedCount: cached.payload.retrieved_count,
@@ -594,13 +618,13 @@ export async function GET(request: NextRequest) {
         segmentation: resume.segmentation as UserSegmentation,
         jobTypes,
       },
-      { limit: RECOMMENDATION_TOP_LIMIT, showScore },
+      { limit: RECOMMENDATION_TOP_LIMIT, showScore, locale },
     );
 
     const cachePayload: CachedRecommendationPayload = {
       score_version: RECOMMENDATION_SCORE_VERSION,
       show_score: showScore,
-      disclaimer: RECOMMENDATION_DISCLAIMER,
+      disclaimer: recommendationDisclaimer(locale),
       markets: ctx.markets,
       retrieved_count: ranked.retrievedCount,
       suitable_count: ranked.suitableCount,
@@ -616,6 +640,7 @@ export async function GET(request: NextRequest) {
         resumeId: resume.id,
         profileVersion,
         cacheKey,
+        locale,
         filters: {
           markets: ctx.markets,
           region_scopes: regionScopes,
@@ -641,8 +666,8 @@ export async function GET(request: NextRequest) {
           markets: ctx.markets,
           scoreVersion: RECOMMENDATION_SCORE_VERSION,
           showScore,
-          disclaimer: RECOMMENDATION_DISCLAIMER,
-          scopeNote: '按简历全市场估算 Top30，不受当前列表筛选条件影响',
+          disclaimer: recommendationDisclaimer(locale),
+          scopeNote: recommendationScopeNote(locale),
           cached: false,
           cachedAt: new Date().toISOString(),
           retrievedCount: ranked.retrievedCount,
@@ -663,7 +688,14 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('[Recommendations] failed:', error);
     return NextResponse.json(
-      { error: '生成岗位推荐失败，请稍后重试', code: 'RECOMMENDATIONS_ERROR' },
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to generate job recommendations. Please try again later.',
+          'zh-TW': '產生職位推薦失敗，請稍後重試',
+          'zh-CN': '生成岗位推荐失败，请稍后重试',
+        }),
+        code: 'RECOMMENDATIONS_ERROR',
+      },
       { status: 500 },
     );
   }

@@ -58,8 +58,8 @@ const BREAKDOWN_LABELS: Record<MatchLocale, MatchBreakdownLabels> = {
   },
 };
 
-export function buildBreakdownLabels(locale: MatchLocale): MatchBreakdownLabels {
-  return { ...(BREAKDOWN_LABELS[locale] || BREAKDOWN_LABELS['zh-CN']) };
+export function buildBreakdownLabels(locale: MatchLocale = 'en'): MatchBreakdownLabels {
+  return { ...(BREAKDOWN_LABELS[locale] || BREAKDOWN_LABELS.en) };
 }
 
 function requestInteger(value: unknown): number | null {

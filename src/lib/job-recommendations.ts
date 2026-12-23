@@ -25,12 +25,27 @@ import type { MatchExclusionCounts, MatchExclusionReason } from '@/lib/ai-match-
 import { emptyMatchExclusionCounts } from '@/lib/ai-match-candidate-ranking';
 import { isTargetCompany } from '@/lib/ai-match-features';
 import { normalizeRoleText } from '@/lib/ai-match-role-aliases';
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 
 export const RECOMMENDATION_TOP_LIMIT = 30;
 export const RECOMMENDATION_RETRIEVAL_LIMIT = 6000;
 export const RECOMMENDATION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const RECOMMENDATION_SCORE_VERSION = `${MATCH_SCORE_VERSION_V2}:rec-1.0`;
-export const RECOMMENDATION_DISCLAIMER = '按简历硬条件估算，非录用概率';
+export function recommendationDisclaimer(locale: AppLocale = 'en'): string {
+  return pickLocale(locale, {
+    en: 'Estimated from resume hard criteria; not an offer probability',
+    'zh-TW': '按履歷硬條件估算，非錄用機率',
+    'zh-CN': '按简历硬条件估算，非录用概率',
+  });
+}
+export function recommendationScopeNote(locale: AppLocale = 'en'): string {
+  return pickLocale(locale, {
+    en: 'Top 30 estimated across your target markets based on your resume, independent of current list filters',
+    'zh-TW': '按履歷全市場估算 Top30，不受目前列表篩選條件影響',
+    'zh-CN': '按简历全市场估算 Top30，不受当前列表筛选条件影响',
+  });
+}
+export const RECOMMENDATION_DISCLAIMER = recommendationDisclaimer('en');
 export const RECOMMENDATION_RATE_LIMIT = { limit: 20, windowSeconds: 60, blockSeconds: 60 } as const;
 
 export type RecommendationStatus =
@@ -167,6 +182,7 @@ export function buildRecommendationCacheKey(input: {
   scoreVersion?: string;
   markets?: string[];
   showScore?: boolean;
+  locale?: AppLocale;
 }): string {
   const segSig = buildSegmentationSignature(input.segmentation);
   const marketSig = [...new Set((input.markets || []).map((m) => m.toLowerCase()))].sort().join(',');
@@ -177,6 +193,7 @@ export function buildRecommendationCacheKey(input: {
     `sv:${input.scoreVersion || RECOMMENDATION_SCORE_VERSION}`,
     `mk:${marketSig}`,
     `sc:${input.showScore === false ? '0' : '1'}`,
+    `loc:${input.locale || 'en'}`,
   ].join('|');
   return createHash('sha256').update(payload).digest('hex').slice(0, 32);
 }
@@ -215,52 +232,105 @@ export function computeRecommendationDisplayScore(evaluation: Pick<MatchV2Evalua
 export function buildRecommendationExplanation(
   job: RecommendationCandidateRow,
   evaluation: MatchV2Evaluation,
-  options: { targetCompany: boolean; needsSponsorship: boolean },
+  options: { targetCompany: boolean; needsSponsorship: boolean; locale?: AppLocale },
 ): { reasons: string[]; gap: string | null } {
+  const locale: AppLocale = options.locale ?? 'en';
   const reasons: string[] = [];
 
   if (evaluation.roleRelation === 'alias') {
-    reasons.push('岗位方向与目标职位直接匹配');
+    reasons.push(pickLocale(locale, {
+      en: 'Role directly matches your target position',
+      'zh-TW': '職位方向與目標職位直接匹配',
+      'zh-CN': '岗位方向与目标职位直接匹配',
+    }));
   } else if (evaluation.roleRelation === 'family') {
-    reasons.push('属于你的目标职能大类');
+    reasons.push(pickLocale(locale, {
+      en: 'Within your target job function',
+      'zh-TW': '屬於你的目標職能大類',
+      'zh-CN': '属于你的目标职能大类',
+    }));
   }
 
   if (evaluation.skillHits.length > 0 && reasons.length < 2) {
-    const shown = evaluation.skillHits.slice(0, 3).join('、');
-    reasons.push(`命中简历技能：${shown}`);
+    const shown = evaluation.skillHits.slice(0, 3).join(locale === 'en' ? ', ' : '、');
+    reasons.push(pickLocale(locale, {
+      en: `Matches resume skills: ${shown}`,
+      'zh-TW': `命中履歷技能：${shown}`,
+      'zh-CN': `命中简历技能：${shown}`,
+    }));
   }
 
   if (reasons.length < 2) {
     if (evaluation.track === 'campus') {
-      reasons.push('明确面向校招 / 应届生');
+      reasons.push(pickLocale(locale, {
+        en: 'Open to new grads / campus hires',
+        'zh-TW': '明確面向校招 / 應屆生',
+        'zh-CN': '明确面向校招 / 应届生',
+      }));
     } else if (evaluation.track === 'internship') {
-      reasons.push('明确面向实习生');
+      reasons.push(pickLocale(locale, {
+        en: 'Open to interns',
+        'zh-TW': '明確面向實習生',
+        'zh-CN': '明确面向实习生',
+      }));
     } else if (evaluation.experienceBand === 'in' || evaluation.experienceBand === 'below') {
-      reasons.push('经验年限与简历阶段一致');
+      reasons.push(pickLocale(locale, {
+        en: 'Experience requirement fits your resume stage',
+        'zh-TW': '經驗年限與履歷階段一致',
+        'zh-CN': '经验年限与简历阶段一致',
+      }));
     }
   }
 
   if (reasons.length < 2 && options.targetCompany) {
-    reasons.push('属于你的目标公司');
+    reasons.push(pickLocale(locale, {
+      en: 'On your target company list',
+      'zh-TW': '屬於你的目標公司',
+      'zh-CN': '属于你的目标公司',
+    }));
   }
 
   if (reasons.length < 2 && evaluation.ageDays !== null && evaluation.ageDays <= 7) {
-    reasons.push('近 7 天新发布');
+    reasons.push(pickLocale(locale, {
+      en: 'Posted within the last 7 days',
+      'zh-TW': '近 7 天新發布',
+      'zh-CN': '近 7 天新发布',
+    }));
   }
 
   if (reasons.length === 0) {
-    reasons.push('满足地区与职级硬条件');
+    reasons.push(pickLocale(locale, {
+      en: 'Meets location and level criteria',
+      'zh-TW': '滿足地區與職級硬條件',
+      'zh-CN': '满足地区与职级硬条件',
+    }));
   }
 
   let gap: string | null = null;
   if (evaluation.experienceBand === 'above') {
-    gap = '经验年限要求略高于当前经历，投递建议突出相关项目';
+    gap = pickLocale(locale, {
+      en: 'Experience requirement is slightly above your background — highlight relevant projects',
+      'zh-TW': '經驗年限要求略高於目前經歷，投遞建議突出相關專案',
+      'zh-CN': '经验年限要求略高于当前经历，投递建议突出相关项目',
+    });
   } else if (options.needsSponsorship && (job.sponsorship === 'unknown' || !job.sponsorship)) {
-    gap = '岗位未明示签证支持，建议核对雇主历史记录';
+    gap = pickLocale(locale, {
+      en: 'Visa sponsorship is not explicitly stated — verify employer history',
+      'zh-TW': '職位未明示簽證支持，建議核對雇主歷史紀錄',
+      'zh-CN': '岗位未明示签证支持，建议核对雇主历史记录',
+    });
   } else if (evaluation.tier > 0 && evaluation.roleRelation !== 'alias' && evaluation.roleRelation !== 'family') {
-    gap = '岗位方向偏相邻领域，投递前请核对核心职责';
+    gap = pickLocale(locale, {
+      en: 'Adjacent role direction — check core responsibilities before applying',
+      'zh-TW': '職位方向偏相鄰領域，投遞前請核對核心職責',
+      'zh-CN': '岗位方向偏相邻领域，投递前请核对核心职责',
+    });
   } else if (evaluation.signals.skill === null) {
-    gap = '正文未列出具体技能细项，按标题与硬条件估算';
+    gap = pickLocale(locale, {
+      en: 'Posting does not list detailed skills — estimated from title and hard criteria',
+      'zh-TW': '正文未列出具體技能細項，按標題與硬條件估算',
+      'zh-CN': '正文未列出具体技能细项，按标题与硬条件估算',
+    });
   }
 
   return { reasons: reasons.slice(0, 2), gap };
@@ -288,10 +358,11 @@ function normalizedKeyPart(value: unknown): string {
 export function rankRecommendationCandidates(
   candidates: RecommendationCandidateRow[],
   context: ScoreV2Context,
-  options: { limit?: number; showScore?: boolean } = {},
+  options: { limit?: number; showScore?: boolean; locale?: AppLocale } = {},
 ): RankedRecommendationResult {
   const limit = Math.max(1, Math.min(RECOMMENDATION_TOP_LIMIT, options.limit ?? RECOMMENDATION_TOP_LIMIT));
   const showScore = options.showScore !== false;
+  const locale: AppLocale = options.locale ?? 'en';
   const target = deriveTargetProfile(context);
   const exclusionCounts = emptyMatchExclusionCounts();
 
@@ -385,6 +456,7 @@ export function rankRecommendationCandidates(
     const { reasons, gap } = buildRecommendationExplanation(item.job, item.evaluation, {
       targetCompany: item.targetCompany,
       needsSponsorship: target.needsSponsorship,
+      locale,
     });
     return {
       job_id: item.job.id,
