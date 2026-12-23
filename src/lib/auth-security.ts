@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { validatePassword } from '@/lib/auth-shared';
 import { isCaptchaEnabled, verifyAltchaPayload } from '@/lib/altcha';
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 
 export { validatePassword };
 
@@ -153,41 +154,97 @@ export async function verifyCaptchaToken(token: unknown): Promise<boolean> {
   }
 }
 
-export async function captchaErrorIfInvalid(token: unknown): Promise<string | null> {
+export async function captchaErrorIfInvalid(token: unknown, locale: AppLocale = 'en'): Promise<string | null> {
   if (await verifyCaptchaToken(token)) return null;
-  return '请先完成人机验证';
+  return pickLocale(locale, {
+    en: 'Please complete the human verification first',
+    'zh-TW': '請先完成人機驗證',
+    'zh-CN': '请先完成人机验证',
+  });
 }
 
-export function authErrorMessage(error: unknown): string {
-  if (!(error instanceof Error)) return '请求失败，请稍后重试';
+export function authErrorMessage(error: unknown, locale: AppLocale = 'en'): string {
+  const generic = pickLocale(locale, {
+    en: 'Request failed. Please try again later.',
+    'zh-TW': '請求失敗，請稍後重試',
+    'zh-CN': '请求失败，请稍后重试',
+  });
+  if (!(error instanceof Error)) return generic;
   const message = error.message.toLowerCase();
-  if (message.includes('invalid login credentials')) return '邮箱或密码不正确';
-  if (message.includes('email not confirmed')) return '请先完成邮箱验证';
-  if (message.includes('signups not allowed for otp')) {
-    return '该邮箱尚未注册，请先使用“创建账户”完成注册';
+  if (message.includes('invalid login credentials')) {
+    return pickLocale(locale, {
+      en: 'Incorrect email or password',
+      'zh-TW': '信箱或密碼不正確',
+      'zh-CN': '邮箱或密码不正确',
+    });
   }
-  if (message.includes('user already registered')) return '该邮箱已注册，请直接登录';
+  if (message.includes('email not confirmed')) {
+    return pickLocale(locale, {
+      en: 'Please verify your email before signing in',
+      'zh-TW': '請先完成信箱驗證',
+      'zh-CN': '请先完成邮箱验证',
+    });
+  }
+  if (message.includes('signups not allowed for otp')) {
+    return pickLocale(locale, {
+      en: 'This email is not registered yet. Please create an account first.',
+      'zh-TW': '此信箱尚未註冊，請先使用「建立帳號」完成註冊',
+      'zh-CN': '该邮箱尚未注册，请先使用“创建账户”完成注册',
+    });
+  }
+  if (message.includes('user already registered')) {
+    return pickLocale(locale, {
+      en: 'This email is already registered. Please sign in instead.',
+      'zh-TW': '此信箱已註冊，請直接登入',
+      'zh-CN': '该邮箱已注册，请直接登录',
+    });
+  }
   if (
     message.includes('error sending confirmation email') ||
     message.includes('error sending email') ||
     message.includes('smtp')
   ) {
-    return '验证邮件发送失败，请稍后重试；若持续失败请检查 Supabase SMTP 配置';
+    return pickLocale(locale, {
+      en: 'Failed to send verification email. Please try again later; if this persists, check Supabase SMTP settings.',
+      'zh-TW': '驗證信傳送失敗，請稍後重試；若持續失敗請檢查 Supabase SMTP 設定',
+      'zh-CN': '验证邮件发送失败，请稍后重试；若持续失败请检查 Supabase SMTP 配置',
+    });
   }
-  if (message.includes('password')) return '密码不符合安全要求';
+  if (message.includes('password')) {
+    return pickLocale(locale, {
+      en: 'Password does not meet the security requirements',
+      'zh-TW': '密碼不符合安全要求',
+      'zh-CN': '密码不符合安全要求',
+    });
+  }
   // GoTrue 对同一邮箱的发信冷却（默认 60s）回的是
   // "For security purposes, you can only request this after N seconds."，
-  // 不解析就会落到「请求失败，请稍后重试」，用户不知道要等多久。
+  // 不解析就会落到通用错误，用户不知道要等多久。
   if (message.includes('for security purposes')) {
     const wait = /after (\d+) seconds?/.exec(message);
-    return wait ? `刚发过一封邮件，请等 ${wait[1]} 秒后再试` : '刚发过一封邮件，请稍后再试';
+    if (wait) {
+      return pickLocale(locale, {
+        en: `An email was just sent. Please wait ${wait[1]} seconds and try again.`,
+        'zh-TW': `剛傳送過一封信件，請等 ${wait[1]} 秒後再試`,
+        'zh-CN': `刚发过一封邮件，请等 ${wait[1]} 秒后再试`,
+      });
+    }
+    return pickLocale(locale, {
+      en: 'An email was just sent. Please try again shortly.',
+      'zh-TW': '剛傳送過一封信件，請稍後再試',
+      'zh-CN': '刚发过一封邮件，请稍后再试',
+    });
   }
   if (
     message.includes('rate limit') ||
     message.includes('too many requests') ||
     message.includes('too many request')
   ) {
-    return '请求过于频繁，请稍后再试';
+    return pickLocale(locale, {
+      en: 'Too many requests. Please try again later.',
+      'zh-TW': '請求過於頻繁，請稍後再試',
+      'zh-CN': '请求过于频繁，请稍后再试',
+    });
   }
   if (
     message.includes('invalid') ||
@@ -195,9 +252,13 @@ export function authErrorMessage(error: unknown): string {
     message.includes('otp') ||
     message.includes('token')
   ) {
-    return '验证码无效或已过期，请重新发送';
+    return pickLocale(locale, {
+      en: 'Verification code is invalid or expired. Please request a new one.',
+      'zh-TW': '驗證碼無效或已過期，請重新傳送',
+      'zh-CN': '验证码无效或已过期，请重新发送',
+    });
   }
-  return '请求失败，请稍后重试';
+  return generic;
 }
 
 export function isAuthRateLimitError(error: unknown): boolean {

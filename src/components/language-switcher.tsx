@@ -5,9 +5,9 @@ import { Languages } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
 const languageOptions = [
-  { value: "zh-CN" as Locale, label: "简体中文" },
-  { value: "zh-TW" as Locale, label: "繁體中文" },
   { value: "en" as Locale, label: "English" },
+  { value: "zh-TW" as Locale, label: "繁體中文" },
+  { value: "zh-CN" as Locale, label: "简体中文" },
 ];
 
 export function LanguageSwitcher() {

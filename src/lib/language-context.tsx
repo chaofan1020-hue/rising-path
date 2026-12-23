@@ -5053,30 +5053,71 @@ const translations: Record<Locale, Record<string, string>> = {
   },
 };
 
+const VALID_LOCALES: readonly Locale[] = ["en", "zh-TW", "zh-CN"];
+
+function readStoredLocale(): Locale {
+  try {
+    const raw = localStorage.getItem("lrx_lang") || localStorage.getItem("locale");
+    if (raw && VALID_LOCALES.includes(raw as Locale)) return raw as Locale;
+  } catch {
+    // Ignore storage read errors in restricted browser contexts.
+  }
+  return "en";
+}
+
+function applyDocumentLang(nextLocale: Locale): void {
+  document.documentElement.lang = nextLocale === "en" ? "en" : nextLocale === "zh-TW" ? "zh-Hant" : "zh-CN";
+}
+
+function writeLocaleCookie(nextLocale: Locale): void {
+  try {
+    document.cookie = `lrx_lang=${encodeURIComponent(nextLocale)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  } catch {
+    // Ignore cookie write errors.
+  }
+}
+
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [locale, setLocale] = useState<Locale>("en");
   const [localeReady, setLocaleReady] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("locale", "en");
-    document.documentElement.lang = "en";
+    const initial = readStoredLocale();
+    setLocale(initial);
+    applyDocumentLang(initial);
+    try {
+      localStorage.setItem("lrx_lang", initial);
+      localStorage.setItem("locale", initial);
+    } catch {
+      // Ignore storage write errors.
+    }
+    writeLocaleCookie(initial);
     setLocaleReady(true);
   }, []);
 
   const handleSetLocale = useCallback((newLocale: Locale) => {
     setLocale(newLocale);
-    localStorage.setItem("locale", newLocale);
-    document.documentElement.lang = newLocale === 'en' ? 'en' : newLocale === 'zh-TW' ? 'zh-Hant' : 'zh-CN';
+    try {
+      localStorage.setItem("lrx_lang", newLocale);
+      localStorage.setItem("locale", newLocale);
+    } catch {
+      // Ignore storage write errors.
+    }
+    writeLocaleCookie(newLocale);
+    applyDocumentLang(newLocale);
   }, []);
 
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== 'locale' || !event.newValue || !["zh-CN", "zh-TW", "en"].includes(event.newValue)) return;
-      handleSetLocale(event.newValue as Locale);
+      if ((event.key !== "lrx_lang" && event.key !== "locale") || !event.newValue || !VALID_LOCALES.includes(event.newValue as Locale)) return;
+      const next = event.newValue as Locale;
+      setLocale(next);
+      applyDocumentLang(next);
+      writeLocaleCookie(next);
     };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [handleSetLocale]);
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
 
   const t = useCallback((key: string, params?: Record<string, string | number>): string => {
     let text = translations[locale][key] || key;

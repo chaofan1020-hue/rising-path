@@ -221,14 +221,20 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, locale }),
       });
       const result = (await response.json()) as {
         error?: string;
+        code?: string;
         session?: { access_token: string; refresh_token: string };
       };
       if (!response.ok || !result.session) {
-        if (result.error === '请先完成邮箱验证') {
+        if (
+          result.code === 'EMAIL_NOT_CONFIRMED' ||
+          result.error === '请先完成邮箱验证' ||
+          result.error === '請先完成信箱驗證' ||
+          result.error === 'Please verify your email before signing in'
+        ) {
           setVerificationEmail(email);
           setMode('verify');
           setMessage(feedback.verifyBeforeLogin);
@@ -250,7 +256,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
   };
 
   const handleRegister = async (data: RegisterData, captchaToken?: string | null) => {
-    const passwordError = validatePassword(data.password);
+    const passwordError = validatePassword(data.password, locale);
     if (passwordError) {
       setError(localizePasswordError(passwordError));
       return false;
@@ -275,6 +281,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
           password: data.password,
           username: data.username,
           captchaToken,
+          locale,
         }),
       });
       const result = (await response.json()) as {
@@ -305,7 +312,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
       const response = await fetch('/api/auth/resend', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, captchaToken }),
+        body: JSON.stringify({ email, captchaToken, locale }),
       });
       const result = (await response.json()) as { error?: string };
       if (!response.ok) {
@@ -329,7 +336,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
       const response = await fetch('/api/auth/otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, captchaToken }),
+        body: JSON.stringify({ email, captchaToken, locale }),
       });
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(localizeAuthError(result.error, feedback, feedback.codeSent, locale));
@@ -351,7 +358,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
       const response = await fetch('/api/auth/otp/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, token: otp }),
+        body: JSON.stringify({ email, token: otp, locale }),
       });
       const result = (await response.json()) as {
         error?: string;
@@ -378,7 +385,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
       const response = await fetch('/api/auth/signup/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, token: code }),
+        body: JSON.stringify({ email, token: code, locale }),
       });
       const result = (await response.json()) as {
         error?: string;
@@ -399,7 +406,7 @@ export default function LoginClient({ allowedOrigins }: LoginClientProps) {
   };
 
   const handleUpdatePassword = async (password: string, confirmPassword: string) => {
-    const passwordError = validatePassword(password);
+    const passwordError = validatePassword(password, locale);
     if (passwordError) {
       setError(localizePasswordError(passwordError));
       return;

@@ -9,6 +9,7 @@ import {
   isLocalDevAuthEnabled,
   resolveLocalDevUserId,
 } from '@/lib/dev-auth';
+import { pickLocale, resolveRequestLocale, type AppLocale, type LocaleRequestLike } from '@/lib/request-locale';
 
 export interface AuthContext {
   user: User;
@@ -151,7 +152,21 @@ export async function getAuthContext(request: NextRequest): Promise<AuthContext 
 
 // 默认文案用英文：未登录访客看到的界面默认就是英文，中文提示会在英文 UI 里非常突兀。
 // 同时带上稳定的 code，前端可以按 code 做本地化，不必依赖服务端文案。
-export function unauthorizedResponse(message = 'Sign in required'): NextResponse {
+export function unauthorizedResponse(
+  messageOrRequest?: string | Request | LocaleRequestLike | null,
+  explicitLocale?: AppLocale,
+): NextResponse {
+  let message: string;
+  if (typeof messageOrRequest === 'string') {
+    message = messageOrRequest;
+  } else {
+    const locale = explicitLocale ?? resolveRequestLocale(messageOrRequest ?? null);
+    message = pickLocale(locale, {
+      en: 'Sign in required',
+      'zh-TW': '請先登入',
+      'zh-CN': '请先登录',
+    });
+  }
   return NextResponse.json({ error: message, code: 'AUTH_REQUIRED' }, { status: 401 });
 }
 
