@@ -26,6 +26,7 @@ import {
   applyUpdateVoice,
   VoiceStoreValidationError,
 } from '../src/lib/interview-voice-store';
+import { resolveTtsSettlementOnEvent } from '../src/lib/interview-tts-ws-server';
 import { buildInterviewContextDigest } from '../src/lib/interview-context-memory';
 import { INTERVIEWERS } from '../src/lib/interviewers';
 
@@ -336,6 +337,39 @@ async function runTests() {
     assert.equal(resolveDoubaoVoiceId('zh', 'zh_male_custom_interview_v3'), 'zh_male_custom_interview_v3');
     const customAssigned = assignSessionVoiceConfigs([samplePanel[0]], 'zh', { style: 'analytical', source: 'job_fallback' }, 'custom-seed');
     assert.equal(customAssigned.get(samplePanel[0].id)?.voice, 'zh_male_custom_interview_v3');
+
+    // Client-initiated WS close/cancel/socket-drop must not pollute Doubao gateway error rate
+    assert.deepEqual(resolveTtsSettlementOnEvent('client_cancelled'), {
+      status: 'success',
+      frameType: 'cancelled',
+      closedReason: 'client_cancelled',
+      errorMessage: null,
+    });
+    assert.deepEqual(resolveTtsSettlementOnEvent('client_disconnected'), {
+      status: 'success',
+      frameType: 'cancelled',
+      closedReason: 'client_disconnected',
+      errorMessage: null,
+    });
+    assert.deepEqual(resolveTtsSettlementOnEvent('client_socket_error'), {
+      status: 'success',
+      frameType: 'cancelled',
+      closedReason: 'client_socket_error',
+      errorMessage: null,
+    });
+    // Genuine upstream provider failures still record status='error'
+    assert.deepEqual(resolveTtsSettlementOnEvent('upstream_error', '豆包 TTS 请求超时（>30000ms）'), {
+      status: 'error',
+      frameType: 'error',
+      closedReason: 'upstream_error',
+      errorMessage: '豆包 TTS 请求超时（>30000ms）',
+    });
+    assert.deepEqual(resolveTtsSettlementOnEvent('upstream_error'), {
+      status: 'error',
+      frameType: 'error',
+      closedReason: 'upstream_error',
+      errorMessage: '豆包 TTS 生成失败',
+    });
   } finally {
     setRuntimeVoiceCatalogOverride(null);
     globalThis.fetch = originalFetch;

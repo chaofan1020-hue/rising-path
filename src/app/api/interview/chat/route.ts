@@ -70,7 +70,12 @@ import {
   parseInterviewFactLedger,
 } from '@/lib/interview-context-memory';
 import { interviewChatRequestSchema } from '@/lib/interview-chat-validation';
-import { createSseEvent, resolveCandidateTurnInputSource } from '@/lib/interview-contracts';
+import {
+  closeSseController,
+  enqueueSseEvent,
+  resolveCandidateTurnInputSource,
+  type SseStreamState,
+} from '@/lib/interview-contracts';
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import {
@@ -141,8 +146,9 @@ function sendSseEvent(
   type: string,
   payload: Record<string, unknown>,
   context: { requestId?: string; revision?: number } = {},
+  state?: SseStreamState,
 ) {
-  controller.enqueue(encoder.encode(`data: ${JSON.stringify(createSseEvent(type, payload, context))}\n\n`));
+  return enqueueSseEvent(controller, encoder, type, payload, context, state);
 }
 
 async function getExistingCompanyDNA(
@@ -708,10 +714,14 @@ export async function POST(request: NextRequest) {
       );
 
       const openingPreflightMs = Date.now() - requestStartedAt;
+      const openingStreamState: SseStreamState = { closed: false };
       const readableStream = new ReadableStream({
+        cancel() {
+          openingStreamState.closed = true;
+        },
         async start(controller) {
           try {
-            sendSseEvent(controller, encoder, 'session.ready', { sessionId: currentSessionId, language }, { revision: 0 });
+            sendSseEvent(controller, encoder, 'session.ready', { sessionId: currentSessionId, language }, { revision: 0 }, openingStreamState);
             sendSseEvent(
               controller,
               encoder,
@@ -730,10 +740,11 @@ export async function POST(request: NextRequest) {
                 ),
               },
               { revision: 0 },
+              openingStreamState,
             );
 
             fullContent = openingContent;
-            sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { revision: 0 });
+            sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { revision: 0 }, openingStreamState);
 
             const newMessages: ChatMessage[] = [
               {
@@ -807,8 +818,9 @@ export async function POST(request: NextRequest) {
               'turn.completed',
               { done: true, timing: { preflightMs: openingPreflightMs, ttfbMs: 0, totalMs: 0 } },
               { revision: openingRevision },
+              openingStreamState,
             );
-            controller.close();
+            closeSseController(controller, openingStreamState);
           } catch (error) {
             const failure = classifyInterviewStreamError(error);
             console.error('[InterviewStreamError]', JSON.stringify({
@@ -838,8 +850,8 @@ export async function POST(request: NextRequest) {
               userId: auth.user.id,
               reasonTag: 'opening_error',
             });
-            sendSseEvent(controller, encoder, 'error', { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable });
-            controller.close();
+            sendSseEvent(controller, encoder, 'error', { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, {}, openingStreamState);
+            closeSseController(controller, openingStreamState);
           }
         },
       });
@@ -899,7 +911,11 @@ export async function POST(request: NextRequest) {
       const lastInterviewer = replayTurn || { content: [...((session.messages as ChatMessage[]) || [])].reverse().find((message) => message.role === 'interviewer')?.content || '' };
       const replayContent = lastInterviewer.content || '';
       const replayRevision = Number(session.revision || 0);
+      const replayStreamState: SseStreamState = { closed: false };
       const replay = new ReadableStream({
+        cancel() {
+          replayStreamState.closed = true;
+        },
         start(controller) {
           const encoder = new TextEncoder();
           if (replayContent) {
@@ -909,6 +925,7 @@ export async function POST(request: NextRequest) {
               'interviewer.delta',
               { content: replayContent, replay: true },
               { requestId: clientRequestId, revision: replayRevision },
+              replayStreamState,
             );
           }
           sendSseEvent(
@@ -917,6 +934,7 @@ export async function POST(request: NextRequest) {
             'turn.completed',
             { replay: true, content: replayContent, done: true },
             { requestId: clientRequestId, revision: replayRevision },
+            replayStreamState,
           );
           if (session.status === 'completed') {
             sendSseEvent(
@@ -925,9 +943,10 @@ export async function POST(request: NextRequest) {
               'session.completed',
               { endedReason: session.ended_reason || 'round_end', replay: true, round: session.current_round || 1 },
               { requestId: clientRequestId, revision: replayRevision },
+              replayStreamState,
             );
           }
-          controller.close();
+          closeSseController(controller, replayStreamState);
         },
       });
       return new Response(replay, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' } });
@@ -1234,7 +1253,11 @@ export async function POST(request: NextRequest) {
     let fullContent = '';
 
     const continuationPreflightMs = Date.now() - requestStartedAt;
+    const continuationStreamState: SseStreamState = { closed: false };
     const readableStream = new ReadableStream({
+      cancel() {
+        continuationStreamState.closed = true;
+      },
       async start(controller) {
         try {
           if (activeInterviewer) {
@@ -1255,10 +1278,10 @@ export async function POST(request: NextRequest) {
             );
             if (isSwitchNext) {
               // 下一位面试官开场帧（round > 1 时前端触发轮间等待，开场内容后台累积）
-              sendSseEvent(controller, encoder, 'turn.started', { roundStart: true, ...payload }, { requestId: clientRequestId, revision: currentRevision });
+              sendSseEvent(controller, encoder, 'turn.started', { roundStart: true, ...payload }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
             } else {
               // 同轮帧：仅携带面试官信息，刷新音色/语速
-              sendSseEvent(controller, encoder, 'turn.started', { interviewer: payload.interviewer }, { requestId: clientRequestId, revision: currentRevision });
+              sendSseEvent(controller, encoder, 'turn.started', { interviewer: payload.interviewer }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
             }
           }
 
@@ -1275,7 +1298,7 @@ export async function POST(request: NextRequest) {
               voiceStyle: companyVoice.style,
               sessionSeed: session.session_seed,
             });
-            sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { requestId: clientRequestId, revision: currentRevision });
+            sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
           } else {
             // Provider protocol remnants are compatibility-filtered and never influence state.
             let pendingTail = '';
@@ -1310,7 +1333,7 @@ export async function POST(request: NextRequest) {
               pendingTail = rest;
               if (emit) {
                 fullContent += emit;
-                sendSseEvent(controller, encoder, 'interviewer.delta', { content: emit }, { requestId: clientRequestId, revision: currentRevision });
+                sendSseEvent(controller, encoder, 'interviewer.delta', { content: emit }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
               }
             });
             generationTiming = { ttfbMs: generation.ttfbMs ?? 0, totalMs: generation.totalMs };
@@ -1328,14 +1351,14 @@ export async function POST(request: NextRequest) {
             const tailText = cleanProtocolTail(pendingTail);
             if (tailText) {
               fullContent += tailText;
-              sendSseEvent(controller, encoder, 'interviewer.delta', { content: tailText }, { requestId: clientRequestId, revision: currentRevision });
+              sendSseEvent(controller, encoder, 'interviewer.delta', { content: tailText }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
             }
             if (!fullContent.trim()) {
               const fallbackQuestion = language === 'en'
                 ? 'Could you walk me through a concrete challenge from your recent work, the key trade-off you faced, and the measurable result?'
                 : '能结合你最近做过的一个核心项目，具体讲讲当时最棘手的一个权衡决策，以及最终量化结果是怎么验证的吗？';
               fullContent = fallbackQuestion;
-              sendSseEvent(controller, encoder, 'interviewer.delta', { content: fallbackQuestion }, { requestId: clientRequestId, revision: currentRevision });
+              sendSseEvent(controller, encoder, 'interviewer.delta', { content: fallbackQuestion }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
             }
           }
           const newMessages: ChatMessage[] = [...messages];
@@ -1497,9 +1520,10 @@ export async function POST(request: NextRequest) {
             'turn.completed',
             { done: true, timing: { preflightMs: continuationPreflightMs, ...generationTiming } },
             { requestId: clientRequestId, revision: nextRevision },
+            continuationStreamState,
           );
           if (turnAction === 'round_end') {
-            sendSseEvent(controller, encoder, 'round.ended', { roundEnd: true, round: currentRound }, { requestId: clientRequestId, revision: nextRevision });
+            sendSseEvent(controller, encoder, 'round.ended', { roundEnd: true, round: currentRound }, { requestId: clientRequestId, revision: nextRevision }, continuationStreamState);
           } else if (turnAction === 'session_complete') {
             await settleInterviewSessionBilling({
               sessionId,
@@ -1510,9 +1534,9 @@ export async function POST(request: NextRequest) {
               endedReason: isManualEnd ? 'manual' : earlyExit ? 'eliminated' : isTimeout ? 'timeout' : 'round_end',
               earlyExit,
               round: currentRound,
-            }, { requestId: clientRequestId, revision: nextRevision });
+            }, { requestId: clientRequestId, revision: nextRevision }, continuationStreamState);
           }
-          controller.close();
+          closeSseController(controller, continuationStreamState);
           } catch (error) {
             const failure = classifyInterviewStreamError(error);
             console.error('[InterviewStreamError]', JSON.stringify({
@@ -1532,8 +1556,8 @@ export async function POST(request: NextRequest) {
             const creditErr = creditResponse(error) || betaEntitlementResponse(error);
             sendSseEvent(controller, encoder, 'error', creditErr
               ? { error: (await creditErr.json()).error, code: 'CREDITS_UNAVAILABLE', retryable: false }
-              : { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, { requestId: clientRequestId, revision: currentRevision });
-          controller.close();
+              : { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
+          closeSseController(controller, continuationStreamState);
         }
       },
     });

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { interviewChatRequestSchema } from '../src/lib/interview-chat-validation';
-import { resolveCandidateTurnInputSource } from '../src/lib/interview-contracts';
+import {
+  closeSseController,
+  enqueueSseEvent,
+  isSseControllerClosedError,
+  resolveCandidateTurnInputSource,
+  type SseStreamState,
+} from '../src/lib/interview-contracts';
 import { GAUNTLET_SCRIPTS, selectScriptInterviewers } from '../src/lib/interviewers';
 import { buildPersonalizedOpening } from '../src/lib/interview-voice-catalog';
 import {
@@ -83,5 +89,32 @@ assert.equal(interviewChatRequestSchema.safeParse({ answer: 'x'.repeat(10_001) }
 assert.equal(interviewChatRequestSchema.safeParse({ mode: 'invalid' }).success, false);
 assert.equal(interviewChatRequestSchema.safeParse({ inputSource: 'text' }).success, false);
 assert.equal(interviewChatRequestSchema.safeParse({ unexpected: true }).success, false);
+
+// SSE closed-controller guard: client disconnects must not throw ERR_INVALID_STATE
+const sseEncoder = new TextEncoder();
+const sseState: SseStreamState = { closed: false };
+let capturedController: ReadableStreamDefaultController<Uint8Array> | null = null;
+const sseStream = new ReadableStream<Uint8Array>({
+  start(controller) {
+    capturedController = controller;
+  },
+  cancel() {
+    sseState.closed = true;
+  },
+});
+assert.ok(capturedController);
+assert.equal(enqueueSseEvent(capturedController, sseEncoder, 'interviewer.delta', { content: 'hello' }, {}, sseState), true);
+closeSseController(capturedController, sseState);
+assert.equal(sseState.closed, true);
+// Enqueueing or closing again after controller close must silently no-op
+assert.equal(enqueueSseEvent(capturedController, sseEncoder, 'interviewer.delta', { content: 'late' }, {}, sseState), false);
+assert.doesNotThrow(() => closeSseController(capturedController!, sseState));
+// Even when state wasn't marked closed yet, a real closed controller must be caught cleanly
+const staleState: SseStreamState = { closed: false };
+assert.equal(enqueueSseEvent(capturedController, sseEncoder, 'interviewer.delta', { content: 'stale' }, {}, staleState), false);
+assert.equal(staleState.closed, true);
+assert.equal(isSseControllerClosedError(new TypeError('Invalid state: Controller is already closed')), true);
+assert.equal(isSseControllerClosedError(new Error('Upstream provider 502')), false);
+void sseStream.cancel();
 
 console.log('interview chat validation checks passed');

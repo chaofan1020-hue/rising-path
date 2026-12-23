@@ -49,3 +49,48 @@ export function createSseEvent<T extends Record<string, unknown>>(
     ...payload,
   };
 }
+
+export interface SseStreamState {
+  closed: boolean;
+}
+
+export function isSseControllerClosedError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as Error & { code?: unknown }).code;
+  if (code === 'ERR_INVALID_STATE') return true;
+  return /controller is already closed|cannot close|stream is not writable/i.test(error.message);
+}
+
+export function enqueueSseEvent(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  encoder: TextEncoder,
+  type: string,
+  payload: Record<string, unknown>,
+  context: { requestId?: string; revision?: number } = {},
+  state?: SseStreamState,
+): boolean {
+  if (state?.closed) return false;
+  try {
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify(createSseEvent(type, payload, context))}\n\n`));
+    return true;
+  } catch (error) {
+    if (isSseControllerClosedError(error)) {
+      if (state) state.closed = true;
+      return false;
+    }
+    throw error;
+  }
+}
+
+export function closeSseController(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  state?: SseStreamState,
+): void {
+  if (state?.closed) return;
+  if (state) state.closed = true;
+  try {
+    controller.close();
+  } catch (error) {
+    if (!isSseControllerClosedError(error)) throw error;
+  }
+}

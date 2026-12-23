@@ -149,6 +149,43 @@ interface ActiveTtsRequest {
   abortController: AbortController;
 }
 
+export type TtsDisconnectEventKind =
+  | 'client_cancelled'
+  | 'client_disconnected'
+  | 'client_socket_error'
+  | 'upstream_error';
+
+export interface TtsSettlementOutcome {
+  status: 'success' | 'error';
+  frameType: 'cancelled' | 'error';
+  closedReason: TtsDisconnectEventKind;
+  errorMessage: string | null;
+}
+
+// Only genuine upstream Doubao/provider failures should count as gateway errors
+// in `ai_usage_events`. Browser tab closes, navigation, explicit cancel frames,
+// or client-side socket drops terminate playback gracefully without polluting
+// Doubao service health metrics.
+export function resolveTtsSettlementOnEvent(
+  kind: TtsDisconnectEventKind,
+  upstreamErrorMessage?: string,
+): TtsSettlementOutcome {
+  if (kind === 'upstream_error') {
+    return {
+      status: 'error',
+      frameType: 'error',
+      closedReason: 'upstream_error',
+      errorMessage: upstreamErrorMessage || '豆包 TTS 生成失败',
+    };
+  }
+  return {
+    status: 'success',
+    frameType: 'cancelled',
+    closedReason: kind,
+    errorMessage: null,
+  };
+}
+
 function isClientRequestId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9._:-]{8,80}$/.test(value);
 }
@@ -167,7 +204,12 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
   };
   touch();
 
-  const recordUsage = async (request: ActiveTtsRequest, status: 'success' | 'error', errorMessage: string | null = null) => {
+  const recordUsage = async (
+    request: ActiveTtsRequest,
+    status: 'success' | 'error',
+    closedReason: string,
+    errorMessage: string | null = null,
+  ) => {
     const outputAudioSeconds = estimatePcmDurationSeconds(request.outputAudioBytes, request.sampleRate, 1, 16);
     await recordAiUsageEvent({
       userId,
@@ -193,6 +235,7 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
         upstream_session_id: request.upstreamSessionId,
         client_request_id: request.requestId,
         voice_route: voiceRoute.id,
+        closed_reason: closedReason,
       },
       durationMs: Date.now() - request.startedAt,
       totalMs: Date.now() - request.startedAt,
@@ -206,7 +249,8 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     request: ActiveTtsRequest,
     status: 'success' | 'error',
     type: 'done' | 'cancelled' | 'error',
-    error?: string,
+    closedReason: string,
+    error?: string | null,
   ) => {
     if (request.settled) return;
     request.settled = true;
@@ -216,7 +260,7 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     } else {
       sendJSON(client, { type, requestId: request.requestId, sampleRate: request.sampleRate, voiceId: request.voiceId });
     }
-    void recordUsage(request, status, error || null);
+    void recordUsage(request, status, closedReason, error || null);
   };
 
   const runSingleSpeak = async (item: QueuedSpeakPayload) => {
@@ -239,6 +283,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     }
 
     await ensureRuntimeVoiceCatalogLoaded();
+    if (client.readyState !== WebSocket.OPEN) {
+      return;
+    }
     const voiceId = resolveDoubaoVoiceId(sessionLanguage, item.speaker);
     const active: ActiveTtsRequest = {
       requestId: item.requestId,
@@ -293,15 +340,20 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       if (active.settled) return;
       active.upstreamSessionId = summary.sessionId || summary.requestId;
       active.usageCharacters = summary.usageCharacters;
-      settleRequest(active, 'success', 'done');
+      settleRequest(active, 'success', 'done', 'completed');
     } catch (error) {
       if (active.settled) return;
-      console.error('[Interview TTS WS] Doubao stream failed:', error instanceof Error ? error.message : error);
+      const outcome = resolveTtsSettlementOnEvent(
+        'upstream_error',
+        error instanceof Error ? error.message : '豆包 TTS 生成失败',
+      );
+      console.error('[Interview TTS WS] Doubao stream failed:', outcome.errorMessage);
       settleRequest(
         active,
-        'error',
-        'error',
-        error instanceof Error ? error.message : '豆包 TTS 生成失败',
+        outcome.status,
+        outcome.frameType,
+        outcome.closedReason,
+        outcome.errorMessage,
       );
     }
   };
@@ -356,8 +408,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
         }
         if (activeRequest) {
           const target = activeRequest;
+          const outcome = resolveTtsSettlementOnEvent('client_cancelled');
           target.abortController.abort(new Error('TTS cancelled by client'));
-          settleRequest(target, 'success', 'cancelled');
+          settleRequest(target, outcome.status, outcome.frameType, outcome.closedReason, outcome.errorMessage);
         }
         return;
       }
@@ -369,8 +422,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       }
       if (activeRequest && activeRequest.requestId === targetId) {
         const target = activeRequest;
+        const outcome = resolveTtsSettlementOnEvent('client_cancelled');
         target.abortController.abort(new Error('TTS cancelled by client'));
-        settleRequest(target, 'success', 'cancelled');
+        settleRequest(target, outcome.status, outcome.frameType, outcome.closedReason, outcome.errorMessage);
       }
       return;
     }
@@ -427,8 +481,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     speakQueue.length = 0;
     if (activeRequest) {
       const target = activeRequest;
+      const outcome = resolveTtsSettlementOnEvent('client_disconnected');
       target.abortController.abort(new Error('TTS client disconnected'));
-      settleRequest(target, 'error', 'error', 'TTS 客户端连接已关闭');
+      settleRequest(target, outcome.status, outcome.frameType, outcome.closedReason, outcome.errorMessage);
     }
   });
 
@@ -436,8 +491,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     speakQueue.length = 0;
     if (activeRequest) {
       const target = activeRequest;
+      const outcome = resolveTtsSettlementOnEvent('client_socket_error');
       target.abortController.abort(error);
-      settleRequest(target, 'error', 'error', error instanceof Error ? error.message : 'TTS 客户端连接失败');
+      settleRequest(target, outcome.status, outcome.frameType, outcome.closedReason, outcome.errorMessage);
     }
   });
 }
