@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { deleteAvatarFileBestEffort } from '@/lib/avatar-storage';
 import { resolveRegionKey, type RegionKey } from '@/lib/region-dna';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
@@ -152,12 +153,26 @@ export async function PATCH(request: NextRequest) {
       update.preferred_region = preferredRegion;
     }
 
+    let previousAvatarUrl: string | null = null;
+    if (hasAvatarUrl) {
+      const { data: existing } = await auth.client
+        .from('profiles')
+        .select('avatar_url')
+        .eq('id', auth.user.id)
+        .maybeSingle();
+      previousAvatarUrl = typeof existing?.avatar_url === 'string' ? existing.avatar_url : null;
+    }
+
     const { data, error } = await auth.client
       .from('profiles')
       .upsert(update, { onConflict: 'id' })
       .select('id,display_name,avatar_url,preferred_region,updated_at')
       .single();
     if (error) throw new Error(error.message);
+
+    if (hasAvatarUrl && previousAvatarUrl && previousAvatarUrl !== data.avatar_url) {
+      void deleteAvatarFileBestEffort(previousAvatarUrl, auth.user.id);
+    }
 
     return NextResponse.json({ data: profileData(data, auth.user.email || null), error: null });
   } catch (error) {
