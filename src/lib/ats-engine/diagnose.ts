@@ -5,6 +5,7 @@
 // without Supabase.
 
 import type { UserSegmentation } from '@/lib/user-segmentation';
+import type { AppLocale } from '@/lib/request-locale';
 import type { StageContext } from './score';
 import { buildResumeCorpus, splitSections, textEntries, type ResumeCorpus } from './corpus';
 import { analyzeFormat } from './format';
@@ -41,6 +42,7 @@ export interface DiagnoseInput {
   buffer: Uint8Array | null;
   /** Curated keywords captured earlier (LLM pass or a previous diagnosis) — reusing them keeps the scale identical. */
   keywords?: readonly JdKeyword[] | null;
+  locale?: AppLocale;
 }
 
 export interface DiagnoseResult extends AtsDiagnosis {
@@ -70,6 +72,7 @@ export function resolveKeywords(jdText: string, provided?: readonly JdKeyword[] 
 }
 
 export async function diagnoseResume(input: DiagnoseInput): Promise<DiagnoseResult> {
+  const locale: AppLocale = input.locale ?? 'en';
   const warnings: string[] = [];
   const corpus = buildResumeCorpus({
     parsedContent: input.resume.parsedContent,
@@ -86,9 +89,10 @@ export async function diagnoseResume(input: DiagnoseInput): Promise<DiagnoseResu
     headingCount: corpus.headingCount,
     careerStage: input.resume.segmentation?.careerStage,
     warnings,
+    locale,
   });
 
-  const impact = analyzeImpact(corpus.entries);
+  const impact = analyzeImpact(corpus.entries, locale);
   const score = scoreResume({
     corpus,
     keywords,
@@ -99,8 +103,9 @@ export async function diagnoseResume(input: DiagnoseInput): Promise<DiagnoseResu
     targetRegion: input.target.region,
     jdText: input.target.jdContent,
     segmentation: input.resume.segmentation,
+    locale,
   });
-  const suggestions = buildSuggestions(keywords, impact, format, score);
+  const suggestions = buildSuggestions(keywords, impact, format, score, locale);
 
   return {
     engine: { name: ATS_ENGINE_NAME, version: ATS_ENGINE_VERSION },
@@ -125,6 +130,7 @@ export interface DiagnoseGeneratedInput {
   segmentation?: StageContext;
   /** Format is a property of the uploaded file, not of the rewrite; reuse the "before" report so scores stay同口径. */
   format: FormatReport;
+  locale?: AppLocale;
 }
 
 /**
@@ -132,6 +138,7 @@ export interface DiagnoseGeneratedInput {
  * same format report (the file has not changed yet), same weights.
  */
 export function diagnoseGenerated(input: DiagnoseGeneratedInput): AtsDiagnosis {
+  const locale: AppLocale = input.locale ?? 'en';
   const text = renderForDiagnosis(input.resumeData);
   const { sections, headingCount } = splitSections(text);
   const corpus: ResumeCorpus = {
@@ -144,7 +151,7 @@ export function diagnoseGenerated(input: DiagnoseGeneratedInput): AtsDiagnosis {
     headingCount,
   };
   const keywords = input.keywords.length ? matchKeywords(corpus, input.keywords) : emptyKeywordReport();
-  const impact = analyzeImpact(corpus.entries);
+  const impact = analyzeImpact(corpus.entries, locale);
   const score = scoreResume({
     corpus,
     keywords,
@@ -155,6 +162,7 @@ export function diagnoseGenerated(input: DiagnoseGeneratedInput): AtsDiagnosis {
     targetRegion: input.target.region,
     jdText: input.target.jdContent,
     segmentation: input.segmentation,
+    locale,
   });
   return {
     engine: { name: ATS_ENGINE_NAME, version: ATS_ENGINE_VERSION },
@@ -163,7 +171,7 @@ export function diagnoseGenerated(input: DiagnoseGeneratedInput): AtsDiagnosis {
     format: input.format,
     impact,
     jdKeywords: [...input.keywords],
-    suggestions: buildSuggestions(keywords, impact, input.format, score),
+    suggestions: buildSuggestions(keywords, impact, input.format, score, locale),
   };
 }
 

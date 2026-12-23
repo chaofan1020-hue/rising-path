@@ -4,7 +4,8 @@ import type { UserSegmentation } from '@/lib/user-segmentation';
 import { getAuthContext, unauthorizedResponse, type AuthContext } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
-import { CreditBalanceError, creditResponse, withCreditCharge } from '@/lib/credits';
+import { CreditBalanceError, creditMessageForCode, creditResponse, withCreditCharge } from '@/lib/credits';
+import { pickLocale, resolveRequestLocale, type AppLocale } from '@/lib/request-locale';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import {
   OPTIMIZED_RESUME_RESPONSE_SCHEMA,
@@ -31,17 +32,22 @@ import {
 } from '@/lib/ats-optimize-stream';
 
 // 地区名称映射
-const REGION_NAMES: Record<string, string> = {
-  'us': '美国',
-  'uk': '英国',
-  'sg': '新加坡',
-  'hk': '香港',
-  'au': '澳大利亚',
-  'ca': '加拿大',
-  'eu': '欧洲',
-  'cn': '中国内地',
-  'jp': '日本',
+const REGION_NAMES: Record<string, { en: string; 'zh-TW': string; 'zh-CN': string }> = {
+  us: { en: 'United States', 'zh-TW': '美國', 'zh-CN': '美国' },
+  uk: { en: 'United Kingdom', 'zh-TW': '英國', 'zh-CN': '英国' },
+  sg: { en: 'Singapore', 'zh-TW': '新加坡', 'zh-CN': '新加坡' },
+  hk: { en: 'Hong Kong', 'zh-TW': '香港', 'zh-CN': '香港' },
+  au: { en: 'Australia', 'zh-TW': '澳洲', 'zh-CN': '澳大利亚' },
+  ca: { en: 'Canada', 'zh-TW': '加拿大', 'zh-CN': '加拿大' },
+  eu: { en: 'Europe', 'zh-TW': '歐洲', 'zh-CN': '欧洲' },
+  cn: { en: 'Mainland China', 'zh-TW': '中國大陸', 'zh-CN': '中国内地' },
+  jp: { en: 'Japan', 'zh-TW': '日本', 'zh-CN': '日本' },
 };
+
+function localizedRegionName(region: string, locale: AppLocale): string {
+  const entry = REGION_NAMES[region.toLowerCase()];
+  return entry ? pickLocale(locale, entry) : region;
+}
 
 function positiveInteger(value: unknown): number | null {
   if (value === undefined || value === null || value === '') return null;
@@ -94,6 +100,7 @@ interface OptimizeDiagnosisTarget {
 interface OptimizeRunContext {
   auth: AuthContext;
   client: AuthContext['client'];
+  locale: AppLocale;
   resume: ConfirmedResume;
   targetJob: OptimizeTargetJob | null;
   targetCompany: string;
@@ -122,7 +129,10 @@ class OptimizeRequestError extends Error {
   }
 }
 
-async function toStreamErrorEvent(error: unknown): Promise<{ error: string; status: number; code?: string }> {
+async function toStreamErrorEvent(
+  error: unknown,
+  locale: AppLocale,
+): Promise<{ error: string; status: number; code?: string }> {
   if (error instanceof OptimizeRequestError) {
     return {
       error: error.message,
@@ -132,12 +142,19 @@ async function toStreamErrorEvent(error: unknown): Promise<{ error: string; stat
   }
   if (error instanceof CreditBalanceError) {
     return {
-      error: error.message,
+      error: creditMessageForCode(error.code, locale),
       status: error.status,
       code: error.code,
     };
   }
-  return { error: '简历优化失败', status: 500 };
+  return {
+    error: pickLocale(locale, {
+      en: 'Resume optimization failed',
+      'zh-TW': '履歷優化失敗',
+      'zh-CN': '简历优化失败',
+    }),
+    status: 500,
+  };
 }
 
 function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResumeData {
@@ -188,18 +205,29 @@ function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResu
 }
 
 export async function POST(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
     const client = auth.client;
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const stream = wantsAtsOptimizeStream({ acceptHeader: request.headers.get('accept'), body });
     const resumeId = body?.resumeId;
     const jobId = body?.jobId === undefined || body?.jobId === null || body?.jobId === ''
       ? null
       : positiveInteger(body.jobId);
     if (body?.jobId !== undefined && body?.jobId !== null && body?.jobId !== '' && jobId === null) {
-      return NextResponse.json({ error: '目标岗位 ID 无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid target job ID',
+            'zh-TW': '目標職位 ID 無效',
+            'zh-CN': '目标岗位 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     let targetCompany = textValue(body?.targetCompany);
@@ -208,7 +236,7 @@ export async function POST(request: NextRequest) {
     const suggestions = textValue(body?.suggestions);
     let jdContent = textValue(body?.jdContent);
 
-    const resumeAccess = await requireConfirmedResume(client, resumeId, auth.user.id);
+    const resumeAccess = await requireConfirmedResume(client, resumeId, auth.user.id, locale);
     if (!resumeAccess.ok) {
       return NextResponse.json({ error: resumeAccess.error }, { status: resumeAccess.status });
     }
@@ -226,7 +254,18 @@ export async function POST(request: NextRequest) {
         .eq('is_active', true)
         .maybeSingle();
       if (error) throw new Error(`查询目标岗位失败: ${error.message}`);
-      if (!data) return NextResponse.json({ error: '目标岗位不存在或已下架' }, { status: 404 });
+      if (!data) {
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Target job not found or no longer active',
+              'zh-TW': '目標職位不存在或已下架',
+              'zh-CN': '目标岗位不存在或已下架',
+            }),
+          },
+          { status: 404 },
+        );
+      }
       targetJob = data;
       targetCompany ||= textValue(data.company);
       targetPosition ||= textValue(data.title);
@@ -235,7 +274,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (!targetPosition) {
-      return NextResponse.json({ error: '目标岗位不能为空' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Target position is required',
+            'zh-TW': '目標職位不能為空',
+            'zh-CN': '目标岗位不能为空',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     // AI optimization
@@ -255,6 +303,7 @@ export async function POST(request: NextRequest) {
     const context: OptimizeRunContext = {
       auth,
       client,
+      locale,
       resume,
       targetJob,
       targetCompany,
@@ -289,9 +338,17 @@ export async function POST(request: NextRequest) {
           .catch(async (error) => {
             console.error('Optimization stream error:', error);
             try {
-              emit({ type: 'error', ...(await toStreamErrorEvent(error)) });
+              emit({ type: 'error', ...(await toStreamErrorEvent(error, locale)) });
             } catch {
-              emit({ type: 'error', error: '简历优化失败', status: 500 });
+              emit({
+                type: 'error',
+                error: pickLocale(locale, {
+                  en: 'Resume optimization failed',
+                  'zh-TW': '履歷優化失敗',
+                  'zh-CN': '简历优化失败',
+                }),
+                status: 500,
+              });
             }
           })
           .finally(() => {
@@ -316,11 +373,17 @@ export async function POST(request: NextRequest) {
     if (error instanceof OptimizeRequestError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    const creditErr = creditResponse(error);
+    const creditErr = creditResponse(error, locale);
     if (creditErr) return creditErr;
     return NextResponse.json(
-      { error: '简历优化失败' },
-      { status: 500 }
+      {
+        error: pickLocale(locale, {
+          en: 'Resume optimization failed',
+          'zh-TW': '履歷優化失敗',
+          'zh-CN': '简历优化失败',
+        }),
+      },
+      { status: 500 },
     );
   }
 }
@@ -328,13 +391,19 @@ export async function POST(request: NextRequest) {
 // Shared optimization body for both the legacy JSON response and the SSE stream.
 async function runOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStreamEmit) {
   const labelTarget = [context.targetCompany, context.targetPosition].filter(Boolean).join(' · ');
+  const baseLabel = pickLocale(context.locale, {
+    en: 'ATS Resume Optimization',
+    'zh-TW': 'ATS 履歷優化',
+    'zh-CN': 'ATS 简历优化',
+  });
   return withCreditCharge(
     {
       userId: context.auth.user.id,
       metric: 'resume_optimize',
       bizType: 'resume',
       bizId: context.resume.id,
-      reason: labelTarget ? `ATS 简历优化 · ${labelTarget}` : 'ATS 简历优化',
+      reason: labelTarget ? `${baseLabel} · ${labelTarget}` : baseLabel,
+      locale: context.locale,
       metadata: {
         resume_id: context.resume.id,
         job_id: context.targetJob?.id || null,
@@ -348,7 +417,7 @@ async function runOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStream
 
 async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStreamEmit) {
   const {
-    auth, client, resume, targetJob, targetCompany, targetPosition, targetRegion, jdContent, suggestions,
+    auth, client, locale, resume, targetJob, targetCompany, targetPosition, targetRegion, jdContent, suggestions,
     resumeContent, originalData, focusKeywords, diagnosisTarget, resumeBytes, llmClient,
   } = context;
   const channel = emit ? createAtsOptimizeStreamChannel({ emit }) : null;
@@ -369,6 +438,7 @@ async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeSt
     },
     target: diagnosisTarget,
     buffer: await resumeBytes,
+    locale,
   });
   const jdKeywords: JdKeyword[] = beforeDiagnosis.jdKeywords;
 
@@ -377,8 +447,8 @@ async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeSt
   const seg = resume.segmentation as UserSegmentation | null;
   const regionKey = resolveRegionKey(targetRegion) || seg?.regions?.[0] || null;
   const regionSection = regionKey
-    ? `\n\n${buildRegionBlock(regionKey, 'zh')}\n请严格遵循上述地区规则优化简历写法与内容取舍。`
-    : (targetRegion ? `\n\n目标地区：${REGION_NAMES[targetRegion] || targetRegion}\n请考虑该地区的招聘习惯和用语习惯进行优化。` : '');
+    ? `\n\n${buildRegionBlock(regionKey, locale === 'en' ? 'en' : 'zh')}\n请严格遵循上述地区规则优化简历写法与内容取舍。`
+    : (targetRegion ? `\n\n目标地区：${localizedRegionName(targetRegion, locale)}\n请考虑该地区的招聘习惯和用语习惯进行优化。` : '');
 
   // 候选人分层上下文（让 ATS 优化按层级差异化：低年级重课程项目，社招重业务 impact）
   const stageTips: Record<string, string> = {
@@ -426,6 +496,12 @@ async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeSt
     priority_keywords: focusKeywords,
   });
 
+  const explanationLanguageRule = pickLocale(locale, {
+    en: 'UI explanation language: Write every change_items[].title and change_items[].rationale in natural English, while keeping the optimized resume body (name, summary, skills, experience, education, projects, certifications, change_items[].before, change_items[].after) strictly in the original resume\'s own language.',
+    'zh-TW': '介面說明語言：請使用繁體中文撰寫每條 change_items[].title 與 change_items[].rationale；同時優化後的履歷正文（name、summary、skills、experience、education、projects、certifications、change_items[].before、change_items[].after）必須嚴格保持與原履歷相同的語言。',
+    'zh-CN': '界面说明语言：请使用简体中文撰写每条 change_items[].title 与 change_items[].rationale；同时优化后的简历正文（name、summary、skills、experience、education、projects、certifications、change_items[].before、change_items[].after）必须严格保持与原简历相同的语言。',
+  });
+
   const prompt = `你是一个专业的简历优化专家，擅长针对ATS（Applicant Tracking System）系统优化简历。
 
  请根据以下信息优化简历：
@@ -448,7 +524,8 @@ ${suggestionsSection}
 
 ${diagnosisSection}
 
- 重要：请保持与原简历相同的语言！如果原简历是中文，则优化后的简历全部使用中文；如果原简历是英文，则优化后的简历全部使用英文。
+ 重要：请保持与原简历相同的语言！如果原简历是中文，则优化后的简历正文全部使用中文；如果原简历是英文，则优化后的简历正文全部使用英文。
+ ${explanationLanguageRule}
 
 请优化简历并以JSON格式输出，格式如下：
 {
@@ -548,7 +625,14 @@ ${diagnosisSection}
     parsed = parseOptimizedResume(optimizedContent);
   } catch (error) {
     console.error('Invalid optimized resume response:', error);
-    throw new OptimizeRequestError('AI返回的简历优化结果格式无效，请重试', 502);
+    throw new OptimizeRequestError(
+      pickLocale(locale, {
+        en: 'AI returned an invalid optimization format. Please try again.',
+        'zh-TW': 'AI 回傳的履歷優化結果格式無效，請重試',
+        'zh-CN': 'AI返回的简历优化结果格式无效，请重试',
+      }),
+      502,
+    );
   }
 
   // 检测语言：检查内容中是否主要是英文字符
@@ -571,6 +655,7 @@ ${diagnosisSection}
       jdKeywords: item.jd_keywords || [],
     })),
     jdKeywords,
+    locale,
   );
 
   const textToCheck = `${resumeData.name} ${resumeData.summary} ${resumeData.skills.join(' ')}`;
@@ -587,6 +672,7 @@ ${diagnosisSection}
     keywords: jdKeywords,
     segmentation: (resume.segmentation || null) as UserSegmentation | null,
     format: beforeDiagnosis.format,
+    locale,
   });
   const snapshot = buildSnapshot({
     engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
@@ -657,9 +743,10 @@ ${diagnosisSection}
 }
 
 export async function GET(request: NextRequest) {
+  const locale = resolveRequestLocale(request, request.nextUrl.searchParams.get('locale'));
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const resumeIdValue = request.nextUrl.searchParams.get('resumeId');
     const jobIdValue = request.nextUrl.searchParams.get('jobId');
@@ -670,10 +757,28 @@ export async function GET(request: NextRequest) {
     const requestedLimit = limitValue ? positiveInteger(limitValue) : 20;
     const requestedOffset = offsetValue ? nonNegativeInteger(offsetValue) : 0;
     if ((resumeIdValue && resumeId === null) || (jobIdValue && jobId === null)) {
-      return NextResponse.json({ error: '简历 ID 或岗位 ID 无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid resume ID or job ID',
+            'zh-TW': '履歷 ID 或職位 ID 無效',
+            'zh-CN': '简历 ID 或岗位 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
     if (requestedLimit === null || requestedLimit > 20 || requestedOffset === null) {
-      return NextResponse.json({ error: '分页参数无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid pagination parameters',
+            'zh-TW': '分頁參數無效',
+            'zh-CN': '分页参数无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
     const limit = requestedLimit;
     const offset = requestedOffset;
@@ -768,23 +873,43 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ optimizations, hasMore });
   } catch (error) {
     console.error('Error fetching resume optimizations:', error);
-    return NextResponse.json({ error: '读取简历优化历史失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to load resume optimization history',
+          'zh-TW': '讀取履歷優化歷史失敗',
+          'zh-CN': '读取简历优化历史失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 export async function PATCH(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const optimizationId = positiveInteger(body?.optimizationId);
     const parsed = optimizedResumeSchema.omit({ change_items: true }).safeParse(body?.resumeData);
     const changeItems = body?.changeItems === undefined
       ? null
       : optimizationChangeStateSchema.array().max(12).safeParse(body.changeItems);
     if (optimizationId === null || !parsed.success || (changeItems && !changeItems.success)) {
-      return NextResponse.json({ error: '优化版本或简历内容无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid optimization version or resume content',
+            'zh-TW': '優化版本或履歷內容無效',
+            'zh-CN': '优化版本或简历内容无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const updates: Record<string, unknown> = {
@@ -809,19 +934,39 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ optimization: data });
   } catch (error) {
     console.error('Error updating resume optimization:', error);
-    return NextResponse.json({ error: '保存简历优化版本失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to save resume optimization version',
+          'zh-TW': '儲存履歷優化版本失敗',
+          'zh-CN': '保存简历优化版本失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }
 
 export async function DELETE(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const optimizationId = positiveInteger(body?.optimizationId);
     if (optimizationId === null) {
-      return NextResponse.json({ error: '优化版本 ID 无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid optimization ID',
+            'zh-TW': '優化版本 ID 無效',
+            'zh-CN': '优化版本 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const { error } = await auth.client
@@ -834,6 +979,15 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ success: true, optimization_id: optimizationId });
   } catch (error) {
     console.error('Error deleting resume optimization:', error);
-    return NextResponse.json({ error: '删除简历优化版本失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to delete resume optimization version',
+          'zh-TW': '刪除履歷優化版本失敗',
+          'zh-CN': '删除简历优化版本失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

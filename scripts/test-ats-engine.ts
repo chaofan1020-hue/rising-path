@@ -559,7 +559,11 @@ async function comparisonSuite() {
     assert.equal(cmp.original.match_score, 55, 'before must be weighted over the same 6 active dimensions');
     assert.equal(cmp.optimized.match_score, 89);
     assert.ok(cmp.optimized.match_score >= cmp.original.match_score, 'overall must never drop when every sub-score improves or holds');
-    assert.ok(cmp.summary.includes('55 → 89（+34）'), `unexpected summary: ${cmp.summary}`);
+    assert.ok(cmp.summary.includes('55 → 89 (+34)'), `unexpected EN summary: ${cmp.summary}`);
+    const cmpZh = comparisonFromScores(before, after, 'senior', 'zh-CN');
+    assert.ok(cmpZh.summary.includes('55 → 89（+34）'), `unexpected zh-CN summary: ${cmpZh.summary}`);
+    const cmpTw = comparisonFromScores(before, after, 'senior', 'zh-TW');
+    assert.ok(cmpTw.summary.includes('ATS 總分 55 → 89（+34）'), `unexpected zh-TW summary: ${cmpTw.summary}`);
   });
 
   await test('comparison: declined dimensions are reported honestly in summary and key_changes', () => {
@@ -581,8 +585,11 @@ async function comparisonSuite() {
     const cmp = comparisonFromScores(makeScore(92, 74), makeScore(89, 57), 'senior');
     assert.equal(cmp.original.match_score, 92);
     assert.equal(cmp.optimized.match_score, 89);
-    assert.ok(cmp.summary.includes('主要下滑在成果量化 -17'), `declined dimension must appear in summary: ${cmp.summary}`);
-    assert.ok(cmp.key_changes.includes('成果量化 -17'), `declined dimension must appear in key_changes: ${cmp.key_changes.join(', ')}`);
+    assert.ok(cmp.summary.includes('Impact Quantification -17'), `declined dimension must appear in EN summary: ${cmp.summary}`);
+    assert.ok(cmp.key_changes.includes('Impact Quantification -17'), `declined dimension must appear in EN key_changes: ${cmp.key_changes.join(', ')}`);
+    const cmpZh = comparisonFromScores(makeScore(92, 74), makeScore(89, 57), 'senior', 'zh-CN');
+    assert.ok(cmpZh.summary.includes('主要下滑在成果量化 -17'), `declined dimension must appear in zh-CN summary: ${cmpZh.summary}`);
+    assert.ok(cmpZh.key_changes.includes('成果量化 -17'), `declined dimension must appear in zh-CN key_changes: ${cmpZh.key_changes.join(', ')}`);
   });
 }
 

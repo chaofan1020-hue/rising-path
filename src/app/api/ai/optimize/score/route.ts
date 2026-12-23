@@ -4,6 +4,7 @@ import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { creditResponse, withCreditCharge } from '@/lib/credits';
+import { pickLocale, resolveRequestLocale, type AppLocale } from '@/lib/request-locale';
 import {
   OPTIMIZATION_SCORE_RESPONSE_SCHEMA,
   parseOptimizationScoreComparison,
@@ -56,6 +57,7 @@ function engineComparison(
   originalData: OptimizedResumeLike | null,
   optimizedContent: OptimizedResumeLike,
   snapshot: AtsSnapshot,
+  locale: AppLocale,
 ) {
   const target = snapshot.target;
   const stage = { careerStage: snapshot.careerStage || null };
@@ -67,12 +69,13 @@ function engineComparison(
     corpus: beforeCorpus,
     keywords: matchKeywords(beforeCorpus, snapshot.jdKeywords),
     format: snapshot.format,
-    impact: analyzeImpact(beforeCorpus.entries),
+    impact: analyzeImpact(beforeCorpus.entries, locale),
     jdKeywords: snapshot.jdKeywords,
     targetPosition: target.position,
     targetRegion: target.region,
     jdText: target.jdContent,
     segmentation: stage,
+    locale,
   });
   // Legacy rows without `original_data` whose single-line `original_content` lost section
   // headings fall back to `snapshot.before` (which was scored with `resume.profile` intact).
@@ -88,8 +91,9 @@ function engineComparison(
     keywords: snapshot.jdKeywords,
     segmentation: stage,
     format: snapshot.format,
+    locale,
   });
-  return comparisonFromScores(beforeScore, after.score, snapshot.careerStage);
+  return comparisonFromScores(beforeScore, after.score, snapshot.careerStage, locale);
 }
 
 function asSnapshot(value: unknown): AtsSnapshot | null {
@@ -97,14 +101,25 @@ function asSnapshot(value: unknown): AtsSnapshot | null {
 }
 
 export async function POST(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const optimizationId = positiveInteger(body?.optimizationId);
     if (optimizationId === null) {
-      return NextResponse.json({ error: '优化版本 ID 无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid optimization ID',
+            'zh-TW': '優化版本 ID 無效',
+            'zh-CN': '优化版本 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const { data: optimization, error: optimizationError } = await loadOptimization(
@@ -113,7 +128,16 @@ export async function POST(request: NextRequest) {
       auth.user.id,
     );
     if (optimizationError || !optimization) {
-      return NextResponse.json({ error: '优化版本不存在或无权访问' }, { status: 404 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Optimization version not found or access denied',
+            'zh-TW': '優化版本不存在或無權存取',
+            'zh-CN': '优化版本不存在或无权访问',
+          }),
+        },
+        { status: 404 },
+      );
     }
 
     const snapshot = asSnapshot((optimization as Record<string, unknown>).diagnosis);
@@ -126,7 +150,7 @@ export async function POST(request: NextRequest) {
       || (optimization as Record<string, unknown>).optimized_content || {}) as OptimizedResumeLike;
 
     if (snapshot && snapshot.jdKeywords.length) {
-      const comparison = engineComparison(originalContent, originalData, optimizedContent, snapshot);
+      const comparison = engineComparison(originalContent, originalData, optimizedContent, snapshot, locale);
       const { error: updateError } = await auth.client
         .from('resume_optimizations')
         .update({
@@ -158,7 +182,18 @@ export async function POST(request: NextRequest) {
         .eq('id', row.job_id as number)
         .maybeSingle();
       if (jobError) throw new Error(`查询评分岗位失败: ${jobError.message}`);
-      if (!job) return NextResponse.json({ error: '目标岗位不存在' }, { status: 404 });
+      if (!job) {
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Target job not found',
+              'zh-TW': '目標職位不存在',
+              'zh-CN': '目标岗位不存在',
+            }),
+          },
+          { status: 404 },
+        );
+      }
       jobContent = JSON.stringify({
         title: job.title,
         company: job.company,
@@ -173,6 +208,12 @@ export async function POST(request: NextRequest) {
         region: row.target_region,
       }, null, 2);
     }
+
+    const outputLangInstruction = pickLocale(locale, {
+      en: '7. Write summary and key_changes in natural English.',
+      'zh-TW': '7. 請使用繁體中文輸出 summary 和 key_changes。',
+      'zh-CN': '7. 请使用简体中文输出 summary 和 key_changes。',
+    });
 
     const client = createTextProviderClient({ requestHeaders: request.headers });
     const prompt = `请用完全相同的评分标准，对比同一候选人的原始简历和优化后简历与目标岗位的匹配度。
@@ -193,6 +234,7 @@ ${JSON.stringify(optimizedContent, null, 2)}
 4. summary 解释优化是否带来真实、可验证的提升；如果没有提升也要明确说明。
 5. key_changes 只写优化前后实际可见且与岗位相关的变化。
 6. 只输出评分结果对象，不要输出 original_resume、optimized_resume 或任何简历原文内容。
+${outputLangInstruction}
 
 只返回 JSON，不要其他说明文字。`;
 
@@ -202,7 +244,12 @@ ${JSON.stringify(optimizedContent, null, 2)}
         metric: 'resume_score',
         bizType: 'resume_optimization',
         bizId: optimizationId,
-        reason: 'ATS 简历评分对比',
+        reason: pickLocale(locale, {
+          en: 'ATS Resume Score Comparison',
+          'zh-TW': 'ATS 履歷評分對比',
+          'zh-CN': 'ATS 简历评分对比',
+        }),
+        locale,
         metadata: { optimization_id: optimizationId },
       },
       async () => {
@@ -259,11 +306,29 @@ ${JSON.stringify(optimizedContent, null, 2)}
     });
   } catch (error) {
     console.error('Optimization score comparison error:', error);
-    const creditErr = creditResponse(error);
+    const creditErr = creditResponse(error, locale);
     if (creditErr) return creditErr;
     if (error instanceof Error && error.message === 'SCORE_INVALID_JSON') {
-      return NextResponse.json({ error: 'AI返回的评分对比格式无效，请重试' }, { status: 502 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'AI returned an invalid score comparison format. Please try again.',
+            'zh-TW': 'AI 回傳的評分對比格式無效，請重試',
+            'zh-CN': 'AI返回的评分对比格式无效，请重试',
+          }),
+        },
+        { status: 502 },
+      );
     }
-    return NextResponse.json({ error: '计算优化前后评分失败' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to calculate score comparison',
+          'zh-TW': '計算優化前後評分失敗',
+          'zh-CN': '计算优化前后评分失败',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

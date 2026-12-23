@@ -5,9 +5,10 @@
 // format report (a property of the uploaded file, not of the rewrite), the target, the career
 // stage, and the two outcomes for display.
 
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 import type { AtsScore, DimensionKey, FormatReport, JdKeyword } from './types';
 import type { FlaggedChange } from './verify';
-import { pickWeights } from './score';
+import { dimensionLabel, pickWeights } from './score';
 import type { OptimizationScoreComparison } from '@/lib/optimization-score-contract';
 
 export interface AtsSnapshot {
@@ -101,6 +102,7 @@ export function comparisonFromScores(
   before: AtsScore,
   after: AtsScore,
   careerStage?: string | null,
+  locale: AppLocale = 'en',
 ): OptimizationScoreComparison {
   const beforeBreakdown = scoreBreakdown(before);
   const afterBreakdown = scoreBreakdown(after);
@@ -117,31 +119,44 @@ export function comparisonFromScores(
   const delta = afterOverall - beforeOverall;
   const deltaText = `${delta >= 0 ? '+' : ''}${delta}`;
 
-  const diffs: DimensionDelta[] = activeKeys.map((key) => {
-    const meta = after.dimensions.find((item) => item.key === key)
-      || before.dimensions.find((item) => item.key === key);
-    return {
-      key,
-      label: meta?.label || key,
-      delta: (afterBreakdown[key] ?? 0) - (beforeBreakdown[key] ?? 0),
-    };
-  });
+  const diffs: DimensionDelta[] = activeKeys.map((key) => ({
+    key,
+    label: dimensionLabel(key, locale),
+    delta: (afterBreakdown[key] ?? 0) - (beforeBreakdown[key] ?? 0),
+  }));
   const improved = diffs.filter((item) => item.delta > 0).sort((a, b) => b.delta - a.delta);
   const declined = diffs.filter((item) => item.delta < 0).sort((a, b) => a.delta - b.delta);
 
+  const sep = locale === 'en' ? ', ' : '、';
   let summary: string;
   if (improved.length && declined.length) {
-    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join('、');
-    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join('、');
-    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），提升在${up}；下滑在${down}。`;
+    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join(sep);
+    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join(sep);
+    summary = pickLocale(locale, {
+      en: `ATS score ${beforeOverall} → ${afterOverall} (${deltaText}); gains in ${up}, declines in ${down}.`,
+      'zh-TW': `ATS 總分 ${beforeOverall} → ${afterOverall}（${deltaText}），提升在${up}；下滑在${down}。`,
+      'zh-CN': `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），提升在${up}；下滑在${down}。`,
+    });
   } else if (improved.length) {
-    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join('、');
-    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要提升在${up}。`;
+    const up = improved.slice(0, 2).map((item) => `${item.label} +${item.delta}`).join(sep);
+    summary = pickLocale(locale, {
+      en: `ATS score ${beforeOverall} → ${afterOverall} (${deltaText}), driven primarily by ${up}.`,
+      'zh-TW': `ATS 總分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要提升在${up}。`,
+      'zh-CN': `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要提升在${up}。`,
+    });
   } else if (declined.length) {
-    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join('、');
-    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要下滑在${down}。`;
+    const down = declined.slice(0, 2).map((item) => `${item.label} ${item.delta}`).join(sep);
+    summary = pickLocale(locale, {
+      en: `ATS score ${beforeOverall} → ${afterOverall} (${deltaText}), with declines in ${down}.`,
+      'zh-TW': `ATS 總分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要下滑在${down}。`,
+      'zh-CN': `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），主要下滑在${down}。`,
+    });
   } else {
-    summary = `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），各维度得分暂无可验证变化。`;
+    summary = pickLocale(locale, {
+      en: `ATS score ${beforeOverall} → ${afterOverall} (${deltaText}), with no verifiable change across dimensions.`,
+      'zh-TW': `ATS 總分 ${beforeOverall} → ${afterOverall}（${deltaText}），各維度得分暫無可驗證變化。`,
+      'zh-CN': `ATS 总分 ${beforeOverall} → ${afterOverall}（${deltaText}），各维度得分暂无可验证变化。`,
+    });
   }
 
   const keyChanges = [...improved, ...declined]

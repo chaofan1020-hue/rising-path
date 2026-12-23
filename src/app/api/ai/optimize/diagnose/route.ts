@@ -7,6 +7,7 @@ import { resolveRegionKey } from '@/lib/region-dna';
 import type { UserSegmentation } from '@/lib/user-segmentation';
 import { diagnoseResume } from '@/lib/ats-engine/diagnose';
 import type { JdKeyword } from '@/lib/ats-engine/types';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 // Deterministic ATS diagnosis: no model call, no credit spend, and the same resume + JD always
 // produces the same numbers. The file bytes are downloaded here (not inside the engine) so the
@@ -53,24 +54,44 @@ async function readResumeBytes(fileKey: string): Promise<Uint8Array | null> {
 }
 
 export async function POST(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const resumeId = positiveInteger(body?.resumeId);
     if (resumeId === null) {
-      return NextResponse.json({ error: '简历 ID 无效' }, { status: 404 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid resume ID',
+            'zh-TW': '履歷 ID 無效',
+            'zh-CN': '简历 ID 无效',
+          }),
+        },
+        { status: 404 },
+      );
     }
     const jobIdValue = body?.jobId;
     const jobId = jobIdValue === undefined || jobIdValue === null || jobIdValue === ''
       ? null
       : positiveInteger(jobIdValue);
     if (jobIdValue !== undefined && jobIdValue !== null && jobIdValue !== '' && jobId === null) {
-      return NextResponse.json({ error: '目标岗位 ID 无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Invalid target job ID',
+            'zh-TW': '目標職位 ID 無效',
+            'zh-CN': '目标岗位 ID 无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
-    const access = await requireConfirmedResume(auth.client, resumeId, auth.user.id);
+    const access = await requireConfirmedResume(auth.client, resumeId, auth.user.id, locale);
     if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
     const resume = access.resume;
 
@@ -87,7 +108,18 @@ export async function POST(request: NextRequest) {
         .eq('is_active', true)
         .maybeSingle();
       if (error) throw new Error(`查询诊断岗位失败: ${error.message}`);
-      if (!data) return NextResponse.json({ error: '目标岗位不存在或已下架' }, { status: 404 });
+      if (!data) {
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Target job not found or no longer active',
+              'zh-TW': '目標職位不存在或已下架',
+              'zh-CN': '目标岗位不存在或已下架',
+            }),
+          },
+          { status: 404 },
+        );
+      }
       position ||= textValue(data.title);
       company ||= textValue(data.company);
       region ||= textValue(data.region);
@@ -95,7 +127,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (!position) {
-      return NextResponse.json({ error: '目标岗位不能为空' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Target position is required',
+            'zh-TW': '目標職位不能為空',
+            'zh-CN': '目标岗位不能为空',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const segmentation = (resume.segmentation && typeof resume.segmentation === 'object')
@@ -118,6 +159,7 @@ export async function POST(request: NextRequest) {
       target: { jobId, position, company, region, jdContent },
       buffer,
       keywords: curatedKeywords(body?.keywords),
+      locale,
     });
 
     const softCount = diagnosis.keywords.soft.total;
@@ -150,6 +192,15 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('[ats-diagnose] failed:', error);
-    return NextResponse.json({ error: '简历诊断失败，请稍后重试' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Resume diagnosis failed. Please try again later.',
+          'zh-TW': '履歷診斷失敗，請稍後重試',
+          'zh-CN': '简历诊断失败，请稍后重试',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

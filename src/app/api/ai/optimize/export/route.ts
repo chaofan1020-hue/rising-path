@@ -5,6 +5,7 @@ import {
   resumeToDocx, resumeToMarkdown, resumeToPlainText, safeExportName,
   type OptimizedResumeLike,
 } from '@/lib/ats-engine/render';
+import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
 // Export the resume the user is actually looking at.
 //
@@ -42,14 +43,25 @@ function contentDisposition(name: string, extension: string): string {
 }
 
 export async function POST(request: NextRequest) {
+  let locale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, locale);
 
     const body = await request.json();
+    locale = resolveRequestLocale(request, body?.locale);
     const format = body?.format;
     if (!isFormat(format)) {
-      return NextResponse.json({ error: '不支持的导出格式，仅支持 docx / md / txt' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Unsupported export format. Only docx, md, and txt are supported.',
+            'zh-TW': '不支援的匯出格式，僅支援 docx / md / txt',
+            'zh-CN': '不支持的导出格式，仅支持 docx / md / txt',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     let data: OptimizedResumeLike | null = null;
@@ -58,13 +70,31 @@ export async function POST(request: NextRequest) {
     if (body?.resumeData !== undefined && body?.resumeData !== null) {
       const parsed = optimizedResumeSchema.omit({ change_items: true }).safeParse(body.resumeData);
       if (!parsed.success) {
-        return NextResponse.json({ error: '要导出的简历内容格式无效' }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Invalid resume content format for export',
+              'zh-TW': '要匯出的履歷內容格式無效',
+              'zh-CN': '要导出的简历内容格式无效',
+            }),
+          },
+          { status: 400 },
+        );
       }
       data = parsed.data as OptimizedResumeLike;
     } else {
       const optimizationId = positiveInteger(body?.optimizationId);
       if (optimizationId === null) {
-        return NextResponse.json({ error: '必须提供优化版本 ID 或简历内容' }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Either optimizationId or resumeData is required',
+              'zh-TW': '必須提供優化版本 ID 或履歷內容',
+              'zh-CN': '必须提供优化版本 ID 或简历内容',
+            }),
+          },
+          { status: 400 },
+        );
       }
       const { data: record, error } = await auth.client
         .from('resume_optimizations')
@@ -73,13 +103,31 @@ export async function POST(request: NextRequest) {
         .eq('user_id', auth.user.id)
         .single();
       if (error || !record) {
-        return NextResponse.json({ error: '优化版本不存在或无权访问' }, { status: 404 });
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Optimization version not found or access denied',
+              'zh-TW': '優化版本不存在或無權存取',
+              'zh-CN': '优化版本不存在或无权访问',
+            }),
+          },
+          { status: 404 },
+        );
       }
       const parsed = optimizedResumeSchema
         .omit({ change_items: true })
         .safeParse(record.reviewed_content || record.optimized_content);
       if (!parsed.success) {
-        return NextResponse.json({ error: '该优化版本的简历内容无法导出' }, { status: 422 });
+        return NextResponse.json(
+          {
+            error: pickLocale(locale, {
+              en: 'Resume content for this optimization version cannot be exported',
+              'zh-TW': '此優化版本的履歷內容無法匯出',
+              'zh-CN': '该优化版本的简历内容无法导出',
+            }),
+          },
+          { status: 422 },
+        );
       }
       data = parsed.data as OptimizedResumeLike;
       defaultName = [record.target_company, record.target_position].filter(Boolean).join('-');
@@ -104,6 +152,15 @@ export async function POST(request: NextRequest) {
     return new NextResponse(resumeToPlainText(data), { headers });
   } catch (error) {
     console.error('[ats-export] failed:', error);
-    return NextResponse.json({ error: '导出简历失败，请稍后重试' }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: pickLocale(locale, {
+          en: 'Failed to export resume. Please try again later.',
+          'zh-TW': '匯出履歷失敗，請稍後重試',
+          'zh-CN': '导出简历失败，请稍后重试',
+        }),
+      },
+      { status: 500 },
+    );
   }
 }

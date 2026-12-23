@@ -2,6 +2,7 @@
 // can actually verify". Deterministic text rules only — the point is to give the rewrite step a
 // concrete, checkable target ("this bullet has no number"), not to invent achievements.
 
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 import type { ImpactIssue, ImpactIssueKind, ImpactReport } from './types';
 import type { ResumeEntry } from './corpus';
 
@@ -47,8 +48,16 @@ function firstToken(text: string): string {
   return match ? match[0].toLowerCase() : '';
 }
 
-export function analyzeBullets(entries: readonly ResumeEntry[]): BulletAnalysis[] {
+export function analyzeBullets(
+  entries: readonly ResumeEntry[],
+  locale: AppLocale = 'en',
+): BulletAnalysis[] {
   const result: BulletAnalysis[] = [];
+  const untitled = pickLocale(locale, {
+    en: '(Untitled entry)',
+    'zh-TW': '（未命名條目）',
+    'zh-CN': '（未命名条目）',
+  });
   entries.forEach((entry) => {
     entry.bullets.forEach((bullet) => {
       const text = bullet.trim();
@@ -58,7 +67,7 @@ export function analyzeBullets(entries: readonly ResumeEntry[]): BulletAnalysis[
       const strongOpener = !weakOpener && STRONG_OPENERS.test(text);
       const vague = !VAGUE_BUT_QUANTIFIED_ALLOWED.test(text) && VAGUE.test(text);
       result.push({
-        entry: entry.heading || '（未命名条目）',
+        entry: entry.heading || untitled,
         section: entry.section,
         text,
         quantified,
@@ -78,8 +87,11 @@ function pct(part: number, total: number): number {
   return Math.round((part / total) * 1000) / 10;
 }
 
-export function analyzeImpact(entries: readonly ResumeEntry[]): ImpactReport {
-  const bullets = analyzeBullets(entries);
+export function analyzeImpact(
+  entries: readonly ResumeEntry[],
+  locale: AppLocale = 'en',
+): ImpactReport {
+  const bullets = analyzeBullets(entries, locale);
   const issues: ImpactIssue[] = [];
   const verbCounts = new Map<string, number>();
   bullets.forEach((bullet) => {
@@ -100,19 +112,40 @@ export function analyzeImpact(entries: readonly ResumeEntry[]): ImpactReport {
 
   bullets.forEach((bullet) => {
     if (!bullet.quantified) {
-      push(bullet, 'no_metric', '这条要点没有可验证的数字结果，ATS 与人看了都无法判断影响大小');
+      push(bullet, 'no_metric', pickLocale(locale, {
+        en: 'This bullet has no verifiable numeric outcome, making impact hard for both ATS and recruiters to gauge',
+        'zh-TW': '這條要點沒有可驗證的數字結果，ATS 與面試官都無法判斷影響大小',
+        'zh-CN': '这条要点没有可验证的数字结果，ATS 与人看了都无法判断影响大小',
+      }));
     }
     if (bullet.weakOpener) {
-      push(bullet, 'weak_opener', '以「负责 / 参与 / Responsible for」开头只描述职责，不描述成果');
+      push(bullet, 'weak_opener', pickLocale(locale, {
+        en: 'Opening with "Responsible for / Helped / Worked on" describes duties rather than results',
+        'zh-TW': '以「負責 / 參與 / Responsible for」開頭只描述職責，不描述成果',
+        'zh-CN': '以「负责 / 参与 / Responsible for」开头只描述职责，不描述成果',
+      }));
     }
     if (bullet.vague) {
-      push(bullet, 'vague', '用了「多个 / 显著 / various」这类无法核实的程度词');
+      push(bullet, 'vague', pickLocale(locale, {
+        en: 'Uses unverified vague qualifiers like "various", "several", or "significantly"',
+        'zh-TW': '用了「多個 / 顯著 / various」這類無法核實的程度詞',
+        'zh-CN': '用了「多个 / 显著 / various」这类无法核实的程度词',
+      }));
     }
     if (bullet.tooLong) {
-      push(bullet, 'too_long', `一条要点超过 ${TOO_LONG_CHARS} 字符，HR 快速浏览时会丢掉重点`);
+      push(bullet, 'too_long', pickLocale(locale, {
+        en: `Exceeds ${TOO_LONG_CHARS} characters; recruiters skimming quickly may miss the key point`,
+        'zh-TW': `一條要點超過 ${TOO_LONG_CHARS} 字元，HR 快速瀏覽時會漏掉重點`,
+        'zh-CN': `一条要点超过 ${TOO_LONG_CHARS} 字符，HR 快速浏览时会丢掉重点`,
+      }));
     }
     if (bullet.firstVerb && (verbCounts.get(bullet.firstVerb) || 0) > 2) {
-      push(bullet, 'repeated_verb', `首词「${bullet.firstVerb}」在本份简历里重复出现 ${verbCounts.get(bullet.firstVerb)} 次，动词太单一`);
+      const count = verbCounts.get(bullet.firstVerb);
+      push(bullet, 'repeated_verb', pickLocale(locale, {
+        en: `The opening verb "${bullet.firstVerb}" is repeated ${count} times across this resume`,
+        'zh-TW': `首詞「${bullet.firstVerb}」在本份履歷裡重複出現 ${count} 次，動詞太單一`,
+        'zh-CN': `首词「${bullet.firstVerb}」在本份简历里重复出现 ${count} 次，动词太单一`,
+      }));
     }
   });
 
