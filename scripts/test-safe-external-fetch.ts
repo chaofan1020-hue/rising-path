@@ -38,5 +38,12 @@ assert.equal(
   buildWorkdayCxsDetailUrls('https://citi.wd5.myworkdayjobs.com/2/job/x/y')[0],
   'https://citi.wd5.myworkdayjobs.com/wday/cxs/citi/2/job/x/y',
 );
+assert.deepEqual(
+  buildWorkdayCxsDetailUrls('https://nxp.wd116.myworkdayjobs.com/careers/job/Eindhoven/Engineer_R1001'),
+  [
+    'https://nxp.wd116.myworkdayjobs.com/wday/cxs/nxp/careers/job/Eindhoven/Engineer_R1001',
+    'https://wd116.myworkdaysite.com/wday/cxs/nxp/careers/job/Eindhoven/Engineer_R1001',
+  ],
+);
 assert.deepEqual(buildWorkdayCxsDetailUrls('https://example.com/foo'), []);
 console.log('safe external fetch address checks passed');

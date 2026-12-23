@@ -487,6 +487,60 @@ async function fetchAppleStructuredData(
   };
 }
 
+const WORKDAY_JOBS_HOST = /(?:\.myworkdayjobs\.com|\.wd\d+\.myworkdayjobs\.com)$/i;
+
+/**
+ * Fetch the public Workday CXS JSON detail payload for a validated Workday job
+ * URL. When the official `myworkdayjobs.com` HTML host returns HTTP 429/403
+ * (Cloudflare challenge), prefer the `wdN.myworkdaysite.com` front door first.
+ */
+export async function fetchWorkdayCxsJobPosting(
+  rawUrl: string,
+  preferFrontDoor = false,
+): Promise<Record<string, unknown> | null> {
+  const candidates = buildWorkdayCxsDetailUrls(rawUrl);
+  if (candidates.length === 0) return null;
+  const urls = preferFrontDoor && candidates.length > 1
+    ? [...candidates.slice(1), candidates[0]]
+    : candidates;
+  for (const detailUrl of urls) {
+    try {
+      const origin = new URL(detailUrl).origin;
+      const detailResponse = await fetch(detailUrl, {
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Referer: `${origin}/`,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+        signal: AbortSignal.timeout(fetchTimeoutMs()),
+      });
+      if (!detailResponse.ok) continue;
+      const detailPayload = await detailResponse.json() as Record<string, unknown>;
+      const info = detailPayload.jobPostingInfo;
+      if (info && typeof info === 'object') {
+        const record = info as Record<string, unknown>;
+        return {
+          '@context': 'https://schema.org',
+          '@type': 'JobPosting',
+          title: record.title,
+          description: record.jobDescription || record.description,
+          employmentType: record.timeType || record.employmentType,
+          jobLocation: record.primaryLocation || record.location,
+          baseSalary: record.baseSalary || record.salary,
+          validThrough: record.postingEndDate || record.validThrough,
+          datePosted: record.startDate || record.postedOn,
+          experienceRequirements: record.experience,
+        };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export async function fetchSafeExternalPage(rawUrl: string): Promise<ExternalPageContent> {
   let currentUrl = rawUrl;
 
@@ -511,6 +565,20 @@ export async function fetchSafeExternalPage(rawUrl: string): Promise<ExternalPag
       currentUrl = new URL(location, resolved.url).toString();
       continue;
     }
+    if ((response.statusCode === 429 || response.statusCode === 403) && WORKDAY_JOBS_HOST.test(resolved.url.hostname)) {
+      const fallbackData = await fetchWorkdayCxsJobPosting(resolved.url.toString(), true);
+      if (fallbackData) {
+        const fallbackTitle = typeof fallbackData.title === 'string' ? fallbackData.title.slice(0, 500) : '';
+        const fallbackDesc = typeof fallbackData.description === 'string' ? htmlToText(fallbackData.description) : '';
+        return {
+          title: fallbackTitle,
+          content: fallbackDesc.slice(0, 20_000),
+          url: resolved.url.toString(),
+          httpStatus: 200,
+          metadata: { structured_data: [fallbackData] },
+        };
+      }
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw new ExternalFetchError(`目标页面返回 HTTP ${response.statusCode}`, 422, response.statusCode);
     }
@@ -522,7 +590,7 @@ export async function fetchSafeExternalPage(rawUrl: string): Promise<ExternalPag
     // a browser-compatible fetch. Retry only this known shell on approved ATS
     // hosts; the URL was already validated above and the final host is checked
     // before accepting the fallback response.
-    if (isSpaRedirectShell(rawContent) && /(?:\.myworkdayjobs\.com|\.wd\d+\.myworkdayjobs\.com)$/i.test(resolved.url.hostname)) {
+    if (isSpaRedirectShell(rawContent) && WORKDAY_JOBS_HOST.test(resolved.url.hostname)) {
       try {
         const browserResponse = await fetch(resolved.url, {
           // Do not follow an unvalidated redirect in this fallback path. The
@@ -546,37 +614,7 @@ export async function fetchSafeExternalPage(rawUrl: string): Promise<ExternalPag
       // The same Workday tenant exposes a public CXS JSON detail endpoint even
       // when the HTML request is reduced to an SPA shell. Derive the tenant,
       // site and posting slug from the official URL and use that read-only API.
-      try {
-        for (const detailUrl of buildWorkdayCxsDetailUrls(resolved.url.toString())) {
-          const detailResponse = await fetch(detailUrl, {
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/json',
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            },
-          });
-          if (!detailResponse.ok) continue;
-          const detailPayload = await detailResponse.json() as Record<string, unknown>;
-          const info = detailPayload.jobPostingInfo;
-          if (info && typeof info === 'object') {
-            const record = info as Record<string, unknown>;
-            workdayStructuredData = {
-              '@context': 'https://schema.org',
-              '@type': 'JobPosting',
-              title: record.title,
-              description: record.jobDescription || record.description,
-              employmentType: record.timeType || record.employmentType,
-              jobLocation: record.primaryLocation || record.location,
-              baseSalary: record.baseSalary || record.salary,
-              validThrough: record.postingEndDate || record.validThrough,
-              experienceRequirements: record.experience,
-            };
-            break;
-          }
-        }
-      } catch {
-        // The shell remains usable as a last-resort status response.
-      }
+      workdayStructuredData = await fetchWorkdayCxsJobPosting(resolved.url.toString(), false);
     }
     const metadata = extractPageMetadata(rawContent);
     if (isUbsBrassRing) {

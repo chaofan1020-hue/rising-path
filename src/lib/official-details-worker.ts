@@ -13,7 +13,7 @@ const execFile = promisify(execFileCallback);
 const WORKDAY_HOST = /(?:^|\.)myworkdayjobs\.com$/i;
 const COMPANY_PAGE_SIZE = 1_000;
 const DEFAULT_BATCH_SIZE = 20;
-const DEFAULT_COMPANIES_PER_CYCLE = 3;
+const DEFAULT_COMPANIES_PER_CYCLE = 5;
 const DEFAULT_CHILD_TIMEOUT_MS = 240_000;
 const STATE_PREFIX = 'official:';
 // A company with no currently eligible fields should not be rescanned every
