@@ -15,12 +15,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { extractCompanyBioFromJd } from '@/lib/company-enrichment/jd-bio';
 import { isKnownAggregatorOrSpamCompany } from '@/lib/job-aggregator-filter';
+import { inspectImage, safeSlug } from '@/lib/logo-candidates';
 
 export const COMPANY_ENRICH_FLAG = 'COMPANY_ENRICH_AUTO_WORKER';
 const DEFAULT_MIN_ACTIVE_JOBS = 3;
 const DEFAULT_BATCH_LIMIT = 30;
 const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
 const UA = 'LiorvixCompanyEnrichWorker/1.0 (+https://liorvix.com)';
+const DEFAULT_ASSETS_BUCKET = 'risingpath-assets';
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 
 const ATS_HOST_RE =
   /(?:greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|icims\.com|taleo\.net|oraclecloud\.com|bamboohr\.com|workable\.com|recruitee\.com|breezy\.hr|teamtailor\.com|avature\.net|jobs2web\.com|brassring\.com|linkedin\.com)$/i;
@@ -90,6 +93,67 @@ export interface CompanyEnrichmentOptions {
   limit?: number;
   apply?: boolean;
   fetchP154?: (qids: string[]) => Promise<Map<string, string>>;
+  persistLogo?: (company: { id: number; name: string }, candidateUrls: string[]) => Promise<{ logoUrl: string; sourceUrl: string } | null>;
+}
+
+async function defaultPersistLogoToOwnStorage(
+  client: SupabaseClient,
+  company: { id: number; name: string },
+  candidateUrls: string[],
+): Promise<{ logoUrl: string; sourceUrl: string } | null> {
+  const storage = (client as unknown as {
+    storage?: {
+      from: (bucket: string) => {
+        upload: (
+          path: string,
+          data: Buffer,
+          opts: { contentType: string; upsert: boolean },
+        ) => Promise<{ error: { message?: string } | null }>;
+      };
+    };
+  }).storage;
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_SUPABASE_URL
+    || process.env.SUPABASE_URL
+    || ''
+  ).trim().replace(/\/+$/, '');
+  const bucket = (process.env.SUPABASE_ASSETS_BUCKET || DEFAULT_ASSETS_BUCKET).trim();
+  if (!storage || typeof storage.from !== 'function' || !baseUrl) {
+    return null;
+  }
+
+  for (const candidateUrl of candidateUrls) {
+    try {
+      const res = await fetch(candidateUrl, {
+        redirect: 'follow',
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) continue;
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength < 64 || ab.byteLength > MAX_LOGO_BYTES) continue;
+      const buf = Buffer.from(ab);
+      const info = inspectImage(buf);
+      if (!info) continue;
+      // Reject tiny 16x16 generic globes from favicon services
+      if (info.mime !== 'image/svg+xml' && info.width > 0 && info.width < 32) continue;
+
+      const objectPath = `company-logos/${safeSlug(company.name)}-${company.id}.${info.ext}`;
+      const uploaded = await storage.from(bucket).upload(objectPath, buf, {
+        contentType: info.mime,
+        upsert: true,
+      });
+      if (uploaded.error) continue;
+
+      return {
+        logoUrl: `${baseUrl}/storage/v1/object/public/${bucket}/${objectPath}`,
+        sourceUrl: candidateUrl,
+      };
+    } catch {
+      // Try next candidate cleanly.
+    }
+  }
+  return null;
 }
 
 interface CompanyRow {
@@ -115,6 +179,8 @@ export async function runCompanyEnrichmentCycle(
   const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_BATCH_LIMIT, 100));
   const apply = options.apply !== false;
   const fetchP154 = options.fetchP154 ?? fetchWikidataP154Map;
+  const persistLogo = options.persistLogo
+    ?? ((company: { id: number; name: string }, urls: string[]) => defaultPersistLogoToOwnStorage(client, company, urls));
 
   const { data: volData, error: volError } = await client
     .from('company_job_volume')
@@ -255,12 +321,22 @@ export async function runCompanyEnrichmentCycle(
     if (missingLogo) {
       const qid = company.wikidata_qid?.trim().toUpperCase() || '';
       const p154Url = qid ? p154Map.get(qid) : undefined;
-      if (p154Url) {
-        patch.logo_url = p154Url;
-        patch.logo_status = 'ok';
-      } else if (resolvedDomain) {
-        patch.logo_url = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(resolvedDomain)}&sz=128`;
-        patch.logo_status = 'ok';
+      const candidateUrls: string[] = [];
+      if (p154Url) candidateUrls.push(p154Url);
+      if (resolvedDomain) {
+        candidateUrls.push(
+          `https://${resolvedDomain}/apple-touch-icon.png`,
+          `https://www.google.com/s2/favicons?domain=${encodeURIComponent(resolvedDomain)}&sz=128`,
+          `https://favicon.im/${encodeURIComponent(resolvedDomain)}?larger=true`,
+        );
+      }
+      if (candidateUrls.length > 0) {
+        const persisted = await persistLogo({ id: company.id, name: company.name }, candidateUrls);
+        if (persisted) {
+          patch.logo_url = persisted.logoUrl;
+          patch.logo_source_url = persisted.sourceUrl;
+          patch.logo_status = 'ok';
+        }
       }
     }
 

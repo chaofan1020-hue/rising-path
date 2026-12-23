@@ -115,6 +115,13 @@ async function main() {
     limit: 10,
     apply: true,
     fetchP154: async () => new Map([['Q999999', 'https://commons.wikimedia.org/wiki/Special:FilePath/Acme.svg?width=256']]),
+    persistLogo: async (company, urls) => {
+      assert.equal(urls[0], 'https://commons.wikimedia.org/wiki/Special:FilePath/Acme.svg?width=256');
+      return {
+        logoUrl: `https://supabase.liorvix.com/storage/v1/object/public/risingpath-assets/company-logos/acme-robotics-${company.id}.svg`,
+        sourceUrl: urls[0],
+      };
+    },
   });
 
   assert.equal(result.scanned, 1, 'Jobgether aggregator must be skipped');
@@ -126,6 +133,7 @@ async function main() {
   assert.equal(updates[0].id, 101);
   assert.equal(updates[0].patch.domain, 'acmerobotics.com');
   assert.equal(updates[0].patch.logo_status, 'ok');
+  assert.ok(String(updates[0].patch.logo_url).includes('supabase.liorvix.com/storage/v1/object/public/risingpath-assets/company-logos/'));
   assert.ok(String(updates[0].patch.description).includes('Acme Robotics builds autonomous'));
 
   console.log('test-company-enrichment-worker: all assertions passed');
