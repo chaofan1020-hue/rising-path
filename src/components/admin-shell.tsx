@@ -20,6 +20,7 @@ import { OpsStudentsView } from '@/components/admin/ops-students-view';
 import { OpsStudentDrawer } from '@/components/admin/ops-student-drawer';
 import { OpsJobsView } from '@/components/admin/ops-jobs-view';
 import { OpsSyncView } from '@/components/admin/ops-sync-view';
+import { OpsReportsView } from '@/components/admin/ops-reports-view';
 import { OpsDnaView } from '@/components/admin/ops-dna-view';
 import { OpsVoicesView } from '@/components/admin/ops-voices-view';
 import { OpsCreditsView } from '@/components/admin/ops-credits-view';
@@ -317,6 +318,11 @@ function AdminShellInner({
             {visited.has('sync') && (
               <div className={route.view === 'sync' ? 'block' : 'hidden'}>
                 <OpsSyncView />
+              </div>
+            )}
+            {visited.has('reports') && (
+              <div className={route.view === 'reports' ? 'block' : 'hidden'}>
+                <OpsReportsView />
               </div>
             )}
             {visited.has('dna') && (

@@ -4,6 +4,7 @@ import {
   BriefcaseBusiness,
   Coins,
   Dna,
+  FileSpreadsheet,
   Mic2,
   Radio,
   Receipt,
@@ -17,6 +18,7 @@ export type OpsViewId =
   | 'students'
   | 'jobs'
   | 'sync'
+  | 'reports'
   | 'dna'
   | 'voices'
   | 'credits'
@@ -98,6 +100,17 @@ export const OPS_NAV_SECTIONS: OpsNavSection[] = [
           '/api/admin/job-submissions?page=1&pageSize=20&status=pending',
         ],
         keywords: ['采集', '同步', '爬虫', '投稿', '审核', 'sync', 'review'],
+      },
+      {
+        id: 'reports',
+        label: '每日报表',
+        shortDesc: '每日新增岗位单表 Excel 自动邮件推送与历史下载',
+        href: '/admin/reports',
+        icon: FileSpreadsheet,
+        permissions: [ADMIN_PERMISSIONS.jobsRead],
+        shortcut: '0',
+        prefetchUrls: ['/api/admin/daily-job-report'],
+        keywords: ['报表', '日报', '邮件', 'excel', 'xlsx', '推送', 'report', 'email'],
       },
     ],
   },
@@ -191,6 +204,9 @@ export function parseOpsLocation(pathname: string, search: string): OpsRouteStat
   }
   if (cleanPath === '/admin/students') return { view: 'students' };
 
+  if (cleanPath === '/admin/reports') {
+    return { view: 'reports' };
+  }
   if (cleanPath === '/admin/quality') {
     return { view: 'sync', sub: 'quality' };
   }
@@ -246,6 +262,8 @@ export function buildOpsUrl(route: OpsRouteState): string {
     case 'sync':
       if (route.sub === 'quality') return '/admin/quality';
       return route.sub === 'submissions' ? '/admin/jobs?tab=review' : '/admin/jobs?tab=sync';
+    case 'reports':
+      return '/admin/reports';
     case 'dna':
       return '/admin/dna';
     case 'voices':

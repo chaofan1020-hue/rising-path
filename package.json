@@ -165,6 +165,7 @@
     "test:personality": "tsx scripts/test-personality.ts",
     "test:beta-entitlements": "tsx scripts/test-beta-entitlements.ts",
     "test:credits": "tsx scripts/test-credits.ts",
+    "test:daily-job-report": "tsx scripts/test-daily-job-report.ts",
     "test:job-recommendation-context": "tsx scripts/test-job-recommendation-context.ts",
     "test:job-recommendations": "tsx scripts/test-job-recommendations.ts",
     "test:single-job-match-v2": "tsx scripts/test-single-job-match-v2.ts",
