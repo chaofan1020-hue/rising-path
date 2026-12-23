@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
-import { classifyCreditLedgerEntry } from '@/lib/credit-labels';
+import { classifyCreditLedgerEntry, localizeCreditLedgerReason } from '@/lib/credit-labels';
 import { mapCreditPriceRows } from '@/lib/credit-prices';
 import { grantSignupWelcomeCredits } from '@/lib/credits';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
@@ -147,7 +147,7 @@ export async function GET(request: NextRequest) {
       biz_type: row.biz_type,
       biz_id: row.biz_id,
       units: row.units === null || row.units === undefined ? null : cleanNum(row.units),
-      reason: row.reason,
+      reason: localizeCreditLedgerReason(row.reason, locale),
       metadata: row.metadata || {},
       created_at: row.created_at,
     };

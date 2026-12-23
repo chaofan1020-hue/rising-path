@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CreditBalanceError, SIGNUP_WELCOME_CREDITS } from '@/lib/credits';
-import { classifyCreditLedgerEntry, resolveAdminGrantScenario } from '@/lib/credit-labels';
+import { classifyCreditLedgerEntry, localizeCreditLedgerReason, resolveAdminGrantScenario } from '@/lib/credit-labels';
 import { CREDIT_COST_FALLBACKS, creditCostFromRules, formatCreditCost, mapCreditPriceRows } from '@/lib/credit-prices';
 import {
   computeInterviewBillableMinutes,
@@ -111,5 +111,20 @@ assert.deepEqual(
 );
 assert.equal(resolveAdminGrantScenario('referral').label, '邀请奖励');
 assert.equal(resolveAdminGrantScenario('consume_refund').entryType, 'consume_refund');
+
+// Tri-lingual ledger reason localization (historical Chinese rows + v2 rows)
+assert.equal(localizeCreditLedgerReason('积分账户取整补齐', 'en'), 'Credit balance rounding adjustment');
+assert.equal(localizeCreditLedgerReason('积分账户取整补齐', 'zh-TW'), '積分帳戶取整補足');
+assert.equal(localizeCreditLedgerReason('积分账户取整补齐', 'zh-CN'), '积分账户取整补齐');
+assert.equal(localizeCreditLedgerReason('预扣积分', 'en'), 'Credit hold');
+assert.equal(localizeCreditLedgerReason('预扣积分', 'zh-TW'), '預扣積分');
+assert.equal(localizeCreditLedgerReason('语音合成 3.3 秒，按实际时长结算', 'en'), 'Speech synthesis · 3.3s (settled by actual duration)');
+assert.equal(localizeCreditLedgerReason('语音合成 3.3 秒，按实际时长结算', 'zh-TW'), '語音合成 3.3 秒，依實際時長結算');
+assert.equal(localizeCreditLedgerReason('语音识别 20.9 秒，按实际时长结算', 'en'), 'Speech recognition · 20.9s (settled by actual duration)');
+assert.equal(localizeCreditLedgerReason('语音识别 20.9 秒，按实际时长结算', 'zh-TW'), '語音辨識 20.9 秒，依實際時長結算');
+assert.equal(localizeCreditLedgerReason('AI 模拟面试 · Google（12 分钟）', 'en'), 'AI Mock Interview · Google (12 min)');
+assert.equal(localizeCreditLedgerReason('AI 模拟面试 · Google（12 分钟）', 'zh-TW'), 'AI 模擬面試 · Google（12 分鐘）');
+assert.equal(localizeCreditLedgerReason('简历解析与画像 · cv.pdf', 'en'), 'Resume Parsing & Profile · cv.pdf');
+assert.equal(localizeCreditLedgerReason('新用户注册赠送 300 积分', 'en'), 'Welcome bonus: 300 credits');
 
 console.log('credit v2 tests passed');

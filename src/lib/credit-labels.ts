@@ -288,3 +288,351 @@ export function classifyCreditLedgerEntry(
     }),
   };
 }
+
+const EXACT_REASON_TRANSLATIONS: ReadonlyArray<{
+  patterns: readonly string[];
+  copy: { en: string; 'zh-TW': string; 'zh-CN': string };
+}> = [
+  {
+    patterns: ['积分账户取整补齐', '旧版积分小数余额向上取整补足', '積分帳戶取整補足', 'Credit balance rounding adjustment'],
+    copy: {
+      en: 'Credit balance rounding adjustment',
+      'zh-TW': '積分帳戶取整補足',
+      'zh-CN': '积分账户取整补齐',
+    },
+  },
+  {
+    patterns: ['预扣积分', '預扣積分', 'Credit hold'],
+    copy: {
+      en: 'Credit hold',
+      'zh-TW': '預扣積分',
+      'zh-CN': '预扣积分',
+    },
+  },
+  {
+    patterns: ['AI 调用失败退回积分', 'AI 呼叫失敗退回積分', 'Refunded due to AI request failure'],
+    copy: {
+      en: 'Refunded due to AI request failure',
+      'zh-TW': 'AI 呼叫失敗退回積分',
+      'zh-CN': 'AI 调用失败退回积分',
+    },
+  },
+  {
+    patterns: ['过期预扣自动退回积分', '历史过期预扣自动退回积分', '逾期預扣自動退回積分', 'Auto-refunded expired credit hold'],
+    copy: {
+      en: 'Auto-refunded expired credit hold',
+      'zh-TW': '逾期預扣自動退回積分',
+      'zh-CN': '过期预扣自动退回积分',
+    },
+  },
+  {
+    patterns: ['按实际语音时长结算', '依實際語音時長結算', 'Settled by actual audio duration'],
+    copy: {
+      en: 'Settled by actual audio duration',
+      'zh-TW': '依實際語音時長結算',
+      'zh-CN': '按实际语音时长结算',
+    },
+  },
+  {
+    patterns: ['语音调用未产生有效用量，已退回', '語音呼叫未產生有效用量，已退回', 'No billable audio usage; credits refunded'],
+    copy: {
+      en: 'No billable audio usage; credits refunded',
+      'zh-TW': '語音呼叫未產生有效用量，已退回',
+      'zh-CN': '语音调用未产生有效用量，已退回',
+    },
+  },
+  {
+    patterns: ['语音识别失败，已退回预留积分', '語音辨識失敗，已退回預留積分', 'Speech recognition failed; held credits refunded'],
+    copy: {
+      en: 'Speech recognition failed; held credits refunded',
+      'zh-TW': '語音辨識失敗，已退回預留積分',
+      'zh-CN': '语音识别失败，已退回预留积分',
+    },
+  },
+  {
+    patterns: ['语音合成失败，已退回预留积分', '語音合成失敗，已退回預留積分', 'Speech synthesis failed; held credits refunded'],
+    copy: {
+      en: 'Speech synthesis failed; held credits refunded',
+      'zh-TW': '語音合成失敗，已退回預留積分',
+      'zh-CN': '语音合成失败，已退回预留积分',
+    },
+  },
+  {
+    patterns: ['TTS 连接已关闭', '語音合成連線已關閉', 'Speech synthesis connection closed'],
+    copy: {
+      en: 'Speech synthesis connection closed',
+      'zh-TW': '語音合成連線已關閉',
+      'zh-CN': 'TTS 连接已关闭',
+    },
+  },
+  {
+    patterns: ['支付退款扣回积分', '支付退款扣回積分', 'Credits deducted for payment refund'],
+    copy: {
+      en: 'Credits deducted for payment refund',
+      'zh-TW': '支付退款扣回積分',
+      'zh-CN': '支付退款扣回积分',
+    },
+  },
+  {
+    patterns: ['支付退款失败，积分已恢复', '支付退款失敗，積分已恢復', 'Payment refund failed; credits restored'],
+    copy: {
+      en: 'Payment refund failed; credits restored',
+      'zh-TW': '支付退款失敗，積分已恢復',
+      'zh-CN': '支付退款失败，积分已恢复',
+    },
+  },
+  {
+    patterns: ['支付渠道退款回调', '支付管道退款回呼', 'Payment provider refund callback'],
+    copy: {
+      en: 'Payment provider refund callback',
+      'zh-TW': '支付管道退款回呼',
+      'zh-CN': '支付渠道退款回调',
+    },
+  },
+  {
+    patterns: ['支付渠道退款失败', '支付管道退款失敗', 'Payment provider refund failed'],
+    copy: {
+      en: 'Payment provider refund failed',
+      'zh-TW': '支付管道退款失敗',
+      'zh-CN': '支付渠道退款失败',
+    },
+  },
+  {
+    patterns: ['运营活动赠送积分', '營運活動贈送積分', 'Campaign bonus credits'],
+    copy: {
+      en: 'Campaign bonus credits',
+      'zh-TW': '營運活動贈送積分',
+      'zh-CN': '运营活动赠送积分',
+    },
+  },
+  {
+    patterns: ['内测体验官专属积分', '內測體驗官專屬積分', 'Beta tester exclusive credits'],
+    copy: {
+      en: 'Beta tester exclusive credits',
+      'zh-TW': '內測體驗官專屬積分',
+      'zh-CN': '内测体验官专属积分',
+    },
+  },
+  {
+    patterns: ['邀请好友奖励积分', '邀請好友獎勵積分', 'Referral reward credits'],
+    copy: {
+      en: 'Referral reward credits',
+      'zh-TW': '邀請好友獎勵積分',
+      'zh-CN': '邀请好友奖励积分',
+    },
+  },
+  {
+    patterns: ['校园/合作机构专属赠分', '校園／合作機構專屬贈分', 'Campus & partner exclusive credits'],
+    copy: {
+      en: 'Campus & partner exclusive credits',
+      'zh-TW': '校園／合作機構專屬贈分',
+      'zh-CN': '校园/合作机构专属赠分',
+    },
+  },
+  {
+    patterns: ['服务体验补偿积分', '服務體驗補償積分', 'Service compensation credits'],
+    copy: {
+      en: 'Service compensation credits',
+      'zh-TW': '服務體驗補償積分',
+      'zh-CN': '服务体验补偿积分',
+    },
+  },
+  {
+    patterns: ['异常消费积分退回', '異常消費積分退回', 'Refund for abnormal credit deduction'],
+    copy: {
+      en: 'Refund for abnormal credit deduction',
+      'zh-TW': '異常消費積分退回',
+      'zh-CN': '异常消费积分退回',
+    },
+  },
+  {
+    patterns: ['官方客服发放积分', '官方客服發放積分', 'Official support credit grant'],
+    copy: {
+      en: 'Official support credit grant',
+      'zh-TW': '官方客服發放積分',
+      'zh-CN': '官方客服发放积分',
+    },
+  },
+  {
+    patterns: ['管理员人工调账', '管理員人工調帳', 'Manual account adjustment'],
+    copy: {
+      en: 'Manual account adjustment',
+      'zh-TW': '管理員人工調帳',
+      'zh-CN': '管理员人工调账',
+    },
+  },
+  {
+    patterns: ['ATS 简历优化', 'ATS 履歷優化', 'ATS Resume Optimization'],
+    copy: {
+      en: 'ATS Resume Optimization',
+      'zh-TW': 'ATS 履歷優化',
+      'zh-CN': 'ATS 简历优化',
+    },
+  },
+  {
+    patterns: ['ATS 简历评分对比', 'ATS 履歷評分對比', 'ATS Resume Score Comparison'],
+    copy: {
+      en: 'ATS Resume Score Comparison',
+      'zh-TW': 'ATS 履歷評分對比',
+      'zh-CN': 'ATS 简历评分对比',
+    },
+  },
+  {
+    patterns: ['简历翻译（英文）', '履歷翻譯（英文）', 'Resume translation (English)'],
+    copy: {
+      en: 'Resume translation (English)',
+      'zh-TW': '履歷翻譯（英文）',
+      'zh-CN': '简历翻译（英文）',
+    },
+  },
+  {
+    patterns: ['简历翻译（中文）', '履歷翻譯（中文）', 'Resume translation (Chinese)'],
+    copy: {
+      en: 'Resume translation (Chinese)',
+      'zh-TW': '履歷翻譯（中文）',
+      'zh-CN': '简历翻译（中文）',
+    },
+  },
+  {
+    patterns: ['网申智能预填', '網申智慧預填', 'Smart application autofill'],
+    copy: {
+      en: 'Smart application autofill',
+      'zh-TW': '網申智慧預填',
+      'zh-CN': '网申智能预填',
+    },
+  },
+  {
+    patterns: ['Networking 人脉建议', 'Networking 人脈建議', 'Networking recommendations'],
+    copy: {
+      en: 'Networking recommendations',
+      'zh-TW': 'Networking 人脈建議',
+      'zh-CN': 'Networking 人脉建议',
+    },
+  },
+  {
+    patterns: ['求职档案 AI 生成', '求職檔案 AI 產生', 'AI application profile generation'],
+    copy: {
+      en: 'AI application profile generation',
+      'zh-TW': '求職檔案 AI 產生',
+      'zh-CN': '求职档案 AI 生成',
+    },
+  },
+  {
+    patterns: ['未提交有效回答，免扣积分', '未提交有效回答，免扣積分', 'No valid answer submitted; no credits charged'],
+    copy: {
+      en: 'No valid answer submitted; no credits charged',
+      'zh-TW': '未提交有效回答，免扣積分',
+      'zh-CN': '未提交有效回答，免扣积分',
+    },
+  },
+];
+
+const EXACT_REASON_MAP = new Map<string, { en: string; 'zh-TW': string; 'zh-CN': string }>();
+for (const entry of EXACT_REASON_TRANSLATIONS) {
+  for (const pattern of entry.patterns) {
+    EXACT_REASON_MAP.set(pattern, entry.copy);
+  }
+}
+
+export function localizeCreditLedgerReason(rawReason: string | null | undefined, locale: AppLocale = 'en'): string | null {
+  if (typeof rawReason !== 'string') return rawReason ?? null;
+  const trimmed = rawReason.trim();
+  if (!trimmed) return null;
+
+  const exact = EXACT_REASON_MAP.get(trimmed);
+  if (exact) return pickLocale(locale, exact);
+
+  // Voice synthesis duration settlement: "语音合成 3.3 秒，按实际时长结算"
+  let m = trimmed.match(/^(?:语音合成|語音合成)\s*([\d.]+)\s*秒[，,]\s*(?:按|依)(?:实际|實際)(?:时|時)(?:长|長)(?:结算|結算)$/)
+    || trimmed.match(/^Speech synthesis\s*·\s*([\d.]+)s\s*\(settled by actual duration\)$/i);
+  if (m) {
+    const sec = m[1];
+    return pickLocale(locale, {
+      en: `Speech synthesis · ${sec}s (settled by actual duration)`,
+      'zh-TW': `語音合成 ${sec} 秒，依實際時長結算`,
+      'zh-CN': `语音合成 ${sec} 秒，按实际时长结算`,
+    });
+  }
+
+  // Voice recognition duration settlement: "语音识别 20.9 秒，按实际时长结算"
+  m = trimmed.match(/^(?:语音识别|語音辨識)\s*([\d.]+)\s*秒[，,]\s*(?:按|依)(?:实际|實際)(?:时|時)(?:长|長)(?:结算|結算)$/)
+    || trimmed.match(/^Speech recognition\s*·\s*([\d.]+)s\s*\(settled by actual duration\)$/i);
+  if (m) {
+    const sec = m[1];
+    return pickLocale(locale, {
+      en: `Speech recognition · ${sec}s (settled by actual duration)`,
+      'zh-TW': `語音辨識 ${sec} 秒，依實際時長結算`,
+      'zh-CN': `语音识别 ${sec} 秒，按实际时长结算`,
+    });
+  }
+
+  // Signup welcome bonus with credit count: "新用户注册赠送 300 积分"
+  m = trimmed.match(/^(?:新用户注册赠送|新用戶註冊贈送)\s*([\d.]+)\s*(?:积分|積分)$/)
+    || trimmed.match(/^Welcome bonus:\s*([\d.]+)\s*credits$/i);
+  if (m) {
+    const amount = m[1];
+    return pickLocale(locale, {
+      en: `Welcome bonus: ${amount} credits`,
+      'zh-TW': `新用戶註冊贈送 ${amount} 積分`,
+      'zh-CN': `新用户注册赠送 ${amount} 积分`,
+    });
+  }
+
+  // AI Mock Interview with company & minutes: "AI 模拟面试 · Google（12 分钟）"
+  m = trimmed.match(/^(?:AI\s*模拟面试|AI\s*模擬面試|AI\s*Mock\s*Interview)\s*[·•]\s*(.+?)\s*[（(]\s*(\d+)\s*(?:分钟|分鐘|min)\s*[）)]$/i);
+  if (m) {
+    const company = m[1].trim();
+    const mins = m[2];
+    return pickLocale(locale, {
+      en: `AI Mock Interview · ${company} (${mins} min)`,
+      'zh-TW': `AI 模擬面試 · ${company}（${mins} 分鐘）`,
+      'zh-CN': `AI 模拟面试 · ${company}（${mins} 分钟）`,
+    });
+  }
+
+  // AI Mock Interview without company: "AI 模拟面试（5 分钟）"
+  m = trimmed.match(/^(?:AI\s*模拟面试|AI\s*模擬面試|AI\s*Mock\s*Interview)\s*[（(]\s*(\d+)\s*(?:分钟|分鐘|min)\s*[）)]$/i);
+  if (m) {
+    const mins = m[1];
+    return pickLocale(locale, {
+      en: `AI Mock Interview (${mins} min)`,
+      'zh-TW': `AI 模擬面試（${mins} 分鐘）`,
+      'zh-CN': `AI 模拟面试（${mins} 分钟）`,
+    });
+  }
+
+  // ATS Resume Optimization with target: "ATS 简历优化 · Meridian AI"
+  m = trimmed.match(/^(?:ATS\s*简历优化|ATS\s*履歷優化|ATS\s*Resume\s*Optimization)\s*[·•]\s*(.+)$/i);
+  if (m) {
+    const target = m[1].trim();
+    return pickLocale(locale, {
+      en: `ATS Resume Optimization · ${target}`,
+      'zh-TW': `ATS 履歷優化 · ${target}`,
+      'zh-CN': `ATS 简历优化 · ${target}`,
+    });
+  }
+
+  // Resume Parse & Profile with filename: "简历解析与画像 · resume.pdf"
+  m = trimmed.match(/^(?:简历解析与画像|履歷解析與畫像|Resume\s*Parsing\s*&\s*Profile|Resume\s*Parse\s*&\s*Profile)\s*[·•]\s*(.+)$/i);
+  if (m) {
+    const file = m[1].trim();
+    return pickLocale(locale, {
+      en: `Resume Parsing & Profile · ${file}`,
+      'zh-TW': `履歷解析與畫像 · ${file}`,
+      'zh-CN': `简历解析与画像 · ${file}`,
+    });
+  }
+
+  // Re-parse resume with filename: "重新解析简历 · resume.pdf"
+  m = trimmed.match(/^(?:重新解析简历|重新解析履歷|Re-parse\s*resume)\s*[·•]\s*(.+)$/i);
+  if (m) {
+    const file = m[1].trim();
+    return pickLocale(locale, {
+      en: `Re-parse resume · ${file}`,
+      'zh-TW': `重新解析履歷 · ${file}`,
+      'zh-CN': `重新解析简历 · ${file}`,
+    });
+  }
+
+  return trimmed;
+}
