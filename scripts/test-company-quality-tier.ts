@@ -119,6 +119,27 @@ assert.deepEqual(
   [1, 2, 4, 5, 3],
   'diversifyPageByCompany caps company at 2 and preserves overflow',
 );
+
+// Round-robin overflow avoids consecutive clumping when fewer companies exist than slots
+const roundRobin = diversifyPageByCompany(
+  [
+    { id: 1, company: 'A' },
+    { id: 2, company: 'A' },
+    { id: 3, company: 'A' },
+    { id: 4, company: 'A' },
+    { id: 5, company: 'B' },
+    { id: 6, company: 'B' },
+    { id: 7, company: 'B' },
+    { id: 8, company: 'B' },
+  ],
+  2,
+);
+assert.deepEqual(
+  roundRobin.map((x) => x.id),
+  [1, 2, 5, 6, 3, 7, 4, 8],
+  'diversifyPageByCompany round-robins overflow across companies',
+);
+passed += 2;
 passed += 1;
 
 console.log(`test-company-quality-tier: ${passed}/${passed} assertions passed`);

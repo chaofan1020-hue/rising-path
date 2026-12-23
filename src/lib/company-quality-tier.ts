@@ -250,7 +250,8 @@ export function getMarqueeSTierKeys(): string[] {
 /**
  * Stable per-company diversity pass for page-1 browse windows:
  * surfaces up to `maxPerCompany` (default 2) rows per company in their original
- * quality+freshness order, then appends any overflow rows so no row is lost.
+ * quality+freshness order, then interleaves any overflow rows round-robin across
+ * companies so no single employer ever clumps consecutively even on narrow filters.
  */
 export function diversifyPageByCompany<T extends { company?: string | null }>(
   rows: readonly T[],
@@ -259,7 +260,8 @@ export function diversifyPageByCompany<T extends { company?: string | null }>(
   const cap = Math.max(1, maxPerCompany);
   const seen = new Map<string, number>();
   const primary: T[] = [];
-  const overflow: T[] = [];
+  const overflowQueues = new Map<string, T[]>();
+  const overflowOrder: string[] = [];
   for (const row of rows) {
     const key = String(row.company ?? '').trim().toLowerCase() || '__unknown__';
     const count = seen.get(key) ?? 0;
@@ -267,8 +269,26 @@ export function diversifyPageByCompany<T extends { company?: string | null }>(
       seen.set(key, count + 1);
       primary.push(row);
     } else {
-      overflow.push(row);
+      let bucket = overflowQueues.get(key);
+      if (!bucket) {
+        bucket = [];
+        overflowQueues.set(key, bucket);
+        overflowOrder.push(key);
+      }
+      bucket.push(row);
     }
   }
-  return [...primary, ...overflow];
+  const interleavedOverflow: T[] = [];
+  let remaining = true;
+  while (remaining) {
+    remaining = false;
+    for (const key of overflowOrder) {
+      const bucket = overflowQueues.get(key);
+      if (bucket && bucket.length > 0) {
+        interleavedOverflow.push(bucket.shift()!);
+        if (bucket.length > 0) remaining = true;
+      }
+    }
+  }
+  return [...primary, ...interleavedOverflow];
 }

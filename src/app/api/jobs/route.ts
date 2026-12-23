@@ -764,7 +764,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       && !company
       && exactCompanies.length === 0
       && offset === 0;
-    const qualityDiversityTarget = applyQualityDiversity ? Math.min(Math.max(pageLimit * 4, 100), 120) : 0;
+    const qualityDiversityTarget = applyQualityDiversity ? Math.min(Math.max(pageLimit * 10, 200), 240) : 0;
     const needsRelevanceWindow = Boolean(
       searchPlan
       && sort === 'relevance'
