@@ -10,24 +10,45 @@ import {
   recordAiUsageError,
   recordAiUsageEvent,
 } from '@/lib/ai-usage';
+import { pickLocale, resolveRequestLocale, toVoiceLanguage } from '@/lib/request-locale';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
+  let uiLocale = resolveRequestLocale(request);
   try {
     const body = await request.json();
+    uiLocale = resolveRequestLocale(request, body?.locale);
     const { text, speaker, speechRate, loudnessRate, pitch, voiceStyle, sessionId } = body;
 
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, uiLocale);
     if (!text || typeof text !== 'string') {
-      return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Missing required parameters',
+            'zh-TW': '缺少必要參數',
+            'zh-CN': '缺少必要参数',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const parsedSessionId = Number(sessionId);
     if (!Number.isInteger(parsedSessionId) || parsedSessionId <= 0) {
-      return NextResponse.json({ error: '面试会话参数无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Invalid interview session parameter',
+            'zh-TW': '面試工作階段參數無效',
+            'zh-CN': '面试会话参数无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
     const { data: session, error: sessionError } = await auth.client
       .from('interview_sessions')
@@ -36,9 +57,29 @@ export async function POST(request: NextRequest) {
       .eq('user_id', auth.user.id)
       .maybeSingle();
     if (sessionError) throw new Error(sessionError.message);
-    if (!session) return NextResponse.json({ error: '无权访问该面试会话' }, { status: 403 });
+    if (!session) {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Access to this interview session is denied',
+            'zh-TW': '無權存取該面試工作階段',
+            'zh-CN': '无权访问该面试会话',
+          }),
+        },
+        { status: 403 },
+      );
+    }
     if (session.status !== 'in_progress') {
-      return NextResponse.json({ error: '面试会话已结束' }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Interview session has already ended',
+            'zh-TW': '面試工作階段已結束',
+            'zh-CN': '面试会话已结束',
+          }),
+        },
+        { status: 409 },
+      );
     }
 
     const requestId = createAiUsageRequestId();
@@ -46,12 +87,18 @@ export async function POST(request: NextRequest) {
     // Voice synthesis cost is included in the unified per-minute `interview_minute`
     // session billing; only internal telemetry is recorded here.
 
+    const sessionLanguage: 'zh' | 'en' = session.language === 'en'
+      ? 'en'
+      : session.language === 'zh'
+        ? 'zh'
+        : toVoiceLanguage(uiLocale);
+
     try {
       await ensureRuntimeVoiceCatalogLoaded();
       const ttsClient = createTTSProviderClient({ requestHeaders: request.headers });
       const result = await ttsClient.synthesize({
         text,
-        language: session.language === 'en' ? 'en' : 'zh',
+        language: sessionLanguage,
         speaker,
         speechRate,
         loudnessRate,
@@ -119,7 +166,15 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('TTS error:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : '语音合成失败' },
+      {
+        error: error instanceof Error
+          ? error.message
+          : pickLocale(uiLocale, {
+            en: 'Speech synthesis failed',
+            'zh-TW': '語音合成失敗',
+            'zh-CN': '语音合成失败',
+          }),
+      },
       { status: 500 },
     );
   }

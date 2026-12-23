@@ -13,6 +13,7 @@ export const interviewChatRequestSchema = z.object({
   optimizationId: z.number().int().positive().nullable().optional(),
   answer: z.string().max(10_000).optional(),
   language: z.enum(['zh', 'en']).optional(),
+  locale: z.string().trim().max(20).optional(),
   mode: z.enum(['single', 'gauntlet']).default('single'),
   totalRounds: z.number().int().min(1).max(4).default(1),
   targetCompany: z.string().trim().max(255).optional(),

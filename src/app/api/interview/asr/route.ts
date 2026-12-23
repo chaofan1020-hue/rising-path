@@ -12,24 +12,45 @@ import { extractSessionAsrHotwords } from '@/lib/interview-asr-hotwords';
 import { parseInterviewContextDigest } from '@/lib/interview-context-memory';
 import { parseInterviewVoiceRoute, resolveInterviewVoiceRoute } from '@/lib/interview-voice-routing';
 import { jobReadTable } from '@/lib/job-read-source';
+import { pickLocale, resolveRequestLocale, toVoiceLanguage } from '@/lib/request-locale';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: NextRequest) {
+  let uiLocale = resolveRequestLocale(request);
   try {
     const body = await request.json();
+    uiLocale = resolveRequestLocale(request, body?.locale);
     const { audioBase64, audioMimeType, sessionId, fallback } = body;
 
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, uiLocale);
     if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 8_000_000) {
-      return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Missing required parameters',
+            'zh-TW': '缺少必要參數',
+            'zh-CN': '缺少必要参数',
+          }),
+        },
+        { status: 400 },
+      );
     }
 
     const parsedSessionId = Number(sessionId);
     if (!Number.isInteger(parsedSessionId) || parsedSessionId <= 0) {
-      return NextResponse.json({ error: '面试会话参数无效' }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Invalid interview session parameter',
+            'zh-TW': '面試工作階段參數無效',
+            'zh-CN': '面试会话参数无效',
+          }),
+        },
+        { status: 400 },
+      );
     }
     const { data: session, error: sessionError } = await auth.client
       .from('interview_sessions')
@@ -38,8 +59,30 @@ export async function POST(request: NextRequest) {
       .eq('user_id', auth.user.id)
       .maybeSingle();
     if (sessionError) throw new Error(sessionError.message);
-    if (!session) return NextResponse.json({ error: '无权访问该面试会话' }, { status: 403 });
-    if (session.status !== 'in_progress') return NextResponse.json({ error: '面试会话已结束' }, { status: 409 });
+    if (!session) {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Access to this interview session is denied',
+            'zh-TW': '無權存取該面試工作階段',
+            'zh-CN': '无权访问该面试会话',
+          }),
+        },
+        { status: 403 },
+      );
+    }
+    if (session.status !== 'in_progress') {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Interview session has already ended',
+            'zh-TW': '面試工作階段已結束',
+            'zh-CN': '面试会话已结束',
+          }),
+        },
+        { status: 409 },
+      );
+    }
 
     let voiceRoute = parseInterviewVoiceRoute(session.voice_route);
     if (!voiceRoute && session.job_id) {
@@ -53,7 +96,11 @@ export async function POST(request: NextRequest) {
     // Voice recognition cost is included in the unified per-minute `interview_minute`
     // session billing; only internal telemetry is recorded here.
 
-    const sessionLanguage: 'zh' | 'en' = session.language === 'en' ? 'en' : 'zh';
+    const sessionLanguage: 'zh' | 'en' = session.language === 'en'
+      ? 'en'
+      : session.language === 'zh'
+        ? 'zh'
+        : toVoiceLanguage(uiLocale);
     const hotwords = extractSessionAsrHotwords({
       targetCompany: session.target_company,
       digest: parseInterviewContextDigest(session.context_digest),
@@ -119,7 +166,12 @@ export async function POST(request: NextRequest) {
       throw error;
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : '语音识别失败';
+    const fallbackError = pickLocale(uiLocale, {
+      en: 'Speech recognition failed',
+      'zh-TW': '語音辨識失敗',
+      'zh-CN': '语音识别失败',
+    });
+    const message = error instanceof Error ? error.message : fallbackError;
     const isSilence =
       message.includes('no valid speech')
       || message.includes('silence')

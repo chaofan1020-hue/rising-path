@@ -9,13 +9,15 @@ export const interviewInputSourceSchema = z.enum(['asr', 'asr_fallback', 'typed'
 
 export const interviewSummaryRequestSchema = z.object({
   sessionId: z.number().int().positive(),
-  language: z.enum(['zh', 'en']).default('zh'),
+  language: z.enum(['zh', 'en']).optional(),
+  locale: z.string().trim().max(20).optional(),
 }).strict();
 
 export const interviewFeedbackRequestSchema = z.object({
   sessionId: z.number().int().positive(),
   realismScore: z.number().int().min(1).max(10),
   feedbackText: z.string().trim().max(2000).optional(),
+  locale: z.string().trim().max(20).optional(),
 }).strict();
 
 export const realtimeTicketRequestSchema = z.object({

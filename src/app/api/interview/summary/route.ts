@@ -15,6 +15,7 @@ import {
   type NormalizedReportBody,
 } from '@/lib/interview-summary-normalize';
 import { isSkippedCandidateMessage } from '@/lib/interview-round-flow';
+import { pickLocale, resolveRequestLocale, toVoiceLanguage, type AppLocale } from '@/lib/request-locale';
 
 interface ChatMessage {
   role: 'interviewer' | 'candidate';
@@ -136,13 +137,29 @@ type StoredInterviewReport = NormalizedReportBody & {
 type StoredCommitteeItem = StoredInterviewReport['committee'][number];
 
 export async function POST(request: NextRequest) {
+  let uiLocale: AppLocale = resolveRequestLocale(request);
   try {
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, uiLocale);
     const client = auth.client;
-    const parsedRequest = interviewSummaryRequestSchema.safeParse(await request.json());
-    if (!parsedRequest.success) return new Response(JSON.stringify({ error: '总结参数无效' }), { status: 400 });
-    const { sessionId, language } = parsedRequest.data;
+    const rawBody = await request.json();
+    if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
+      uiLocale = resolveRequestLocale(request, (rawBody as Record<string, unknown>).locale);
+    }
+    const parsedRequest = interviewSummaryRequestSchema.safeParse(rawBody);
+    if (!parsedRequest.success) {
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Invalid summary request parameters',
+          'zh-TW': '總結參數無效',
+          'zh-CN': '总结参数无效',
+        }),
+      }), { status: 400 });
+    }
+    const { sessionId, language: requestedLanguage, locale: bodyLocale } = parsedRequest.data;
+    uiLocale = resolveRequestLocale(request, bodyLocale);
+    const language: 'zh' | 'en' = requestedLanguage ?? toVoiceLanguage(uiLocale);
+    const reportLocale: AppLocale = language === 'en' ? 'en' : uiLocale === 'zh-TW' ? 'zh-TW' : 'zh-CN';
 
     const { data: session, error: sessionError } = await client
       .from('interview_sessions')
@@ -152,10 +169,22 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (sessionError || !session) {
-      return new Response(JSON.stringify({ error: '面试会话不存在' }), { status: 404 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Interview session not found',
+          'zh-TW': '面試工作階段不存在',
+          'zh-CN': '面试会话不存在',
+        }),
+      }), { status: 404 });
     }
     if (session.status !== 'completed') {
-      return new Response(JSON.stringify({ error: '请先正常结束面试，再生成报告' }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Please complete the interview before generating the report',
+          'zh-TW': '請先正常結束面試，再產生報告',
+          'zh-CN': '请先正常结束面试，再生成报告',
+        }),
+      }), { status: 409 });
     }
     const eliminatedRound = session.ended_reason === 'eliminated' ? session.current_round : null;
 
@@ -187,7 +216,13 @@ export async function POST(request: NextRequest) {
     }
 
     if (messages.length < 2) {
-      return new Response(JSON.stringify({ error: '面试内容太少，无法生成报告' }), { status: 400 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Not enough interview content to generate a report',
+          'zh-TW': '面試內容太少，無法產生報告',
+          'zh-CN': '面试内容太少，无法生成报告',
+        }),
+      }), { status: 400 });
     }
 
     const [stats, historyResult] = await Promise.all([
@@ -224,7 +259,7 @@ export async function POST(request: NextRequest) {
         const role = script ? script[idx] : null;
         const roleLabel = role
           ? (language === 'en' ? ROUND_ROLE_INFO[role].labelEn : ROUND_ROLE_INFO[role].labelZh)
-          : (language === 'en' ? 'Sole interviewer' : '唯一面试官');
+          : pickLocale(reportLocale, { en: 'Sole interviewer', 'zh-TW': '唯一面試官', 'zh-CN': '唯一面试官' });
         const persona = getPersona(it.id);
         const archetypeLabel = language === 'en'
           ? ARCHETYPE_PARAMS[persona.archetype].labelEn
@@ -272,7 +307,14 @@ export async function POST(request: NextRequest) {
           .lt('report_generation_started_at', staleGenerationBefore);
         if (reclaimError) throw new Error(`报告生成状态恢复失败: ${reclaimError.message}`);
       } else {
-        return new Response(JSON.stringify({ error: '报告正在生成，请稍后重试', code: 'REPORT_GENERATING' }), { status: 409 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Report is currently being generated. Please try again shortly.',
+            'zh-TW': '報告正在產生中，請稍後重試',
+            'zh-CN': '报告正在生成，请稍后重试',
+          }),
+          code: 'REPORT_GENERATING',
+        }), { status: 409 });
       }
     }
 
@@ -298,7 +340,14 @@ export async function POST(request: NextRequest) {
       throw new Error(`报告生成状态更新失败: ${generationClaimError.message}`);
     }
     if (!generationClaim) {
-      return new Response(JSON.stringify({ error: '报告正在生成，请稍后重试', code: 'REPORT_GENERATING' }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Report is currently being generated. Please try again shortly.',
+          'zh-TW': '報告正在產生中，請稍後重試',
+          'zh-CN': '报告正在生成，请稍后重试',
+        }),
+        code: 'REPORT_GENERATING',
+      }), { status: 409 });
     }
     const releaseGenerationClaim = async () => {
       const { error } = await client
@@ -330,9 +379,13 @@ export async function POST(request: NextRequest) {
       .map((m, idx) => `[#${idx}] ${getInterviewerLabel(m)}: ${(m.content || '').slice(0, 600)}`)
       .join('\n\n'), SUMMARY_TRANSCRIPT_MAX_CHARS);
 
+    const traditionalChineseNote = reportLocale === 'zh-TW'
+      ? '【語言要求】整份報告的所有中文欄位（含 headline、tags、attitude、comment、keyMoment、radar 維度與診斷、highlights、actionPlan、annotations）一律必須使用繁體中文，不得混用簡體字。'
+      : '';
+
     const systemPrompt = language === 'en'
       ? `You are the secretary of a hiring committee at a top company. You compile brutally honest, multi-perspective evaluation reports in structured JSON. Each interviewer speaks in their own persona voice. You are sharp, specific and never generic.\n\n${untrustedBusinessDataPolicy('en')}`
-      : `你是顶级公司面试委员会的记录秘书，负责以结构化 JSON 输出多视角评议报告。每位面试官以自己的人设口吻发言。你尖锐、具体、毫不客气，就像真实的大厂内部评议。\n\n${untrustedBusinessDataPolicy('zh')}`;
+      : `你是顶级公司面试委员会的记录秘书，负责以结构化 JSON 输出多视角评议报告。每位面试官以自己的人设口吻发言。你尖锐、具体、毫不客气，就像真实的大厂内部评议。${traditionalChineseNote ? `\n\n${traditionalChineseNote}` : ''}\n\n${untrustedBusinessDataPolicy('zh')}`;
 
     const jsonSpec = language === 'en'
       ? `Output ONLY a single JSON object (no markdown fences, no extra text) with EXACTLY this structure:
@@ -389,7 +442,7 @@ ${untrustedBusinessDataBlock('interview_transcript', transcript, SUMMARY_TRANSCR
 
 ${jsonSpec}
 
-要求：committee 数组必须按轮次顺序覆盖委员会【每一位】成员；每位面试官口吻必须符合其人设，并引用真实记录瞬间（记录中“（跳过本题）”仅代表换题操作，请基于候选人的实质回答评议，不要把跳过条目选为高光）。完整 JSON 必须紧凑：每条评语 1-2 句短句、致命失误只写 1 条、标注恰好 3 条、立即行动恰好 3 条、专项练习 2 条、阅读建议 2 条。`;
+要求：committee 数组必须按轮次顺序覆盖委员会【每一位】成员；每位面试官口吻必须符合其人设，并引用真实记录瞬间（记录中“（跳过本题）”仅代表换题操作，请基于候选人的实质回答评议，不要把跳过条目选为高光）。完整 JSON 必须紧凑：每条评语 1-2 句短句、致命失误只写 1 条、标注恰好 3 条、立即行动恰好 3 条、专项练习 2 条、阅读建议 2 条。${traditionalChineseNote ? `\n${traditionalChineseNote}` : ''}`;
 
     const llmClient = createTextProviderClient({ requestHeaders: request.headers, timeoutMs: 45_000 });
     let fullContent = '';
@@ -419,15 +472,14 @@ ${jsonSpec}
             feature: 'interview_summary',
             resumeId: session.resume_id,
             interviewSessionId: sessionId,
-            metadata: { language, eliminated_round: eliminatedRound ?? null },
+            metadata: { language, locale: reportLocale, eliminated_round: eliminatedRound ?? null },
           }, (text) => {
             fullContent += text;
             enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
           });
 
-
           const extracted = extractSummaryJson(fullContent);
-          const normalized = normalizeSummaryReport(extracted, panel, messages, language);
+          const normalized = normalizeSummaryReport(extracted, panel, messages, reportLocale);
           if (!normalized.ok) {
             console.warn('[InterviewSummary] failed to parse/normalize report', {
               sessionId,
@@ -436,7 +488,13 @@ ${jsonSpec}
               preview: fullContent.slice(0, 300),
             });
             await releaseGenerationClaim();
-            enqueue(encoder.encode(`data: ${JSON.stringify({ error: '报告解析失败，请重试' })}\n\n`));
+            enqueue(encoder.encode(`data: ${JSON.stringify({
+              error: pickLocale(uiLocale, {
+                en: 'Failed to parse the interview report. Please try again.',
+                'zh-TW': '報告解析失敗，請重試',
+                'zh-CN': '报告解析失败，请重试',
+              }),
+            })}\n\n`));
             closeOnce();
             return;
           }
@@ -445,11 +503,11 @@ ${jsonSpec}
           const committee: StoredCommitteeItem[] = rawReport.committee.map((c, idx) => {
             const p = panel.find((x) => x.id === c.interviewerId) || panel[idx] || {
               id: c.interviewerId,
-              name: language === 'en' ? 'Interviewer' : '面试官',
+              name: pickLocale(reportLocale, { en: 'Interviewer', 'zh-TW': '面試官', 'zh-CN': '面试官' }),
               company: sessionCompany,
               round: idx + 1,
-              roleLabel: language === 'en' ? 'Interviewer' : '面试官',
-              archetypeLabel: language === 'en' ? 'Standard' : '常规型',
+              roleLabel: pickLocale(reportLocale, { en: 'Interviewer', 'zh-TW': '面試官', 'zh-CN': '面试官' }),
+              archetypeLabel: pickLocale(reportLocale, { en: 'Standard', 'zh-TW': '常規型', 'zh-CN': '常规型' }),
             };
             return {
               ...c,
@@ -512,10 +570,16 @@ ${jsonSpec}
         } catch (error) {
           console.error('Summary stream error:', error);
           await releaseGenerationClaim();
-          const creditErr = creditResponse(error);
+          const creditErr = creditResponse(error, uiLocale);
           const payload = creditErr
             ? { error: (await creditErr.json()).error }
-            : { error: '报告生成失败，请重试' };
+            : {
+              error: pickLocale(uiLocale, {
+                en: 'Failed to generate the interview report. Please try again.',
+                'zh-TW': '報告產生失敗，請重試',
+                'zh-CN': '报告生成失败，请重试',
+              }),
+            };
           enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
           closeOnce();
         }
@@ -525,8 +589,14 @@ ${jsonSpec}
     return new Response(readableStream, { headers: sseHeaders });
   } catch (error) {
     console.error('Interview summary error:', error);
-    const creditErr = creditResponse(error);
+    const creditErr = creditResponse(error, uiLocale);
     if (creditErr) return creditErr;
-    return new Response(JSON.stringify({ error: '服务器错误' }), { status: 500 });
+    return new Response(JSON.stringify({
+      error: pickLocale(uiLocale, {
+        en: 'Server error. Please try again later.',
+        'zh-TW': '伺服器錯誤',
+        'zh-CN': '服务器错误',
+      }),
+    }), { status: 500 });
   }
 }

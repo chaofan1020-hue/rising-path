@@ -15,6 +15,7 @@ import { buildDNABlock, type CompanyDNA } from '@/lib/company-dna';
 import { getCompanyDNA } from '@/lib/company-dna-service';
 import { buildSegmentBlock, type UserSegmentation } from '@/lib/user-segmentation';
 import { buildRegionBlock } from '@/lib/region-dna';
+import { pickLocale, resolveRequestLocale, toVoiceLanguage } from '@/lib/request-locale';
 import { requireConfirmedResume } from '@/lib/resume-access';
 import {
   buildQuestionHistoryNote,
@@ -433,14 +434,21 @@ function buildFastOpening(
 }
 
 export async function POST(request: NextRequest) {
+  let uiLocale = resolveRequestLocale(request);
   try {
     const requestStartedAt = Date.now();
     const auth = await getAuthContext(request);
-    if (!auth) return unauthorizedResponse();
+    if (!auth) return unauthorizedResponse(request, uiLocale);
     const client = auth.client;
     const rateLimit = await consumeAuthRateLimit(`interview-chat:user:${auth.user.id}`, 30, 300, 900);
     if (!rateLimit.allowed) {
-      return new Response(JSON.stringify({ error: '面试请求过于频繁，请稍后再试' }), {
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Too many interview requests. Please try again later.',
+          'zh-TW': '面試請求過於頻繁，請稍後再試',
+          'zh-CN': '面试请求过于频繁，请稍后再试',
+        }),
+      }), {
         status: 429,
         headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) },
       });
@@ -450,13 +458,29 @@ export async function POST(request: NextRequest) {
     try {
       rawBody = await request.json();
     } catch {
-      return new Response(JSON.stringify({ error: '请求体必须是有效 JSON' }), { status: 400 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Request body must be valid JSON',
+          'zh-TW': '請求內容必須是有效 JSON',
+          'zh-CN': '请求体必须是有效 JSON',
+        }),
+      }), { status: 400 });
+    }
+    if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
+      uiLocale = resolveRequestLocale(request, (rawBody as Record<string, unknown>).locale);
     }
     const parsedBody = interviewChatRequestSchema.safeParse(rawBody);
     if (!parsedBody.success) {
-      return new Response(JSON.stringify({ error: '面试请求参数无效' }), { status: 400 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Invalid interview request parameters',
+          'zh-TW': '面試請求參數無效',
+          'zh-CN': '面试请求参数无效',
+        }),
+      }), { status: 400 });
     }
     const body = parsedBody.data;
+    uiLocale = resolveRequestLocale(request, body.locale);
     await ensureRuntimeVoiceCatalogLoaded();
     const {
       sessionId,
@@ -490,21 +514,40 @@ export async function POST(request: NextRequest) {
 
     if (!sessionId) {
       if (inputSource !== 'system') {
-        return new Response(JSON.stringify({ error: '开场只能由系统发起' }), { status: 400 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Interview opening must be initiated by the system',
+            'zh-TW': '開場只能由系統發起',
+            'zh-CN': '开场只能由系统发起',
+          }),
+        }), { status: 400 });
       }
       // ===== 开始新面试 =====
       if (!jobId) {
-        return new Response(JSON.stringify({ error: '请选择公司目录中的岗位后再开始面试', code: 'JOB_REQUIRED' }), { status: 400 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Please select a job from the catalog before starting the interview',
+            'zh-TW': '請選擇公司目錄中的職位後再開始面試',
+            'zh-CN': '请选择公司目录中的岗位后再开始面试',
+          }),
+          code: 'JOB_REQUIRED',
+        }), { status: 400 });
       }
 
       if (!resumeId) {
-        return new Response(JSON.stringify({ error: '请先选择已确认求职画像的简历' }), { status: 409 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Please select a resume with a confirmed career profile first',
+            'zh-TW': '請先選擇已確認求職畫像的履歷',
+            'zh-CN': '请先选择已确认求职画像的简历',
+          }),
+        }), { status: 409 });
       }
 
       // Resume ownership and the catalog job are independent reads. Keeping
       // them serial made every opening wait for two database round trips before
       // it could create a session or warm the realtime sockets.
-      const resumeAccessPromise = requireConfirmedResume(client, resumeId, auth.user.id);
+      const resumeAccessPromise = requireConfirmedResume(client, resumeId, auth.user.id, uiLocale);
       const optimizationPromise = optimizationId
         ? client
             .from('resume_optimizations')
@@ -534,13 +577,25 @@ export async function POST(request: NextRequest) {
       const confirmedProfileVersion = Number(confirmedResume.profile_version);
       if (optimizationId) {
         if (optimizationError || !optimizationRecord) {
-          return new Response(JSON.stringify({ error: '所选 ATS 优化简历版本不存在或无权访问' }), { status: 404 });
+          return new Response(JSON.stringify({
+            error: pickLocale(uiLocale, {
+              en: 'Selected ATS-optimized resume version not found or access denied',
+              'zh-TW': '所選 ATS 優化履歷版本不存在或無權存取',
+              'zh-CN': '所选 ATS 优化简历版本不存在或无权访问',
+            }),
+          }), { status: 404 });
         }
         if (Number(optimizationRecord.resume_id) !== confirmedResumeId) {
-          return new Response(JSON.stringify({ error: '所选 ATS 优化版本与当前简历不匹配，请重新选择' }), { status: 409 });
+          return new Response(JSON.stringify({
+            error: pickLocale(uiLocale, {
+              en: 'Selected ATS optimization does not belong to the chosen resume',
+              'zh-TW': '所選 ATS 優化版本與目前履歷不匹配，請重新選擇',
+              'zh-CN': '所选 ATS 优化版本与当前简历不匹配，请重新选择',
+            }),
+          }), { status: 409 });
         }
       }
-      let language: VoiceLanguage = requestedLanguage ?? 'zh';
+      const language: VoiceLanguage = requestedLanguage ?? toVoiceLanguage(uiLocale);
       let jdText = '';
       let selectedJobId: number | null = null;
       let jobCompany = '';
@@ -568,7 +623,14 @@ export async function POST(request: NextRequest) {
         }
       }
       if (resolvedJobError || !resolvedJob || !resolvedJob.company?.trim()) {
-        return new Response(JSON.stringify({ error: '所选岗位已下线、已过期或不属于当前地区，请重新选择岗位', code: 'JOB_NOT_AVAILABLE' }), { status: 409 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'The selected job is closed, expired, or unavailable in your region. Please choose another role.',
+            'zh-TW': '所選職位已下線、已過期或不屬於目前地區，請重新選擇職位',
+            'zh-CN': '所选岗位已下线、已过期或不属于当前地区，请重新选择岗位',
+          }),
+          code: 'JOB_NOT_AVAILABLE',
+        }), { status: 409 });
       }
       selectedJobId = resolvedJob.id;
       jobCompany = resolvedJob.company.trim();
@@ -588,9 +650,6 @@ export async function POST(request: NextRequest) {
         jobDescription: `${resolvedJob.description || ''}\n${resolvedJob.requirements || ''}`,
         dna: dnaResult?.dna ?? null,
       });
-      // Respect the candidate's explicit interview language selection (ZH vs EN)
-      // from the setup studio; fall back to the vacancy market default only when omitted.
-      language = requestedLanguage ?? companyContext.language;
       jdText = `${resolvedJob.company} - ${resolvedJob.title}\n\n${language === 'en' ? 'Job Description' : '岗位描述'}:\n${resolvedJob.description || ''}\n\n${language === 'en' ? 'Requirements' : '岗位要求'}:\n${resolvedJob.requirements || ''}`;
       const interviewType = String(requestedInterviewType || inferInterviewType(jdText));
 
@@ -677,7 +736,13 @@ export async function POST(request: NextRequest) {
         .single();
 
       if (insertError || !session) {
-        return new Response(JSON.stringify({ error: '创建面试会话失败' }), { status: 500 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Failed to create interview session',
+            'zh-TW': '建立面試工作階段失敗',
+            'zh-CN': '创建面试会话失败',
+          }),
+        }), { status: 500 });
       }
 
       const currentSessionId = session.id;
@@ -850,7 +915,15 @@ export async function POST(request: NextRequest) {
               userId: auth.user.id,
               reasonTag: 'opening_error',
             });
-            sendSseEvent(controller, encoder, 'error', { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, {}, openingStreamState);
+            sendSseEvent(controller, encoder, 'error', {
+              error: pickLocale(uiLocale, {
+                en: 'Interview generation failed. Please try again.',
+                'zh-TW': '面試產生失敗，請重試',
+                'zh-CN': '面试生成失败，请重试',
+              }),
+              code: failure.code,
+              retryable: failure.retryable,
+            }, {}, openingStreamState);
             closeSseController(controller, openingStreamState);
           }
         },
@@ -874,14 +947,32 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (sessionError || !session) {
-      return new Response(JSON.stringify({ error: '面试会话不存在' }), { status: 404 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Interview session not found',
+          'zh-TW': '面試工作階段不存在',
+          'zh-CN': '面试会话不存在',
+        }),
+      }), { status: 404 });
     }
 
     if (session.status !== 'in_progress') {
-      return new Response(JSON.stringify({ error: '面试已结束' }), { status: 400 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Interview has already ended',
+          'zh-TW': '面試已結束',
+          'zh-CN': '面试已结束',
+        }),
+      }), { status: 400 });
     }
     if (!clientRequestId) {
-      return new Response(JSON.stringify({ error: '缺少请求幂等键' }), { status: 400 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Missing request idempotency key',
+          'zh-TW': '缺少請求冪等鍵',
+          'zh-CN': '缺少请求幂等键',
+        }),
+      }), { status: 400 });
     }
 
     await recordInterviewActivityAndEnsureHold({
@@ -953,7 +1044,15 @@ export async function POST(request: NextRequest) {
     }
     const currentRevision = Number(session.revision || 0);
     if (requestedRevision !== undefined && requestedRevision !== currentRevision) {
-      return new Response(JSON.stringify({ error: '面试状态已更新，请刷新后重试', code: 'REVISION_CONFLICT', revision: currentRevision }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Interview state has changed. Please refresh and try again.',
+          'zh-TW': '面試狀態已更新，請重新整理後重試',
+          'zh-CN': '面试状态已更新，请刷新后重试',
+        }),
+        code: 'REVISION_CONFLICT',
+        revision: currentRevision,
+      }), { status: 409 });
     }
 
     const { data: claimResult, error: claimError } = await client.rpc('claim_interview_request', {
@@ -971,10 +1070,26 @@ export async function POST(request: NextRequest) {
       elapsedMs: Date.now() - requestStartedAt,
     }));
     if (claimResult === 'busy') {
-      return new Response(JSON.stringify({ error: '面试正在处理上一条请求，请稍后重试', code: 'REQUEST_IN_FLIGHT', revision: currentRevision }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'The previous interview turn is still processing. Please wait a moment and try again.',
+          'zh-TW': '面試正在處理上一條請求，請稍後重試',
+          'zh-CN': '面试正在处理上一条请求，请稍后重试',
+        }),
+        code: 'REQUEST_IN_FLIGHT',
+        revision: currentRevision,
+      }), { status: 409 });
     }
     if (claimResult === 'conflict') {
-      return new Response(JSON.stringify({ error: '面试状态已更新，请刷新后重试', code: 'REVISION_CONFLICT', revision: currentRevision }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Interview state has changed. Please refresh and try again.',
+          'zh-TW': '面試狀態已更新，請重新整理後重試',
+          'zh-CN': '面试状态已更新，请刷新后重试',
+        }),
+        code: 'REVISION_CONFLICT',
+        revision: currentRevision,
+      }), { status: 409 });
     }
 
     const messages: ChatMessage[] = (session.messages as ChatMessage[]) || [];
@@ -982,9 +1097,12 @@ export async function POST(request: NextRequest) {
     // before doing so; the RPC requires every newly appended transcript item
     // (candidate answer and interviewer response) to have a matching turn.
     const persistedMessageCount = messages.length;
-    // A session keeps the language chosen from its original vacancy. Ignore a
-    // stale browser locale after the opening has been created.
-    const language: VoiceLanguage = session.language === 'en' ? 'en' : 'zh';
+    // A session keeps the language established when it opened.
+    const language: VoiceLanguage = session.language === 'en'
+      ? 'en'
+      : session.language === 'zh'
+        ? 'zh'
+        : toVoiceLanguage(uiLocale);
     const sessionMode = session.mode || 'single';
     const rounds: number = session.total_rounds || 1;
     const interviewerIds: number[] = (session.interviewer_ids as number[]) || [];
@@ -1003,7 +1121,14 @@ export async function POST(request: NextRequest) {
     const isSwitchNext = switchNext;
     const serverRoundTimedOut = hasServerRoundTimedOut(session.round_started_at, activeRole, pausedMs);
     if (timeout === true && !isSwitchNext && !skipQuestion && !serverRoundTimedOut) {
-      return new Response(JSON.stringify({ error: '本轮尚未到时限', code: 'ROUND_NOT_EXPIRED' }), { status: 409 });
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'This round has not reached its time limit yet',
+          'zh-TW': '本輪尚未到時限',
+          'zh-CN': '本轮尚未到时限',
+        }),
+        code: 'ROUND_NOT_EXPIRED',
+      }), { status: 409 });
     }
     const isTimeout = !isSwitchNext && !skipQuestion && serverRoundTimedOut;
     const isManualEnd = endInterview === true && !isSwitchNext;
@@ -1019,10 +1144,22 @@ export async function POST(request: NextRequest) {
       });
     } else if (isCandidateAnswerTurn) {
       if (inputSource !== 'asr' && inputSource !== 'asr_fallback' && inputSource !== 'typed') {
-        return new Response(JSON.stringify({ error: '模拟面试回答来源无效' }), { status: 400 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Invalid mock interview answer input source',
+            'zh-TW': '模擬面試回答來源無效',
+            'zh-CN': '模拟面试回答来源无效',
+          }),
+        }), { status: 400 });
       }
       if (!answer || !String(answer).trim()) {
-        return new Response(JSON.stringify({ error: '缺少回答内容' }), { status: 400 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Answer content is required',
+            'zh-TW': '缺少回答內容',
+            'zh-CN': '缺少回答内容',
+          }),
+        }), { status: 400 });
       }
       // 追加候选人回答（归属当前轮）
       messages.push({ role: 'candidate', content: String(answer), round: currentRound, interviewerId: currentInterviewerId ?? undefined, ts: Date.now() });
@@ -1077,7 +1214,13 @@ export async function POST(request: NextRequest) {
         .eq('version', session.resume_profile_version)
         .single();
       if (!profileVersion) {
-        return new Response(JSON.stringify({ error: '面试使用的画像版本不存在，无法继续' }), { status: 409 });
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'The resume profile version used by this interview no longer exists',
+            'zh-TW': '面試使用的畫像版本不存在，無法繼續',
+            'zh-CN': '面试使用的画像版本不存在，无法继续',
+          }),
+        }), { status: 409 });
       }
       resumeSegmentation = (profileVersion.segmentation as UserSegmentation | null) ?? null;
       resumeProfile = profileVersion.profile;
@@ -1553,10 +1696,18 @@ export async function POST(request: NextRequest) {
             .update({ active_request_id: null, active_request_started_at: null, updated_at: new Date().toISOString() })
             .eq('id', sessionId)
             .eq('active_request_id', clientRequestId);
-            const creditErr = creditResponse(error) || betaEntitlementResponse(error);
+            const creditErr = creditResponse(error, uiLocale) || betaEntitlementResponse(error);
             sendSseEvent(controller, encoder, 'error', creditErr
               ? { error: (await creditErr.json()).error, code: 'CREDITS_UNAVAILABLE', retryable: false }
-              : { error: '面试生成失败，请重试', code: failure.code, retryable: failure.retryable }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
+              : {
+                error: pickLocale(uiLocale, {
+                  en: 'Interview generation failed. Please try again.',
+                  'zh-TW': '面試產生失敗，請重試',
+                  'zh-CN': '面试生成失败，请重试',
+                }),
+                code: failure.code,
+                retryable: failure.retryable,
+              }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
           closeSseController(controller, continuationStreamState);
         }
       },
@@ -1571,8 +1722,14 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Interview chat error:', error);
-    const creditErr = creditResponse(error) || betaEntitlementResponse(error);
+    const creditErr = creditResponse(error, uiLocale) || betaEntitlementResponse(error);
     if (creditErr) return creditErr;
-    return new Response(JSON.stringify({ error: '服务器错误' }), { status: 500 });
+    return new Response(JSON.stringify({
+      error: pickLocale(uiLocale, {
+        en: 'Server error. Please try again later.',
+        'zh-TW': '伺服器錯誤',
+        'zh-CN': '服务器错误',
+      }),
+    }), { status: 500 });
   }
 }

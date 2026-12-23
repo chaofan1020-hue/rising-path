@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pickLocale, type AppLocale } from '@/lib/request-locale';
 
 export const VALID_GRADES = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D'] as const;
 export type ReportGrade = (typeof VALID_GRADES)[number];
@@ -79,13 +80,22 @@ export const reportSchema = z.object({
 
 export type NormalizedReportBody = z.infer<typeof reportSchema>;
 
-const DEFAULT_RADAR_DIMS_ZH = [
+const DEFAULT_RADAR_DIMS_ZH_CN = [
   '技术/专业硬实力',
   '逻辑与结构化表达',
   '抗压与情绪控制',
   '沟通与共情',
   '文化/价值观匹配',
   '岗位准备度',
+];
+
+const DEFAULT_RADAR_DIMS_ZH_TW = [
+  '技術/專業硬實力',
+  '邏輯與結構化表達',
+  '抗壓與情緒控制',
+  '溝通與共情',
+  '文化/價值觀匹配',
+  '職位準備度',
 ];
 
 const DEFAULT_RADAR_DIMS_EN = [
@@ -96,6 +106,12 @@ const DEFAULT_RADAR_DIMS_EN = [
   'Culture/Values Fit',
   'Role Readiness',
 ];
+
+function resolveSummaryLocale(language: 'zh' | 'en' | AppLocale): AppLocale {
+  if (language === 'en') return 'en';
+  if (language === 'zh-TW') return 'zh-TW';
+  return 'zh-CN';
+}
 
 export function extractSummaryJson(text: string): unknown | null {
   const cleaned = String(text || '')
@@ -204,22 +220,42 @@ export function normalizeSummaryReport(
   rawInput: unknown,
   panel: SummaryPanelMember[],
   messages: SummaryMessageLike[],
-  language: 'zh' | 'en',
+  language: 'zh' | 'en' | AppLocale = 'en',
 ): { ok: true; data: NormalizedReportBody } | { ok: false; reason: string } {
+  const locale = resolveSummaryLocale(language);
+  const t = (map: { en: string; 'zh-TW': string; 'zh-CN': string }) => pickLocale(locale, map);
+
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
-    return { ok: false, reason: 'JSON 顶层不是对象' };
+    return {
+      ok: false,
+      reason: t({
+        en: 'Top-level JSON value is not an object',
+        'zh-TW': 'JSON 頂層不是物件',
+        'zh-CN': 'JSON 顶层不是对象',
+      }),
+    };
   }
   const root = rawInput as Record<string, unknown>;
-  const isEn = language === 'en';
 
   // Require at least one real top-level report section so we don't fabricate from garbage.
   if (!root.verdict && !root.radar && !root.committee) {
-    return { ok: false, reason: '缺少核心报告字段（verdict/radar/committee）' };
+    return {
+      ok: false,
+      reason: t({
+        en: 'Missing core report sections (verdict / radar / committee)',
+        'zh-TW': '缺少核心報告欄位（verdict/radar/committee）',
+        'zh-CN': '缺少核心报告字段（verdict/radar/committee）',
+      }),
+    };
   }
 
   // 1) Radar (normalize first so we have an average score fallback for verdict/grade)
   const rawRadar = Array.isArray(root.radar) ? root.radar : [];
-  const defaultDims = isEn ? DEFAULT_RADAR_DIMS_EN : DEFAULT_RADAR_DIMS_ZH;
+  const defaultDims = locale === 'en'
+    ? DEFAULT_RADAR_DIMS_EN
+    : locale === 'zh-TW'
+      ? DEFAULT_RADAR_DIMS_ZH_TW
+      : DEFAULT_RADAR_DIMS_ZH_CN;
   const radar = defaultDims.map((defaultDim, idx) => {
     const item = asRecord(rawRadar[idx]);
     const score = clampScore(item.score, 65);
@@ -229,7 +265,11 @@ export function normalizeSummaryReport(
       grade: normalizeGrade(item.grade, score),
       diagnosis: cleanStr(
         item.diagnosis,
-        isEn ? 'Limited evidence in this session; expand with concrete examples.' : '本场展示证据有限，建议结合具体项目数据进一步展开。',
+        t({
+          en: 'Limited evidence in this session; expand with concrete examples.',
+          'zh-TW': '本場展示證據有限，建議結合具體專案數據進一步展開。',
+          'zh-CN': '本场展示证据有限，建议结合具体项目数据进一步展开。',
+        }),
         800,
       ),
     };
@@ -248,7 +288,11 @@ export function normalizeSummaryReport(
     hireLevel,
     headline: cleanStr(
       rawVerdict.headline,
-      isEn ? 'Interview completed; review dimension feedback and key moments below.' : '本场模拟面试已结束，请结合各维度诊断与行动清单针对性复盘。',
+      t({
+        en: 'Interview completed; review dimension feedback and key moments below.',
+        'zh-TW': '本場模擬面試已結束，請結合各維度診斷與行動清單針對性複盤。',
+        'zh-CN': '本场模拟面试已结束，请结合各维度诊断与行动清单针对性复盘。',
+      }),
       500,
     ),
   };
@@ -260,12 +304,12 @@ export function normalizeSummaryReport(
     ? panel.slice(0, 4)
     : [{
       id: 1,
-      name: isEn ? 'Interviewer' : '面试官',
+      name: t({ en: 'Interviewer', 'zh-TW': '面試官', 'zh-CN': '面试官' }),
       company: '',
       personality: '',
       round: 1,
-      roleLabel: isEn ? 'Sole interviewer' : '唯一面试官',
-      archetypeLabel: isEn ? 'Standard' : '常规型',
+      roleLabel: t({ en: 'Sole interviewer', 'zh-TW': '唯一面試官', 'zh-CN': '唯一面试官' }),
+      archetypeLabel: t({ en: 'Standard', 'zh-TW': '常規型', 'zh-CN': '常规型' }),
     }];
 
   const usedRawIdx = new Set<number>();
@@ -288,24 +332,40 @@ export function normalizeSummaryReport(
     const memberSpoke = spokeIds.size === 0 || spokeIds.has(member.id);
     const memberQ = messages.find((m) => m.role === 'interviewer' && m.interviewerId === member.id)?.content
       || firstInterviewerMsg
-      || (isEn ? 'Did not reach this round before interview ended.' : '本轮尚未展开提问，面试已提前结束。');
+      || t({
+        en: 'Did not reach this round before interview ended.',
+        'zh-TW': '本輪尚未展開提問，面試已提前結束。',
+        'zh-CN': '本轮尚未展开提问，面试已提前结束。',
+      });
     const memberA = messages.find((m) => m.role === 'candidate' && m.interviewerId === member.id)?.content
       || (memberSpoke ? firstCandidateMsg : '')
-      || (isEn ? '(No response recorded in this round)' : '（本轮未作答）');
+      || t({
+        en: '(No response recorded in this round)',
+        'zh-TW': '（本輪未作答）',
+        'zh-CN': '（本轮未作答）',
+      });
 
     const km = asRecord(raw?.keyMoment);
     const defaultComment = memberSpoke
-      ? (isEn ? 'Evaluated based on responses in this round; strengthen structure and measurable impact.' : '结合本轮问答表现，建议进一步补充结构化论证与量化结果。')
-      : (isEn ? 'Interview ended before reaching this round; no live Q&A took place.' : '面试在本轮开始前已结束，暂未进行正式问答评估。');
+      ? t({
+        en: 'Evaluated based on responses in this round; strengthen structure and measurable impact.',
+        'zh-TW': '結合本輪問答表現，建議進一步補充結構化論證與量化結果。',
+        'zh-CN': '结合本轮问答表现，建议进一步补充结构化论证与量化结果。',
+      })
+      : t({
+        en: 'Interview ended before reaching this round; no live Q&A took place.',
+        'zh-TW': '面試在本輪開始前已結束，暫未進行正式問答評估。',
+        'zh-CN': '面试在本轮开始前已结束，暂未进行正式问答评估。',
+      });
     const defaultAttitude = !memberSpoke
-      ? (isEn ? 'Neutral' : '保留意见')
+      ? t({ en: 'Neutral', 'zh-TW': '保留意見', 'zh-CN': '保留意见' })
       : pass
-        ? (isEn ? 'Recommend' : '推荐')
-        : (isEn ? 'Not Recommend' : '不推荐');
+        ? t({ en: 'Recommend', 'zh-TW': '推薦', 'zh-CN': '推荐' })
+        : t({ en: 'Not Recommend', 'zh-TW': '不推薦', 'zh-CN': '不推荐' });
 
     return {
       interviewerId: member.id,
-      tags: cleanStringList(raw?.tags, 1, 5, member.archetypeLabel || (isEn ? 'Structured' : '务实型'), 80),
+      tags: cleanStringList(raw?.tags, 1, 5, member.archetypeLabel || t({ en: 'Structured', 'zh-TW': '務實型', 'zh-CN': '务实型' }), 80),
       grade: normalizeGrade(raw?.grade, avgScore),
       attitude: cleanStr(raw?.attitude, defaultAttitude, 80),
       comment: cleanStr(raw?.comment, defaultComment, 4_000),
@@ -315,8 +375,16 @@ export function normalizeSummaryReport(
         note: cleanStr(
           km.note,
           memberSpoke
-            ? (isEn ? 'Clarify key trade-offs and measurable outcomes.' : '建议补充核心决策逻辑与量化结果。')
-            : (isEn ? 'Round not reached.' : '本轮未进入正式问答。'),
+            ? t({
+              en: 'Clarify key trade-offs and measurable outcomes.',
+              'zh-TW': '建議補充核心決策邏輯與量化結果。',
+              'zh-CN': '建议补充核心决策逻辑与量化结果。',
+            })
+            : t({
+              en: 'Round not reached.',
+              'zh-TW': '本輪未進入正式問答。',
+              'zh-CN': '本轮未进入正式问答。',
+            }),
           800,
         ),
       },
@@ -330,37 +398,129 @@ export function normalizeSummaryReport(
     .slice(0, 2)
     .map((m) => {
       if (typeof m === 'string') {
-        const txt = cleanStr(m, isEn ? 'Unclear answer structure' : '回答缺少结构与量化支撑', 200);
+        const txt = cleanStr(
+          m,
+          t({
+            en: 'Unclear answer structure',
+            'zh-TW': '回答缺少結構與量化支撐',
+            'zh-CN': '回答缺少结构与量化支撑',
+          }),
+          200,
+        );
         return {
           title: txt,
           scene: txt,
-          consequence: isEn ? 'Reduced confidence in role readiness.' : '降低了面试官对岗位胜任度的信心。',
-          coach: isEn ? 'Use STAR and cite concrete metrics.' : '建议使用 STAR 结构并补充可量化指标。',
+          consequence: t({
+            en: 'Reduced confidence in role readiness.',
+            'zh-TW': '降低了面試官對職位勝任度的信心。',
+            'zh-CN': '降低了面试官对岗位胜任度的信心。',
+          }),
+          coach: t({
+            en: 'Use STAR and cite concrete metrics.',
+            'zh-TW': '建議使用 STAR 結構並補充可量化指標。',
+            'zh-CN': '建议使用 STAR 结构并补充可量化指标。',
+          }),
         };
       }
       const r = asRecord(m);
       return {
-        title: cleanStr(r.title, isEn ? 'Key area to improve' : '核心失分点', 200),
-        scene: cleanStr(r.scene, firstCandidateMsg || (isEn ? 'Candidate response during Q&A.' : '问答环节中的候选人回复。'), 4_000),
-        consequence: cleanStr(r.consequence, isEn ? 'Left the interviewer wanting clearer evidence.' : '未能充分向面试官证明项目深度与岗位匹配度。', 4_000),
-        coach: cleanStr(r.coach, isEn ? 'Lead with the conclusion, then walk through metrics and trade-offs.' : '先给结论，再展开个人职责、关键取舍和量化结果。', 4_000),
+        title: cleanStr(r.title, t({ en: 'Key area to improve', 'zh-TW': '核心失分點', 'zh-CN': '核心失分点' }), 200),
+        scene: cleanStr(
+          r.scene,
+          firstCandidateMsg || t({
+            en: 'Candidate response during Q&A.',
+            'zh-TW': '問答環節中的候選人回覆。',
+            'zh-CN': '问答环节中的候选人回复。',
+          }),
+          4_000,
+        ),
+        consequence: cleanStr(
+          r.consequence,
+          t({
+            en: 'Left the interviewer wanting clearer evidence.',
+            'zh-TW': '未能充分向面試官證明專案深度與職位匹配度。',
+            'zh-CN': '未能充分向面试官证明项目深度与岗位匹配度。',
+          }),
+          4_000,
+        ),
+        coach: cleanStr(
+          r.coach,
+          t({
+            en: 'Lead with the conclusion, then walk through metrics and trade-offs.',
+            'zh-TW': '先給結論，再展開個人職責、關鍵取捨和量化結果。',
+            'zh-CN': '先给结论，再展开个人职责、关键取舍和量化结果。',
+          }),
+          4_000,
+        ),
       };
     });
   if (mistakes.length === 0) {
     mistakes.push({
-      title: isEn ? 'Depth & structure need strengthening' : '回答深度与结构化表达不足',
-      scene: cleanStr(firstCandidateMsg, isEn ? 'During the Q&A exchange.' : '问答环节中的回复。', 4_000),
-      consequence: isEn ? 'Harder for the panel to verify ownership and technical depth.' : '面试官难以快速确认你的个人贡献与核心能力边界。',
-      coach: isEn ? 'Prepare 2-3 STAR stories with concrete metrics and clear trade-offs.' : '建议提前梳理 2-3 个高光项目，按「背景-关键决策-量化结果」结构作答。',
+      title: t({
+        en: 'Depth & structure need strengthening',
+        'zh-TW': '回答深度與結構化表達不足',
+        'zh-CN': '回答深度与结构化表达不足',
+      }),
+      scene: cleanStr(
+        firstCandidateMsg,
+        t({
+          en: 'During the Q&A exchange.',
+          'zh-TW': '問答環節中的回覆。',
+          'zh-CN': '问答环节中的回复。',
+        }),
+        4_000,
+      ),
+      consequence: t({
+        en: 'Harder for the panel to verify ownership and technical depth.',
+        'zh-TW': '面試官難以快速確認你的個人貢獻與核心能力邊界。',
+        'zh-CN': '面试官难以快速确认你的个人贡献与核心能力边界。',
+      }),
+      coach: t({
+        en: 'Prepare 2-3 STAR stories with concrete metrics and clear trade-offs.',
+        'zh-TW': '建議提前梳理 2-3 個亮點專案，按「背景-關鍵決策-量化結果」結構作答。',
+        'zh-CN': '建议提前梳理 2-3 个高光项目，按「背景-关键决策-量化结果」结构作答。',
+      }),
     });
   }
 
   const rawBest = asRecord(rawHighlights.best);
   const best = {
-    title: cleanStr(rawBest.title, isEn ? 'Willingness to engage in live Q&A' : '积极参与实战演练', 200),
-    scene: cleanStr(rawBest.scene, firstCandidateMsg || (isEn ? 'Responded during the live interview session.' : '完成了本场模拟面试对话。'), 4_000),
-    effect: cleanStr(rawBest.effect, isEn ? 'Established a clear baseline to iterate on.' : '暴露了真实临场反应，为下一轮针对性提分提供了清晰基线。', 4_000),
-    coach: cleanStr(rawBest.coach, isEn ? 'Build on this baseline by rehearsing concise 90-second structured answers.' : '基于本次复盘重点补齐短板，下一场将明显更从容。', 4_000),
+    title: cleanStr(
+      rawBest.title,
+      t({
+        en: 'Willingness to engage in live Q&A',
+        'zh-TW': '積極參與實戰演練',
+        'zh-CN': '积极参与实战演练',
+      }),
+      200,
+    ),
+    scene: cleanStr(
+      rawBest.scene,
+      firstCandidateMsg || t({
+        en: 'Responded during the live interview session.',
+        'zh-TW': '完成了本場模擬面試對話。',
+        'zh-CN': '完成了本场模拟面试对话。',
+      }),
+      4_000,
+    ),
+    effect: cleanStr(
+      rawBest.effect,
+      t({
+        en: 'Established a clear baseline to iterate on.',
+        'zh-TW': '暴露了真實臨場反應，為下一輪針對性提分提供了清晰基線。',
+        'zh-CN': '暴露了真实临场反应，为下一轮针对性提分提供了清晰基线。',
+      }),
+      4_000,
+    ),
+    coach: cleanStr(
+      rawBest.coach,
+      t({
+        en: 'Build on this baseline by rehearsing concise 90-second structured answers.',
+        'zh-TW': '基於本次複盤重點補齊短板，下一場將明顯更從容。',
+        'zh-CN': '基于本次复盘重点补齐短板，下一场将明显更从容。',
+      }),
+      4_000,
+    ),
   };
 
   // 5) Action Plan
@@ -370,21 +530,33 @@ export function normalizeSummaryReport(
       rawPlan.immediate,
       1,
       5,
-      isEn ? 'Rehearse a tight 90-second self-introduction aligned to this JD.' : '对照目标岗位 JD 重新打磨 90 秒自我介绍与核心项目亮点。',
+      t({
+        en: 'Rehearse a tight 90-second self-introduction aligned to this JD.',
+        'zh-TW': '對照目標職位 JD 重新打磨 90 秒自我介紹與核心專案亮點。',
+        'zh-CN': '对照目标岗位 JD 重新打磨 90 秒自我介绍与核心项目亮点。',
+      }),
       800,
     ),
     practice: cleanStringList(
       rawPlan.practice,
       1,
       4,
-      isEn ? 'Run one focused mock round targeting your lowest radar dimension.' : '针对雷达图最低的两项能力各进行 1 轮专项模拟追问练习。',
+      t({
+        en: 'Run one focused mock round targeting your lowest radar dimension.',
+        'zh-TW': '針對雷達圖最低的兩項能力各進行 1 輪專項模擬追問練習。',
+        'zh-CN': '针对雷达图最低的两项能力各进行 1 轮专项模拟追问练习。',
+      }),
       800,
     ),
     reading: cleanStringList(
       rawPlan.reading,
       1,
       4,
-      isEn ? 'Review STAR behavioral frameworks and role-specific case studies.' : '复盘目标公司高频面试真题与 STAR 结构化表达范例。',
+      t({
+        en: 'Review STAR behavioral frameworks and role-specific case studies.',
+        'zh-TW': '複盤目標公司高頻面試真題與 STAR 結構化表達範例。',
+        'zh-CN': '复盘目标公司高频面试真题与 STAR 结构化表达范例。',
+      }),
       800,
     ),
   };
@@ -402,16 +574,28 @@ export function normalizeSummaryReport(
       idx = Math.max(0, Math.min(maxIdx, idx));
       return {
         msgIndex: idx,
-        label: cleanStr(r.label, isEn ? 'Key Moment' : '关键节点', 100),
-        note: cleanStr(r.note, isEn ? 'Review how to tighten structure and impact here.' : '此处可进一步优化表达结构并补充具体数据。', 800),
+        label: cleanStr(r.label, t({ en: 'Key Moment', 'zh-TW': '關鍵節點', 'zh-CN': '关键节点' }), 100),
+        note: cleanStr(
+          r.note,
+          t({
+            en: 'Review how to tighten structure and impact here.',
+            'zh-TW': '此處可進一步優化表達結構並補充具體數據。',
+            'zh-CN': '此处可进一步优化表达结构并补充具体数据。',
+          }),
+          800,
+        ),
       };
     });
   if (annotations.length === 0) {
     const firstCandIdx = Math.max(0, messages.findIndex((m) => m.role === 'candidate'));
     annotations.push({
       msgIndex: Math.min(maxIdx, firstCandIdx),
-      label: isEn ? 'Key Moment' : '关键回答',
-      note: isEn ? 'Focus on answering directly with structured evidence.' : '建议直奔主题并结合可量化案例展开说明。',
+      label: t({ en: 'Key Moment', 'zh-TW': '關鍵回答', 'zh-CN': '关键回答' }),
+      note: t({
+        en: 'Focus on answering directly with structured evidence.',
+        'zh-TW': '建議直奔主題並結合可量化案例展開說明。',
+        'zh-CN': '建议直奔主题并结合可量化案例展开说明。',
+      }),
     });
   }
 
