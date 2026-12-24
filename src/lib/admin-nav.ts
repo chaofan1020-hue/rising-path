@@ -62,8 +62,12 @@ export const OPS_NAV_SECTIONS: OpsNavSection[] = [
         icon: Activity,
         permissions: [ADMIN_PERMISSIONS.dashboardRead],
         shortcut: '1',
-        prefetchUrls: ['/api/admin/analytics?range=7d', '/api/admin/service-health?range=24h'],
-        keywords: ['总览', '监控', '健康', '趋势', 'overview', 'health', 'dashboard'],
+        prefetchUrls: [
+          '/api/admin/analytics?range=7d',
+          '/api/admin/traffic?days=7&recentLimit=60',
+          '/api/admin/service-health?range=24h',
+        ],
+        keywords: ['总览', '监控', '健康', '趋势', '流量', '访客', 'ip', 'uv', 'pv', 'overview', 'health', 'dashboard', 'traffic'],
       },
       {
         id: 'students',

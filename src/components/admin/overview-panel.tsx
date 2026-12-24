@@ -26,6 +26,7 @@ import {
   type ServiceHealthData,
 } from '@/components/admin/overview-widgets';
 import { OpsUpgradeInsights } from '@/components/admin/ops-upgrade-insights';
+import { OpsTrafficPanel } from '@/components/admin/ops-traffic-panel';
 import { useOpsRouter } from '@/components/admin-shell';
 import { useAdminQuery, writeAdminCache } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
@@ -232,6 +233,8 @@ export function AdminOverviewPanel({ initialAnalytics }: { initialAnalytics: Ana
             />
           </div>
         ) : null}
+
+        <OpsTrafficPanel range={range} refreshSignal={insightsRefresh} />
 
         <OverviewHealthPulse
           health={healthQuery.data?.data ?? null}

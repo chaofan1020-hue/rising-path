@@ -88,6 +88,7 @@
     "test:auth-session-migration": "tsx scripts/test-auth-session-migration.ts",
     "test:altcha": "tsx scripts/test-altcha.ts",
     "test:safe-external-fetch": "tsx scripts/test-safe-external-fetch.ts",
+    "test:site-traffic": "tsx scripts/test-site-traffic.ts",
     "test:google-official-detail": "tsx scripts/test-google-official-detail.ts",
     "test:interview-validation": "tsx scripts/test-interview-chat-validation.ts",
     "test:interview-chat-validation": "tsx scripts/test-interview-chat-validation.ts",

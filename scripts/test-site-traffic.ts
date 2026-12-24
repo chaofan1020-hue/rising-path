@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  classifyDeviceType,
+  dailySaltedHash,
+  extractAuthoritativeVisitorIp,
+  getShanghaiDateString,
+  ipGeoPrefix,
+  isBotUserAgent,
+  isPrivateOrLoopbackIp,
+  maskIpAddress,
+  normalizeClientIp,
+  normalizeReferrerHost,
+  normalizeUtmValue,
+  normalizeVisitPath,
+  parseUserAgentFamily,
+  peekCachedGeo,
+} from '@/lib/site-traffic';
+
+function runTest(name: string, fn: () => void) {
+  try {
+    fn();
+    console.log(`PASS: ${name}`);
+  } catch (error) {
+    console.error(`FAIL: ${name}`);
+    throw error;
+  }
+}
+
+runTest('filters common bots, crawlers, and empty user agents', () => {
+  assert.equal(isBotUserAgent(''), true);
+  assert.equal(isBotUserAgent('short'), true);
+  assert.equal(isBotUserAgent('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'), true);
+  assert.equal(isBotUserAgent('curl/8.5.0'), true);
+  assert.equal(isBotUserAgent('Mozilla/5.0 HeadlessChrome/124.0.0.0 Safari/537.36'), true);
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    ),
+    false,
+  );
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    ),
+    false,
+  );
+});
+
+runTest('extracts authoritative IP preferring Nginx x-real-ip over spoofed x-forwarded-for', () => {
+  const spoofedReq = new Request('https://liorvix.com/api/site/visit', {
+    headers: {
+      'x-forwarded-for': '1.1.1.1, 203.0.113.55',
+      'x-real-ip': '198.51.100.77',
+    },
+  });
+  assert.equal(extractAuthoritativeVisitorIp(spoofedReq), '198.51.100.77');
+
+  const xffOnlyReq = new Request('https://liorvix.com/api/site/visit', {
+    headers: {
+      'x-forwarded-for': '8.8.8.8, 203.0.113.55, 127.0.0.1',
+    },
+  });
+  assert.equal(extractAuthoritativeVisitorIp(xffOnlyReq), '203.0.113.55');
+
+  const ipv6MappedReq = new Request('https://liorvix.com/api/site/visit', {
+    headers: {
+      'x-real-ip': '::ffff:119.167.200.42',
+    },
+  });
+  assert.equal(extractAuthoritativeVisitorIp(ipv6MappedReq), '119.167.200.42');
+  assert.equal(normalizeClientIp('203.0.113.55:54321'), '203.0.113.55');
+  assert.equal(normalizeClientIp('invalid;drop table'), '');
+});
+
+runTest('masks IPv4/IPv6 addresses and derives privacy-safe /24 and /48 GeoIP prefixes', () => {
+  assert.equal(maskIpAddress('119.167.200.42'), '119.167.200.*');
+  assert.equal(maskIpAddress('2408:8207:1951:2b10::1'), '2408:8207:1951::*');
+  assert.equal(maskIpAddress('unknown'), 'unknown');
+
+  assert.equal(ipGeoPrefix('119.167.200.42'), '119.167.200.0');
+  assert.equal(ipGeoPrefix('2408:8207:1951:2b10::1'), '2408:8207:1951::');
+  assert.equal(ipGeoPrefix('127.0.0.1'), null);
+  assert.equal(ipGeoPrefix('10.0.1.5'), null);
+  assert.equal(ipGeoPrefix('192.168.1.22'), null);
+  assert.equal(isPrivateOrLoopbackIp('172.20.1.9'), true);
+  assert.equal(isPrivateOrLoopbackIp('8.8.8.8'), false);
+  assert.deepEqual(peekCachedGeo('127.0.0.1'), {
+    countryCode: 'LOCAL',
+    countryName: '内网 / 本机',
+    regionName: null,
+    cityName: null,
+  });
+});
+
+runTest('normalizes visit paths, referrers, UTM values, devices, and UA families', () => {
+  assert.equal(normalizeVisitPath('/'), '/');
+  assert.equal(normalizeVisitPath('/about/?utm_source=xhs'), '/about');
+  assert.equal(normalizeVisitPath('/app#ats?job=123'), '/app#ats');
+  assert.equal(normalizeVisitPath('/login/'), '/login');
+  assert.equal(normalizeVisitPath(''), '/');
+
+  assert.equal(normalizeReferrerHost('https://www.google.com/search?q=liorvix', 'liorvix.com'), 'google.com');
+  assert.equal(normalizeReferrerHost('https://liorvix.com/about', 'liorvix.com'), null);
+  assert.equal(normalizeReferrerHost('https://www.liorvix.com/', 'liorvix.com'), null);
+  assert.equal(normalizeReferrerHost('javascript:alert(1)', 'liorvix.com'), null);
+
+  assert.equal(normalizeUtmValue(' xiaohongshu_2026 '), 'xiaohongshu_2026');
+  assert.equal(normalizeUtmValue('<script>'), 'script');
+
+  assert.equal(
+    classifyDeviceType(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    ),
+    'mobile',
+  );
+  assert.equal(
+    classifyDeviceType('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1'),
+    'tablet',
+  );
+  assert.equal(
+    classifyDeviceType('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36', 1440),
+    'desktop',
+  );
+  assert.equal(
+    parseUserAgentFamily('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36'),
+    'Chrome / macOS',
+  );
+  assert.equal(
+    parseUserAgentFamily('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) MicroMessenger/8.0.49'),
+    'WeChat / iOS',
+  );
+});
+
+runTest('produces deterministic daily-salted hashes and Shanghai dates', () => {
+  const h1 = dailySaltedHash('2026-12-24', 'vid:abc');
+  const h2 = dailySaltedHash('2026-12-24', 'vid:abc');
+  const h3 = dailySaltedHash('2026-12-25', 'vid:abc');
+  assert.equal(h1.length, 32);
+  assert.equal(h1, h2);
+  assert.notEqual(h1, h3);
+
+  // 2026-12-24T17:00:00Z is 2026-12-25 01:00:00 Asia/Shanghai
+  assert.equal(getShanghaiDateString(Date.parse('2026-12-24T17:00:00Z')), '2026-12-25');
+  assert.equal(getShanghaiDateString(Date.parse('2026-12-24T15:59:59Z')), '2026-12-24');
+});
+
+runTest('migration 0205 enforces RLS, service_role grants, rollup-before-prune, and admin RPC', () => {
+  const sql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/0205_site_traffic_analytics.sql'),
+    'utf8',
+  );
+  assert.match(sql, /alter table public\.site_visit_events enable row level security/i);
+  assert.match(sql, /revoke all on public\.site_visit_events from public, anon, authenticated/i);
+  assert.match(sql, /alter table public\.site_traffic_daily enable row level security/i);
+  assert.match(sql, /alter table public\.site_ip_geo_cache enable row level security/i);
+  assert.match(sql, /create or replace function public\.rollup_site_traffic_daily/i);
+  assert.match(sql, /create or replace function public\.prune_expired_site_visits/i);
+  assert.match(sql, /create or replace function public\.get_admin_site_traffic/i);
+  assert.match(sql, /revoke all on function public\.get_admin_site_traffic\(integer, integer\) from public, anon, authenticated/i);
+
+  const rollbackSql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/rollback_0205_site_traffic_analytics.sql'),
+    'utf8',
+  );
+  assert.match(rollbackSql, /drop table if exists public\.site_visit_events/i);
+  assert.match(rollbackSql, /drop function if exists public\.get_admin_site_traffic/i);
+});
+
+console.log('ALL SITE TRAFFIC TESTS PASSED');
