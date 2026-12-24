@@ -17,7 +17,10 @@ import {
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { jobReadTable } from '@/lib/job-read-source';
 import { downloadResumeFile } from '@/lib/resume-storage';
-import { diagnoseGenerated, diagnoseResume } from '@/lib/ats-engine/diagnose';
+import { splitSections } from '@/lib/ats-engine/corpus';
+import { diagnoseResume } from '@/lib/ats-engine/diagnose';
+import { guardOptimizedResume } from '@/lib/ats-engine/guard';
+import { cleanJdText } from '@/lib/ats-engine/jd-keywords';
 import { ATS_ENGINE_VERSION, type JdKeyword } from '@/lib/ats-engine/types';
 import { verifyChanges } from '@/lib/ats-engine/verify';
 import { buildSnapshot } from '@/lib/ats-engine/snapshot';
@@ -157,16 +160,39 @@ async function toStreamErrorEvent(
   };
 }
 
+function dedupeStrings(values: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  values.forEach((raw) => {
+    const str = String(raw ?? '').trim();
+    if (!str) return;
+    const key = str.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(str);
+  });
+  return out;
+}
+
 function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResumeData {
   const info = (resume.user_info && typeof resume.user_info === 'object' ? resume.user_info : {}) as Record<string, unknown>;
   const profile = (resume.profile && typeof resume.profile === 'object' ? resume.profile : {}) as Record<string, unknown>;
+  const parsedText = typeof resume.parsed_content === 'string' ? resume.parsed_content : '';
+  const summaryFromText = parsedText
+    ? (splitSections(parsedText).sections.find((sec) => sec.key === 'summary')?.text || '')
+    : '';
+  const profileSummary = textValue(profile.summary) || textValue(profile.objective) || summaryFromText;
+
   const experiences = [
     ...(Array.isArray(profile.workExperience) ? profile.workExperience : []),
     ...(Array.isArray(profile.internships) ? profile.internships : []),
+    ...(Array.isArray(profile.experience) ? profile.experience : []),
   ] as Array<Record<string, unknown>>;
   const education = Array.isArray(profile.education) ? profile.education as Array<Record<string, unknown>> : [];
   const projects = Array.isArray(profile.projects) ? profile.projects as Array<Record<string, unknown>> : [];
-  const skills = Array.isArray(profile.skills) ? profile.skills : Array.isArray(info.skills) ? info.skills : [];
+  const skills = Array.isArray(profile.skills) && profile.skills.length
+    ? profile.skills
+    : (Array.isArray(info.skills) ? info.skills : []);
 
   return {
     name: typeof info.name === 'string' ? info.name : '',
@@ -174,32 +200,40 @@ function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResu
       email: typeof info.email === 'string' ? info.email : '',
       phone: typeof info.phone === 'string' ? info.phone : '',
       location: typeof info.region === 'string' ? info.region : '',
-      linkedin: '',
+      linkedin: typeof info.linkedin === 'string' ? info.linkedin : '',
     },
-    summary: '',
-    skills: skills.map((item) => String(item)),
+    summary: profileSummary,
+    skills: dedupeStrings(skills),
     experience: experiences.map((item) => ({
-      title: typeof item.role === 'string' ? item.role : '',
-      company: typeof item.company === 'string' ? item.company : '',
-      location: '',
-      period: [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
-      highlights: Array.isArray(item.highlights) ? item.highlights.map(String) : [],
+      title: textValue(item.role) || textValue(item.title),
+      company: textValue(item.company),
+      location: textValue(item.location),
+      period: textValue(item.period) || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
+      highlights: Array.isArray(item.highlights) ? item.highlights.map(String).filter(Boolean) : [],
     })),
     education: education.map((item) => ({
-      degree: typeof item.degree === 'string' ? item.degree : '',
-      school: typeof item.school === 'string' ? item.school : '',
-      major: typeof item.major === 'string' ? item.major : '',
-      period: [item.startYear, item.endYear].filter(Boolean).map(String).join(' - '),
-      gpa: typeof item.gpa === 'string' ? item.gpa : '',
+      degree: textValue(item.degree),
+      school: textValue(item.school),
+      major: textValue(item.major),
+      period: textValue(item.period) || [item.startYear, item.endYear].filter(Boolean).map(String).join(' - '),
+      gpa: textValue(item.gpa),
     })),
     projects: projects.map((item) => ({
-      name: typeof item.name === 'string' ? item.name : '',
-      role: typeof item.role === 'string' ? item.role : '',
-      period: '',
-      description: Array.isArray(item.techStack) ? item.techStack.map(String).join(', ') : '',
-      highlights: Array.isArray(item.outcomes) ? item.outcomes.map(String) : [],
+      name: textValue(item.name),
+      role: textValue(item.role),
+      period: textValue(item.period) || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
+      description: Array.isArray(item.techStack) && item.techStack.length
+        ? item.techStack.map(String).join(', ')
+        : textValue(item.description),
+      highlights: dedupeStrings([
+        ...(Array.isArray(item.outcomes) ? item.outcomes : []),
+        ...(Array.isArray(item.highlights) ? item.highlights : []),
+      ]),
     })),
-    certifications: Array.isArray(profile.certificates) ? profile.certificates.map(String) : [],
+    certifications: dedupeStrings([
+      ...(Array.isArray(profile.certificates) ? profile.certificates : []),
+      ...(Array.isArray(profile.certifications) ? profile.certifications : []),
+    ]),
     change_items: [],
   };
 }
@@ -272,6 +306,7 @@ export async function POST(request: NextRequest) {
       targetRegion ||= textValue(data.region);
       jdContent ||= [data.description, data.requirements].filter(Boolean).join('\n\n');
     }
+    jdContent = cleanJdText(jdContent);
 
     if (!targetPosition) {
       return NextResponse.json(
@@ -642,11 +677,11 @@ ${diagnosisSection}
     status: 'pending' as const,
   }));
 
-  // Provenance check: numbers that do not exist in the original resume, skills the candidate
-  // never claimed, and rewrites with no quoted evidence are flagged. They are not deleted —
-  // the user decides — but the client leaves them unchecked by default.
+  // Provenance check + lossless ground-truth retention + non-regression guard:
+  // numbers not in the original resume, ungrounded skills, fabricated evidence, or rewrites that
+  // accidentally drop a matched keyword/metric are flagged and left unchecked by default.
   channel?.verify();
-  const verification = verifyChanges(
+  const rawVerification = verifyChanges(
     resumeContent,
     changeItems.map((item) => ({
       id: item.id,
@@ -658,22 +693,27 @@ ${diagnosisSection}
     locale,
   );
 
-  const textToCheck = `${resumeData.name} ${resumeData.summary} ${resumeData.skills.join(' ')}`;
+  // Score the rewrite on the exact same scale as the original and guard against score drops.
+  channel?.score();
+  const guarded = guardOptimizedResume({
+    originalData,
+    resumeData,
+    changeItems,
+    verification: rawVerification,
+    beforeDiagnosis,
+    target: diagnosisTarget,
+    segmentation: (resume.segmentation || null) as UserSegmentation | null,
+    locale,
+  });
+  const finalResumeData = guarded.resumeData;
+  const verification = guarded.verification;
+  const afterDiagnosis = guarded.fullAfterDiagnosis;
+
+  const textToCheck = `${finalResumeData.name} ${finalResumeData.summary} ${finalResumeData.skills.join(' ')}`;
   const englishCharCount = (textToCheck.match(/[a-zA-Z]/g) || []).length;
   const chineseCharCount = (textToCheck.match(/[\u4e00-\u9fa5]/g) || []).length;
   const isEnglish = englishCharCount > chineseCharCount;
 
-  // Score the rewrite on exactly the same scale as the original: same keyword list, same format
-  // report (the uploaded file did not change), same stage weights.
-  channel?.score();
-  const afterDiagnosis = diagnoseGenerated({
-    resumeData,
-    target: diagnosisTarget,
-    keywords: jdKeywords,
-    segmentation: (resume.segmentation || null) as UserSegmentation | null,
-    format: beforeDiagnosis.format,
-    locale,
-  });
   const snapshot = buildSnapshot({
     engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
     jdKeywords,
@@ -682,6 +722,7 @@ ${diagnosisSection}
     careerStage: (resume.segmentation as UserSegmentation | null)?.careerStage || null,
     before: beforeDiagnosis.score,
     after: afterDiagnosis.score,
+    beforeBulletCount: beforeDiagnosis.impact.bulletCount,
     verification: { flaggedCount: verification.flaggedCount, flagged: verification.flagged },
   });
 
@@ -695,9 +736,12 @@ ${diagnosisSection}
     target_region: targetRegion || null,
     original_content: resumeContent,
     original_data: originalData,
-    optimized_content: resumeData,
-    reviewed_content: resumeData,
+    optimized_content: finalResumeData,
+    reviewed_content: guarded.defaultReviewedData,
     change_items: changeItems,
+    score_comparison: guarded.defaultComparison,
+    original_score: guarded.defaultComparison.original.match_score,
+    optimized_score: guarded.defaultComparison.optimized.match_score,
     is_english: isEnglish,
     jd_content: jdContent || null,
     diagnosis: snapshot,
@@ -726,7 +770,7 @@ ${diagnosisSection}
 
   const payload = {
     optimized_content: optimizedContent,
-    resume_data: resumeData,
+    resume_data: finalResumeData,
     change_items: changeItems,
     original_content: resumeContent,
     original_data: originalData,
@@ -735,7 +779,10 @@ ${diagnosisSection}
     resume_profile_version: Number(resume.profile_version),
     job_id: targetJob?.id || null,
     engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
-    diagnosis: { before: beforeDiagnosis, after: afterDiagnosis },
+    diagnosis: { before: beforeDiagnosis, after: afterDiagnosis, default_after: guarded.defaultAfterDiagnosis },
+    score_comparison: guarded.defaultComparison,
+    original_score: guarded.defaultComparison.original.match_score,
+    optimized_score: guarded.defaultComparison.optimized.match_score,
     verification,
   };
   channel?.result(payload);

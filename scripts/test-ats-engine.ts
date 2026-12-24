@@ -13,13 +13,14 @@ import { join } from 'node:path';
 import { matchTerm, maskNonHeldClauses } from '@/lib/ats-engine/lexicon';
 import { buildResumeCorpus } from '@/lib/ats-engine/corpus';
 import { extractJdKeywords, keywordsFromNames } from '@/lib/ats-engine/jd-keywords';
-import { matchKeywords, listedOnlyKeywords } from '@/lib/ats-engine/keywords';
+import { matchKeywords, keywordScore, listedOnlyKeywords } from '@/lib/ats-engine/keywords';
 import { analyzeImpact } from '@/lib/ats-engine/impact';
 import { analyzeFormat, detectFileType } from '@/lib/ats-engine/format';
 import { scoreResume } from '@/lib/ats-engine/score';
 import { comparisonFromScores } from '@/lib/ats-engine/snapshot';
 import { verifyChanges, findNewNumbers } from '@/lib/ats-engine/verify';
 import { diagnoseResume, diagnoseGenerated } from '@/lib/ats-engine/diagnose';
+import { composeReviewedResume, guardOptimizedResume } from '@/lib/ats-engine/guard';
 import { resumeToDocx, resumeToMarkdown, safeExportName } from '@/lib/ats-engine/render';
 import { readDocxContent } from '@/lib/ats-engine/docx-reader';
 import { extractTextFromResumeFile } from '@/lib/resume-parser';
@@ -693,6 +694,172 @@ async function renderSuite() {
   });
 }
 
+async function a6RegressionSuite() {
+  await test('a6: weaving skills-list keywords into experience bullets and aligning aliases raises keywordScore', () => {
+    const jds = [
+      { name: 'Kubernetes', category: 'tool' as const, importance: 'must_have' as const },
+      { name: 'Docker', category: 'tool' as const, importance: 'must_have' as const },
+    ];
+    const listedOnly = buildResumeCorpus({
+      parsedContent: 'SUMMARY\nWorked with K8s.\nSKILLS\nK8s, Docker\nEXPERIENCE\nSWE Intern, CloudCo\n- Built internal services.',
+    });
+    const wovenAndAligned = buildResumeCorpus({
+      parsedContent: 'SUMMARY\nWorked with K8s.\nSKILLS\nKubernetes, Docker\nEXPERIENCE\nSWE Intern, CloudCo\n- Built internal services deployed on Kubernetes with Docker containers.',
+    });
+    const beforeRep = matchKeywords(listedOnly, jds);
+    const afterRep = matchKeywords(wovenAndAligned, jds);
+    const k8sAfter = afterRep.hard.matched.find((item) => item.name === 'Kubernetes');
+    assert.equal(k8sAfter?.matchKind, 'exact', 'later exact match in experience must not be masked by summary alias');
+    assert.ok(k8sAfter?.sections.includes('experience'), 'experience section must be recorded');
+    assert.ok(keywordScore(afterRep) > keywordScore(beforeRep), `expected woven score > listed-only: ${keywordScore(beforeRep)} -> ${keywordScore(afterRep)}`);
+  });
+
+  await test('a6: Chinese strong openers raise impact score and baselineBulletCount prevents denominator penalty', () => {
+    const weakZh = analyzeImpact([{
+      section: 'experience',
+      heading: '字节跳动 · 后端实习生',
+      bullets: [
+        '负责订单微服务接口开发与日常维护工作。',
+        '参与缓存改造，接口延迟降低 35%。',
+      ],
+    }], 'zh-CN');
+    const strongZh = analyzeImpact([{
+      section: 'experience',
+      heading: '字节跳动 · 后端实习生',
+      bullets: [
+        '主导订单高并发微服务接口设计与研发落地。',
+        '构建多级架构支撑核心交易链路稳定运行。',
+        '优化 Redis 缓存策略，接口延迟降低 35%。',
+      ],
+    }], 'zh-CN', { baselineBulletCount: weakZh.bulletCount });
+    assert.ok(strongZh.strongOpenerCount >= 2, `expected Chinese strong openers, got ${strongZh.strongOpenerCount}`);
+    assert.ok(strongZh.score > weakZh.score, `Chinese rewrite with extra truthful bullet must raise impact score: ${weakZh.score} -> ${strongZh.score}`);
+  });
+
+  await test('a6: HTML / escaped-HTML JDs are cleaned and credentials (CFA/CPA/PMP) are extracted', () => {
+    const htmlJd = '&lt;div class="job-body" style="color:#333"&gt;&lt;h3&gt;Requirements&lt;/h3&gt;&lt;ul&gt;'
+      + '&lt;li&gt;CFA or CPA required; strong Financial Modeling and Valuation.&lt;/li&gt;'
+      + '&lt;li&gt;span class style href nbsp span class style href nbsp.&lt;/li&gt;&lt;/ul&gt;&lt;/div&gt;';
+    const kws = extractJdKeywords(htmlJd);
+    const names = kws.map((k) => k.name.toLowerCase());
+    assert.ok(names.includes('cfa') && names.includes('cpa'), `credentials should be extracted: ${names.join(', ')}`);
+    ['span', 'class', 'style', 'href', 'nbsp', 'div'].forEach((junk) => {
+      assert.ok(!names.includes(junk), `HTML token "${junk}" leaked into keywords: ${names.join(', ')}`);
+    });
+  });
+
+  await test('a6: export-ready single-column format upgrades multi-column/table warnings without downgrading passes', () => {
+    const degradedFormat = {
+      score: 64,
+      checks: [
+        { key: 'text_extractable', label: 'Text extractability', status: 'warn' as const, detail: 'degraded' },
+        { key: 'layout_columns', label: 'Columns & tables', status: 'warn' as const, detail: 'multi-column detected' },
+        { key: 'heading_hierarchy', label: 'Section headings', status: 'fail' as const, detail: 'none' },
+        { key: 'contact_block', label: 'Contact details', status: 'pass' as const, detail: 'ok' },
+        { key: 'file_pages', label: 'Page length', status: 'pass' as const, detail: '1 page' },
+      ],
+      file: { name: 'two-col.pdf', type: 'pdf' as const, sizeBytes: 4096, pages: 1 },
+    };
+    const after = diagnoseGenerated({
+      resumeData: {
+        name: 'ZHANG WEI',
+        contact: { email: 'zhang@example.com', phone: '+1 206 555 0100' },
+        summary: 'Backend software engineer experienced in distributed Go and PostgreSQL services across cloud workloads.',
+        skills: ['Go', 'PostgreSQL', 'Docker', 'Kubernetes'],
+        experience: [{ title: 'SWE Intern', company: 'CloudCo', highlights: ['Built Go microservices handling 12k requests/sec.'] }],
+        education: [{ degree: 'M.S. CS', school: 'NYU', period: '2025' }],
+      },
+      target: { position: 'Backend Engineer', company: 'Stripe', region: 'us', jdContent: 'Requirements: Go, PostgreSQL, Docker.' },
+      keywords: [{ name: 'Go', category: 'tool', importance: 'must_have' }],
+      format: degradedFormat,
+    });
+    assert.ok(after.format.score > degradedFormat.score, `expected format upgrade: ${degradedFormat.score} -> ${after.format.score}`);
+    assert.equal(after.format.checks.find((c) => c.key === 'layout_columns')?.status, 'pass');
+    assert.equal(after.format.checks.find((c) => c.key === 'heading_hierarchy')?.status, 'pass');
+  });
+
+  await test('a6: verifyChanges accepts ellipsis/line-wrapped evidence, word numbers, and grounded phrase roots', () => {
+    const original = 'Built three distributed services and trained transformer models on internal datasets, reducing latency by 25%.';
+    const res = verifyChanges(
+      original,
+      [{
+        id: 'c-ok',
+        after: 'Built 3 services for distributed training of transformer models, reducing latency by 25%.',
+        evidence: 'Built three distributed services ... reducing latency by 25%',
+        jdKeywords: ['Distributed Training'],
+      }],
+      [{ name: 'Distributed Training', category: 'method', importance: 'must_have' }],
+    );
+    assert.equal(res.flaggedCount, 0, `expected grounded rewrite to pass verification: ${JSON.stringify(res.flagged)}`);
+  });
+
+  await test('a6: composeReviewedResume is section-isolated and guardOptimizedResume prevents score regression', async () => {
+    const base = {
+      name: 'Alex',
+      contact: { email: 'alex@example.com', phone: '+1 206 555 0199', location: 'US', linkedin: '' },
+      summary: 'Software engineer at Google working on search.',
+      skills: ['Python', 'Go'],
+      experience: [{ title: 'SWE Intern', company: 'Google', location: 'CA', period: '2025', highlights: ['Improved Goal conversion by 20% in Python.'] }],
+      education: [{ degree: 'B.S. CS', school: 'UW', major: 'CS', period: '2025', gpa: '3.9' }],
+      projects: [],
+      certifications: [],
+    };
+    // Skipping a skills addition "Go" must NOT corrupt "Google" or "Goal" in summary/experience.
+    const composed = composeReviewedResume(
+      base,
+      [{ id: 'sk-1', section: 'skills', before: '', after: 'Go' }],
+      new Set(),
+      { ...base, skills: ['Python'] },
+    );
+    assert.deepEqual(composed.skills, ['Python']);
+    assert.ok(composed.summary.includes('Google'), `summary corrupted: ${composed.summary}`);
+    assert.equal(composed.experience[0].company, 'Google');
+    assert.ok(composed.experience[0].highlights[0].includes('Goal'), `highlight corrupted: ${composed.experience[0].highlights[0]}`);
+
+    // Non-regression guard: if LLM dropped an original matched JD skill ("PostgreSQL") and wrote a
+    // bad change item that deleted the only metric ("20%"), guard restores PostgreSQL and flags the regressing item.
+    const origText = 'Alex\nalex@example.com | +1 206 555 0199\nEXPERIENCE\nSWE Intern, Google\n- Improved query latency by 20% using Python and PostgreSQL.\nSKILLS\nPython, PostgreSQL';
+    const target = { jobId: null, position: 'Backend Engineer', company: 'Stripe', region: 'us', jdContent: 'Requirements: Python, PostgreSQL, Redis. Strong backend engineering.' };
+    const beforeDiag = await diagnoseResume({
+      resume: { id: 1, fileName: 'cv.txt', parsedContent: origText, profile: {}, userInfo: {} },
+      target,
+      buffer: new TextEncoder().encode(origText),
+    });
+    const guarded = guardOptimizedResume({
+      originalData: {
+        ...base,
+        skills: ['Python', 'PostgreSQL'],
+        experience: [{ title: 'SWE Intern', company: 'Google', location: 'CA', period: '2025', highlights: ['Improved query latency by 20% using Python and PostgreSQL.'] }],
+      },
+      resumeData: {
+        ...base,
+        skills: ['Python'], // LLM accidentally omitted PostgreSQL!
+        experience: [{ title: 'SWE Intern', company: 'Google', location: 'CA', period: '2025', highlights: ['Worked on backend queries.'] }], // Bad rewrite lost metric & keywords!
+      },
+      changeItems: [{
+        id: 'bad-1',
+        section: 'experience',
+        title: 'Simplify bullet',
+        before: 'Improved query latency by 20% using Python and PostgreSQL.',
+        after: 'Worked on backend queries.',
+        rationale: 'Shorten',
+        evidence: 'Improved query latency by 20%',
+        jd_keywords: [],
+        status: 'pending',
+      }],
+      verification: { flaggedCount: 0, flagged: [], engineVersion: '1.0' },
+      beforeDiagnosis: beforeDiag,
+      target,
+    });
+    assert.ok(guarded.resumeData.skills.includes('PostgreSQL'), 'dropped JD skill must be restored');
+    assert.ok(guarded.verification.flagged.some((f) => f.changeId === 'bad-1'), 'score-lowering rewrite must be flagged');
+    assert.ok(
+      guarded.defaultComparison.optimized.match_score >= guarded.defaultComparison.original.match_score,
+      `default score must not regress: ${guarded.defaultComparison.original.match_score} -> ${guarded.defaultComparison.optimized.match_score}`,
+    );
+  });
+}
+
 async function main() {
   await lexiconSuite();
   await jdKeywordSuite();
@@ -704,6 +871,7 @@ async function main() {
   await verificationSuite();
   await comparisonSuite();
   await renderSuite();
+  await a6RegressionSuite();
 
   console.log(`ats-engine: ${counter.passed} passed, ${counter.failed} failed`);
   if (counter.failed > 0) process.exit(1);

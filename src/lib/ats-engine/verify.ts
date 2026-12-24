@@ -6,7 +6,8 @@
 // flagged — not deleted. The user sees the flag and decides; the default is simply "not accepted".
 
 import { pickLocale, type AppLocale } from '@/lib/request-locale';
-import { matchTerm, normalizeText } from './lexicon';
+import { matchTerm, normalizeKey, normalizeText } from './lexicon';
+import { GENERIC_EN } from './tech-lexicon';
 import type { JdKeyword } from './types';
 import { ATS_ENGINE_VERSION } from './types';
 
@@ -62,12 +63,93 @@ function numbersOf(text: string): string[] {
   return found.map((value) => value.replace(/,/g, '').replace(/\.$/, ''));
 }
 
+const WORD_NUMBERS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bone\b/i, '1'], [/\btwo\b/i, '2'], [/\bthree\b/i, '3'], [/\bfour\b/i, '4'], [/\bfive\b/i, '5'],
+  [/\bsix\b/i, '6'], [/\bseven\b/i, '7'], [/\beight\b/i, '8'], [/\bnine\b/i, '9'], [/\bten\b/i, '10'],
+  [/\ba\s+dozen\b/i, '12'], [/半年/, '6'], [/一年/, '1'], [/两年|二年/, '2'], [/三年/, '3'],
+];
+
 function numberSet(text: string): Set<string> {
-  return new Set(numbersOf(text));
+  const known = new Set(numbersOf(text));
+  WORD_NUMBERS.forEach(([pattern, digit]) => {
+    if (pattern.test(text)) known.add(digit);
+  });
+  return known;
 }
 
 function normalizeForLookup(text: string): string {
   return normalizeText(text).toLowerCase().replace(/[\s\u00a0]+/g, ' ');
+}
+
+function contentTokensOf(text: string): string[] {
+  const lower = normalizeForLookup(text);
+  const latin = (lower.match(/[a-z0-9+#.]{2,}/g) || []).map((t) => t.replace(/[.]+$/, '')).filter((t) => t.length >= 2);
+  const cjkRuns = lower.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  const cjkBigrams: string[] = [];
+  cjkRuns.forEach((run) => {
+    if (run.length === 2) {
+      cjkBigrams.push(run);
+      return;
+    }
+    for (let i = 0; i < run.length - 1; i += 1) {
+      cjkBigrams.push(run.slice(i, i + 2));
+    }
+  });
+  return [...latin, ...cjkBigrams];
+}
+
+/**
+ * Tolerates PDF line-wrap artefacts, bullet symbols, punctuation differences, and `...` ellipses
+ * while still rejecting fabricated quotes that do not overlap the original resume.
+ */
+function evidenceMatchesSource(sourceNormalized: string, evidence: string): boolean {
+  if (!sourceNormalized) return true;
+  const normEv = normalizeForLookup(evidence);
+  if (!normEv) return false;
+  if (sourceNormalized.includes(normEv)) return true;
+
+  const clauses = evidence
+    .split(/(?:\.{2,}|…|[;；\n])+/)
+    .map((part) => normalizeForLookup(part))
+    .filter((part) => part.length >= 4);
+  if (clauses.length > 1 && clauses.every((clause) => sourceNormalized.includes(clause))) {
+    return true;
+  }
+
+  const strippedSource = sourceNormalized.replace(/[^\p{L}\p{N}]+/gu, ' ');
+  const strippedEv = normEv.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (strippedEv.length >= 4 && strippedSource.includes(strippedEv)) return true;
+
+  const tokens = contentTokensOf(evidence);
+  if (!tokens.length) return false;
+  const hitCount = tokens.filter((token) => strippedSource.includes(token) || sourceNormalized.includes(token)).length;
+  const ratio = hitCount / tokens.length;
+  return tokens.length === 1 ? hitCount === 1 : (hitCount >= 2 && ratio >= 0.72);
+}
+
+function stemWord(word: string): string {
+  return word
+    .toLowerCase()
+    .replace(/(?:ing|tion|sion|ment|ness|able|ible|ed|es|s)$/i, '')
+    .trim();
+}
+
+/**
+ * A multi-word method/domain phrase (e.g. "distributed training", "paid social", "model evaluation")
+ * is grounded when all of its meaningful root words appear in the original resume; single-token
+ * tools/languages/credentials still require an exact or synonym-group match via `matchTerm`.
+ */
+function isSkillGrounded(originalText: string, sourceNormalized: string, name: string, category?: JdKeyword['category']): boolean {
+  if (matchTerm(originalText, name).matched) return true;
+  const words = normalizeKey(name)
+    .split(/\s+/)
+    .filter((word) => word.length >= 3 && !GENERIC_EN.has(word));
+  const allowPhraseRoots = words.length >= 2 && (category === undefined || category === 'domain' || category === 'method' || category === 'technical');
+  if (!allowPhraseRoots) return false;
+  return words.every((word) => {
+    const stem = stemWord(word);
+    return (stem.length >= 4 && sourceNormalized.includes(stem)) || sourceNormalized.includes(word);
+  });
 }
 
 /** Numbers in the rewrite that do not appear anywhere in the original resume. */
@@ -114,6 +196,9 @@ export function verifyChanges(
       });
     }
 
+    const keywordByKey = new Map(
+      jdKeywords.map((keyword) => [normalizeKey(keyword.name), keyword]),
+    );
     const evidence = String(change.evidence || '').trim();
     if (after.length >= MIN_SUBSTANTIVE) {
       if (!evidence) {
@@ -126,7 +211,7 @@ export function verifyChanges(
             'zh-CN': '这条改写没有给出原简历依据，需人工确认',
           }),
         });
-      } else if (source && !source.includes(normalizeForLookup(evidence))) {
+      } else if (source && !evidenceMatchesSource(source, evidence)) {
         flagged.push({
           changeId: change.id,
           kind: 'empty_evidence',
@@ -142,9 +227,11 @@ export function verifyChanges(
     const claimed = Array.isArray(change.jdKeywords) && change.jdKeywords.length
       ? change.jdKeywords
       : keywordNames.filter((name) => matchTerm(after, name).matched);
-    const unsupported = claimed.filter((name) => (
-      matchTerm(after, name).matched && !matchTerm(originalText, name).matched
-    ));
+    const unsupported = claimed.filter((name) => {
+      if (!matchTerm(after, name).matched) return false;
+      const meta = keywordByKey.get(normalizeKey(name));
+      return !isSkillGrounded(originalText, source, name, meta?.category);
+    });
     if (unsupported.length) {
       const shown = unsupported.slice(0, 4).join(locale === 'en' ? ', ' : '、');
       flagged.push({

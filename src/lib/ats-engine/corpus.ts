@@ -225,11 +225,23 @@ export function buildResumeCorpus(input: CorpusInput): ResumeCorpus {
     }
   });
 
-  const contactLines = [textOf(userInfo.name), textOf(userInfo.email), textOf(userInfo.phone)]
-    .filter(Boolean).join(' ');
+  const structuredContact = input.structuredData?.contact || {};
+  const contactLines = [
+    textOf(userInfo.name) || textOf(input.structuredData?.name),
+    textOf(userInfo.email) || textOf(structuredContact.email),
+    textOf(userInfo.phone) || textOf(structuredContact.phone),
+    textOf(structuredContact.location),
+    textOf(structuredContact.linkedin),
+  ].filter(Boolean).join(' ');
   if (contactLines) {
     const existing = byKey.get('other');
-    if (existing) existing.text = `${contactLines}\n${existing.text}`;
+    if (existing) {
+      existing.text = `${contactLines}\n${existing.text}`;
+    } else if (!parsedContent) {
+      const created = { key: 'other' as ResumeSectionKey, title: SECTION_TITLES.other, text: contactLines };
+      sections.push(created);
+      byKey.set('other', created);
+    }
   }
 
   const ordered = SECTION_ORDER
@@ -244,12 +256,13 @@ export function buildResumeCorpus(input: CorpusInput): ResumeCorpus {
       .flatMap((section) => textEntries(section));
 
   const plainText = ordered.map((section) => section.text).join('\n');
+  const structuredHeadingCount = ordered.filter((section) => section.key !== 'other').length;
   return {
     sections: ordered,
     entries,
     plainText,
     language: detectLanguage(plainText || String(contactLines)),
-    headingCount,
+    headingCount: parsedContent ? headingCount : structuredHeadingCount,
   };
 }
 

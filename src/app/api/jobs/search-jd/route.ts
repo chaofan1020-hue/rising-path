@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
   const auth = await getAuthContext(request);
   if (!auth) return unauthorizedResponse();
 
-  let body: { jobId?: unknown; company?: unknown; position?: unknown; region?: unknown };
+  let body: { jobId?: unknown; company?: unknown; position?: unknown; query?: unknown; region?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -161,8 +161,14 @@ export async function POST(request: NextRequest) {
     : typeof jobIdRaw === 'string' && /^\d+$/.test(jobIdRaw.trim())
       ? Number(jobIdRaw.trim())
       : null;
-  const company = typeof body.company === 'string' ? body.company.trim() : '';
-  const position = typeof body.position === 'string' ? body.position.trim() : '';
+  const rawQuery = typeof body.query === 'string' ? body.query.trim() : '';
+  let company = typeof body.company === 'string' ? body.company.trim() : '';
+  let position = typeof body.position === 'string' ? body.position.trim() : '';
+  const singleBoxQuery = rawQuery || (company && position && company.toLowerCase() === position.toLowerCase() ? position : '');
+  if (singleBoxQuery && (!body.company || company.toLowerCase() === position.toLowerCase())) {
+    company = '';
+    position = '';
+  }
 
   try {
     // ---- 模式 A：按 jobId 取指定岗位的 JD ----
@@ -188,16 +194,26 @@ export async function POST(request: NextRequest) {
       } satisfies JdPayload);
     }
 
-    // ---- 模式 B：按公司 + 岗位检索站内 JD ----
-    if (!company && !position) {
+    // ---- 模式 B：按公司 + 岗位（或单框关键词 query）检索站内 JD ----
+    if (!company && !position && !singleBoxQuery) {
       return NextResponse.json(emptyPayload('请先填写目标公司与目标岗位'), { status: 400 });
     }
 
     const attempts: Array<{ filters: { company?: string; title?: string }; quality: MatchQuality }> = [];
-    if (company && position) {
+    if (singleBoxQuery) {
+      attempts.push({ filters: { title: singleBoxQuery }, quality: 'position' });
+      attempts.push({ filters: { company: singleBoxQuery }, quality: 'company' });
+      const parts = singleBoxQuery.split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        attempts.push({
+          filters: { company: parts[0], title: parts.slice(1).join(' ') },
+          quality: 'exact',
+        });
+      }
+    } else if (company && position) {
       attempts.push({ filters: { company, title: position }, quality: 'exact' });
-      attempts.push({ filters: { company }, quality: 'company' });
       attempts.push({ filters: { title: position }, quality: 'position' });
+      attempts.push({ filters: { company }, quality: 'company' });
     } else if (company) {
       attempts.push({ filters: { company }, quality: 'company' });
     } else {
@@ -206,6 +222,7 @@ export async function POST(request: NextRequest) {
 
     const seen = new Set<number>();
     const collected: JobRow[] = [];
+    let bestMatch: { job: JobRow; jd: string; quality: MatchQuality } | null = null;
 
     for (const attempt of attempts) {
       const rows = await searchJobs(attempt.filters, MATCH_LIMIT);
@@ -215,29 +232,37 @@ export async function POST(request: NextRequest) {
         seen.add(row.id);
         collected.push(row);
       }
-      const best = pickBest(rows);
-      if (best) {
-        const matches = rows
-          .filter((row) => row.id !== best.job.id)
-          .slice(0, MATCH_LIMIT - 1)
-          .map((row) => ({
-            id: row.id,
-            title: (row.title || '').trim(),
-            company: (row.company || '').trim(),
-            region: (row.region || '').trim(),
-          }));
-        return NextResponse.json({
-          success: true,
-          jdContent: best.jd,
-          length: best.jd.length,
-          source: toSource(best.job),
-          matchQuality: attempt.quality,
-          matches,
-        } satisfies JdPayload);
+      if (!bestMatch) {
+        const best = pickBest(rows);
+        if (best) bestMatch = { ...best, quality: attempt.quality };
       }
+      if (!singleBoxQuery && bestMatch) break;
     }
 
-    const label = [company, position].filter(Boolean).join(' · ');
+    if (bestMatch) {
+      const validRows = collected.filter((row) => {
+        if (row.id === bestMatch.job.id) return false;
+        const jd = composeJd(row);
+        return jd.length >= MIN_JD_LENGTH && isDisplayableJobDescription(jd);
+      });
+      const orderedRows = [bestMatch.job, ...validRows].slice(0, MATCH_LIMIT);
+      const matches = orderedRows.map((row) => ({
+        id: row.id,
+        title: (row.title || '').trim(),
+        company: (row.company || '').trim(),
+        region: (row.region || '').trim(),
+      }));
+      return NextResponse.json({
+        success: true,
+        jdContent: bestMatch.jd,
+        length: bestMatch.jd.length,
+        source: toSource(bestMatch.job),
+        matchQuality: bestMatch.quality,
+        matches,
+      } satisfies JdPayload);
+    }
+
+    const label = singleBoxQuery || [company, position].filter(Boolean).join(' · ');
     return NextResponse.json(
       emptyPayload(
         seen.size > 0

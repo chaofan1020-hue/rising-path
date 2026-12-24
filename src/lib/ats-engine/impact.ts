@@ -26,7 +26,7 @@ const WEAK_OPENERS = [
 
 const VAGUE = /\b(?:various|several|many|numerous|multiple|some|a\s+lot\s+of|significantly|substantially|greatly)\b|多个|若干|各种|很多|大量|显著|有效/;
 const VAGUE_BUT_QUANTIFIED_ALLOWED = /\d/;
-const STRONG_OPENERS = /^(?:built|designed|developed|implemented|led|launched|shipped|reduced|increased|improved|optimized|migrated|automated|scaled|architected|delivered|owned|drove|cut|raised|accelerated|streamlined|rewrote|replaced|introduced|negotiated|mentored|trained|deployed|refactored|tuned|benchmarked|fine-tuned|pretrained|pre-trained|evaluated|modeled|profiled)/i;
+const STRONG_OPENERS = /^(?:(?:built|designed|developed|implemented|led|launched|shipped|reduced|increased|improved|optimized|migrated|automated|scaled|architected|delivered|owned|drove|cut|raised|accelerated|streamlined|rewrote|replaced|introduced|negotiated|mentored|trained|deployed|refactored|tuned|benchmarked|fine-tuned|pretrained|pre-trained|evaluated|modeled|profiled|engineered|spearheaded|established|consolidated|orchestrated)\b|(?:主导|设计|构建|搭建|开发|实现|重构|优化|提升|降低|缩短|缩减|落地|交付|推进|攻克|独立开发|独立完成|独立负责|自动化|迁移|部署|训练|微调|研发|打造|建立|制定|统筹|推动|突破))/i;
 
 const MAX_ISSUES = 12;
 const TOO_LONG_CHARS = 240;
@@ -87,9 +87,19 @@ function pct(part: number, total: number): number {
   return Math.round((part / total) * 1000) / 10;
 }
 
+export interface AnalyzeImpactOptions {
+  /**
+   * When scoring an optimized rewrite against an original resume, cap the quantification
+   * denominator at `min(afterBullets, baselineBulletCount)` so splitting or expanding bullets
+   * truthfully (without fabricating numbers) never penalises the quantification ratio.
+   */
+  baselineBulletCount?: number;
+}
+
 export function analyzeImpact(
   entries: readonly ResumeEntry[],
   locale: AppLocale = 'en',
+  options?: AnalyzeImpactOptions,
 ): ImpactReport {
   const bullets = analyzeBullets(entries, locale);
   const issues: ImpactIssue[] = [];
@@ -152,10 +162,15 @@ export function analyzeImpact(
   const total = bullets.length;
   const quantified = bullets.filter((bullet) => bullet.quantified).length;
   const strong = bullets.filter((bullet) => bullet.strongOpener).length;
+  const weak = bullets.filter((bullet) => bullet.weakOpener).length;
   const vague = bullets.filter((bullet) => bullet.vague).length;
+  const baseline = options?.baselineBulletCount && options.baselineBulletCount > 0
+    ? Math.min(total, options.baselineBulletCount)
+    : total;
+  const quantRatio = baseline ? Math.min(1, quantified / baseline) : 0;
   const score = total
     ? Math.max(0, Math.min(100, Math.round(
-      (quantified / total) * 55 + (strong / total) * 30 + (1 - vague / total) * 15,
+      quantRatio * 55 + (strong / total) * 20 + (1 - weak / total) * 10 + (1 - vague / total) * 15,
     )))
     : 0;
 

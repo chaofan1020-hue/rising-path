@@ -6,6 +6,7 @@ import { jobReadTable } from '@/lib/job-read-source';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { UserSegmentation } from '@/lib/user-segmentation';
 import { diagnoseResume } from '@/lib/ats-engine/diagnose';
+import { cleanJdText } from '@/lib/ats-engine/jd-keywords';
 import type { JdKeyword } from '@/lib/ats-engine/types';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
@@ -125,6 +126,7 @@ export async function POST(request: NextRequest) {
       region ||= textValue(data.region);
       jdContent ||= [data.description, data.requirements].filter(Boolean).join('\n\n');
     }
+    jdContent = cleanJdText(jdContent);
 
     if (!position) {
       return NextResponse.json(

@@ -10,9 +10,20 @@
 // Over-reporting requirements is deliberate — the score already discounts nice-to-have hits,
 // and silently dropping a hard requirement is the failure mode that costs candidates interviews.
 
-import { GENERIC_EN, HARD_LEXICON, SOFT_SKILLS } from './tech-lexicon';
+import { jobHtmlToPlainText } from '@/lib/job-content';
+import { CREDENTIAL_KEYWORDS, GENERIC_EN, HARD_LEXICON, SOFT_SKILLS } from './tech-lexicon';
 import { matchTerm, normalizeKey, normalizeLines, synonymVariants } from './lexicon';
 import type { JdKeyword, KeywordCategory, KeywordImportance } from './types';
+
+const HTML_MARKUP_HINT = /<\/?[a-z][a-z0-9]*\b[^>]*>|&(?:lt|gt|amp|nbsp|quot|apos|#\d+|#x[0-9a-f]+);/i;
+const CREDENTIAL_REQUIRED_HINT = /\b(?:required|must|mandatory)\b|必须|必备|持有/i;
+
+/** Strip HTML tags & double-encoded entities from raw ATS job descriptions while keeping plain text untouched. */
+export function cleanJdText(raw: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  return HTML_MARKUP_HINT.test(text) ? jobHtmlToPlainText(text) : text;
+}
 
 const NICE_MARKER = /\b(?:preferred|a plus|is a plus|nice[- ]to[- ]have|bonus|desirable|advantageous|ideally|optional)\b|加分项|优先考虑|优先录用|锦上添花/i;
 const HEADING = /^(?:[A-Z][A-Za-z /&-]{2,40}|[\u4e00-\u9fa5]{2,12})\s*[:：]?$/;
@@ -138,7 +149,8 @@ function sectionFlags(lines: string[], index: number): { nice: boolean; must: bo
  * Deterministic: identical JD text always yields the identical list, in the identical order.
  */
 export function extractJdKeywords(jdText: string): JdKeyword[] {
-  const lines = normalizeLines(jdText).filter(Boolean);
+  const cleanedJd = cleanJdText(jdText);
+  const lines = normalizeLines(cleanedJd).filter(Boolean);
   const text = lines.join('\n');
   if (text.length < 20) return [];
   const hits = new Map<string, Hit>();
@@ -183,6 +195,12 @@ export function extractJdKeywords(jdText: string): JdKeyword[] {
     };
     scan(HARD_LEXICON);
     scan(SOFT_SKILLS);
+    const credImportance: KeywordImportance = (! NICE_MARKER.test(line) && (flags.must || CREDENTIAL_REQUIRED_HINT.test(line)))
+      ? 'must_have'
+      : 'nice_to_have';
+    CREDENTIAL_KEYWORDS.forEach(([name, category]) => {
+      if (matchTerm(line, name).matched) remember(name, category, credImportance);
+    });
   });
 
   // Pass 2 — requirement phrases the finite vocabulary does not list.
@@ -305,8 +323,9 @@ export function keywordsFromNames(names: readonly string[]): JdKeyword[] {
     if (!key || seen.has(key)) return;
     seen.add(key);
     const soft = SOFT_SKILLS.find(([term]) => normalizeKey(term) === key);
+    const cred = CREDENTIAL_KEYWORDS.find(([term]) => normalizeKey(term) === key);
     const hard = HARD_LEXICON.find(([term]) => normalizeKey(term) === key);
-    const category = soft ? 'soft' : hard ? hard[1] : 'technical';
+    const category = soft ? 'soft' : cred ? cred[1] : hard ? hard[1] : 'technical';
     result.push({ name, category, importance: 'must_have' });
   });
   return result;

@@ -13,6 +13,7 @@ import type {
   AtsGrade, AtsScore, DimensionKey, DimensionScore, FormatReport, ImpactReport, JdKeyword,
   KeywordReport,
 } from './types';
+import { matchTerm } from './lexicon';
 import { keywordScore, listedOnlyKeywords } from './keywords';
 import type { ResumeCorpus } from './corpus';
 
@@ -95,16 +96,29 @@ function tokens(text: string): string[] {
     .filter((token) => token.length >= 2 && !STOP_WORDS.has(token));
 }
 
-/** How much of the experience section actually speaks to the target role. */
+/** How much of the experience (and project, for early-career candidates) section speaks to the target role. */
 function experienceRelevance(
   corpus: ResumeCorpus,
   jdKeywords: readonly JdKeyword[],
   targetPosition: string,
   locale: AppLocale,
+  segmentation?: StageContext,
 ): { score: number; applied: boolean; note: string } {
-  const entries = corpus.entries.filter((entry) => entry.section === 'experience');
+  const workEntries = corpus.entries.filter((entry) => entry.section === 'experience');
+  const projectEntries = corpus.entries.filter((entry) => entry.section === 'projects');
+  const stage = String(segmentation?.careerStage || 'senior');
+  const includeProjects = !workEntries.length
+    || workEntries.length < 2
+    || stage === 'junior'
+    || stage === 'senior'
+    || stage === 'returning_intern';
+  const entries = includeProjects && projectEntries.length
+    ? [...workEntries, ...projectEntries]
+    : workEntries;
+
   const targetTokens = tokens(targetPosition);
-  const skillTokens = new Set(jdKeywords.filter((item) => item.category !== 'soft').map((item) => item.name.toLowerCase()));
+  const hardSkills = jdKeywords.filter((item) => item.category !== 'soft').map((item) => item.name);
+  const skillTokens = new Set(hardSkills.map((name) => name.toLowerCase()));
   if (!entries.length) {
     return {
       score: 0,
@@ -116,26 +130,49 @@ function experienceRelevance(
       }),
     };
   }
+
+  const textHitsTargetOrSkill = (text: string, allowSkillFallback: boolean): boolean => {
+    const haystack = text.toLowerCase();
+    if (targetTokens.some((token) => haystack.includes(token))) return true;
+    if (!allowSkillFallback) return false;
+    return hardSkills.some((skill) => skill.length > 1 && (
+      haystack.includes(skill.toLowerCase()) || matchTerm(text, skill).matched
+    ));
+  };
+
+  // When title tokens collapse to empty (e.g. "Developer" / "Engineer" / "实习生"), fall back to JD hard skills.
+  const allowHeadingSkillFallback = targetTokens.length === 0;
   const headingHit = entries.filter((entry) => {
-    const haystack = `${entry.heading} ${entry.bullets.join(' ')}`.toLowerCase();
-    return targetTokens.some((token) => haystack.includes(token));
+    const fullEntry = `${entry.heading} ${entry.bullets.join(' ')}`;
+    return textHitsTargetOrSkill(fullEntry, allowHeadingSkillFallback || skillTokens.size > 0);
   }).length;
-  const bulletHit = entries.filter((entry) => entry.bullets.some((bullet) => {
-    const haystack = bullet.toLowerCase();
-    return targetTokens.some((token) => haystack.includes(token))
-      || [...skillTokens].some((skill) => skill.length > 1 && haystack.includes(skill));
-  })).length;
+
+  let totalBullets = 0;
+  let relevantBullets = 0;
+  const bulletHit = entries.filter((entry) => {
+    let hitInEntry = false;
+    entry.bullets.forEach((bullet) => {
+      if (!bullet.trim()) return;
+      totalBullets += 1;
+      if (textHitsTargetOrSkill(bullet, true)) {
+        relevantBullets += 1;
+        hitInEntry = true;
+      }
+    });
+    return hitInEntry;
+  }).length;
 
   const headingRatio = headingHit / entries.length;
-  const bulletRatio = bulletHit / entries.length;
-  const score = clamp((headingRatio * 0.45 + bulletRatio * 0.55) * 100);
+  const entryBulletRatio = bulletHit / entries.length;
+  const bulletDensity = totalBullets > 0 ? relevantBullets / totalBullets : entryBulletRatio;
+  const score = clamp((headingRatio * 0.3 + entryBulletRatio * 0.45 + bulletDensity * 0.25) * 100);
   return {
     score,
     applied: true,
     note: pickLocale(locale, {
-      en: `${bulletHit} of ${entries.length} experience ${entries.length === 1 ? 'entry' : 'entries'} directly address the target role`,
-      'zh-TW': `${entries.length} 段經歷中 ${bulletHit} 段直接提到目標職位方向`,
-      'zh-CN': `${entries.length} 段经历中 ${bulletHit} 段直接提到目标岗位方向`,
+      en: `${bulletHit} of ${entries.length} experience/project ${entries.length === 1 ? 'entry' : 'entries'} directly address the target role`,
+      'zh-TW': `${entries.length} 段經歷／專案中 ${bulletHit} 段直接命中目標職位方向`,
+      'zh-CN': `${entries.length} 段经历/项目中 ${bulletHit} 段直接命中目标岗位方向`,
     }),
   };
 }
@@ -405,7 +442,7 @@ export function scoreResume(input: ScoreInput): AtsScore {
   const locale: AppLocale = input.locale ?? 'en';
   const stage = input.segmentation?.careerStage || 'senior';
   const weights = pickWeights(stage);
-  const relevance = experienceRelevance(input.corpus, input.jdKeywords, input.targetPosition, locale);
+  const relevance = experienceRelevance(input.corpus, input.jdKeywords, input.targetPosition, locale, input.segmentation);
   const region = regionFit(input.corpus, input.targetRegion, input.format, locale);
   const fit = profileFit(input.segmentation, input.jdText, locale);
 

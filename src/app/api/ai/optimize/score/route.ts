@@ -65,11 +65,12 @@ function engineComparison(
     parsedContent: originalContent,
     structuredData: originalData,
   });
+  const beforeImpact = analyzeImpact(beforeCorpus.entries, locale);
   const computedBefore = scoreResume({
     corpus: beforeCorpus,
     keywords: matchKeywords(beforeCorpus, snapshot.jdKeywords),
     format: snapshot.format,
-    impact: analyzeImpact(beforeCorpus.entries, locale),
+    impact: beforeImpact,
     jdKeywords: snapshot.jdKeywords,
     targetPosition: target.position,
     targetRegion: target.region,
@@ -85,12 +86,14 @@ function engineComparison(
   const beforeScore = !beforeCorpus.entries.length && snapshotHasEntries
     ? snapshot.before
     : computedBefore;
+  const baselineBulletCount = snapshot.beforeBulletCount ?? beforeImpact.bulletCount;
   const after = diagnoseGenerated({
     resumeData: optimizedContent,
     target: { jobId: null, ...target },
     keywords: snapshot.jdKeywords,
     segmentation: stage,
     format: snapshot.format,
+    baselineBulletCount: baselineBulletCount > 0 ? baselineBulletCount : undefined,
     locale,
   });
   return comparisonFromScores(beforeScore, after.score, snapshot.careerStage, locale);

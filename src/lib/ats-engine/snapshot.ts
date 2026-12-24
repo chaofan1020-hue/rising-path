@@ -19,6 +19,7 @@ export interface AtsSnapshot {
   careerStage: string | null;
   before: AtsScore;
   after: AtsScore;
+  beforeBulletCount?: number;
   verification: { flaggedCount: number; flagged: FlaggedChange[] };
 }
 
@@ -30,6 +31,7 @@ export interface SnapshotInput {
   careerStage: string | null;
   before: AtsScore;
   after: AtsScore;
+  beforeBulletCount?: number;
   verification: { flaggedCount: number; flagged: FlaggedChange[] };
 }
 
@@ -42,6 +44,7 @@ export function buildSnapshot(input: SnapshotInput): AtsSnapshot {
     careerStage: input.careerStage,
     before: input.before,
     after: input.after,
+    ...(typeof input.beforeBulletCount === 'number' ? { beforeBulletCount: input.beforeBulletCount } : {}),
     verification: input.verification,
   };
 }

@@ -7,43 +7,46 @@
 // nice-to-have ones.
 
 import { maskNonHeldClauses, matchTerm, normalizeKey } from './lexicon';
-import type { ResumeCorpus } from './corpus';
+import { EVIDENCE_SECTIONS, type ResumeCorpus } from './corpus';
 import type {
-  JdKeyword, KeywordCoverage, KeywordMatch, KeywordReport, KeywordImportance, ResumeSectionKey,
+  JdKeyword, KeywordCoverage, KeywordMatch, KeywordReport, KeywordImportance, MatchKind, ResumeSectionKey,
 } from './types';
 
 const IMPORTANCE_WEIGHT: Record<KeywordImportance, number> = { must_have: 3, nice_to_have: 1 };
-
-function sectionsOf(
-  sections: ReadonlyArray<{ key: ResumeSectionKey; text: string }>,
-  matchedText: string,
-): ResumeSectionKey[] {
-  const needle = matchedText.trim().toLowerCase();
-  if (!needle) return [];
-  const seen = new Set<ResumeSectionKey>();
-  sections.forEach((section) => {
-    if (section.text.toLowerCase().includes(needle)) seen.add(section.key);
-  });
-  return [...seen];
-}
+const MATCH_KIND_RANK: Record<MatchKind, number> = { exact: 3, version: 2, alias: 1, none: 0 };
 
 export function matchKeyword(corpus: ResumeCorpus, keyword: JdKeyword): KeywordMatch {
   const masked = corpus.sections.map((section) => ({
     key: section.key,
     text: maskNonHeldClauses(section.text),
   }));
+  const hitSections: ResumeSectionKey[] = [];
+  let bestKind: MatchKind = 'none';
+  let bestText: string | null = null;
+  let bestInEvidence = false;
+
   for (const section of masked) {
     const hit = matchTerm(section.text, keyword.name);
-    if (hit.matched && hit.matchedText) {
-      const sections = sectionsOf(masked, hit.matchedText);
-      return {
-        ...keyword,
-        matched: true,
-        matchKind: hit.kind,
-        matchedText: hit.matchedText,
-        sections: sections.length ? sections : [section.key],
-      };
+    if (!hit.matched || !hit.matchedText) continue;
+    if (!hitSections.includes(section.key)) hitSections.push(section.key);
+    const inEvidence = EVIDENCE_SECTIONS.has(section.key);
+    const rank = MATCH_KIND_RANK[hit.kind];
+    const bestRank = MATCH_KIND_RANK[bestKind];
+    if (rank > bestRank || (rank === bestRank && inEvidence && !bestInEvidence)) {
+      bestKind = hit.kind;
+      bestText = hit.matchedText;
+      bestInEvidence = inEvidence;
     }
+  }
+
+  if (hitSections.length && bestText) {
+    return {
+      ...keyword,
+      matched: true,
+      matchKind: bestKind,
+      matchedText: bestText,
+      sections: hitSections,
+    };
   }
   return {
     ...keyword,
@@ -98,15 +101,39 @@ export function matchKeywords(corpus: ResumeCorpus, keywords: readonly JdKeyword
   return { hard, soft, coverage };
 }
 
-/** 0–100 keyword dimension score: the weighted hard-skill coverage, straight, no curve. */
+function evidenceMultiplier(item: KeywordMatch): number {
+  if (!item.matched) return 0;
+  const hasEvidence = item.sections.some((section) => EVIDENCE_SECTIONS.has(section));
+  const exact = item.matchKind === 'exact' || item.matchKind === 'version';
+  if (hasEvidence) return exact ? 1 : 0.92;
+  return exact ? 0.68 : 0.62;
+}
+
+function qualityWeightedScore(items: readonly KeywordMatch[]): number {
+  if (!items.length) return 0;
+  let earned = 0;
+  let possible = 0;
+  items.forEach((item) => {
+    const weight = IMPORTANCE_WEIGHT[item.importance] ?? 1;
+    possible += weight;
+    earned += weight * evidenceMultiplier(item);
+  });
+  return possible ? Math.max(0, Math.min(100, Math.round((earned / possible) * 100))) : 0;
+}
+
+/**
+ * 0–100 keyword dimension score: weights must-have vs nice-to-have AND rewards proving skills
+ * inside experience/project bullets (`1.00×`) over bare skills-list mentions (`0.68×`), as well
+ * as aligning aliases to the JD's exact terminology (`1.00×` vs `0.92×`).
+ */
 export function keywordScore(report: KeywordReport): number {
   const basis = report.hard.total ? report.hard : report.soft;
   if (!basis.total) return 0;
-  return Math.max(0, Math.min(100, Math.round(report.hard.total ? report.coverage : weightedCoverage(basis.matched))));
+  const allItems = [...basis.matched, ...basis.missing];
+  return qualityWeightedScore(allItems);
 }
 
 /** Keywords that hit only the Skills list, never an experience/project bullet. */
 export function listedOnlyKeywords(report: KeywordReport): KeywordMatch[] {
-  const evidence: ReadonlyArray<ResumeSectionKey> = ['experience', 'projects'];
-  return report.hard.matched.filter((item) => !item.sections.some((section) => evidence.includes(section)));
+  return report.hard.matched.filter((item) => !item.sections.some((section) => EVIDENCE_SECTIONS.has(section)));
 }
