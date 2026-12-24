@@ -53,20 +53,11 @@ export interface DailyReportJobRow {
   country_code: string | null;
   continent: string | null;
   city: string | null;
-  workplace_type: string | null;
   experience_text: string | null;
   experience_requirement: string | null;
   experience_min_years: number | null;
   experience_max_years: number | null;
-  salary_range: string | null;
-  salary_min: number | null;
-  salary_max: number | null;
-  salary_currency: string | null;
-  salary_period: string | null;
-  sponsorship: string | null;
-  valid_through: string | null;
   posted_at: string | null;
-  created_at: string | null;
   apply_url: string | null;
   job_url: string | null;
   source_url: string | null;
@@ -256,15 +247,6 @@ function safeCellText(value: string | null | undefined): string {
   return clean;
 }
 
-function formatWorkplace(raw: string | null | undefined): string {
-  const v = (raw || '').trim().toLowerCase();
-  if (!v) return '—';
-  if (v === 'remote') return '远程';
-  if (v === 'hybrid') return '混合';
-  if (v === 'onsite' || v === 'on-site' || v === 'on_site') return '现场';
-  return safeCellText(raw);
-}
-
 function formatExperience(row: DailyReportJobRow): string {
   if (row.experience_text?.trim()) return safeCellText(row.experience_text);
   if (row.experience_requirement?.trim()) return safeCellText(row.experience_requirement);
@@ -278,27 +260,6 @@ function formatExperience(row: DailyReportJobRow): string {
   return '—';
 }
 
-function formatSalary(row: DailyReportJobRow): string {
-  if (row.salary_range?.trim()) return safeCellText(row.salary_range);
-  if (row.salary_min != null || row.salary_max != null) {
-    const cur = (row.salary_currency || '').trim().toUpperCase();
-    const period = row.salary_period ? `/${row.salary_period}` : '';
-    const min = row.salary_min != null ? row.salary_min.toLocaleString('en-US') : '';
-    const max = row.salary_max != null ? row.salary_max.toLocaleString('en-US') : '';
-    const range = min && max ? `${min} - ${max}` : min || max;
-    return `${cur ? `${cur} ` : ''}${range}${period}`.trim();
-  }
-  return '—';
-}
-
-function formatSponsor(raw: string | null | undefined): string {
-  const v = (raw || '').trim().toLowerCase();
-  if (!v || v === 'unknown') return '未公开';
-  if (v === 'yes' || v === 'true' || v === 'available' || v === 'supported') return '支持';
-  if (v === 'no' || v === 'false' || v === 'unavailable' || v === 'not_available') return '不支持';
-  return safeCellText(raw);
-}
-
 function pickDirectUrl(row: DailyReportJobRow): string {
   const raw = (row.apply_url || row.job_url || row.source_url || '').trim();
   if (/^https?:\/\//i.test(raw)) return raw;
@@ -308,19 +269,16 @@ function pickDirectUrl(row: DailyReportJobRow): string {
 export const DAILY_REPORT_COLUMNS = [
   { header: '公司', key: 'company', width: 24 },
   { header: '岗位名称', key: 'title', width: 38 },
-  { header: '岗位类型', key: 'kind', width: 12 },
+  { header: '岗位类型', key: 'kind', width: 14 },
   { header: '方向', key: 'direction', width: 18 },
   { header: '国家/地区', key: 'region', width: 22 },
   { header: '城市', key: 'city', width: 18 },
-  { header: '工作模式', key: 'workplace', width: 11 },
-  { header: '经验要求', key: 'experience', width: 16 },
-  { header: '薪资范围', key: 'salary', width: 22 },
-  { header: 'Sponsor', key: 'sponsor', width: 11 },
-  { header: '截止日期', key: 'deadline', width: 13 },
-  { header: '发布时间', key: 'postedAt', width: 18 },
-  { header: '入库时间', key: 'createdAt', width: 18 },
-  { header: '直投链接', key: 'url', width: 46 },
+  { header: '经验要求', key: 'experience', width: 20 },
+  { header: '发布时间', key: 'postedAt', width: 20 },
+  { header: '直投链接', key: 'url', width: 48 },
 ] as const;
+
+const URL_COLUMN_INDEX = DAILY_REPORT_COLUMNS.findIndex((c) => c.key === 'url') + 1;
 
 export async function buildDailyJobsWorkbook(
   rows: DailyReportJobRow[],
@@ -363,13 +321,8 @@ export async function buildDailyJobsWorkbook(
       direction: safeCellText(row.direction || row.job_function),
       region: safeCellText(row.region || row.country_code),
       city: safeCellText(row.city),
-      workplace: formatWorkplace(row.workplace_type),
       experience: formatExperience(row),
-      salary: formatSalary(row),
-      sponsor: formatSponsor(row.sponsorship),
-      deadline: formatBeijingDateOnly(row.valid_through),
       postedAt: formatBeijingDateTime(row.posted_at),
-      createdAt: formatBeijingDateTime(row.created_at),
       url: url || '—',
     });
 
@@ -379,8 +332,8 @@ export async function buildDailyJobsWorkbook(
       cell.font = {
         name: 'Microsoft YaHei',
         size: 10,
-        color: { argb: colNumber === 14 && url ? 'FF1D4ED8' : 'FF1C2430' },
-        underline: colNumber === 14 && Boolean(url),
+        color: { argb: colNumber === URL_COLUMN_INDEX && url ? 'FF1D4ED8' : 'FF1C2430' },
+        underline: colNumber === URL_COLUMN_INDEX && Boolean(url),
       };
       cell.alignment = { vertical: 'middle', horizontal: 'left' };
       if (isAlt) {
@@ -389,7 +342,7 @@ export async function buildDailyJobsWorkbook(
     });
 
     if (url) {
-      excelRow.getCell(14).value = { text: url, hyperlink: url };
+      excelRow.getCell(URL_COLUMN_INDEX).value = { text: url, hyperlink: url };
     }
   });
 

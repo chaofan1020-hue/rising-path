@@ -86,20 +86,11 @@ async function testExcelSingleSheetGeneration() {
       country_code: 'US',
       continent: 'north_america',
       city: 'San Francisco',
-      workplace_type: 'hybrid',
       experience_text: '0-1 years',
       experience_requirement: null,
       experience_min_years: 0,
       experience_max_years: 1,
-      salary_range: null,
-      salary_min: 55,
-      salary_max: 65,
-      salary_currency: 'USD',
-      salary_period: 'hour',
-      sponsorship: 'yes',
-      valid_through: '2027-01-15T00:00:00.000Z',
       posted_at: '2026-12-22T20:00:00.000Z',
-      created_at: '2026-12-22T21:15:00.000Z',
       apply_url: 'https://careers.example.com/jobs/101',
       job_url: null,
       source_url: null,
@@ -122,22 +113,28 @@ async function testExcelSingleSheetGeneration() {
   for (let i = 1; i <= DAILY_REPORT_COLUMNS.length; i += 1) {
     headers.push(String(sheet.getRow(1).getCell(i).value));
   }
-  assert.deepEqual(
-    headers,
-    DAILY_REPORT_COLUMNS.map((c) => c.header),
-  );
+  assert.deepEqual(headers, [
+    '公司',
+    '岗位名称',
+    '岗位类型',
+    '方向',
+    '国家/地区',
+    '城市',
+    '经验要求',
+    '发布时间',
+    '直投链接',
+  ]);
 
   const row2 = sheet.getRow(2);
   assert.equal(row2.getCell(1).value, "'=EvilCorp");
   assert.equal(row2.getCell(2).value, 'Software Engineer Intern');
   assert.equal(row2.getCell(3).value, '实习');
-  assert.equal(row2.getCell(7).value, '混合');
-  assert.equal(row2.getCell(9).value, 'USD 55 - 65/hour');
-  assert.equal(row2.getCell(10).value, '支持');
-  assert.equal(row2.getCell(11).value, '2027-01-15');
-  assert.equal(row2.getCell(12).value, '2026-12-23 04:00');
-  assert.equal(row2.getCell(13).value, '2026-12-23 05:15');
-  assert.deepEqual(row2.getCell(14).value, {
+  assert.equal(row2.getCell(4).value, 'SWE');
+  assert.equal(row2.getCell(5).value, 'United States');
+  assert.equal(row2.getCell(6).value, 'San Francisco');
+  assert.equal(row2.getCell(7).value, '0-1 years');
+  assert.equal(row2.getCell(8).value, '2026-12-23 04:00');
+  assert.deepEqual(row2.getCell(9).value, {
     text: 'https://careers.example.com/jobs/101',
     hyperlink: 'https://careers.example.com/jobs/101',
   });

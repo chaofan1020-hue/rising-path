@@ -60,13 +60,8 @@ const SHEET_COLUMNS = [
   '方向',
   '国家/地区',
   '城市',
-  '工作模式',
   '经验要求',
-  '薪资范围',
-  'Sponsor',
-  '截止日期',
   '发布时间',
-  '入库时间',
   '直投链接',
 ];
 
@@ -351,7 +346,7 @@ export function OpsReportsView() {
                         {sendingMode === 'manual' ? '正在生成并发送...' : '立即补发给全部管理员'}
                       </button>
                       <p className="mt-2 text-[11.5px] leading-relaxed" style={{ color: 'var(--ops-muted)' }}>
-                        单张总表含 14 列核心字段（不含长文本 JD）；若某天大批量导入导致附件超过 {maxAttachmentMb} MB，将自动转为邮件摘要 + 后台鉴权下载链接。
+                        单张总表含 9 列核心字段（不含长文本 JD）；若某天大批量导入导致附件超过 {maxAttachmentMb} MB，将自动转为邮件摘要 + 后台鉴权下载链接。
                       </p>
                     </div>
                   </div>
