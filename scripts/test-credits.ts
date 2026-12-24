@@ -40,14 +40,18 @@ assert.equal(computeTurnActiveDeltaSeconds('2026-12-22T02:00:00.000Z', baseTs + 
 assert.equal(computeTurnActiveDeltaSeconds('2026-12-22T02:00:00.000Z', baseTs + 15 * 60_000), INTERVIEW_MAX_TURN_GAP_SECONDS);
 assert.equal(computeTurnActiveDeltaSeconds(null, baseTs), 0);
 
-// Zero valid answers -> always free (0 minutes)
-assert.equal(computeInterviewBillableMinutes(120, 0), 0);
-assert.equal(computeInterviewBillableMinutes(0, 0), 0);
+// True opening failure (0 interviewer turns AND 0 candidate answers) -> free (0 minutes)
+assert.equal(computeInterviewBillableMinutes(120, 0, 0), 0);
+assert.equal(computeInterviewBillableMinutes(0, 0, 0), 0);
+// AI opening delivered (even if candidate exits without answering or only skips) -> min 1 minute
+assert.equal(computeInterviewBillableMinutes(0, 0, 1), 1);
+assert.equal(computeInterviewBillableMinutes(20, 0, 1), 1);
+assert.equal(computeInterviewBillableMinutes(85, 0, 3), 2);
 // >= 1 valid answer -> ceil(activeSeconds / 60), min 1 minute
-assert.equal(computeInterviewBillableMinutes(15, 1), 1);
-assert.equal(computeInterviewBillableMinutes(60, 1), 1);
-assert.equal(computeInterviewBillableMinutes(61, 2), 2);
-assert.equal(computeInterviewBillableMinutes(715, 6), 12);
+assert.equal(computeInterviewBillableMinutes(15, 1, 2), 1);
+assert.equal(computeInterviewBillableMinutes(60, 1, 2), 1);
+assert.equal(computeInterviewBillableMinutes(61, 2, 3), 2);
+assert.equal(computeInterviewBillableMinutes(715, 6, 7), 12);
 
 assert.equal(formatInterviewBillingReason('Google', 12), 'AI 模拟面试 · Google（12 分钟）');
 assert.equal(formatInterviewBillingReason(null, 5), 'AI 模拟面试（5 分钟）');
@@ -79,6 +83,51 @@ assert.match(migration0199, /create or replace function public\.credit_admin_sum
 const pricesRoute = fs.readFileSync(path.join(process.cwd(), 'src', 'app', 'api', 'credits', 'prices', 'route.ts'), 'utf8');
 assert.match(pricesRoute, /credit_price_rules/);
 assert.match(pricesRoute, /no-store/);
+
+// Cost-leakage & billing hardening invariants
+const migration0204 = fs.readFileSync(path.join(process.cwd(), 'supabase', 'migrations', '0204_credit_billing_hardening.sql'), 'utf8');
+assert.match(migration0204, /credit_settle_or_expire_hold/);
+assert.match(migration0204, /COMMITTED_ON_EXPIRY/);
+assert.match(migration0204, /max_units_per_request = greatest/);
+
+const serverSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'server.ts'), 'utf8');
+assert.equal((serverSrc.match(/startCreditMaintenanceWorker\(\)/g) || []).length >= 2, true);
+
+for (const rel of [
+  'src/app/api/interview/tts/route.ts',
+  'src/app/api/interview/asr/route.ts',
+  'src/app/api/interview/realtime-ticket/route.ts',
+  'src/lib/interview-tts-ws-server.ts',
+  'src/lib/interview-asr-ws-server.ts',
+]) {
+  const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+  assert.match(src, /assertActiveInterviewBillingHold/, `${rel} must verify active interview billing hold`);
+}
+
+for (const rel of [
+  'src/app/api/ai/optimize/route.ts',
+  'src/app/api/ai/optimize/score/route.ts',
+  'src/app/api/ai/translate-resume/route.ts',
+  'src/app/api/ai/translate-resume-content/route.ts',
+  'src/app/api/resume/route.ts',
+  'src/app/api/resume/reparse/route.ts',
+  'src/app/api/networking/recommend/route.ts',
+  'src/app/api/application-profile/ai-fill/route.ts',
+  'src/app/api/interview/summary/route.ts',
+  'src/app/api/interview/tts/route.ts',
+  'src/app/api/interview/asr/route.ts',
+  'src/app/api/interview/realtime-ticket/route.ts',
+]) {
+  const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+  assert.match(src, /consumeAuthRateLimit/, `${rel} must enforce rate limiting`);
+}
+
+const resumePatchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'app', 'api', 'resume', '[id]', 'route.ts'), 'utf8');
+assert.match(resumePatchSrc, /ENABLE_CAREER_PLAN_LLM_REFINEMENT/);
+const resumeProcSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'resume-processing.ts'), 'utf8');
+assert.match(resumeProcSrc, /ENABLE_CAREER_PLAN_LLM_REFINEMENT/);
+const networkingSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'app', 'api', 'networking', 'recommend', 'route.ts'), 'utf8');
+assert.match(networkingSrc, /units:\s*5/);
 
 // Differentiated grant classification checks
 assert.deepEqual(

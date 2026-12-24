@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { interviewSummaryRequestSchema } from '@/lib/interview-contracts';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
@@ -141,6 +142,19 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, uiLocale);
+    const rateLimit = await consumeAuthRateLimit(`interview-summary:user:${auth.user.id}`, 15, 600, 600);
+    if (!rateLimit.allowed) {
+      return new Response(JSON.stringify({
+        error: pickLocale(uiLocale, {
+          en: 'Too many report requests. Please try again later.',
+          'zh-TW': '面試報告請求過於頻繁，請稍後再試',
+          'zh-CN': '面试报告请求过于频繁，请稍后再试',
+        }),
+      }), {
+        status: 429,
+        headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) },
+      });
+    }
     const client = auth.client;
     const rawBody = await request.json();
     if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {

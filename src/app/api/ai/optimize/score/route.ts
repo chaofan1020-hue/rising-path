@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { creditResponse, withCreditCharge } from '@/lib/credits';
@@ -108,6 +109,19 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, locale);
+    const rateLimit = await consumeAuthRateLimit(`ai-score:user:${auth.user.id}`, 20, 600, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Too many score comparison requests. Please try again later.',
+            'zh-TW': '評分請求過於頻繁，請稍後再試',
+            'zh-CN': '评分请求过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
 
     const body = await request.json();
     locale = resolveRequestLocale(request, body?.locale);

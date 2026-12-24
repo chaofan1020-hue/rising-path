@@ -97,6 +97,7 @@ if (workerOnly) {
       startResumeProcessingWorker();
       startJobBackgroundWorker();
       startApplicationProfileWorker();
+      startCreditMaintenanceWorker();
       if (process.env.JOBS_AUTO_WORKER !== 'false') {
         startDailyJobReportWorker();
       }

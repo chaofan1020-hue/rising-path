@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { buildRegionBlock, resolveRegionKey } from '@/lib/region-dna';
 import type { UserSegmentation } from '@/lib/user-segmentation';
 import { getAuthContext, unauthorizedResponse, type AuthContext } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { CreditBalanceError, creditMessageForCode, creditResponse, withCreditCharge } from '@/lib/credits';
@@ -243,6 +244,19 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, locale);
+    const rateLimit = await consumeAuthRateLimit(`ai-optimize:user:${auth.user.id}`, 10, 600, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Too many optimization requests. Please try again later.',
+            'zh-TW': '履歷優化請求過於頻繁，請稍後再試',
+            'zh-CN': '简历优化请求过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
     const client = auth.client;
     const body = await request.json();
     locale = resolveRequestLocale(request, body?.locale);
@@ -264,11 +278,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let targetCompany = textValue(body?.targetCompany);
-    let targetPosition = textValue(body?.targetPosition);
-    let targetRegion = textValue(body?.targetRegion);
-    const suggestions = textValue(body?.suggestions);
-    let jdContent = textValue(body?.jdContent);
+    let targetCompany = textValue(body?.targetCompany).slice(0, 200);
+    let targetPosition = textValue(body?.targetPosition).slice(0, 200);
+    let targetRegion = textValue(body?.targetRegion).slice(0, 120);
+    const suggestions = textValue(body?.suggestions).slice(0, 2_000);
+    let jdContent = textValue(body?.jdContent).slice(0, 15_000);
 
     const resumeAccess = await requireConfirmedResume(client, resumeId, auth.user.id, locale);
     if (!resumeAccess.ok) {
@@ -306,7 +320,7 @@ export async function POST(request: NextRequest) {
       targetRegion ||= textValue(data.region);
       jdContent ||= [data.description, data.requirements].filter(Boolean).join('\n\n');
     }
-    jdContent = cleanJdText(jdContent);
+    jdContent = cleanJdText(jdContent).slice(0, 15_000);
 
     if (!targetPosition) {
       return NextResponse.json(
@@ -324,8 +338,8 @@ export async function POST(request: NextRequest) {
     // AI optimization
     const llmClient = createTextProviderClient({ requestHeaders: request.headers });
 
-    const resumeContent = (typeof resume.parsed_content === 'string' ? resume.parsed_content : '')
-      || JSON.stringify(resume.user_info);
+    const resumeContent = ((typeof resume.parsed_content === 'string' ? resume.parsed_content : '')
+      || JSON.stringify(resume.user_info)).slice(0, 30_000);
     const originalData = buildOriginalResumeData(resume);
 
     const focusKeywords = Array.isArray(body?.focusKeywords)

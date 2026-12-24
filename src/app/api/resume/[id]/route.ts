@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { deriveMajorMatch, deriveSegmentation, type SegmentationOverrides } from '@/lib/user-segmentation';
 import { resolveRegionKey } from '@/lib/region-dna';
 import { refineCareerPlan } from '@/lib/career-plan-refiner';
@@ -20,6 +21,19 @@ export async function PATCH(
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, locale);
+    const rateLimit = await consumeAuthRateLimit(`resume-patch:user:${auth.user.id}`, 30, 300, 300);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Too many profile update requests. Please try again later.',
+            'zh-TW': '畫像更新過於頻繁，請稍後再試',
+            'zh-CN': '画像更新过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
     const client = auth.client;
     const { id } = await params;
 
@@ -286,10 +300,13 @@ export async function PATCH(
       }
     }
 
-    // The cockpit narrative is an AI task. Do not hold the profile save open
-    // while waiting for it; the confirmed profile is useful immediately.
+    // Legacy cockpit LLM narrative refinement is disabled by default to prevent
+    // unbilled background LLM token spend on every profile save.
     const shouldRefineCareerPlan = Boolean(
-      confirmRequested && next.regions?.[0] && (profileIntention || hasRegionOverride),
+      process.env.ENABLE_CAREER_PLAN_LLM_REFINEMENT === 'true'
+      && confirmRequested
+      && next.regions?.[0]
+      && (profileIntention || hasRegionOverride),
     );
 
     const stageLabel: Record<string, string> = {

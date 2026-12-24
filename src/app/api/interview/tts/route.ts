@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
+import { creditResponse } from '@/lib/credits';
+import {
+  assertActiveInterviewBillingHold,
+  recordInterviewActivityAndEnsureHold,
+} from '@/lib/interview-billing';
 import { createTTSProviderClient } from '@/lib/tts-provider';
 import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
 import { getDoubaoTtsModel, getDoubaoTtsMp3BitRate } from '@/lib/doubao-speech-config';
@@ -24,13 +30,38 @@ export async function POST(request: NextRequest) {
 
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, uiLocale);
-    if (!text || typeof text !== 'string') {
+    const rateLimit = await consumeAuthRateLimit(`interview-tts:user:${auth.user.id}`, 80, 300, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Too many speech synthesis requests. Please try again later.',
+            'zh-TW': '語音合成請求過於頻繁，請稍後再試',
+            'zh-CN': '语音合成请求过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
+    if (!text || typeof text !== 'string' || !text.trim()) {
       return NextResponse.json(
         {
           error: pickLocale(uiLocale, {
             en: 'Missing required parameters',
             'zh-TW': '缺少必要參數',
             'zh-CN': '缺少必要参数',
+          }),
+        },
+        { status: 400 },
+      );
+    }
+    if (text.length > 2_000) {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Speech text cannot exceed 2000 characters',
+            'zh-TW': '語音文字不能超過 2000 字元',
+            'zh-CN': '语音文本不能超过 2000 字符',
           }),
         },
         { status: 400 },
@@ -81,6 +112,18 @@ export async function POST(request: NextRequest) {
         { status: 409 },
       );
     }
+
+    const holdCheck = await assertActiveInterviewBillingHold({
+      sessionId: parsedSessionId,
+      userId: auth.user.id,
+    });
+    if (!holdCheck.ok) {
+      return NextResponse.json({ error: holdCheck.error, code: holdCheck.code }, { status: holdCheck.status });
+    }
+    await recordInterviewActivityAndEnsureHold({
+      sessionId: parsedSessionId,
+      userId: auth.user.id,
+    });
 
     const requestId = createAiUsageRequestId();
     const startedAt = Date.now();
@@ -164,6 +207,8 @@ export async function POST(request: NextRequest) {
       throw error;
     }
   } catch (error) {
+    const creditErr = creditResponse(error, uiLocale);
+    if (creditErr) return creditErr;
     console.error('TTS error:', error);
     return NextResponse.json(
       {

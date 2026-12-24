@@ -9,6 +9,7 @@ import {
   assertCanStartInterview,
   recordInterviewActivityAndEnsureHold,
   settleInterviewSessionBilling,
+  settleOpenInterviewsForUser,
   startInterviewBillingHold,
 } from '@/lib/interview-billing';
 import { buildDNABlock, type CompanyDNA } from '@/lib/company-dna';
@@ -399,6 +400,24 @@ export async function POST(request: NextRequest) {
         }), { status: 409 });
       }
 
+      const openRateLimit = await consumeAuthRateLimit(`interview-open:user:${auth.user.id}`, 8, 600, 900);
+      if (!openRateLimit.allowed) {
+        return new Response(JSON.stringify({
+          error: pickLocale(uiLocale, {
+            en: 'Too many new interview sessions started. Please try again later.',
+            'zh-TW': '開啟新面試過於頻繁，請稍後再試',
+            'zh-CN': '开启新面试过于频繁，请稍后再试',
+          }),
+        }), {
+          status: 429,
+          headers: { 'Retry-After': String(Math.max(openRateLimit.retryAfterSeconds, 60)) },
+        });
+      }
+
+      // Close and settle any abandoned in-progress session owned by this user
+      // BEFORE checking balance or starting a new session.
+      await settleOpenInterviewsForUser(auth.user.id);
+
       // Resume ownership and the catalog job are independent reads. Keeping
       // them serial made every opening wait for two database round trips before
       // it could create a session or warm the realtime sockets.
@@ -615,7 +634,7 @@ export async function POST(request: NextRequest) {
           .from('interview_sessions')
           .update({
             status: 'completed',
-            ended_reason: 'billing_failed',
+            ended_reason: 'error',
             completed_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           })
@@ -904,6 +923,7 @@ export async function POST(request: NextRequest) {
     await recordInterviewActivityAndEnsureHold({
       sessionId,
       userId: auth.user.id,
+      enforceBalance: !(endInterview === true && !switchNext),
     });
 
     // A retry of the same client request must not invoke the provider again.

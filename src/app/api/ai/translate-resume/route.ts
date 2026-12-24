@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { creditResponse, withCreditCharge } from '@/lib/credits';
@@ -9,10 +10,21 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
+    const rateLimit = await consumeAuthRateLimit(`ai-translate:user:${auth.user.id}`, 10, 600, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: '翻译请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
     const { resumeData, targetLanguage } = await request.json();
 
-    if (!resumeData) {
+    if (!resumeData || typeof resumeData !== 'object') {
       return NextResponse.json({ error: '简历数据不能为空' }, { status: 400 });
+    }
+    const serializedResume = JSON.stringify(resumeData, null, 2);
+    if (serializedResume.length > 40_000) {
+      return NextResponse.json({ error: '简历内容过长，超出单次翻译限制' }, { status: 413 });
     }
 
     const llmClient = createTextProviderClient({ requestHeaders: request.headers });
@@ -20,7 +32,7 @@ export async function POST(request: NextRequest) {
     const prompt = `请将以下简历数据翻译成${targetLanguage === 'english' ? '英文' : '中文'}。
 
 简历数据（JSON格式）：
-${JSON.stringify(resumeData, null, 2)}
+${serializedResume}
 
 要求：
 1. 保持JSON结构完全不变

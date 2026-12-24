@@ -23,6 +23,10 @@ import {
   streamDoubaoTTS,
 } from '@/lib/tts-provider';
 import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
+import {
+  assertActiveInterviewBillingHold,
+  recordInterviewActivityAndEnsureHold,
+} from '@/lib/interview-billing';
 
 const TTS_WS_PATH = '/ws/interview/tts';
 const CLIENT_PROTOCOL = 'rising-path-tts-v1';
@@ -31,8 +35,13 @@ const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_M
 // Keep persistent TTS WebSocket alive across long candidate answers (browser also pings every 25s).
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
+const MAX_CONNECTIONS_PER_USER = 3;
 const MAX_QUEUED_SPEAK_REQUESTS = 32;
+const MAX_SPEAK_REQUESTS_PER_CONNECTION = 300;
+const MAX_TTS_CHARS_PER_CONNECTION = 35_000;
+const BILLING_CHECK_INTERVAL_MS = 30_000;
 let activeConnections = 0;
+const activeConnectionsByUser = new Map<string, number>();
 
 const VALID_VOICE_STYLES = new Set<InterviewVoiceStyle>([
   'analytical',
@@ -97,6 +106,12 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedTtsSessi
       .eq('user_id', data.user_id)
       .maybeSingle();
     if (!session || session.status !== 'in_progress') return null;
+
+    const holdCheck = await assertActiveInterviewBillingHold({
+      sessionId: Number(data.session_id),
+      userId: String(data.user_id),
+    });
+    if (!holdCheck.ok) return null;
 
     const { data: claimed } = await client
       .from('interview_realtime_tickets')
@@ -193,8 +208,12 @@ function isClientRequestId(value: unknown): value is string {
 function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): void {
   const { userId, sessionId: ticketSessionId, language: sessionLanguage, voiceRoute } = auth;
   activeConnections += 1;
+  activeConnectionsByUser.set(userId, (activeConnectionsByUser.get(userId) || 0) + 1);
   let activeRequest: ActiveTtsRequest | null = null;
   let draining = false;
+  let speakRequestCount = 0;
+  let totalTtsChars = 0;
+  let lastBillingCheckAt = 0;
   const speakQueue: QueuedSpeakPayload[] = [];
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionTimer = setTimeout(() => client.close(1008, 'TTS connection time limit'), MAX_CONNECTION_MS);
@@ -265,6 +284,23 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
 
   const runSingleSpeak = async (item: QueuedSpeakPayload) => {
     if (client.readyState !== WebSocket.OPEN) return;
+
+    const nowMs = Date.now();
+    if (nowMs - lastBillingCheckAt >= BILLING_CHECK_INTERVAL_MS) {
+      lastBillingCheckAt = nowMs;
+      try {
+        await recordInterviewActivityAndEnsureHold({
+          sessionId: ticketSessionId,
+          userId,
+          nowMs,
+        });
+      } catch (billingErr) {
+        const msg = billingErr instanceof Error ? billingErr.message : '积分余额不足或会话已结束';
+        sendJSON(client, { type: 'error', requestId: item.requestId, error: msg });
+        client.close(1008, 'Interview billing limit reached');
+        return;
+      }
+    }
 
     let sampleRate: 16000 | 24000 | 44100;
     try {
@@ -462,9 +498,18 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
       return;
     }
 
+    const trimmedText = request.text.trim();
+    if (speakRequestCount >= MAX_SPEAK_REQUESTS_PER_CONNECTION || totalTtsChars + trimmedText.length > MAX_TTS_CHARS_PER_CONNECTION) {
+      sendJSON(client, { type: 'error', requestId: request.requestId, error: '单次连接语音合成额度已达上限' });
+      client.close(1008, 'TTS connection quota exceeded');
+      return;
+    }
+    speakRequestCount += 1;
+    totalTtsChars += trimmedText.length;
+
     speakQueue.push({
       requestId: request.requestId,
-      text: request.text.trim(),
+      text: trimmedText,
       speaker: request.speaker,
       speechRate: request.speechRate,
       loudnessRate: request.loudnessRate,
@@ -478,6 +523,9 @@ function handleConnection(client: WebSocket, auth: AuthenticatedTtsSession): voi
     clearTimeout(connectionTimer);
     if (idleTimer) clearTimeout(idleTimer);
     activeConnections = Math.max(0, activeConnections - 1);
+    const nextUserConns = Math.max(0, (activeConnectionsByUser.get(userId) || 1) - 1);
+    if (nextUserConns === 0) activeConnectionsByUser.delete(userId);
+    else activeConnectionsByUser.set(userId, nextUserConns);
     speakQueue.length = 0;
     if (activeRequest) {
       const target = activeRequest;
@@ -525,6 +573,10 @@ export function attachInterviewTTSWebSocket(
       }
       if (activeConnections >= MAX_ACTIVE_CONNECTIONS) {
         rejectUpgrade(socket, 429, 'Realtime TTS capacity reached');
+        return;
+      }
+      if ((activeConnectionsByUser.get(auth.userId) || 0) >= MAX_CONNECTIONS_PER_USER) {
+        rejectUpgrade(socket, 429, 'Too many concurrent TTS connections for user');
         return;
       }
       wss.handleUpgrade(request, socket, head, (client) => handleConnection(client, auth));

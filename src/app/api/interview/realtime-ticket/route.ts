@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
+import { assertActiveInterviewBillingHold } from '@/lib/interview-billing';
 import { realtimeTicketRequestSchema } from '@/lib/interview-contracts';
 import { isBetaAccessEnforced, isBetaRealtimeVoiceEnabled } from '@/lib/beta-entitlements';
 
@@ -9,6 +11,14 @@ const TICKET_TTL_MS = 60_000;
 export async function POST(request: NextRequest) {
   const auth = await getAuthContext(request);
   if (!auth) return unauthorizedResponse();
+
+  const rateLimit = await consumeAuthRateLimit(`interview-ticket:user:${auth.user.id}`, 20, 300, 600);
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: '实时语音建连请求过于频繁，请稍后再试' },
+      { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+    );
+  }
 
   try {
     const parsed = realtimeTicketRequestSchema.safeParse(await request.json());
@@ -29,6 +39,14 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
     if (!session) return NextResponse.json({ error: '面试会话不存在' }, { status: 404 });
     if (session.status !== 'in_progress') return NextResponse.json({ error: '面试会话已结束' }, { status: 409 });
+
+    const holdCheck = await assertActiveInterviewBillingHold({
+      sessionId,
+      userId: auth.user.id,
+    });
+    if (!holdCheck.ok) {
+      return NextResponse.json({ error: holdCheck.error, code: holdCheck.code }, { status: holdCheck.status });
+    }
 
     const rawTicket = randomBytes(32).toString('base64url');
     const ticketHash = createHash('sha256').update(rawTicket).digest('hex');

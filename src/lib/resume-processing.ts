@@ -221,46 +221,47 @@ export async function processResume(input: ProcessResumeInput): Promise<{
       });
     }
 
-    // Career-plan copy is optional cockpit flavor. Waiting for it here used to
-    // keep the resume stuck in extracting_* so the cockpit looked frozen after
-    // upload. Confirm the profile first; refine in the background.
-    void refineCareerPlan({
-      userId: input.userId,
-      profile,
-      segmentation: nextSegmentation,
-      region,
-    }).then(async (planRefinement) => {
-      if (!planRefinement) return;
-      const { data: latestResume, error: latestResumeError } = await client
-        .from('resumes')
-        .select('profile, profile_version')
-        .eq('id', input.resumeId)
-        .eq('user_id', input.userId)
-        .maybeSingle();
-      if (latestResumeError) throw latestResumeError;
-      if (Number(latestResume?.profile_version || 0) !== version) return;
-      const currentProfile = isRecord(latestResume?.profile) ? latestResume.profile : profile;
-      const refinedProfile = { ...currentProfile, planRefinement };
-      const [{ error: resumePlanError }, { error: versionPlanError }] = await Promise.all([
-        client
+    // Legacy cockpit LLM narrative refinement is disabled by default to prevent
+    // extra unbilled LLM calls on every resume parse.
+    if (process.env.ENABLE_CAREER_PLAN_LLM_REFINEMENT === 'true') {
+      void refineCareerPlan({
+        userId: input.userId,
+        profile,
+        segmentation: nextSegmentation,
+        region,
+      }).then(async (planRefinement) => {
+        if (!planRefinement) return;
+        const { data: latestResume, error: latestResumeError } = await client
           .from('resumes')
-          .update({ profile: refinedProfile, updated_at: new Date().toISOString() })
+          .select('profile, profile_version')
           .eq('id', input.resumeId)
           .eq('user_id', input.userId)
-          .eq('profile_version', version),
-        client
-          .from('resume_profile_versions')
-          .update({ profile: refinedProfile })
-          .eq('resume_id', input.resumeId)
-          .eq('user_id', input.userId)
-          .eq('version', version),
-      ]);
-      if (resumePlanError || versionPlanError) {
-        throw new Error(resumePlanError?.message || versionPlanError?.message || '更新驾驶舱规划失败');
-      }
-    }).catch((error: unknown) => {
-      console.error('[Resume] background career plan refinement failed:', error);
-    });
+          .maybeSingle();
+        if (latestResumeError) throw latestResumeError;
+        if (Number(latestResume?.profile_version || 0) !== version) return;
+        const currentProfile = isRecord(latestResume?.profile) ? latestResume.profile : profile;
+        const refinedProfile = { ...currentProfile, planRefinement };
+        const [{ error: resumePlanError }, { error: versionPlanError }] = await Promise.all([
+          client
+            .from('resumes')
+            .update({ profile: refinedProfile, updated_at: new Date().toISOString() })
+            .eq('id', input.resumeId)
+            .eq('user_id', input.userId)
+            .eq('profile_version', version),
+          client
+            .from('resume_profile_versions')
+            .update({ profile: refinedProfile })
+            .eq('resume_id', input.resumeId)
+            .eq('user_id', input.userId)
+            .eq('version', version),
+        ]);
+        if (resumePlanError || versionPlanError) {
+          throw new Error(resumePlanError?.message || versionPlanError?.message || '更新驾驶舱规划失败');
+        }
+      }).catch((error: unknown) => {
+        console.error('[Resume] background career plan refinement failed:', error);
+      });
+    }
 
     return { parsed, version };
   } catch (error) {

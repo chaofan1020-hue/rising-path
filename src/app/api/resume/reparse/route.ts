@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import {
   getStoredResumeFile,
   hasSupportedResumeFileSignature,
@@ -27,6 +28,13 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
+    const rateLimit = await consumeAuthRateLimit(`resume-reparse:user:${auth.user.id}`, 6, 600, 900);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: '简历重新解析请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 60)) } },
+      );
+    }
     const client = auth.client;
     const body = await request.json() as { resumeId?: unknown };
     resumeId = parsePositiveInteger(body.resumeId);

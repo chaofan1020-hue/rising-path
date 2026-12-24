@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import {
   buildNetworkingContext,
   generateNetworkingRecommendations,
@@ -19,6 +20,13 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
+    const rateLimit = await consumeAuthRateLimit(`networking-rec:user:${auth.user.id}`, 5, 600, 900);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Networking 建议生成过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 60)) } },
+      );
+    }
     const client = auth.client;
     const body = await request.json() as { lang?: unknown; resumeId?: unknown };
     const lang = normalizeLocale(body.lang);
@@ -71,10 +79,11 @@ export async function POST(request: NextRequest) {
       {
         userId: auth.user.id,
         metric: 'networking_recommendation',
+        units: 5,
         bizType: 'resume',
         bizId: resume?.id ?? null,
-        reason: 'Networking 人脉建议',
-        metadata: { feature: 'networking_recommendation', region, language: lang },
+        reason: 'Networking 人脉建议（完整 5 阶段）',
+        metadata: { feature: 'networking_recommendation', stages: 5, region, language: lang },
       },
       () => generateNetworkingRecommendations(context, lang, auth.user.id),
     );

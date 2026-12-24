@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { createTextProviderClient } from '@/lib/ai/text-provider';
 import { consumeTrackedTextStream } from '@/lib/ai-usage';
 import { creditResponse, withCreditCharge } from '@/lib/credits';
@@ -9,11 +10,25 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
+    const rateLimit = await consumeAuthRateLimit(`ai-translate:user:${auth.user.id}`, 10, 600, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: '翻译请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
     const client = auth.client;
     const { resumeId, content, userInfo } = await request.json();
 
-    if (!resumeId || !content) {
+    if (!resumeId || typeof content !== 'string' || !content.trim()) {
       return NextResponse.json({ error: '简历ID和内容不能为空' }, { status: 400 });
+    }
+    if (content.length > 30_000) {
+      return NextResponse.json({ error: '简历内容过长，超出单次翻译限制' }, { status: 413 });
+    }
+    const serializedUserInfo = JSON.stringify(userInfo ?? {}, null, 2);
+    if (serializedUserInfo.length > 15_000) {
+      return NextResponse.json({ error: '用户信息过长，超出单次翻译限制' }, { status: 413 });
     }
 
     const chineseChars = (content.match(/[\u4e00-\u9fa5]/g) || []).length;
@@ -28,7 +43,7 @@ export async function POST(request: NextRequest) {
 ${content}
 
 用户信息（JSON格式）：
-${JSON.stringify(userInfo, null, 2)}
+${serializedUserInfo}
 
 要求：
 1. 翻译所有文本内容为${targetLanguage === 'english' ? '英文' : '中文'}

@@ -14,7 +14,7 @@ export const INTERVIEW_EXTEND_BLOCK_MINUTES = 5;
 export const INTERVIEW_HOLD_TTL_SECONDS = 3600;
 export const INTERVIEW_MAX_TURN_GAP_SECONDS = 180;
 export const INTERVIEW_CLOSE_TAIL_MAX_SECONDS = 60;
-export const INTERVIEW_IDLE_SETTLE_AFTER_MS = 30 * 60_000;
+export const INTERVIEW_IDLE_SETTLE_AFTER_MS = 15 * 60_000;
 
 /**
  * Computes bounded active seconds elapsed since the last recorded activity.
@@ -34,14 +34,20 @@ export function computeTurnActiveDeltaSeconds(
 
 /**
  * Pure billing rule for mock interviews:
- *   - 0 valid candidate answers -> 0 minutes (free release, no accidental charge)
- *   - >= 1 valid answer         -> ceil(activeSeconds / 60), minimum 1 minute
+ *   - 0 delivered interviewer turns AND 0 valid candidate answers -> 0 minutes
+ *     (only true server/opening failures are waived)
+ *   - Once AI has delivered at least the opening question (real LLM + TTS cost
+ *     incurred), or candidate submitted >= 1 valid answer -> ceil(activeSeconds / 60),
+ *     minimum 1 minute.
  */
 export function computeInterviewBillableMinutes(
   activeSeconds: number,
   validCandidateAnswers: number,
+  deliveredInterviewerTurns = 0,
 ): number {
-  if (!Number.isFinite(validCandidateAnswers) || validCandidateAnswers <= 0) return 0;
+  const hasAnswers = Number.isFinite(validCandidateAnswers) && validCandidateAnswers > 0;
+  const hasOpening = Number.isFinite(deliveredInterviewerTurns) && deliveredInterviewerTurns > 0;
+  if (!hasAnswers && !hasOpening) return 0;
   const safeSeconds = Number.isFinite(activeSeconds) ? Math.max(1, Math.floor(activeSeconds)) : 1;
   return Math.max(1, Math.ceil(safeSeconds / 60));
 }
@@ -54,6 +60,51 @@ export function formatInterviewBillingReason(
   return company
     ? `AI 模拟面试 · ${company}（${billableMinutes} 分钟）`
     : `AI 模拟面试（${billableMinutes} 分钟）`;
+}
+
+/**
+ * Verifies that an in-progress interview session still owns an active, unexpired
+ * credit hold before allowing speech synthesis (TTS), recognition (ASR), or
+ * realtime voice ticket issuance.
+ */
+export async function assertActiveInterviewBillingHold(input: {
+  sessionId: number;
+  userId: string;
+}): Promise<{ ok: true; holdId: number } | { ok: false; status: number; code: string; error: string }> {
+  const client = getSupabaseClient();
+  const { data: session, error } = await client
+    .from('interview_sessions')
+    .select('id, status, billed_at, billing_hold_id')
+    .eq('id', input.sessionId)
+    .eq('user_id', input.userId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`校验面试计费状态失败: ${error.message}`);
+  }
+  if (!session) {
+    return { ok: false, status: 403, code: 'SESSION_FORBIDDEN', error: '无权访问该面试会话' };
+  }
+  if (session.status !== 'in_progress' || session.billed_at) {
+    return { ok: false, status: 409, code: 'SESSION_ENDED', error: '面试会话已结束' };
+  }
+  if (!session.billing_hold_id) {
+    return { ok: false, status: 429, code: 'CREDIT_HOLD_REQUIRED', error: '当前面试缺少有效计费授权，请重新发起面试' };
+  }
+
+  const { data: hold } = await client
+    .from('credit_holds')
+    .select('id, status, expires_at')
+    .eq('id', session.billing_hold_id)
+    .eq('user_id', input.userId)
+    .maybeSingle();
+
+  const expiresMs = typeof hold?.expires_at === 'string' ? Date.parse(hold.expires_at) : Number.NaN;
+  if (!hold || hold.status !== 'active' || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    return { ok: false, status: 429, code: 'CREDIT_HOLD_EXPIRED', error: '当前面试计费授权已失效，请重新发起面试' };
+  }
+
+  return { ok: true, holdId: Number(hold.id) };
 }
 
 /**
@@ -128,13 +179,16 @@ export async function startInterviewBillingHold(input: {
 }
 
 /**
- * Advances active duration for an ongoing interview turn and extends the rolling
- * hold whenever projected duration approaches the reserved minute ceiling.
+ * Advances active duration for an ongoing interview turn (or voice activity) and
+ * extends the rolling hold whenever projected duration approaches the reserved
+ * minute ceiling. When `enforceBalance` is true (default), rejects calls once the
+ * hold is inactive/expired or available balance cannot cover continued usage.
  */
 export async function recordInterviewActivityAndEnsureHold(input: {
   sessionId: number;
   userId: string;
   nowMs?: number;
+  enforceBalance?: boolean;
 }): Promise<{
   activeSeconds: number;
   reservedMinutes: number;
@@ -143,16 +197,39 @@ export async function recordInterviewActivityAndEnsureHold(input: {
   const client = getSupabaseClient();
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const enforceBalance = input.enforceBalance !== false;
 
   const { data: session, error: sessionError } = await client
     .from('interview_sessions')
-    .select('id, billing_hold_id, active_seconds, last_activity_at, billed_at, created_at')
+    .select('id, status, billing_hold_id, active_seconds, last_activity_at, billed_at, created_at')
     .eq('id', input.sessionId)
     .eq('user_id', input.userId)
     .maybeSingle();
 
-  if (sessionError || !session || session.billed_at || !session.billing_hold_id) {
-    return { activeSeconds: Number(session?.active_seconds || 0), reservedMinutes: 0, lowBalanceWarning: false };
+  if (sessionError || !session) {
+    return { activeSeconds: 0, reservedMinutes: 0, lowBalanceWarning: false };
+  }
+  if (session.billed_at || session.status !== 'in_progress') {
+    if (enforceBalance) {
+      throw new CreditBalanceError(
+        'SESSION_ENDED',
+        '当前面试会话已结束，无法继续调用语音或对话服务',
+        409,
+        0,
+      );
+    }
+    return { activeSeconds: Number(session.active_seconds || 0), reservedMinutes: 0, lowBalanceWarning: false };
+  }
+  if (!session.billing_hold_id) {
+    if (enforceBalance) {
+      throw new CreditBalanceError(
+        'CREDIT_HOLD_REQUIRED',
+        '当前面试缺少有效计费授权，请重新发起面试',
+        429,
+        0,
+      );
+    }
+    return { activeSeconds: Number(session.active_seconds || 0), reservedMinutes: 0, lowBalanceWarning: false };
   }
 
   const anchor = (session.last_activity_at as string | null) || (session.created_at as string | null);
@@ -170,11 +247,20 @@ export async function recordInterviewActivityAndEnsureHold(input: {
 
   const { data: holdRow } = await client
     .from('credit_holds')
-    .select('id, status, unit_price, units_reserved')
+    .select('id, status, unit_price, units_reserved, expires_at')
     .eq('id', session.billing_hold_id)
     .maybeSingle();
 
-  if (!holdRow || holdRow.status !== 'active') {
+  const expiresMs = typeof holdRow?.expires_at === 'string' ? Date.parse(holdRow.expires_at) : Number.NaN;
+  if (!holdRow || holdRow.status !== 'active' || !Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    if (enforceBalance) {
+      throw new CreditBalanceError(
+        'CREDIT_HOLD_EXPIRED',
+        '当前面试计费授权已失效，请结束面试或重新开始',
+        429,
+        0,
+      );
+    }
     return { activeSeconds: nextActiveSeconds, reservedMinutes: 0, lowBalanceWarning: false };
   }
 
@@ -212,7 +298,7 @@ export async function recordInterviewActivityAndEnsureHold(input: {
     } else {
       lowBalanceWarning = true;
       const alreadyConsumedMinutes = Math.ceil(nextActiveSeconds / 60);
-      if (alreadyConsumedMinutes > reservedMinutes) {
+      if (enforceBalance && alreadyConsumedMinutes > reservedMinutes) {
         throw new CreditBalanceError(
           'CREDIT_INSUFFICIENT',
           '当前可用积分已不足以继续本场面试，请结束面试查看评估报告或补充积分',
@@ -232,12 +318,14 @@ export async function recordInterviewActivityAndEnsureHold(input: {
 
 /**
  * Finalizes billing for an interview session into AT MOST ONE immutable ledger row.
- * Idempotent: safe to call from chat completion, summary generation, and idle cleanup.
+ * Idempotent: safe to call from chat completion, summary generation, new-session
+ * pre-settlement, and idle cleanup.
  */
 export async function settleInterviewSessionBilling(input: {
   sessionId: number;
   userId?: string | null;
   reasonTag?: string;
+  closeSessionAs?: 'timeout' | 'manual' | 'error';
 }): Promise<{
   settled: boolean;
   billableMinutes: number;
@@ -246,7 +334,7 @@ export async function settleInterviewSessionBilling(input: {
   const client = getSupabaseClient();
   let query = client
     .from('interview_sessions')
-    .select('id, user_id, billing_hold_id, active_seconds, last_activity_at, billed_at, billed_minutes, billed_credits, target_company, messages, created_at')
+    .select('id, user_id, status, ended_reason, billing_hold_id, active_seconds, last_activity_at, billed_at, billed_minutes, billed_credits, target_company, messages, created_at')
     .eq('id', input.sessionId);
   if (input.userId) query = query.eq('user_id', input.userId);
 
@@ -255,7 +343,20 @@ export async function settleInterviewSessionBilling(input: {
     return { settled: false, billableMinutes: 0, creditsCharged: 0 };
   }
 
+  const nowIso = new Date().toISOString();
   if (session.billed_at) {
+    if (input.closeSessionAs && session.status === 'in_progress') {
+      await client
+        .from('interview_sessions')
+        .update({
+          status: 'completed',
+          ended_reason: session.ended_reason || input.closeSessionAs,
+          completed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', session.id)
+        .eq('status', 'in_progress');
+    }
     return {
       settled: true,
       billableMinutes: Number(session.billed_minutes || 0),
@@ -265,6 +366,18 @@ export async function settleInterviewSessionBilling(input: {
 
   const holdId = session.billing_hold_id ? Number(session.billing_hold_id) : null;
   if (!holdId) {
+    if (input.closeSessionAs && session.status === 'in_progress') {
+      await client
+        .from('interview_sessions')
+        .update({
+          status: 'completed',
+          ended_reason: session.ended_reason || input.closeSessionAs,
+          completed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', session.id)
+        .eq('status', 'in_progress');
+    }
     return { settled: false, billableMinutes: 0, creditsCharged: 0 };
   }
 
@@ -274,9 +387,17 @@ export async function settleInterviewSessionBilling(input: {
   const validAnswers = messages.filter(
     (m) => m.role === 'candidate' && typeof m.content === 'string' && !isSkippedCandidateMessage(m.content),
   ).length;
+  const deliveredInterviewerTurns = messages.filter(
+    (m) => m.role === 'interviewer' && typeof m.content === 'string' && m.content.trim().length > 0,
+  ).length;
+
+  const isSystemOpeningFailure = input.reasonTag === 'opening_error'
+    || session.ended_reason === 'error'
+    || session.ended_reason === 'billing_failed';
+  const hasBillableUsage = !isSystemOpeningFailure && (validAnswers > 0 || deliveredInterviewerTurns > 0);
 
   const baseActive = Number(session.active_seconds || 0);
-  const tailDelta = validAnswers > 0
+  const tailDelta = hasBillableUsage
     ? computeTurnActiveDeltaSeconds(
       (session.last_activity_at as string | null) || (session.created_at as string | null),
       Date.now(),
@@ -284,11 +405,13 @@ export async function settleInterviewSessionBilling(input: {
     )
     : 0;
   const finalActiveSeconds = baseActive + tailDelta;
-  const billableMinutes = computeInterviewBillableMinutes(finalActiveSeconds, validAnswers);
+  const billableMinutes = isSystemOpeningFailure
+    ? 0
+    : computeInterviewBillableMinutes(finalActiveSeconds, validAnswers, deliveredInterviewerTurns);
 
   let creditsCharged = 0;
   if (billableMinutes <= 0) {
-    await releaseCredits(holdId, input.reasonTag || '未提交有效回答，免扣积分');
+    await releaseCredits(holdId, input.reasonTag || '开场失败，退回冻结积分');
   } else {
     const reason = formatInterviewBillingReason(session.target_company as string | null, billableMinutes);
     const committed = await commitCredits(holdId, {
@@ -299,22 +422,29 @@ export async function settleInterviewSessionBilling(input: {
         active_seconds: finalActiveSeconds,
         billable_minutes: billableMinutes,
         valid_answers: validAnswers,
+        delivered_interviewer_turns: deliveredInterviewerTurns,
         settle_source: input.reasonTag || 'session_end',
       },
     });
     creditsCharged = committed?.credits ?? 0;
   }
 
-  const nowIso = new Date().toISOString();
+  const updatePatch: Record<string, unknown> = {
+    active_seconds: finalActiveSeconds,
+    billed_minutes: billableMinutes,
+    billed_credits: creditsCharged,
+    billed_at: nowIso,
+    updated_at: nowIso,
+  };
+  if (input.closeSessionAs && session.status === 'in_progress') {
+    updatePatch.status = 'completed';
+    updatePatch.ended_reason = session.ended_reason || input.closeSessionAs;
+    updatePatch.completed_at = nowIso;
+  }
+
   await client
     .from('interview_sessions')
-    .update({
-      active_seconds: finalActiveSeconds,
-      billed_minutes: billableMinutes,
-      billed_credits: creditsCharged,
-      billed_at: nowIso,
-      updated_at: nowIso,
-    })
+    .update(updatePatch)
     .eq('id', session.id)
     .is('billed_at', null);
 
@@ -326,8 +456,49 @@ export async function settleInterviewSessionBilling(input: {
 }
 
 /**
- * Finds and settles interview sessions that have been inactive for > 30 minutes
- * without explicitly ending or generating a summary.
+ * Settles and closes any open `in_progress` interview sessions for a user before
+ * opening a brand-new session. Prevents parallel session hoarding and guarantees
+ * abandoned interviews are immediately billed rather than left open until expiry.
+ */
+export async function settleOpenInterviewsForUser(
+  userId: string,
+  excludeSessionId?: number,
+): Promise<number> {
+  const client = getSupabaseClient();
+  let query = client
+    .from('interview_sessions')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('status', 'in_progress')
+    .order('created_at', { ascending: true })
+    .limit(20);
+  if (excludeSessionId) {
+    query = query.neq('id', excludeSessionId);
+  }
+  const { data: rows, error } = await query;
+  if (error || !rows?.length) return 0;
+
+  let closed = 0;
+  for (const row of rows) {
+    try {
+      await settleInterviewSessionBilling({
+        sessionId: Number(row.id),
+        userId,
+        reasonTag: 'superseded_new_session',
+        closeSessionAs: 'timeout',
+      });
+      closed += 1;
+    } catch (err) {
+      console.error('[InterviewBilling] failed to settle prior open session', row.id, err);
+    }
+  }
+  return closed;
+}
+
+/**
+ * Finds and settles interview sessions that have been inactive for > 15 minutes
+ * without explicitly ending or generating a summary, closing them so TTS/ASR
+ * endpoints can no longer be invoked against them.
  */
 export async function settleIdleInterviewSessions(limit = 50): Promise<number> {
   const client = getSupabaseClient();
@@ -350,6 +521,7 @@ export async function settleIdleInterviewSessions(limit = 50): Promise<number> {
         sessionId: Number(row.id),
         userId: String(row.user_id),
         reasonTag: 'idle_timeout_auto_settle',
+        closeSessionAs: 'timeout',
       });
       if (res.settled) settledCount += 1;
     } catch (err) {

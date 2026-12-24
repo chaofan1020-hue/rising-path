@@ -29,6 +29,10 @@ import {
   type InterviewVoiceRoute,
 } from '@/lib/interview-voice-routing';
 import { jobReadTable } from '@/lib/job-read-source';
+import {
+  assertActiveInterviewBillingHold,
+  recordInterviewActivityAndEnsureHold,
+} from '@/lib/interview-billing';
 
 const CLIENT_PROTOCOL = 'rising-path-asr-v1';
 const AUTH_PROTOCOL_PREFIX = 'rising-path-auth.';
@@ -38,6 +42,8 @@ const MAX_CONNECTION_MS = Number(process.env.INTERVIEW_REALTIME_CONNECTION_MAX_M
 // Keep the authenticated proxy alive during long pauses or multi-minute interviewer turns.
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_CONNECTIONS = 50;
+const MAX_CONNECTIONS_PER_USER = 3;
+const BILLING_CHECK_INTERVAL_MS = 30_000;
 // 100 ms of 16 kHz 16-bit mono PCM balances low subtitle latency with SAUC packet efficiency.
 const SAUC_PCM_PACKET_BYTES = 3_200;
 // 240 ms trailing zero-PCM pad sent on commit so SAUC cleanly finalizes the last syllable.
@@ -46,6 +52,7 @@ const COMMIT_TRAILING_SILENCE_BYTES = 7_680;
 const PRE_WAKE_BUFFER_MAX_FRAMES = 6;
 let activeConnections = 0;
 let activeDoubaoStreams = 0;
+const activeConnectionsByUser = new Map<string, number>();
 
 interface ClientStartMessage {
   type: 'start';
@@ -104,6 +111,12 @@ async function authenticateTicket(ticket: string): Promise<AuthenticatedRealtime
       .eq('user_id', data.user_id)
       .maybeSingle();
     if (!session || session.status !== 'in_progress') return null;
+
+    const holdCheck = await assertActiveInterviewBillingHold({
+      sessionId: Number(data.session_id),
+      userId: String(data.user_id),
+    });
+    if (!holdCheck.ok) return null;
 
     const { data: claimed } = await client
       .from('interview_realtime_tickets')
@@ -168,6 +181,31 @@ function joinTranscriptParts(parts: string[], language: 'zh' | 'en'): string {
 function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession): void {
   const { userId, sessionId: ticketSessionId, language, voiceRoute, hotwords } = auth;
   activeConnections += 1;
+  activeConnectionsByUser.set(userId, (activeConnectionsByUser.get(userId) || 0) + 1);
+  let lastBillingCheckAt = 0;
+  let billingCheckInFlight = false;
+
+  const ensureVoiceBilling = () => {
+    const nowMs = Date.now();
+    if (billingCheckInFlight || nowMs - lastBillingCheckAt < BILLING_CHECK_INTERVAL_MS) return;
+    billingCheckInFlight = true;
+    lastBillingCheckAt = nowMs;
+    void recordInterviewActivityAndEnsureHold({
+      sessionId: ticketSessionId,
+      userId,
+      nowMs,
+    }).catch((billingErr) => {
+      if (client.readyState !== WebSocket.OPEN) return;
+      const msg = billingErr instanceof Error ? billingErr.message : '积分余额不足或面试会话已结束';
+      lastError = msg;
+      sendJSON(client, { type: 'error', error: msg });
+      closeUpstream(true);
+      void recordUsage('error');
+      client.close(1008, 'Interview billing limit reached');
+    }).finally(() => {
+      billingCheckInFlight = false;
+    });
+  };
 
   let upstream: WebSocket | null = null;
   let upstreamReady = false;
@@ -638,6 +676,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         return;
       }
 
+      ensureVoiceBilling();
       sendPcmToUpstream(chunk);
       return;
     }
@@ -687,6 +726,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
       closeUpstream(true);
     } else if (message.type === 'listen' || message.type === 'resume') {
       if (!started || finishing) return;
+      ensureVoiceBilling();
       committing = false;
       if (message.type === 'listen') {
         turnCommittedSegments = [];
@@ -764,6 +804,9 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
     if (idleTimer) clearTimeout(idleTimer);
     clearTimers();
     activeConnections = Math.max(0, activeConnections - 1);
+    const nextUserConns = Math.max(0, (activeConnectionsByUser.get(userId) || 1) - 1);
+    if (nextUserConns === 0) activeConnectionsByUser.delete(userId);
+    else activeConnectionsByUser.set(userId, nextUserConns);
     finishing = true;
     queuedAudio = [];
     queuedAudioBytes = 0;
@@ -808,6 +851,11 @@ export function attachInterviewASRWebSocket(
       if (activeConnections >= MAX_ACTIVE_CONNECTIONS) {
         console.warn('[Interview ASR WS] rejected upgrade: proxy capacity reached');
         rejectUpgrade(socket, 429, 'Realtime ASR capacity reached');
+        return;
+      }
+      if ((activeConnectionsByUser.get(auth.userId) || 0) >= MAX_CONNECTIONS_PER_USER) {
+        console.warn('[Interview ASR WS] rejected upgrade: per-user connection limit reached', { userId: auth.userId });
+        rejectUpgrade(socket, 429, 'Too many concurrent ASR connections for user');
         return;
       }
       console.info('[Interview ASR WS] browser proxy connected', {

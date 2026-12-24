@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
+import { creditResponse } from '@/lib/credits';
+import {
+  assertActiveInterviewBillingHold,
+  recordInterviewActivityAndEnsureHold,
+} from '@/lib/interview-billing';
 import { recognizeWithDoubao } from '@/lib/asr-provider';
 import { getDoubaoAsrModel } from '@/lib/doubao-speech-config';
 import {
@@ -26,6 +32,19 @@ export async function POST(request: NextRequest) {
 
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, uiLocale);
+    const rateLimit = await consumeAuthRateLimit(`interview-asr:user:${auth.user.id}`, 80, 300, 600);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(uiLocale, {
+            en: 'Too many speech recognition requests. Please try again later.',
+            'zh-TW': '語音辨識請求過於頻繁，請稍後再試',
+            'zh-CN': '语音识别请求过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 30)) } },
+      );
+    }
     if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 8_000_000) {
       return NextResponse.json(
         {
@@ -83,6 +102,18 @@ export async function POST(request: NextRequest) {
         { status: 409 },
       );
     }
+
+    const holdCheck = await assertActiveInterviewBillingHold({
+      sessionId: parsedSessionId,
+      userId: auth.user.id,
+    });
+    if (!holdCheck.ok) {
+      return NextResponse.json({ error: holdCheck.error, code: holdCheck.code }, { status: holdCheck.status });
+    }
+    await recordInterviewActivityAndEnsureHold({
+      sessionId: parsedSessionId,
+      userId: auth.user.id,
+    });
 
     let voiceRoute = parseInterviewVoiceRoute(session.voice_route);
     if (!voiceRoute && session.job_id) {
@@ -166,6 +197,8 @@ export async function POST(request: NextRequest) {
       throw error;
     }
   } catch (error) {
+    const creditErr = creditResponse(error, uiLocale);
+    if (creditErr) return creditErr;
     const fallbackError = pickLocale(uiLocale, {
       en: 'Speech recognition failed',
       'zh-TW': '語音辨識失敗',

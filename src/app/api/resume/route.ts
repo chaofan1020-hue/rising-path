@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { hasValidAdminSession } from '@/lib/admin-auth';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import {
   hasSupportedResumeFileSignature,
   isSupportedResumeFile,
@@ -53,6 +54,19 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse(request, locale);
+    const rateLimit = await consumeAuthRateLimit(`resume-upload:user:${auth.user.id}`, 8, 600, 900);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: pickLocale(locale, {
+            en: 'Too many resume uploads. Please try again later.',
+            'zh-TW': '履歷上傳過於頻繁，請稍後再試',
+            'zh-CN': '简历上传过于频繁，请稍后再试',
+          }),
+        },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 60)) } },
+      );
+    }
     const client = auth.client;
     const formData = await request.formData();
     const fileEntry = formData.get('file');

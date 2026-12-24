@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, unauthorizedResponse } from '@/lib/auth-server';
+import { consumeAuthRateLimit } from '@/lib/auth-security';
 import { assertCreditsAvailable, creditResponse } from '@/lib/credits';
 import { getUserResume } from '@/lib/resume-selection';
 
@@ -20,6 +21,13 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await getAuthContext(request);
     if (!auth) return unauthorizedResponse();
+    const rateLimit = await consumeAuthRateLimit(`app-profile-ai:user:${auth.user.id}`, 6, 600, 900);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: '求职档案生成请求过于频繁，请稍后再试' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(rateLimit.retryAfterSeconds, 60)) } },
+      );
+    }
     const requestedId = Number(request.nextUrl.searchParams.get('jobId'));
     let query = auth.client
       .from('application_profile_jobs')

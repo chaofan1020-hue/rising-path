@@ -4,7 +4,7 @@ import { deterministicIndex } from './interview-voice-catalog';
 export type InterviewTurnAction = 'continue' | 'round_end' | 'session_complete';
 
 export const SKIP_TURN_MARKERS = new Set(['（跳过本题）', '(Skipped this question)']);
-export const MAX_SKIPS_PER_ROUND = 8;
+export const MAX_SKIPS_PER_ROUND = 4;
 
 export function isSkippedCandidateMessage(content: string | null | undefined): boolean {
   if (!content) return false;
