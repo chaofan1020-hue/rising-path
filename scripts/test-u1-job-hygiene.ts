@@ -288,6 +288,24 @@ try {
   ok(isBlockedAggregatorSource({ company: 'Centria Autism', sourceKey: 'greenhouse:centriaautism' }), 'U4-4 blocks ABA clinic');
   ok(!isBlockedAggregatorSource({ company: 'UnitedHealth Group' }), 'U4-4 preserves UnitedHealth Group');
 
+  // Stage U4-5 regression cases: alias normalization + sandbox/local-service blocking + flagship preservation
+  eq(normalizeCompanyName('DoorDash Canada', 'greenhouse:doordashcanada'), 'DoorDash', 'U4-5 normalizes DoorDash Canada');
+  eq(normalizeCompanyName('AlphaSights Campus Recruiting', 'greenhouse:alphasightsresumedrop'), 'AlphaSights', 'U4-5 normalizes AlphaSights');
+  eq(normalizeCompanyName('DRW Montreal', 'greenhouse:drwfr'), 'DRW', 'U4-5 normalizes DRW Montreal');
+  eq(normalizeCompanyName('bol.com EN', 'greenhouse:bolcomen'), 'bol.com', 'U4-5 normalizes bol.com EN');
+  eq(normalizeCompanyName('Revlon Corporate', 'greenhouse:revloncorporate'), 'Revlon', 'U4-5 normalizes Revlon Corporate');
+  eq(normalizeCompanyName('Walleye Capital Full Time', 'greenhouse:walleyecapital-external-fulltime'), 'Walleye Capital', 'U4-5 normalizes Walleye Capital');
+  ok(isBlockedAggregatorSource({ company: 'ThoughtWorks_new', sourceKey: 'greenhouse:abc' }), 'U4-5 blocks ThoughtWorks_new test board');
+  ok(isBlockedAggregatorSource({ company: 'LinkedIn Partner Sandbox - RSC testing', sourceKey: 'lever:linkedin' }), 'U4-5 blocks LinkedIn sandbox');
+  ok(isBlockedAggregatorSource({ company: 'Heart + Paw', sourceKey: 'greenhouse:heartpaw' }), 'U4-5 blocks Heart + Paw pet grooming');
+  ok(isBlockedAggregatorSource({ company: 'Absolute International Security', sourceKey: 'greenhouse:absolutesecurityintl' }), 'U4-5 blocks security guards');
+  ok(isBlockedAggregatorSource({ company: 'Carelinks ABA', sourceKey: 'lever:carelinks-aba' }), 'U4-5 blocks Carelinks ABA');
+  ok(isBlockedAggregatorSource({ company: 'Charles Hurst', sourceKey: 'greenhouse:charleshurst' }), 'U4-5 blocks auto dealership');
+  ok(!isBlockedAggregatorSource({ company: 'Skild AI', sourceKey: 'greenhouse:skildai-careers' }), 'U4-5 preserves Skild AI');
+  ok(!isBlockedAggregatorSource({ company: 'Huntress Labs', sourceKey: 'greenhouse:huntress' }), 'U4-5 preserves Huntress Labs');
+  ok(!isBlockedAggregatorSource({ company: 'Aledade PBC', sourceKey: 'lever:aledade' }), 'U4-5 preserves Aledade PBC');
+  ok(!isBlockedAggregatorSource({ company: 'Optiver', sourceKey: 'greenhouse:optiverus' }), 'U4-5 preserves real Optiver');
+
   const bayadaItem: JobsFeedItem = {
     id: 'bay-1',
     external_job_id: 'bay-1',
