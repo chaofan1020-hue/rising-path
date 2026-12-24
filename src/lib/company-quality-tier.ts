@@ -81,6 +81,7 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'Samsung', 'Samsung Electronics', 'Naver', 'Coupang', 'Krafton', 'Hyundai', 'LG', 'SK Hynix',
   'Delivery Hero', 'Zalando', 'Bolt', 'Wolt', 'Vinted', 'Personio', 'Contentful', 'Deliveroo', 'Skyscanner',
   'Amadeus', 'RELX', 'Experian', 'Sage', 'Dyson', 'Ocado', 'Ericsson', 'Nokia', 'Fujitsu', 'NEC', 'Hitachi',
+  'NTT Data', 'Trend Micro', 'Kioxia', 'Delta Electronics', 'Qonto', 'Karrot', 'PatSnap', 'Rocket Lab', 'Carsales', 'Flex', 'Razer', 'FWD',
 
   // Semiconductors & Hardware
   'ASML', 'TSMC', 'Taiwan Semiconductor', 'AMD', 'Advanced Micro Devices', 'Intel', 'Broadcom',
@@ -131,6 +132,7 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'AstraZeneca', 'Sanofi', 'Novo Nordisk', 'GSK', 'GlaxoSmithKline', 'AbbVie', 'Amgen', 'Gilead',
   'Gilead Sciences', 'Bristol Myers Squibb', 'Moderna', 'Regeneron', 'Vertex', 'Vertex Pharmaceuticals',
   'Biogen', 'Takeda', 'Takeda Pharmaceutical', 'Bayer', 'CSL', 'Thermo Fisher', 'Thermo Fisher Scientific',
+  'Boehringer Ingelheim', 'BioNTech', 'Daiichi Sankyo', 'ResMed', 'Fisher & Paykel Healthcare',
   'Danaher', 'Medtronic', 'Stryker', 'Abbott', 'Boston Scientific', 'Intuitive Surgical', 'Illumina',
   'Edwards Lifesciences', 'Becton Dickinson', 'Zimmer Biomet', 'Baxter', 'Zoetis', 'Agilent', 'Dexcom',
   'Philips', 'GE HealthCare', 'IQVIA', 'UnitedHealth', 'UnitedHealth Group', 'CVS Health', 'Cigna', 'Elevance Health',
@@ -142,6 +144,9 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'ExxonMobil', 'Chevron', 'Shell', 'BP', 'TotalEnergies', 'SLB', 'Schlumberger', 'Halliburton', 'Baker Hughes',
   'NextEra Energy', 'Vestas', 'Orsted', 'BHP', 'Rio Tinto', 'Linde', 'Air Products', 'Dow', 'DuPont', 'BASF',
   'LVMH', 'LOreal', "L'Oreal", 'L’Oréal', 'Procter & Gamble', 'P&G', 'Unilever', 'Nestle', 'Nestlé',
+  'Richemont', 'Burberry', 'Ferrari', 'Mondelez', 'Mondelez International', 'Mars', 'Carlsberg', 'Shiseido',
+  'Singapore Airlines', 'ST Engineering', 'Orica', 'Lendlease', 'Origin Energy', 'IAG', 'DSV', 'Kuehne+Nagel', 'ZF Group',
+  'Alstom', 'Engie', 'Danfoss', 'Grundfos', 'Norsk Hydro', 'SATS', 'Coloplast', 'Barry Callebaut', 'Metso', 'Wartsila', 'Yara International', 'Schaeffler', 'Mapletree', 'E.ON',
   'PepsiCo', 'Coca-Cola', 'Nike', 'Adidas', 'Lululemon', 'Diageo', 'Reckitt', 'Danone', 'Heineken',
   'Disney', 'Walt Disney', 'Warner Bros Discovery', 'Comcast', 'AT&T', 'Verizon', 'T-Mobile', 'Vodafone', 'BT',
   'Marriott', 'Hilton', 'Delta Air Lines', 'United Airlines', 'American Airlines', 'Qantas',
@@ -161,7 +166,7 @@ const S_TIER_EXACT_LOWER: ReadonlySet<string> = new Set([
   'slb', 'ups', 'dhl', 'bmw', 'jll', 'wsp', 'rtx', 'csl', 'kla', 'ptc', 'nxp', 'fis', 'adp',
   'ice', 'aqr', 'drw', 'imc', 'hrt', 'sig', 'msci', 'lseg', 'lvmh', 'asml', 'tsmc', 'meta',
   'uber', 'snap', 'okta', 'snyk', 'miro', 'wise', 'grab', 'sony', 'ebay', 'nike', 'ford',
-  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai',
+  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai', 'dsv', 'gic', 'iag', 'sats', 'e.on',
 ]);
 
 export function isMarqueeSTierBrand(companyName: string | null | undefined): boolean {

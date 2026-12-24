@@ -81,6 +81,7 @@ const SOURCE_KEY_COMPANY_OVERRIDES: Record<string, string> = {
   'greenhouse:ezcaterinc': 'ezCater',
   'greenhouse:zambold': 'KoBold Metals',
   'greenhouse:koboldmetalsdrc': 'KoBold Metals',
+  'greenhouse:towerresearchcapital': 'Tower Research Capital',
 };
 
 function decodeCompanyEntities(value: string): string {
