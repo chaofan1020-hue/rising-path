@@ -77,6 +77,8 @@ export interface JobFilters {
   continents: string[];
   sponsors: SponsorSignal[];
   hasSalary: boolean;
+  salaryMin: number | null;
+  salaryMax: number | null;
   posted: PostedWindow | null;
   sort: JobSort;
   page: number;
@@ -97,6 +99,8 @@ export const EMPTY_JOB_FILTERS: JobFilters = {
   continents: [],
   sponsors: [],
   hasSalary: false,
+  salaryMin: null,
+  salaryMax: null,
   posted: null,
   sort: 'relevance',
   page: 1,
@@ -183,7 +187,9 @@ export type FilterEnumParamName =
   | 'sponsor'
   | 'sponsorship'
   | 'posted'
-  | 'salary';
+  | 'salary'
+  | 'salary_min'
+  | 'salary_max';
 
 export type InvalidJobFilterParam = {
   param: FilterEnumParamName;
@@ -198,6 +204,18 @@ export type InspectedJobFilters = {
 
 const SALARY_TRUE_VALUES = new Set(['1', 'true', 'yes']);
 const SALARY_FALSE_VALUES = new Set(['0', 'false', 'no']);
+export const MAX_SALARY_FILTER = 5_000_000;
+
+function parseSalaryBound(raw: string | undefined): { value: number | null; invalid: boolean } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || trimmed === '全部') return { value: null, invalid: false };
+  if (!/^\d+$/.test(trimmed)) return { value: null, invalid: true };
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_SALARY_FILTER) {
+    return { value: null, invalid: true };
+  }
+  return { value: parsed === 0 ? null : parsed, invalid: false };
+}
 const normalizeFunction = makeAllowListNormalizer(FUNCTION_VALUES);
 const normalizeMode = makeAllowListNormalizer(MODE_VALUES);
 const normalizeBand = makeAllowListNormalizer(BAND_VALUES);
@@ -267,6 +285,28 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
     invalid.push({ param: 'salary', values: [salaryRaw], allowed: ['1', '0', 'true', 'false'] });
   }
 
+  const salaryMinRaw = readOne(input, 'salary_min');
+  const salaryMaxRaw = readOne(input, 'salary_max');
+  const salaryMinParsed = parseSalaryBound(salaryMinRaw);
+  const salaryMaxParsed = parseSalaryBound(salaryMaxRaw);
+  if (salaryMinParsed.invalid) {
+    invalid.push({ param: 'salary_min', values: [(salaryMinRaw ?? '').trim()], allowed: [`0..${MAX_SALARY_FILTER}`] });
+  }
+  if (salaryMaxParsed.invalid) {
+    invalid.push({ param: 'salary_max', values: [(salaryMaxRaw ?? '').trim()], allowed: [`0..${MAX_SALARY_FILTER}`] });
+  }
+  let salaryMin = salaryMinParsed.value;
+  let salaryMax = salaryMaxParsed.value;
+  if (salaryMin !== null && salaryMax !== null && salaryMin > salaryMax) {
+    invalid.push({
+      param: 'salary_min',
+      values: [`${salaryMin}>${salaryMax}`],
+      allowed: ['salary_min <= salary_max'],
+    });
+    salaryMin = null;
+    salaryMax = null;
+  }
+
   const postedRaw = (readOne(input, 'posted') ?? '').trim();
   const posted = !isAllSentinel(postedRaw) ? normalizePosted(postedRaw) : null;
   if (!isAllSentinel(postedRaw) && posted === null) {
@@ -287,6 +327,8 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
       continents: continentsResult.accepted,
       sponsors: sponsorsResult.accepted,
       hasSalary,
+      salaryMin,
+      salaryMax,
       posted,
       sort,
       page: clampInt(readOne(input, 'page'), 1, 1, 501),
@@ -312,6 +354,8 @@ export function serializeJobFilters(filters: JobFilters): URLSearchParams {
   if (filters.continents.length) params.set('continent', filters.continents.join(','));
   if (filters.sponsors.length) params.set('sponsor', filters.sponsors.join(','));
   if (filters.hasSalary) params.set('salary', '1');
+  if (filters.salaryMin !== null) params.set('salary_min', String(filters.salaryMin));
+  if (filters.salaryMax !== null) params.set('salary_max', String(filters.salaryMax));
   if (filters.posted) params.set('posted', filters.posted);
   if (filters.sort !== 'relevance') params.set('sort', filters.sort);
   if (filters.page > 1) params.set('page', String(filters.page));
@@ -326,9 +370,11 @@ export function toggleValue<T extends string>(values: T[], value: T): T[] {
 export type FilterDescriptor =
   | { op: 'in'; column: string; values: string[] }
   | { op: 'is_null'; column: string }
+  | { op: 'not_null'; column: string }
   | { op: 'in_or_null'; column: string; values: string[] }
   | { op: 'eq'; column: string; value: string | boolean }
-  | { op: 'gte'; column: string; value: string }
+  | { op: 'gte'; column: string; value: string | number }
+  | { op: 'lte'; column: string; value: number }
   | { op: 'text'; columns: string[]; value: string };
 
 export const POSTED_INTERVAL_MS: Record<PostedWindow, number> = {
@@ -374,6 +420,11 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
     }
   }
   if (filters.hasSalary) out.push({ op: 'eq', column: 'has_salary', value: true });
+  if (filters.salaryMin !== null || filters.salaryMax !== null) {
+    out.push({ op: 'not_null', column: 'salary_annual_min' });
+    if (filters.salaryMin !== null) out.push({ op: 'gte', column: 'salary_annual_min', value: filters.salaryMin });
+    if (filters.salaryMax !== null) out.push({ op: 'lte', column: 'salary_annual_min', value: filters.salaryMax });
+  }
   if (filters.posted) {
     const since = new Date(now.getTime() - POSTED_INTERVAL_MS[filters.posted]);
     out.push({ op: 'gte', column: 'posted_at', value: since.toISOString() });
@@ -404,6 +455,8 @@ export function hasActiveFilters(filters: JobFilters): boolean {
       filters.continents.length ||
       filters.sponsors.length ||
       filters.hasSalary ||
+      filters.salaryMin !== null ||
+      filters.salaryMax !== null ||
       filters.posted,
   );
 }

@@ -134,6 +134,7 @@ let targetRegionRetryAt = 0;
 let countryIndexRetryAt = 0;
 let cityColumnRetryAt = 0;
 let qualityTierRetryAt = 0;
+let effectivePostedRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
@@ -330,6 +331,8 @@ const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
   sponsorship: 'INVALID_SPONSORSHIP',
   posted: 'INVALID_POSTED',
   salary: 'INVALID_SALARY',
+  salary_min: 'INVALID_SALARY',
+  salary_max: 'INVALID_SALARY',
 };
 
 /**
@@ -582,14 +585,18 @@ type ListingQueryOptions = {
   countryIndex: boolean;
   city: boolean;
   qualityTier: boolean;
+  effectivePosted: boolean;
   broadSearchFallback?: boolean;
   excludeCompanies?: string[];
   rangeEndOverride?: number;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | null {
   const code = error.code || '';
   const message = error.message || '';
+  if ((code === '42703' || code === 'PGRST204') && /\beffective_posted_at\b/i.test(message)) {
+    return 'effectivePosted';
+  }
   if ((code === '42703' || code === 'PGRST204') && /\bcompany_tier_rank\b/i.test(message)) {
     return 'qualityTier';
   }
@@ -742,6 +749,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || canonical.modes.length > 0
       || canonical.bands.length > 0
       || canonical.hasSalary
+      || canonical.salaryMin !== null
+      || canonical.salaryMax !== null
       || canonical.posted !== null;
 
     const company = searchParams.get('company')?.trim() || '';
@@ -839,14 +848,18 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         .from(source)
         .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
 
+      const recencyCol = options.effectivePosted && (useCanonical || options.listingView)
+        ? 'effective_posted_at'
+        : 'posted_at';
+
       if (diverseFeed || sort === 'relevance') {
         if (options.qualityTier) {
-          // Stage U3-2: surface recent S/A-tier global marquee & licensed-sponsor
-          // employers ahead of long-tail boards while preserving freshness.
+          // Stage U3-2 / U5-1: surface recent S/A-tier global marquee & licensed-sponsor
+          // employers ahead of long-tail boards; effective_posted_at keeps dateless official
+          // feeds (Google/TikTok/Goldman/UBS) ranked by real discovery recency without faking posted_at.
           query = query
             .order('company_tier_rank', { ascending: false })
-            .order('posted_at', { ascending: false, nullsFirst: false })
-            .order('updated_at', { ascending: false, nullsFirst: false })
+            .order(recencyCol, { ascending: false, nullsFirst: false })
             .order('id', { ascending: false });
         } else if (diverseFeed) {
           query = query
@@ -860,14 +873,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         }
       } else if (sort === 'posted' || sort === 'new' || sort === 'latest') {
         query = query
-          .order('posted_at', { ascending: false, nullsFirst: false })
-          .order('created_at', { ascending: false })
+          .order(recencyCol, { ascending: false, nullsFirst: false })
           .order('id', { ascending: false });
       } else if (sort === 'salary' && useCanonical) {
         // Rows without a salary must not outrank rows with one.
         query = query
           .order('has_salary', { ascending: false, nullsFirst: false })
-          .order('posted_at', { ascending: false, nullsFirst: false })
+          .order(recencyCol, { ascending: false, nullsFirst: false })
           .order('id', { ascending: false });
       } else {
         query = query
@@ -948,9 +960,18 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (canonical.modes.length > 0) query = query.in('workplace_mode', canonical.modes);
         if (canonical.bands.length > 0) query = query.in('experience_band', canonical.bands);
         if (canonical.hasSalary) query = query.eq('has_salary', true);
+        if (canonical.salaryMin !== null || canonical.salaryMax !== null) {
+          query = query.not('salary_annual_min', 'is', null);
+          if (canonical.salaryMin !== null) query = query.gte('salary_annual_min', canonical.salaryMin);
+          if (canonical.salaryMax !== null) query = query.lte('salary_annual_min', canonical.salaryMax);
+          const hasHighUnitCountry = countries.some((cc) => cc === 'JP' || cc === 'KR' || cc === 'TW' || cc === 'HK');
+          if (!hasHighUnitCountry) {
+            query = query.in('salary_currency', ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'SGD', 'CHF', 'NZD']);
+          }
+        }
         if (canonical.posted) {
           const since = new Date(Date.now() - POSTED_INTERVAL_MS[canonical.posted]).toISOString();
-          query = query.gte('posted_at', since);
+          query = query.gte(recencyCol, since);
         }
       } else if (canonicalKindEnabled && canonicalKinds.length > 0) {
         // Degraded read path (0174 view unavailable during a rolling deploy):
@@ -1046,6 +1067,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       countryIndex: Date.now() >= countryIndexRetryAt,
       city: Date.now() >= cityColumnRetryAt,
       qualityTier: qualityRankingEnabled() && Date.now() >= qualityTierRetryAt,
+      effectivePosted: Date.now() >= effectivePostedRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -1064,6 +1086,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      if (missing === 'effectivePosted' && options.effectivePosted) {
+        effectivePostedRetryAt = retryAt;
+        options.effectivePosted = false;
+        result = await buildQuery(options);
+        continue;
+      }
       if (missing === 'qualityTier' && options.qualityTier) {
         qualityTierRetryAt = retryAt;
         options.qualityTier = false;
@@ -1120,6 +1148,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
       if (options.city) cityColumnRetryAt = 0;
       if (options.qualityTier) qualityTierRetryAt = 0;
+      if (options.effectivePosted) effectivePostedRetryAt = 0;
     }
 
     // If the canonical view is missing (rollback / rolling deploy), `sort=salary`

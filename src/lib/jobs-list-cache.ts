@@ -85,6 +85,8 @@ const SCALAR_KEYS = [
   'page',
   'sort',
   'salary',
+  'salary_min',
+  'salary_max',
   'posted',
 ] as const;
 

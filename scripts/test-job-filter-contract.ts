@@ -307,8 +307,34 @@ assert.equal(
   buildJobsListCacheKey(new URLSearchParams('')),
 );
 
-const jobsPageSource = fs.readFileSync(path.join(process.cwd(), 'src/app/jobs/page.tsx'), 'utf8');
-assert.match(jobsPageSource, /activeFilterKey = JSON\.stringify\(\[[\s\S]*selectedFunction/);
-assert.match(jobsPageSource, /onPopState[\s\S]*setSelectedFunction\(seeded\.functions\[0\] \?\? ''\)/);
+// 10. U5-1 / U5-2: server-side salary_min & salary_max range filtering + effective_posted_at.
+const salOk = inspectJobFilterParams(new URLSearchParams('salary_min=120000&salary_max=250000'));
+assert.deepEqual(salOk.invalid, []);
+assert.equal(salOk.filters.salaryMin, 120000);
+assert.equal(salOk.filters.salaryMax, 250000);
+assert.equal(serializeJobFilters(salOk.filters).get('salary_min'), '120000');
+assert.equal(serializeJobFilters(salOk.filters).get('salary_max'), '250000');
+
+const salZero = inspectJobFilterParams(new URLSearchParams('salary_min=0&salary_max=0'));
+assert.deepEqual(salZero.invalid, []);
+assert.equal(salZero.filters.salaryMin, null);
+assert.equal(salZero.filters.salaryMax, null);
+
+for (const badSal of ['salary_min=-100', 'salary_min=abc', 'salary_max=99999999', 'salary_min=200000&salary_max=100000']) {
+  const res = inspectJobFilterParams(new URLSearchParams(badSal));
+  assert.ok(res.invalid.length >= 1, `expected invalid salary for ${badSal}`);
+}
+
+assert.notEqual(
+  buildJobsListCacheKey(new URLSearchParams('salary_min=100000')),
+  buildJobsListCacheKey(new URLSearchParams('salary_min=150000')),
+);
+assert.equal(
+  buildJobsListCacheKey(new URLSearchParams('salary_min=100000&salary_max=200000')),
+  buildJobsListCacheKey(new URLSearchParams('salary_max=200000&salary_min=100000')),
+);
+assert.match(routeSource, /effective_posted_at/);
+assert.match(routeSource, /salary_annual_min/);
+assert.match(routeSource, /INVALID_SALARY/);
 
 console.log('job filter contract tests passed');

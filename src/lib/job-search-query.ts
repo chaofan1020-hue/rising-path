@@ -15,7 +15,9 @@ export interface JobQueryBuilder {
   eq(column: string, value: unknown): JobQueryBuilder;
   in(column: string, values: readonly unknown[]): JobQueryBuilder;
   is?(column: string, value: null): JobQueryBuilder;
+  not?(column: string, operator: string, value: unknown): JobQueryBuilder;
   gte(column: string, value: unknown): JobQueryBuilder;
+  lte?(column: string, value: unknown): JobQueryBuilder;
   or(filters: string): JobQueryBuilder;
   order(column: string, options?: { ascending?: boolean; nullsFirst?: boolean }): JobQueryBuilder;
   range(from: number, to: number): JobQueryBuilder;
@@ -67,10 +69,16 @@ export function applyJobFilters<T extends JobQueryBuilder>(
       next = next.in(descriptor.column, descriptor.values);
     } else if (descriptor.op === 'is_null') {
       next = typeof next.is === 'function' ? next.is(descriptor.column, null) : next.or(`${descriptor.column}.is.null`);
+    } else if (descriptor.op === 'not_null') {
+      next = typeof next.not === 'function'
+        ? next.not(descriptor.column, 'is', null)
+        : next.or(`${descriptor.column}.not.is.null`);
     } else if (descriptor.op === 'eq') {
       next = next.eq(descriptor.column, descriptor.value);
     } else if (descriptor.op === 'gte') {
       next = next.gte(descriptor.column, descriptor.value);
+    } else if (descriptor.op === 'lte') {
+      next = typeof next.lte === 'function' ? next.lte(descriptor.column, descriptor.value) : next;
     } else {
       const clause = descriptorToPostgrest(descriptor);
       if (clause) next = next.or(clause);

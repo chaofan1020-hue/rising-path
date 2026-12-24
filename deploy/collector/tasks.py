@@ -129,7 +129,7 @@ celery_app.conf.beat_schedule = {
     "crawl-citadel-sitemap": {"task": "app.tasks.crawl_citadel_sitemap", "schedule": crontab(hour=4, minute=15)},
     # Keep the remaining restricted official sources fresh from this server.
     "crawl-priority-official": {"task": "app.tasks.crawl_priority_official", "schedule": crontab(minute=17)},
-    "repair-job-details": {"task": "app.tasks.repair_job_details_task", "schedule": crontab(minute=5)},
+    "repair-job-details": {"task": "app.tasks.repair_job_details_task", "schedule": crontab(minute="5,15,25,35,45,55"), "kwargs": {"batch_size": 300}},
     "promote-listing-teasers": {"task": "app.tasks.promote_listing_teasers_task", "schedule": crontab(minute=12)},
     "enrich-new": {"task": "app.tasks.enrich_new", "schedule": crontab(hour=1, minute=0)},
     "structured-fields": {"task": "app.tasks.backfill_structured_fields_task", "schedule": crontab(hour=1, minute=30)},
@@ -346,7 +346,19 @@ def reconcile_crawls() -> dict[str, int]:
             if latest.status == "failed" or hard_transient_warning or (
                 coverage_warning and large_coverage_gap
             ):
-                retry_after = CRAWL_RETRY_AFTER
+                # Exponential-style backoff: if the last 5 runs all failed (e.g.
+                # Cloudflare 403 or vendor outage), slow retries to CRAWL_MAX_AGE
+                # (6h) instead of burning worker slots every 15 minutes.
+                recent_statuses = session.scalars(
+                    select(CrawlRun.status)
+                    .where(CrawlRun.company_id == company.id)
+                    .order_by(CrawlRun.started_at.desc())
+                    .limit(5)
+                ).all()
+                if len(recent_statuses) >= 5 and all(s == "failed" for s in recent_statuses):
+                    retry_after = CRAWL_MAX_AGE
+                else:
+                    retry_after = CRAWL_RETRY_AFTER
             elif coverage_warning:
                 retry_after = CRAWL_COVERAGE_RETRY_AFTER
             else:

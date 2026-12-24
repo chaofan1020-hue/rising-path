@@ -86,7 +86,7 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
     if re.fullmatch(r"\d{10,16}", raw):
         return _normalize_iso_date(int(raw), now=ref)
     low = re.sub(r"\s+", " ", raw).casefold()
-    rel = re.sub(r"^posted\s+", "", low)
+    rel = re.sub(r"^posted\s*[:\-]?\s+", "", low)
     if rel in {"today", "just posted"}:
         return ref.strftime("%Y-%m-%dT%H:%M:%SZ")
     if rel == "yesterday":
@@ -95,7 +95,8 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
     if m_days:
         days = min(max(int(m_days.group(1)), 1), 3650)
         return (ref - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    iso_candidate = re.sub(r"\s+(?:UTC|GMT)$", "+00:00", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*(?:posted|date\s*posted|updated)\s*[:\-]?\s*", "", raw, flags=re.IGNORECASE).strip()
+    iso_candidate = re.sub(r"\s+(?:UTC|GMT)$", "+00:00", cleaned, flags=re.IGNORECASE)
     if iso_candidate.endswith("Z"):
         iso_candidate = iso_candidate[:-1] + "+00:00"
     try:
@@ -108,7 +109,7 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
     except ValueError:
         pass
     try:
-        dt = parsedate_to_datetime(raw)
+        dt = parsedate_to_datetime(cleaned)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt = dt.astimezone(timezone.utc)
@@ -116,6 +117,24 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
             return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
         pass
+    # Java Date.toString() ("Sun Dec 06 02:00:00 UTC 2026") and human month-day-year dates
+    cleaned_tz = re.sub(r"\s+(?:UTC|GMT|EST|EDT|PST|PDT|CST|CDT|CET|CEST|BST|IST)\s+(\d{4})$", r" \1", cleaned)
+    for fmt in (
+        "%a %b %d %H:%M:%S %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d %Y",
+        "%B %d %Y",
+        "%Y/%m/%d",
+    ):
+        try:
+            dt = datetime.strptime(cleaned_tz, fmt).replace(tzinfo=timezone.utc)
+            if 2010 <= dt.year <= 2100:
+                return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            continue
     return None
 
 
@@ -1606,7 +1625,7 @@ class SymphonyTalentConnector(Connector):
         raw_jobs: list[dict[str, Any]] = []
         offset = 0
         total: int | None = None
-        async with httpx.AsyncClient(headers=headers, timeout=45) as client:
+        async with httpx.AsyncClient(headers=headers, timeout=45, follow_redirects=True) as client:
             while True:
                 response = await client.get(api_url, params={
                     "companyName": company_name, "pageSize": page_size, "offset": offset,
@@ -1833,7 +1852,7 @@ class OracleHCMConnector(Connector):
             page = result.get("requisitionList", [])
             return ([item for item in page if isinstance(item, dict)] if isinstance(page, list) else []), page_total
 
-        async with httpx.AsyncClient(headers=headers, timeout=45) as client:
+        async with httpx.AsyncClient(headers=headers, timeout=45, follow_redirects=True) as client:
             for pass_number in range(coverage_retry_passes + 1):
                 offset = 0
                 boundary_retries = 0
@@ -2009,17 +2028,32 @@ class AvatureConnector(Connector):
             location = job.get("location") or (parts[-1] if parts else None)
             # Avature portals such as TSMC render "Posted: Mar 17, 2026" in the
             # subtitle slot where other tenants render location; never emit a
-            # posted-date or req-id string as a job location.
+            # posted-date or req-id string as a job location, and capture the
+            # official posted date when present.
+            posted_iso: str | None = None
             if location and re.match(r"^\s*(?:posted|date\s*posted|updated|req(?:uisition)?|job\s*id)\s*[:#]", location, re.IGNORECASE):
+                posted_iso = _normalize_iso_date(location)
                 location = None
+            if not posted_iso:
+                for part in parts:
+                    if re.match(r"^\s*(?:posted|date\s*posted)\s*[:\-]?\s+", part, re.IGNORECASE):
+                        posted_iso = _normalize_iso_date(part)
+                        if posted_iso:
+                            break
             # Deloitte's US Avature portal uses this label for US roles whose
             # listing covers more than one domestic office.
             if location == "Multiple Locations" and "apply.deloitte.com" in source_url:
                 location = "United States (Multiple Locations)"
+            payload: dict[str, Any] = {
+                "avature_subtitle": job.get("subtitle") or None,
+                "avature_location": location,
+            }
+            if posted_iso:
+                payload["date_posted"] = posted_iso
+                payload["structured_field_sources"] = {"date_posted": "official_payload"}
             jobs.append(RawJob(external_id, job["title"], urljoin(source_url, job["url"]),
                                location, parts[-2] if len(parts) > 1 else None,
-                               None, {"avature_subtitle": job.get("subtitle") or None,
-                                      "avature_location": location}))
+                               None, payload))
         return jobs
 
 
@@ -6424,8 +6458,14 @@ class SuccessFactorsConnector(Connector):
                         loc = next((x for x in loc if isinstance(x, dict)), None)
                     addr = loc.get("address") if isinstance(loc, dict) else None
                     if isinstance(addr, dict):
-                        parts = [str(addr.get(k) or "").strip() for k in ("addressLocality", "addressRegion", "addressCountry")]
-                        parts = [p for p in parts if p]
+                        parts = []
+                        for k in ("addressLocality", "addressRegion", "addressCountry"):
+                            val = addr.get(k)
+                            if isinstance(val, dict):
+                                val = val.get("name") or val.get("code")
+                            s = str(val or "").strip()
+                            if s:
+                                parts.append(s)
                         if parts:
                             meta["detail_location"] = ", ".join(dict.fromkeys(parts))
                     break
@@ -6467,12 +6507,13 @@ class SuccessFactorsConnector(Connector):
                 r'data-careersite-propertyid="location"[^>]*>([\s\S]*?)</(?:span|div|p)>',
                 r'class="[^"]*\b(?:jobGeoLocation|jobLocation|job-location)\b[^"]*"[^>]*>([\s\S]*?)</(?:span|div|p)>',
                 r'<meta[^>]+name="location"[^>]+content="([^"]+)"',
+                r'Location\s*:\s*</(?:span|div|b|strong|dt|th)>\s*<(?:span|div|dd|td)[^>]*>([\s\S]*?)</(?:span|div|dd|td)>',
             ):
                 m_loc = re.search(pat, html, re.I)
                 if m_loc:
                     val = re.sub(r"<[^>]+>", " ", unescape(m_loc.group(1)))
                     val = re.sub(r"\s+", " ", val).strip(" ,;|-")
-                    if val and len(val) <= 200:
+                    if val and len(val) <= 200 and not re.match(r"^(?:all|select|search)\b", val, re.I):
                         meta["detail_location"] = val
                         break
         if not meta.get("detail_location"):
@@ -6492,12 +6533,18 @@ class SuccessFactorsConnector(Connector):
                 if val and len(val) <= 160:
                     meta["detail_department"] = val
         if not meta.get("date_posted"):
-            m_date = re.search(r'data-careersite-propertyid="date"[^>]*>([\s\S]*?)</(?:span|div|p)>', html, re.I)
-            if m_date:
-                iso = _normalize_iso_date(re.sub(r"<[^>]+>", "", unescape(m_date.group(1))).strip())
-                if iso:
-                    meta["date_posted"] = iso
-                    sources["date_posted"] = "official_description"
+            for pat in (
+                r'<meta[^>]+itemprop="datePosted"[^>]+content="([^"]+)"',
+                r'<meta[^>]+content="([^"]+)"[^>]+itemprop="datePosted"',
+                r'data-careersite-propertyid="date"[^>]*>([\s\S]*?)</(?:span|div|p)>',
+            ):
+                m_date = re.search(pat, html, re.I)
+                if m_date:
+                    iso = _normalize_iso_date(re.sub(r"<[^>]+>", "", unescape(m_date.group(1))).strip())
+                    if iso:
+                        meta["date_posted"] = iso
+                        sources["date_posted"] = "official_description"
+                        break
 
         if sources:
             meta["structured_field_sources"] = sources

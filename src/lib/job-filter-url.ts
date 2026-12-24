@@ -41,6 +41,8 @@ export const MANAGED_PARAMS = [
   'sponsor',
   'sponsorship',
   'salary',
+  'salary_min',
+  'salary_max',
   'posted',
   'sort',
   'page',

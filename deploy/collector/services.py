@@ -2873,6 +2873,12 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
     detail_status = Job.raw_payload["detail_status"].as_string()
     link_health = Job.raw_payload["link_health"].as_string()
     detail_retry_after = Job.raw_payload["detail_retry_after"].as_string()
+    details_checked_at = Job.raw_payload["details_checked_at"].as_string()
+    error_cooldown_cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
+    retryable_error = and_(
+        detail_status == "detail_error",
+        or_(details_checked_at.is_(None), details_checked_at <= error_cooldown_cutoff),
+    )
     retryable_unverified = and_(
         detail_status == "detail_unavailable",
         link_health.in_((LINK_HEALTH_BLOCKED, LINK_HEALTH_TIMEOUT, LINK_HEALTH_UNKNOWN)),
@@ -2880,12 +2886,19 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
     )
     short_body_gap = or_(Job.description.is_(None), func.length(Job.description) < 300)
     # Once an official detail request succeeded, a short body is evidence that
-    # the publisher exposed only that amount of text. Avoid hammering the same
-    # page on every scheduled repair pass while keeping never-fetched/error
-    # records eligible for retry.
+    # the publisher exposed only that amount of text. Never-fetched jobs get
+    # priority over detail_error retries, and detail_error respects a 6h
+    # cooldown so failing rows cannot starve healthy tenants.
     quality_gap = and_(
         short_body_gap,
-        or_(detail_status.is_(None), ~detail_status.in_(tuple(VERIFIED_DETAIL_STATUSES))),
+        or_(
+            detail_status.is_(None),
+            retryable_error,
+            and_(
+                detail_status != "detail_error",
+                ~detail_status.in_(tuple(VERIFIED_DETAIL_STATUSES)),
+            ),
+        ),
     )
     if include_structured_missing:
         # Some official ATS details expose a full body but omit structured
@@ -2933,8 +2946,41 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
         statement = _exclude_parked_blocked_details(
             statement, already_joined=bool(company_name)
         )
-    priority = case((Job.raw_payload["detail_status"].as_string() == "detail_error", 0), else_=1)
-    candidates = session.scalars(statement.order_by(priority, Job.last_seen_at.desc()).limit(max(1, batch_size))).all()
+    # Never-fetched rows (priority 0) always go before error retries (priority 1).
+    # Prefer non-Workday enterprise sources first so Workday pod cooldowns never
+    # starve SuccessFactors / Phenom / TalentBrew / Avature / Oracle HCM, and
+    # round-robin across companies (row_number per company) so no single giant
+    # tenant can monopolize a repair batch.
+    priority = case((detail_status == "detail_error", 1), else_=0)
+    source_prio = case((Job.source_type == "workday", 1), else_=0)
+    if company_name:
+        candidates = session.scalars(
+            statement.order_by(priority, Job.last_seen_at.desc()).limit(max(1, batch_size))
+        ).all()
+    else:
+        ranked = (
+            statement.with_only_columns(
+                Job.id.label("job_id"),
+                priority.label("prio"),
+                source_prio.label("src_prio"),
+                func.row_number().over(
+                    partition_by=Job.company_id,
+                    order_by=(priority.asc(), Job.last_seen_at.desc()),
+                ).label("co_rn"),
+                Job.last_seen_at.label("last_seen_at"),
+            )
+            .subquery()
+        )
+        candidate_ids = session.scalars(
+            select(ranked.c.job_id)
+            .order_by(ranked.c.prio.asc(), ranked.c.src_prio.asc(), ranked.c.co_rn.asc(), ranked.c.last_seen_at.desc())
+            .limit(max(1, batch_size))
+        ).all()
+        candidates = (
+            session.scalars(select(Job).where(Job.id.in_(candidate_ids))).all()
+            if candidate_ids
+            else []
+        )
     if not candidates:
         return {"selected": 0, "fetched": 0, "unavailable": 0, "errors": 0}
     source_rows = session.scalars(
@@ -2964,23 +3010,31 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
         return config
 
     async def fetch_all() -> list[tuple[Job, tuple[str, dict] | None]]:
-        # Workday tenants commonly return transient 5xx responses when a
-        # single tenant receives too many parallel detail requests.
-        # Workday tenants rate-limit detail pages aggressively. Two in-flight
-        # requests keeps normal repairs moving while avoiding a burst of 429s.
-        semaphore = asyncio.Semaphore(1 if company_name in {"Barclays", "Citigroup"} else 2)
+        # Bound concurrency globally AND per hostname so multi-company batches
+        # hydrate quickly without sending >2 parallel requests to any one host.
+        global_sem = asyncio.Semaphore(2 if company_name else 10)
+        host_sems: dict[str, asyncio.Semaphore] = {}
+
+        def _host_sem(url: str) -> asyncio.Semaphore:
+            host = (urlparse(url).hostname or "").lower()
+            if host not in host_sems:
+                cap = 1 if (company_name in {"Barclays", "Citigroup"} or "myworkdayjobs.com" in host) else 2
+                host_sems[host] = asyncio.Semaphore(cap)
+            return host_sems[host]
+
+        async def _bounded_fetch(job: Job) -> tuple[str, dict] | None:
+            async with _host_sem(job.source_url):
+                return await _fetch_missing_detail(
+                    job,
+                    {**detail_config(job), "detail_retry_client_errors": True},
+                    global_sem,
+                    client,
+                )
+
         async with httpx.AsyncClient(
             headers={"User-Agent": get_settings().crawler_user_agent}, timeout=35, follow_redirects=True
         ) as client:
-            results = await asyncio.gather(*(
-                _fetch_missing_detail(
-                    job,
-                    {**detail_config(job), "detail_retry_client_errors": True},
-                    semaphore,
-                    client,
-                )
-                for job in candidates
-            ))
+            results = await asyncio.gather(*(_bounded_fetch(job) for job in candidates))
         return list(zip(candidates, results, strict=True))
 
     hydrated = asyncio.run(fetch_all())
