@@ -94,6 +94,13 @@ let cached: { at: number; facets: FilterFacets } | null = null;
 // Taxonomy country names are stored lowercase (they double as resolver tokens),
 // so title-case them for display: "united states" -> "United States".
 const NAME_MINOR_WORDS = new Set(['and', 'of', 'the', 'de', 'du', 'del']);
+function normalizeContinentKey(raw: string | null | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+}
+
 function toDisplayName(name: string): string {
   return name
     .split(/\s+/)
@@ -313,25 +320,38 @@ export async function GET(request: NextRequest) {
       unplaced = fallback.unplaced;
     }
 
-    const countries: CountryFacet[] = [];
-    const byContinent = new Map<string, { jobs: number; countries: number }>();
+    const byCountry = new Map<string, CountryFacet>();
     for (const row of rows) {
       const code = String(row.country_code || '').toUpperCase();
       if (!/^[A-Z]{2}$/.test(code)) continue;
       const jobs = Number(row.jobs) || 0;
-      const continent = row.continent || '';
-      countries.push({
-        code,
-        name: toDisplayName(row.country_name || code),
-        continent,
-        jobs,
-      });
-      const bucket = byContinent.get(continent) ?? { jobs: 0, countries: 0 };
-      bucket.jobs += jobs;
-      bucket.countries += 1;
-      byContinent.set(continent, bucket);
+      const continent = normalizeContinentKey(row.continent);
+      const existing = byCountry.get(code);
+      if (existing) {
+        existing.jobs += jobs;
+        if (!existing.continent && continent) existing.continent = continent;
+        if (existing.name === code && row.country_name) {
+          existing.name = toDisplayName(row.country_name);
+        }
+      } else {
+        byCountry.set(code, {
+          code,
+          name: toDisplayName(row.country_name || code),
+          continent,
+          jobs,
+        });
+      }
     }
-    countries.sort((a, b) => b.jobs - a.jobs || a.name.localeCompare(b.name));
+    const countries = [...byCountry.values()]
+      .sort((a, b) => b.jobs - a.jobs || a.name.localeCompare(b.name));
+
+    const byContinent = new Map<string, { jobs: number; countries: number }>();
+    for (const country of countries) {
+      const bucket = byContinent.get(country.continent) ?? { jobs: 0, countries: 0 };
+      bucket.jobs += country.jobs;
+      bucket.countries += 1;
+      byContinent.set(country.continent, bucket);
+    }
 
     const continents: ContinentFacet[] = [...byContinent.entries()]
       .map(([value, bucket]) => ({
