@@ -297,6 +297,30 @@ def test_eightfold_detail_v2_path_template() -> None:
     assert detailed.location == "Los Gatos, California, United States"
 
 
+def test_avature_strips_posted_date_location() -> None:
+    html = """
+    <article class="article article--result">
+      <div class="article__header__text">
+        <h3 class="article__header__text__title"><a href="https://careers.tsmc.com/en_US/careers/JobDetail?jobId=5436">Process Integration Engineer</a></h3>
+        <div class="article__header__text__subtitle">Posted: Mar 17, 2026</div>
+      </div>
+    </article>
+    """
+    fake_client = MagicMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=False)
+    fake_client.get = AsyncMock(side_effect=[
+        _FakeResponse(text=html, url="https://careers.tsmc.com/en_US/careers/SearchJobs"),
+    ] + [_FakeResponse(text="<html></html>", url="https://careers.tsmc.com/en_US/careers/SearchJobs")] * 8)
+
+    conn = connectors.AvatureConnector()
+    with patch.object(connectors.httpx, "AsyncClient", return_value=fake_client):
+        jobs = asyncio.run(conn.fetch("https://careers.tsmc.com/en_US/careers/SearchJobs", {"page_size": 10}))
+    assert len(jobs) == 1
+    assert jobs[0].location is None
+    assert jobs[0].payload.get("avature_location") is None
+
+
 if __name__ == "__main__":
     tests = [
         test_registry_includes_wave2_connectors,
@@ -305,6 +329,7 @@ if __name__ == "__main__":
         test_successfactors_tile_auto_fallback,
         test_talentbrew_parser_supports_legacy_and_modern_radancy,
         test_eightfold_detail_v2_path_template,
+        test_avature_strips_posted_date_location,
     ]
     for fn in tests:
         fn()

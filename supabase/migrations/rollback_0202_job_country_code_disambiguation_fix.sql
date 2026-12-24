@@ -1,0 +1,6 @@
+-- Rollback for 0202_job_country_code_disambiguation_fix.sql:
+-- Re-apply 0190_job_country_code_parenthetical_and_trailing_country.sql to restore
+-- the previous public.job_country_code(text) definition (no schema changes).
+-- Example:
+--   psql -U postgres -d postgres -f supabase/migrations/0190_job_country_code_parenthetical_and_trailing_country.sql
+--   DELETE FROM public.liorvix_migration_history WHERE migration_key = '0202_job_country_code_disambiguation_fix.sql';

@@ -247,6 +247,47 @@ try {
   const twItem: JobsFeedItem = { ...indiaItem, id: 'tw-1', location: 'Taipei, Taiwan', country: 'Taiwan' };
   ok(normalizeFeedItem(twItem) !== null, 'market mode accepts Taiwan job');
 
+  // Stage U4-4 regression cases: 2-letter state codes & building names MUST NOT override explicit non-target countries
+  for (const [loc, label] of [
+    ['Ahmedabad, GJ, IN, 380015, India', 'EY India with , IN,'],
+    ['AHMEDABAD, IN, India', 'IBM India with , IN,'],
+    ['Jakarta, ID, 12190, Indonesia', 'EY Indonesia with , ID,'],
+    ['Lima, PE, 15073, Peru', 'EY Peru with , PE,'],
+    ['Bogotá D.C., Bogotá D.C., CO, 110111, Colombia', 'EY Colombia with , CO,'],
+    ['Buenos Aires, CABA, AR, 1002, Argentina', 'EY Argentina with , AR,'],
+    ['AlKhobar, SA, 31952, Saudi Arabia', 'EY Saudi Arabia with , SA,'],
+    ['Blumenau, SC, BR, 89010-204, Brazil', 'EY Brazil with , SC,'],
+    ['Hyderabad - Phoenix Aquila, India', 'Micron India with Phoenix building'],
+    ['Tecate Baja, California, Mexico', 'Baja California Mexico'],
+    ['Cabo San Lucas Baja California Sur Mexico', 'Baja California Sur Mexico'],
+    ['North America/MEX/Apodaca- Nidec Mexico', 'Nidec North America/MEX'],
+    ['Albania, Colombia', 'Albania town in Colombia'],
+    ['Montenegro, Rio Grande do Sul, Brazil', 'Montenegro town in Brazil'],
+    ['PERSIARAN IRC 2, IOI RESORT CITY: PUTRAJAYA', 'Putrajaya Malaysia'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'reject', `U4-4 rejects ${label}`);
+  }
+  for (const [loc, label] of [
+    ['Indianapolis, IN', 'US Indianapolis, IN'],
+    ['Bloomington, IN, US', 'US Bloomington, IN'],
+    ['Boise, ID', 'US Boise, ID'],
+    ['Denver, CO', 'US Denver, CO'],
+    ['Albuquerque, New Mexico', 'US New Mexico'],
+    ['Hsinchu, Taiwan, China', 'Taiwan, China'],
+    ['Kowloon-Kowloon-China-Hong Kong (SAR)', 'Hong Kong, China'],
+    ['Atlanta-Georgia-United States of America', 'US Georgia'],
+    ['GYEONGGI-DO (Seoul), Dominican Republic', 'Korea Gyeonggi-do'],
+    ['Singapore, Singapore; Kuala Lumpur, Malaysia', 'multi-country with explicit Singapore'],
+    ['Santiago de Compostela, Spain', 'Spain Santiago de Compostela'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'allow', `U4-4 allows ${label}`);
+  }
+  eq(stripLocationHtml('Posted: Mar 17, 2026'), '', 'U4-4 strips bogus Avature Posted: date location');
+  ok(isBlockedAggregatorSource({ company: 'Merge API Integration Sandbox', sourceKey: 'greenhouse:mergeapiintegrationsandbox' }), 'U4-4 blocks sandbox board');
+  ok(isBlockedAggregatorSource({ company: 'BoxLunch & Hot Topic', sourceKey: 'lever:boxlunch' }), 'U4-4 blocks retail mall chain');
+  ok(isBlockedAggregatorSource({ company: 'Centria Autism', sourceKey: 'greenhouse:centriaautism' }), 'U4-4 blocks ABA clinic');
+  ok(!isBlockedAggregatorSource({ company: 'UnitedHealth Group' }), 'U4-4 preserves UnitedHealth Group');
+
   const bayadaItem: JobsFeedItem = {
     id: 'bay-1',
     external_job_id: 'bay-1',

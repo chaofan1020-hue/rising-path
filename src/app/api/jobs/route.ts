@@ -583,6 +583,8 @@ type ListingQueryOptions = {
   city: boolean;
   qualityTier: boolean;
   broadSearchFallback?: boolean;
+  excludeCompanies?: string[];
+  rangeEndOverride?: number;
 };
 
 function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | null {
@@ -889,6 +891,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (excludeAggregators) {
         query = query.not('company', 'in', postgrestNotInBlockedAggregatorsValue());
       }
+      if (options.excludeCompanies && options.excludeCompanies.length > 0) {
+        const quotedExcl = quotePostgrestInValues(options.excludeCompanies, 60);
+        if (quotedExcl.length > 0) {
+          query = query.not('company', 'in', `(${quotedExcl.join(',')})`);
+        }
+      }
 
       if (audience && audience !== '全部') query = query.eq('audience', audience);
       if (!canonicalKindEnabled) {
@@ -1025,7 +1033,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       }
 
       const queryOffset = offset;
-      return query.range(queryOffset, rangeEnd);
+      return query.range(queryOffset, options.rangeEndOverride ?? rangeEnd);
     };
 
     const options: ListingQueryOptions = {
@@ -1172,6 +1180,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     }
 
     const rawJobRows = (data ?? []) as unknown as Array<{
+      id?: number | string;
       region: string;
       direction: string;
       company: string;
@@ -1181,6 +1190,60 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       source_key?: string | null;
       [key: string]: unknown;
     }>;
+
+    // Stage U4-4: when a large batch sync saturates the top-240 window with only
+    // 5-6 companies, pull up to 2 lightweight supplemental slices excluding the
+    // already-capped companies so Page 1 strictly honors cap=2 across >=10
+    // distinct Tier-S/A employers without slowing normal queries.
+    if (applyQualityDiversity && !error && rawJobRows.length > 0) {
+      const seenIds = new Set<string>(rawJobRows.map((row) => String(row.id ?? '')));
+      const countByCompany = new Map<string, number>();
+      const distinctDisplayByLower = new Map<string, string>();
+      for (const row of rawJobRows) {
+        const name = String(row.company ?? '').trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
+        if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
+      }
+      const strictSlots = () => {
+        let slots = 0;
+        for (const cnt of countByCompany.values()) slots += Math.min(cnt, 2);
+        return slots;
+      };
+      for (let round = 0; round < 2 && strictSlots() < pageLimit; round += 1) {
+        const saturated: string[] = [];
+        for (const [key, cnt] of countByCompany.entries()) {
+          if (cnt >= 2) {
+            const disp = distinctDisplayByLower.get(key);
+            if (disp) saturated.push(disp);
+          }
+        }
+        if (saturated.length === 0) break;
+        const extraRes = await buildQuery({
+          ...options,
+          excludeCompanies: saturated,
+          rangeEndOverride: Math.max(pageLimit * 5, 120),
+        });
+        if (extraRes.error || !extraRes.data || extraRes.data.length === 0) break;
+        const extraRows = extraRes.data as unknown as typeof rawJobRows;
+        let added = 0;
+        for (const row of extraRows) {
+          const idKey = String(row.id ?? '');
+          if (idKey && seenIds.has(idKey)) continue;
+          if (idKey) seenIds.add(idKey);
+          rawJobRows.push(row);
+          added += 1;
+          const name = String(row.company ?? '').trim();
+          if (name) {
+            const key = name.toLowerCase();
+            countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
+            if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
+          }
+        }
+        if (added === 0) break;
+      }
+    }
     const jobRows = excludeAggregators
       ? rawJobRows.filter((row) => !isBlockedAggregatorSource({
         company: row.company,

@@ -16,21 +16,25 @@ import { decodeHtmlEntitiesDeep } from './job-content';
 export type JobLocationLocale = 'zh-CN' | 'zh-TW' | 'en';
 
 const LOCATION_HTML_TAG_RE = /<\/?(?:span|div|p|br|a|b|strong|em|i|small|font|label|li|ul|ol|sup|sub)\b[^>]*>/gi;
+const BOGUS_LOCATION_PREFIX_RE = /^\s*(?:posted|date\s*posted|updated|requisition|req(?:\s*id)?|job\s*id|apply\s*by)\s*[:#]/i;
 
 /**
- * Strip leaked HTML tags (e.g. `Resende</span> - <span class="region">RJ, BR, Brazil`)
+ * Strip leaked HTML tags (e.g. `Resende</span> - <span class="region">RJ, BR, Brazil`),
+ * reject bogus date/metadata strings (e.g. Avature `Posted: Mar 17, 2026`),
  * and decode HTML entities (`&amp;`, `&#x27;`, `&nbsp;`) from a raw location string.
  */
 export function stripLocationHtml(value: string | null | undefined): string {
   const raw = String(value ?? '');
   if (!raw) return '';
   const decoded = decodeHtmlEntitiesDeep(raw);
-  return decoded
+  const cleaned = decoded
     .replace(LOCATION_HTML_TAG_RE, ' ')
     .replace(/[\u00a0\u200b\ufeff]/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/\s+([,;:])/g, '$1')
     .trim();
+  if (BOGUS_LOCATION_PREFIX_RE.test(cleaned)) return '';
+  return cleaned;
 }
 
 const MISSING_LOCATION_TOKENS = new Set([

@@ -2007,6 +2007,11 @@ class AvatureConnector(Connector):
             external_id = job["url"].rstrip("/").rsplit("/", 1)[-1]
             parts = [part.strip() for part in job.get("subtitle", "").split("|") if part.strip()]
             location = job.get("location") or (parts[-1] if parts else None)
+            # Avature portals such as TSMC render "Posted: Mar 17, 2026" in the
+            # subtitle slot where other tenants render location; never emit a
+            # posted-date or req-id string as a job location.
+            if location and re.match(r"^\s*(?:posted|date\s*posted|updated|req(?:uisition)?|job\s*id)\s*[:#]", location, re.IGNORECASE):
+                location = None
             # Deloitte's US Avature portal uses this label for US roles whose
             # listing covers more than one domestic office.
             if location == "Multiple Locations" and "apply.deloitte.com" in source_url:
@@ -2014,7 +2019,7 @@ class AvatureConnector(Connector):
             jobs.append(RawJob(external_id, job["title"], urljoin(source_url, job["url"]),
                                location, parts[-2] if len(parts) > 1 else None,
                                None, {"avature_subtitle": job.get("subtitle") or None,
-                                      "avature_location": job.get("location") or None}))
+                                      "avature_location": location}))
         return jobs
 
 

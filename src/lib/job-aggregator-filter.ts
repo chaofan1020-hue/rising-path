@@ -96,6 +96,7 @@ const AGGREGATOR_NAMES = new Set([
   'remotasks',
   'mindrift',
   'lever implementation training environment',
+  'merge api integration sandbox',
 ]);
 
 /**
@@ -148,6 +149,7 @@ const BLOCKED_SOURCE_KEYS = new Set([
   'ashby:the-global-talent-co',
   'ashby:talentsafari',
   'ashby:people-culture-talent',
+  'greenhouse:mergeapiintegrationsandbox',
 ]);
 
 /**
@@ -241,6 +243,7 @@ export const TOP_VOLUME_AGGREGATOR_DISPLAY_NAMES: readonly string[] = [
   'The Global Talent Co.',
   'Talent Safari',
   'People Culture Talent',
+  'Merge API Integration Sandbox',
 ];
 
 export interface AggregatorSourceInput {
@@ -374,6 +377,23 @@ const LOCAL_SERVICE_SOURCE_KEYS = new Set([
   'greenhouse:arizonaliverhealth',
   'greenhouse:otterbein',
   'greenhouse:strategichr',
+  // Stage U4-4 audited hourly retail / autism clinic / cannabis / field-trade boards
+  'lever:boxlunch',
+  'greenhouse:centriaautism',
+  'lever:insomniacookies',
+  'greenhouse:aloyoga',
+  'greenhouse:dhpace',
+  'greenhouse:ecpcareers',
+  'greenhouse:vitalcaringgroup',
+  'greenhouse:allcareers',
+  'ashby:alpacahealth',
+  'greenhouse:curaleaf',
+  'greenhouse:lifeskillsautismacademy',
+  'greenhouse:pearceservices',
+  'recruitee:yellowstone',
+  'lever:sila',
+  'greenhouse:optimalcare-evergreen',
+  'teamtailor:boylesports',
 ]);
 
 const LOCAL_SERVICE_NAME_ALLOWLIST = new Set([
@@ -382,7 +402,7 @@ const LOCAL_SERVICE_NAME_ALLOWLIST = new Set([
   'apple',
 ]);
 
-const LOCAL_SERVICE_NAME_PATTERN = /\b(?:veterinary|vet\s+partners|vet\s+group|animal\s+hospital|home\s+health\s+care|home\s+health\s+services|home\s+care|homecare|hospice|senior\s+living|assisted\s+living|skilled\s+nursing|dental\s+partners|dental\s+group|dental\s+management|dentistry|dental365|dentalook|roofing|plumbing|hvac\s+rntl|heating,?\s+cooling|car\s+wash|self\s+storage|school\s+district|public\s+schools|charter\s+schools|unified\s+school|city\s+of\s+[a-z]+|county\s+of\s+[a-z]+|church|aba\s+therapy|autism\s+therapy|physical\s+therapy|behavioral\s+health|dermatology|cannabis|montessori|early\s+learning|eos\s+fitness|jobs\s+in\.\s*fitness|commercial\s*&\s*office\s*cleaning|tierärztliche\s+klinik|tierklinik)\b/i;
+const LOCAL_SERVICE_NAME_PATTERN = /\b(?:veterinary|vet\s+partners|vet\s+group|animal\s+hospital|home\s+health\s+care|home\s+health\s+services|home\s+care|homecare|hospice|senior\s+living|assisted\s+living|skilled\s+nursing|dental\s+partners|dental\s+group|dental\s+management|dentistry|dental365|dentalook|roofing|plumbing|hvac\s+rntl|heating,?\s+cooling|car\s+wash|self\s+storage|school\s+district|public\s+schools|charter\s+schools|unified\s+school|city\s+of\s+[a-z]+|county\s+of\s+[a-z]+|church|aba\s+therapy|autism\s+therapy|centria\s+autism|life\s+skills\s+autism|physical\s+therapy|behavioral\s+health|dermatology|cannabis|curaleaf|montessori|early\s+learning|eos\s+fitness|jobs\s+in\.\s*fitness|commercial\s*&\s*office\s*cleaning|tierärztliche\s+klinik|tierklinik|boxlunch|hot\s+topic|insomnia\s+cookies|alo\s+yoga|dh\s+pace|eyecare\s+partners|vitalcaring|cortica\s*-\s*neurodevelopmental|alpaca\s+health|pearce\s+services|yellowstone\s+local|sila\s+services|optimal\s+care\s*-\s*evergreen|boyle\s+sports)\b/i;
 
 export function isNonWhiteCollarLocalServiceCompany(company: string | null | undefined): boolean {
   const key = normalizeCompanyBlockKey(company);
