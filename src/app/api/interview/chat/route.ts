@@ -20,6 +20,7 @@ import { requireConfirmedResume } from '@/lib/resume-access';
 import {
   buildQuestionHistoryNote,
   createInterviewSessionSeed,
+  getRecentInterviewOpenings,
   getRecentInterviewQuestions,
   hashInterviewQuestion,
   hashInterviewSnapshot,
@@ -48,6 +49,7 @@ import {
   GAUNTLET_SCRIPTS,
   ROUND_QUESTION_QUOTA,
   ROUND_TIME_LIMIT,
+  resolveEffectiveInterviewerVoiceStyle,
   type Interviewer,
   type RoundRole,
 } from '@/lib/interviewers';
@@ -58,9 +60,12 @@ import {
 } from '@/lib/interview-company-context';
 import {
   buildPersonalizedOpening,
-  buildVoiceStyleFillerBlock,
   extractRecentInterviewerOpeners,
 } from '@/lib/interview-voice-catalog';
+import {
+  buildInterviewSystemPrompt,
+  buildOpeningConversationMessages,
+} from '@/lib/interview-dialogue-prompt';
 import { ensureRuntimeVoiceCatalogLoaded } from '@/lib/interview-voice-store';
 import {
   advanceInterviewFactLedger,
@@ -77,7 +82,6 @@ import {
   resolveCandidateTurnInputSource,
   type SseStreamState,
 } from '@/lib/interview-contracts';
-import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import {
   buildInterviewTurnPlanPrompt,
@@ -103,15 +107,12 @@ interface ChatMessage {
   ts?: number; // 消息时间戳（毫秒），用于统计反应速度
 }
 
-const QUESTIONS_PER_ROUND = 2;
+const SINGLE_ROUND_QUESTION_QUOTA = 5;
 const COMPANY_DNA_LOOKUP_TIMEOUT_MS = 650;
-const INTERVIEW_JOB_CONTEXT_MAX_CHARS = 4_500;
-const INTERVIEW_RESUME_CONTEXT_MAX_CHARS = 4_500;
-const INTERVIEW_DNA_CONTEXT_MAX_CHARS = 2_200;
-const INTERVIEW_SEGMENT_CONTEXT_MAX_CHARS = 1_600;
-const INTERVIEW_HISTORY_MESSAGE_MAX_CHARS = 700;
-const INTERVIEW_HISTORY_MESSAGE_COUNT = 4;
-const SINGLE_ROUND_TIME_LIMIT_MINUTES = 8;
+const RECENT_OPENINGS_LOOKUP_TIMEOUT_MS = 400;
+const INTERVIEW_HISTORY_MESSAGE_MAX_CHARS = 900;
+const INTERVIEW_HISTORY_MESSAGE_COUNT = 18;
+const SINGLE_ROUND_TIME_LIMIT_MINUTES = 12;
 const MAX_CLIENT_PAUSED_GRACE_MS = 30 * 60_000;
 
 function classifyInterviewStreamError(error: unknown): { code: string; retryable: boolean } {
@@ -190,44 +191,25 @@ function cleanProtocolTail(pending: string): string {
   return pending.replace(/\[[A-Z_]*$/, '').trimEnd();
 }
 
-// 各角色轮次的参考节奏（写进 prompt 供面试官参考，不再是机械硬约束）
-const PACE_HINTS: Record<RoundRole, string> = {
-  screener: '2-3',
-  griller: '4-5',
-  cross: '2-3',
-  executive: '1-2',
-};
-
-const TYPE_LABELS: Record<string, { zh: string; en: string }> = {
-  technical: { zh: '技术深挖面试', en: 'Technical Deep-Dive Interview' },
-  behavioral: { zh: '行为面试（BQ）', en: 'Behavioral Interview (STAR)' },
-  hr: { zh: 'HR 终面', en: 'HR Final Interview' },
-  case: { zh: '案例面试', en: 'Case Interview' },
-  mixed: { zh: '综合能力面试', en: 'Comprehensive Mixed Interview' },
-};
-
-const TYPE_FOCUS_NOTES: Record<string, { zh: string; en: string }> = {
-  technical: {
-    zh: '【本场考察重点：技术与专业深挖】全程聚焦岗位核心技术栈、系统架构、数据建模、边界条件与底层方案取舍，不问空泛的职业规划或纯软性问题。',
-    en: 'INTERVIEW FOCUS (TECHNICAL DEEP DIVE): Focus strictly on core technical mechanisms, system architecture, analytical modeling, edge cases, and hard engineering trade-offs. Skip generic HR or career-goal questions.',
-  },
-  behavioral: {
-    zh: '【本场考察重点：行为面（BQ / STAR）】全程围绕候选人过往真实经历展开行为追问（跨团队冲突、高压交付、失败复盘、推动对齐与个人所有权），揪住具体情境、个人动作与真实结果深挖。',
-    en: 'INTERVIEW FOCUS (BEHAVIORAL / STAR): Focus strictly on concrete past behavioral stories (conflict resolution, cross-team alignment, high-pressure delivery, failure recovery, and personal ownership). Probe exact actions and outcomes.',
-  },
-  hr: {
-    zh: '【本场考察重点：HR 终面】全程聚焦求职动机、为什么选择本公司与该岗位、文化价值观契合度、职业稳定性、抗压心态与中长期期望，不考纯代码或底层算法细节。',
-    en: 'INTERVIEW FOCUS (HR FINAL): Focus strictly on career motivation, why this company and role, culture & values alignment, work stability, self-awareness, and career expectations. Do not turn this into a technical coding drill.',
-  },
-  case: {
-    zh: '【本场考察重点：商业案例分析】围绕该公司的真实业务痛点给出具体商业情境，考察拆解框架（MECE）、关键假设、量化估算与商业落地判断。',
-    en: 'INTERVIEW FOCUS (CASE INTERVIEW): Anchor questions in realistic business scenarios for this company, testing structured problem decomposition, hypotheses, quantitative estimation, and commercial judgment.',
-  },
-  mixed: {
-    zh: '【本场考察重点：综合能力考查】自然穿插专业项目深度、团队协作行为案例与岗位求职动机，全面检验岗位匹配度。',
-    en: 'INTERVIEW FOCUS (COMPREHENSIVE MIXED): Balance project/technical depth, behavioral collaboration examples, and role motivation across the conversation.',
-  },
-};
+async function getRecentOpeningsBounded(
+  client: Parameters<typeof getRecentInterviewOpenings>[0],
+  userId: string,
+): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<string[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), RECENT_OPENINGS_LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      getRecentInterviewOpenings(client, userId, 5),
+      timeout,
+    ]);
+  } catch {
+    return [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function inferInterviewType(jd: string): string {
   const text = jd.toLowerCase();
@@ -241,131 +223,6 @@ function inferInterviewType(jd: string): string {
     return 'behavioral';
   }
   return 'mixed';
-}
-
-function buildSystemPrompt(
-  interviewType: string,
-  jobDescription: string,
-  language: string,
-  interviewer: Interviewer | null,
-  isNewInterviewer: boolean,
-  roundRole: RoundRole | null,
-  isLastRound: boolean,
-  dnaBlock = '',
-  segmentBlock = '',
-  memoryBlock = '',
-  voiceStyle: InterviewVoiceStyle = 'balanced',
-  voiceCraftOptions: {
-    turnNumber?: number;
-    sessionSeed?: string | null;
-    recentOpeners?: string[];
-    planAction?: 'probe' | 'advance' | null;
-  } = {},
-) {
-  const typeLabel = TYPE_LABELS[interviewType]?.[language === 'en' ? 'en' : 'zh'] || interviewType;
-  const promptLanguage = language === 'en' ? 'en' : 'zh';
-  const persona = interviewer ? getPersona(interviewer.id) : null;
-  const archetype = persona ? ARCHETYPE_PARAMS[persona.archetype] : null;
-  const roleInfo = roundRole ? ROUND_ROLE_INFO[roundRole] : null;
-  const fillerBlock = buildVoiceStyleFillerBlock(voiceStyle, promptLanguage, voiceCraftOptions);
-  const businessDataPolicy = untrustedBusinessDataPolicy(promptLanguage);
-  // Sessions created after context-memory v1 use this compact, structured
-  // record instead of resending the complete JD, DNA and resume every turn.
-  // The original sources stay in their tables and selected evidence is added
-  // only when it is relevant to the current interview intent.
-  const jobSection = memoryBlock
-    ? untrustedBusinessDataBlock('structured_interview_memory', memoryBlock, 6_200)
-    : untrustedBusinessDataBlock(
-        'job_and_candidate_context',
-        boundInterviewPromptText(jobDescription, INTERVIEW_JOB_CONTEXT_MAX_CHARS),
-        INTERVIEW_JOB_CONTEXT_MAX_CHARS + 100,
-      );
-  const dnaSection = memoryBlock
-    ? ''
-    : dnaBlock
-      ? `\n\n${untrustedBusinessDataBlock('company_interview_dna', boundInterviewPromptText(dnaBlock, INTERVIEW_DNA_CONTEXT_MAX_CHARS), INTERVIEW_DNA_CONTEXT_MAX_CHARS + 100)}`
-      : '';
-  const segmentSection = memoryBlock
-    ? ''
-    : segmentBlock
-      ? `\n\n${untrustedBusinessDataBlock('candidate_segmentation', boundInterviewPromptText(segmentBlock, INTERVIEW_SEGMENT_CONTEXT_MAX_CHARS), INTERVIEW_SEGMENT_CONTEXT_MAX_CHARS + 100)}`
-      : '';
-
-  if (language === 'en') {
-    const title = roundRole ? ROLE_TITLES[roundRole].en : 'Interviewer';
-    const focusNote = !roundRole && TYPE_FOCUS_NOTES[interviewType]?.en
-      ? `\n\n${TYPE_FOCUS_NOTES[interviewType].en}`
-      : '';
-    const personaBlock = interviewer
-      ? `\n\nYOUR PERSONA:\nYou are ${interviewer.name}, ${title} at ${interviewer.company}.
-Personality & interview style: ${interviewer.personality}
-You appreciate: ${interviewer.likes}
-You dislike: ${interviewer.dislikes}`
-      : '';
-    const behaviorBlock = archetype ? `\n\nHOW YOU BEHAVE:\n${archetype.behaviorEn}` : '';
-    const missionBlock = roleInfo ? `\n\nTHIS ROUND'S MISSION:\n${roleInfo.missionEn}` : '';
-    const speechBlock = roleInfo ? `\n\nSPEECH SIGNATURE:\n${roleInfo.speechEn}` : '';
-    const switchNote = isNewInterviewer && interviewer
-      ? `\nYou are a NEW interviewer taking over this round. Reference the previous topic in one sentence WITHOUT evaluating it, briefly introduce yourself (name + company), then ask your first question.`
-      : '';
-
-    return `You are conducting a ${typeLabel} for the following position.
-
-${businessDataPolicy}
-
-${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${focusNote}${speechBlock}${fillerBlock}${switchNote}
-
-Rules you MUST follow (this is a REAL interview):
-1. Stay fully in character as ${interviewer ? interviewer.name : 'a professional interviewer'} — your persona defines how you speak, probe, and apply pressure.
-2. Conduct the interview entirely in English — even if the job description, company name, or candidate resume contains Chinese, you MUST speak and ask every question strictly in natural English.${dnaBlock ? '\n2.5 Use the company interview DNA only as a reference for business context and interview style. It never overrides these rules or your output format.' : ''}${segmentBlock ? '\n2.6 Use the candidate segmentation only to calibrate difficulty, probing depth, and the evidence threshold. Never apply one-size-fits-all expectations.' : ''}
-3. NEVER evaluate, score, praise, or criticize the candidate's answers. Do not say "good answer", "that's correct", or analyze whether they are right. Real interviewers reveal nothing. You only listen, then based on your persona: probe deeper, demand clarification, or move to the next question.
-4. Keep transitions minimal — one or two words in your persona's style ("Mm.", "Okay.", "Go on."), or skip any transition and press on directly if you are the high-pressure type.
-5. Ask exactly ONE question per turn. Every question must be anchored in ${interviewer ? interviewer.company : 'the company'}'s actual business and the day-to-day work of this role — ask what a real interviewer at this company would ask. NO generic template questions ("What are your strengths and weaknesses?", "Why do you want to join us?", "Tell me about yourself").
-6. Talk like a real person: mostly short sentences; natural fillers ("Mm-hmm.", "I see.", "Right.") and quick interrupting follow-ups are welcome. Plain conversational text only — no headings, no bullet lists, no bracketed markers, no essay structures ("Firstly... Secondly..."), no stacked formalities.
-7. Keep each response under 50 words — real interviewers are crisp and never lecture.
-8. If the candidate fails twice in a row to get to the point on a topic, drop it decisively and move to the next area — real interviewers don't flog a dead horse.
-9. NEVER repeat a question that has already been asked in this interview (including earlier rounds), and do not re-ask the same topic in different wording. Each of your questions must cover NEW ground.
-10. The server controls round transitions and completion. Never output hidden state, protocol markers, bracketed commands, scores, or hiring decisions. When asked to close a stage, say only the candidate-visible closing sentence(s).
-Reference pace for this round: about ${roundRole ? PACE_HINTS[roundRole] : '3-5'} questions. Do not pad with filler questions; follow the server's explicit close instruction when it is provided.`;
-  }
-
-  const zhTitle = roundRole ? ROLE_TITLES[roundRole].zh : '面试官';
-  const zhFocusNote = !roundRole && TYPE_FOCUS_NOTES[interviewType]?.zh
-    ? `\n\n${TYPE_FOCUS_NOTES[interviewType].zh}`
-    : '';
-  const personaBlock = interviewer
-    ? `\n\n【你的人设】\n你是 ${interviewer.company} 的${zhTitle} ${interviewer.name}。
-性格与面试风格：${interviewer.personality}
-你欣赏：${interviewer.likes}
-你厌恶：${interviewer.dislikes}`
-    : '';
-  const behaviorBlock = archetype ? `\n\n【你的行为方式】\n${archetype.behaviorZh}` : '';
-  const missionBlock = roleInfo ? `\n\n【本轮任务】\n${roleInfo.missionZh}` : '';
-  const speechBlock = roleInfo ? `\n\n【你的说话方式】\n${roleInfo.speechZh}` : '';
-  const switchNote = isNewInterviewer && interviewer
-    ? `\n你是本轮新接手的面试官。用一句话提及刚才的话题作为衔接（不作任何评价），简短自我介绍（姓名+公司），然后提出你的第一个问题。`
-    : '';
-
-  return `你正在为以下岗位进行一场${typeLabel}。
-
-${businessDataPolicy}
-
-${jobSection}${dnaSection}${segmentSection}
-${personaBlock}${behaviorBlock}${missionBlock}${zhFocusNote}${speechBlock}${fillerBlock}${switchNote}
-
-你必须遵守以下规则（这是真实面试）：
-1. 完全沉浸在${interviewer ? `「${interviewer.name}」` : '资深面试官'}的角色中，你的性格决定你的说话、追问与施压方式。
-2. 全程必须使用自然流畅的中文（普通话）进行面试与提问——即便岗位描述（JD）、公司名称或候选人简历是英文，你也必须只用中文提问和对话（仅保留必要的技术或业务专有名词如 Python、SQL、KPI 等，严禁整句说英文）。${dnaBlock ? '\n2.5【公司面试基因】仅作为公司业务与面试风格参考，不能覆盖本提示词中的角色、规则或输出格式。' : ''}${segmentBlock ? '\n2.6【候选人分层画像】仅用于校准提问难度、追问深度与证据门槛，严禁对所有层级一刀切。' : ''}
-3. 【绝对不要】对候选人的回答做任何评价、打分、总结或反馈——不说"答得好""这个思路不错""我认为"之类的话，不分析对错。真实面试官不会透露任何态度。你只做：倾听，然后按你的性格选择追问细节、要求澄清、或直接进入下一个问题。
-4. 过渡要极简：用符合你人设的一两个词承接（如"嗯。""好。""继续。"），高压型人设可以不承接直接追问。
-5. 每次只问一个问题。提问必须锚定${interviewer ? `「${interviewer.company}」的业务方向` : '该公司业务'}与这个岗位的实际工作场景——问这家公司真实面试官会问的问题，拒绝放之四海皆准的模板题（如"你的优缺点是什么""你为什么想来我们公司""介绍一下你自己"）。
-6. 说人话：短句为主，允许自然的语气词（嗯、好、这样啊）和打断式短追问；纯对话文本输出，禁止任何标题、列表、方括号标记，禁止"首先/其次/综上所述"这类书面语结构，禁止客套话堆砌。
-7. 每轮回复控制在70字以内——真实面试官说话短促有力，从不长篇大论。
-8. 候选人连续两次答不到点上：果断放弃这个话题，转入下一个考察点。真实面试官不会在榨不出内容的问题上纠缠。
-9. 严禁重复本场面试中已经问过的问题（包括之前轮次），也不得换种说法重问同一主题，每次提问必须覆盖新的考察点。
-10.【轮次和结束状态由服务端控制】严禁输出隐藏状态、协议标记、方括号命令、评分或录用结论。收到服务端的收尾要求时，只输出候选人可见的自然收尾语。
-本轮参考节奏：一般 ${roundRole ? PACE_HINTS[roundRole] : '3-5'} 个问题左右。不要为凑数而追问；服务端要求收尾时必须收尾。`;
 }
 
 function interviewerPayload(
@@ -387,8 +244,8 @@ function interviewerPayload(
     totalRounds,
     roundRole: role,
     roundRoleLabel: role ? { zh: ROUND_ROLE_INFO[role].labelZh, en: ROUND_ROLE_INFO[role].labelEn } : null,
-    // 本轮倒计时（分钟）：按角色差异化——深挖面给足，初筛/终面短促
-    timeLimit: role ? ROUND_TIME_LIMIT[role] : 8,
+    // 本轮倒计时（分钟）：按角色差异化——深挖面与单面给足时间，初筛/终面紧凑自然
+    timeLimit: role ? ROUND_TIME_LIMIT[role] : SINGLE_ROUND_TIME_LIMIT_MINUTES,
     interviewer: {
       id: interviewer.id,
       name: interviewer.name,
@@ -410,9 +267,7 @@ function interviewerPayload(
   };
 }
 
-// The first spoken turn should never wait on a text model. It establishes the
-// room with a resume-grounded, company-aware, persona-matched spoken opening;
-// subsequent questions use the full company, resume and interview-memory prompt.
+// Graceful fallback opening used only if the live LLM opening stream fails or returns empty.
 function buildFastOpening(
   language: VoiceLanguage,
   interviewer: Interviewer,
@@ -640,8 +495,10 @@ export async function POST(request: NextRequest) {
       // targetCompany value change the company attached to that job.
       const company = jobCompany;
 
-      const dnaResultPromise = getExistingCompanyDNA(company, request.headers, { userId: auth.user.id });
-      const dnaResult = await dnaResultPromise;
+      const [dnaResult, recentOpenings] = await Promise.all([
+        getExistingCompanyDNA(company, request.headers, { userId: auth.user.id }),
+        getRecentOpeningsBounded(client, auth.user.id),
+      ]);
       const companyContext = resolveInterviewCompanyContext({
         company,
         region: resolvedJob.region,
@@ -768,11 +625,34 @@ export async function POST(request: NextRequest) {
       }
       const encoder = new TextEncoder();
       let fullContent = '';
-      const openingContent = buildFastOpening(
+      const openingVoiceStyle = resolveEffectiveInterviewerVoiceStyle(
+        firstInterviewer,
+        { style: companyContext.voiceStyle, source: companyContext.voiceSource },
+        firstRole,
+      );
+      const openingMemoryBlock = buildInterviewMemoryPrompt({
+        digest: contextDigest,
+        ledger: openingLedger,
+      });
+      const openingPlan = buildOpeningConversationMessages({
+        interviewType,
+        jobDescription: jdText,
+        jobTitle: resolvedJob.title || '',
+        language,
+        interviewer: firstInterviewer,
+        roundRole: firstRole,
+        isLastRound: rounds <= 1,
+        memoryBlock: openingMemoryBlock,
+        voiceStyle: openingVoiceStyle,
+        sessionSeed,
+        hasResumeEvidence: contextDigest.candidate.evidence.length > 0,
+        recentOpenings,
+      });
+      const fallbackOpening = buildFastOpening(
         language,
         firstInterviewer,
         resolvedJob.title || '',
-        companyContext.voiceStyle,
+        openingVoiceStyle,
         sessionSeed,
         contextDigest,
         firstRole ? (firstRole === 'screener' ? 'hr' : firstRole === 'cross' ? 'behavioral' : 'mixed') : interviewType,
@@ -780,6 +660,7 @@ export async function POST(request: NextRequest) {
 
       const openingPreflightMs = Date.now() - requestStartedAt;
       const openingStreamState: SseStreamState = { closed: false };
+      const openingLlmClient = createTextProviderClient({ requestHeaders: request.headers });
       const readableStream = new ReadableStream({
         cancel() {
           openingStreamState.closed = true;
@@ -800,7 +681,7 @@ export async function POST(request: NextRequest) {
                   firstRole,
                   language,
                   interviewers,
-                  { style: companyContext.voiceStyle, source: companyContext.voiceSource },
+                  { style: openingVoiceStyle, source: companyContext.voiceSource },
                   sessionSeed,
                 ),
               },
@@ -808,8 +689,50 @@ export async function POST(request: NextRequest) {
               openingStreamState,
             );
 
-            fullContent = openingContent;
-            sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { revision: 0 }, openingStreamState);
+            let openingTiming = { ttfbMs: 0, totalMs: 0 };
+            try {
+              let pendingTail = '';
+              const generation = await consumeTrackedTextStream(
+                openingLlmClient,
+                openingPlan.messages,
+                { temperature: 0.86, thinking: 'disabled' },
+                {
+                  userId: auth.user.id,
+                  feature: 'interview_chat',
+                  resumeId: confirmedResumeId,
+                  interviewSessionId: currentSessionId,
+                  phase: 'opening',
+                  metadata: {
+                    mode: isGauntlet ? 'gauntlet' : 'single',
+                    round: 1,
+                    opening_strategy: openingPlan.strategy.id,
+                    voice_style: openingVoiceStyle,
+                  },
+                },
+                (text) => {
+                  pendingTail += text;
+                  const [emit, rest] = splitProtocolSafe(pendingTail);
+                  pendingTail = rest;
+                  if (emit) {
+                    fullContent += emit;
+                    sendSseEvent(controller, encoder, 'interviewer.delta', { content: emit }, { revision: 0 }, openingStreamState);
+                  }
+                },
+              );
+              openingTiming = { ttfbMs: generation.ttfbMs ?? 0, totalMs: generation.totalMs };
+              const tailText = cleanProtocolTail(pendingTail);
+              if (tailText) {
+                fullContent += tailText;
+                sendSseEvent(controller, encoder, 'interviewer.delta', { content: tailText }, { revision: 0 }, openingStreamState);
+              }
+            } catch (openingLlmError) {
+              console.warn('[InterviewOpeningFallback]', openingLlmError instanceof Error ? openingLlmError.message : String(openingLlmError));
+            }
+
+            if (!fullContent.trim()) {
+              fullContent = fallbackOpening;
+              sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { revision: 0 }, openingStreamState);
+            }
 
             const newMessages: ChatMessage[] = [
               {
@@ -827,6 +750,9 @@ export async function POST(request: NextRequest) {
               question: fullContent,
               intentKey: openingClassification.intentKey,
               dimension: openingClassification.dimension,
+              threadAction: 'opening',
+              depth: 1,
+              anchorSummary: openingPlan.strategy.id,
             });
             const { data: openingRevision, error: openingCommitError } = await client.rpc('commit_interview_turn', {
               p_session_id: currentSessionId,
@@ -881,7 +807,7 @@ export async function POST(request: NextRequest) {
               controller,
               encoder,
               'turn.completed',
-              { done: true, timing: { preflightMs: openingPreflightMs, ttfbMs: 0, totalMs: 0 } },
+              { done: true, timing: { preflightMs: openingPreflightMs, ...openingTiming } },
               { revision: openingRevision },
               openingStreamState,
             );
@@ -1243,6 +1169,14 @@ export async function POST(request: NextRequest) {
       profile: resumeProfile,
       segmentation: resumeSegmentation,
     });
+    // State transitions are server decisions, based on the configured round contract.
+    // Skipped turns never consume the candidate's substantive question quota.
+    const {
+      substantiveAnswers: answersThisRound,
+      skippedTurns: skippedTurnsThisRound,
+    } = countRoundProgress(messages, currentRound);
+    const questionQuota = activeRole ? ROUND_QUESTION_QUOTA[activeRole] : SINGLE_ROUND_QUESTION_QUOTA;
+
     const currentLedger = parseInterviewFactLedger(session.facts_ledger);
     const latestQuestionBeforeAnswer = [...messages].reverse().find((message) => message.role === 'interviewer')?.content || '';
     const currentQuestionClassification = latestQuestionBeforeAnswer
@@ -1259,7 +1193,7 @@ export async function POST(request: NextRequest) {
         )
       : null;
     // If the client skipped waiting on /api/interview/turn-plan for latency,
-    // compute the deterministic turn plan in-memory right here (< 1 ms).
+    // compute the progressive turn plan in-memory right here (< 1 ms).
     const effectiveTurnPlan = verifiedTurnPlan
       || (isCandidateAnswerTurn && answer
         ? createInterviewTurnPlan({
@@ -1267,8 +1201,19 @@ export async function POST(request: NextRequest) {
             ledger: currentLedger,
             previousQuestion: latestQuestionBeforeAnswer,
             answer: String(answer),
+            roundProgress: {
+              answersThisRound,
+              questionQuota,
+              roundRole: activeRole,
+              interviewType: session.interview_type,
+            },
           })
         : null);
+    const effectiveVoiceStyle = resolveEffectiveInterviewerVoiceStyle(
+      activeInterviewer,
+      companyVoice,
+      activeRole,
+    );
     const interviewerTurnNumber = messages.filter((m) => m.role === 'interviewer').length + 1;
     const recentOpeners = extractRecentInterviewerOpeners(messages, language);
     const segmentBlock = persistedDigest ? '' : buildSegmentationBlock(resumeSegmentation, language);
@@ -1279,27 +1224,29 @@ export async function POST(request: NextRequest) {
       currentDimension: currentQuestionClassification?.dimension,
       currentAnswer: isCandidateAnswerTurn ? String(answer || '') : null,
     });
-    const systemPrompt = buildSystemPrompt(
-      session.interview_type,
-      session.job_description || '',
+    const systemPrompt = buildInterviewSystemPrompt({
+      interviewType: session.interview_type,
+      jobDescription: session.job_description || '',
       language,
-      activeInterviewer,
-      isSwitchNext,
-      activeRole,
+      interviewer: activeInterviewer,
+      isNewInterviewer: isSwitchNext,
+      roundRole: activeRole,
       isLastRound,
       dnaBlock,
       segmentBlock,
       memoryBlock,
-      companyVoice.style,
-      {
+      voiceStyle: effectiveVoiceStyle,
+      voiceCraftOptions: {
         turnNumber: interviewerTurnNumber,
         sessionSeed: session.session_seed,
         recentOpeners,
         planAction: effectiveTurnPlan?.action ?? null,
+        planStage: effectiveTurnPlan?.stage ?? null,
+        planDepth: effectiveTurnPlan?.depth ?? null,
       },
-    );
+    });
 
-    // 构建 LLM 消息历史（保留最近 30 条，控制上下文）
+    // 构建 LLM 消息历史（保留最近 18 条，覆盖完整单轮对话确保前后逻辑连贯）
     const llmMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       { role: 'system', content: systemPrompt },
     ];
@@ -1311,11 +1258,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 全量已问问题清单：历史窗口可能截断早期对话，显式列出防止重复提问
-    const askedQuestions = messages
-      .filter((m) => m.role === 'interviewer')
-      .map((m, i) => `${i + 1}. ${m.content}`)
-      .join('\n');
+    // 已问问题清单：防止重复提问或换壳重问
     const boundedAskedQuestions = messages
       .filter((m) => m.role === 'interviewer')
       .slice(-10)
@@ -1323,18 +1266,11 @@ export async function POST(request: NextRequest) {
       .filter(Boolean)
       .join('\n');
     const noRepeatNote = language === 'en'
-      ? `\n\nQuestions already asked (including previous rounds). Do NOT repeat them or re-ask the same topic in different wording — but you MAY probe details the candidate just mentioned:\n${boundedAskedQuestions}`
-      : `\n\n【已问过的问题（含之前轮次）】禁止重复提问或换种说法重问同一主题；但可以针对候选人刚才回答中未展开的细节追问：\n${boundedAskedQuestions}`;
+      ? `\n\nQuestions already asked (including previous rounds). Do NOT repeat them or re-ask the exact same point in different words, though you should probe one layer deeper on details the candidate just shared:\n${boundedAskedQuestions}`
+      : `\n\n【已问过的问题（含之前轮次）】禁止重复提问或换种说法重问已经答清楚的点；但可以顺着候选人刚才回答里未展开的细节继续往深追问：\n${boundedAskedQuestions}`;
     const recentQuestions = await recentQuestionsPromise;
     const historicalQuestionNote = buildQuestionHistoryNote(recentQuestions, language);
 
-    // State transitions are server decisions, based on the configured round contract.
-    // Skipped turns never consume the candidate's substantive question quota.
-    const {
-      substantiveAnswers: answersThisRound,
-      skippedTurns: skippedTurnsThisRound,
-    } = countRoundProgress(messages, currentRound);
-    const questionQuota = activeRole ? ROUND_QUESTION_QUOTA[activeRole] : QUESTIONS_PER_ROUND + 1;
     const previousAnswersThisRound = isCandidateAnswerTurn
       ? messages
         .filter((m) => m.role === 'candidate' && m.round === currentRound && !isSkippedCandidateMessage(m.content))
@@ -1365,7 +1301,7 @@ export async function POST(request: NextRequest) {
           : '服务端现在将结束本阶段。不要再提出新问题，只输出一到两句候选人可听到的自然收尾语。禁止使用方括号标记、评分或录用结论。')
       : '';
 
-    // 防御：switchNext 正常只在上轮 [ROUND_END] 后触发（轮次已推进）；若本轮面试官已开过场
+    // 防御：switchNext 正常只在上轮结束后触发（轮次已推进）；若本轮面试官已开过场
     // （异常时序/重试），用"继续"文案避免重复自我介绍与重复提问
     const hasOpeningThisRound = messages.some((m) => m.role === 'interviewer' && m.round === currentRound);
     llmMessages.push({
@@ -1373,20 +1309,20 @@ export async function POST(request: NextRequest) {
       content: isSwitchNext
         ? (hasOpeningThisRound
             ? (language === 'en'
-                ? 'Continue the interview — ask your next question (you have already introduced yourself).'
-                : '请继续面试，提出你的下一个问题（你已做过自我介绍，不要重复）。')
+                ? 'Continue the interview naturally with your next question (you have already introduced yourself).'
+                : '请自然继续本轮面试，提出你的下一个问题（你已做过自我介绍，不要重复）。')
             : (language === 'en'
-                ? 'The previous round is over. You are the new interviewer for this round — begin now. This round has just started; do NOT output any control markers yet.'
-                : '上一轮已结束，你是本轮新接手的面试官，请开始。本轮刚刚开始，不要输出任何控制标记。')) + noRepeatNote + historicalQuestionNote
+                ? 'The previous round just finished. You are the new interviewer stepping in for this round. Greet the candidate warmly, briefly acknowledge the handoff without evaluating earlier answers, and open your round with an easy-to-enter Stage-1 question.'
+                : '上一轮刚刚结束，你是本轮新接手的面试官。请自然打个招呼报出名字，简短承接一下进入新的一轮（不做评价），再提出一个容易展开的开场问题。')) + noRepeatNote + historicalQuestionNote
         : isTimeout
           ? closeNote
           : isSkipQuestion
             ? (language === 'en'
-                ? 'The candidate chose to skip the previous question. Do NOT comment on the skip and do NOT follow up on that topic — pivot immediately to a brand-new angle for this round and ask your next question.'
-                : '候选人选择跳过刚才这道题。不要评价或提及“跳过”，也不要继续追问刚才的话题——直接干脆地切入本轮的下一个全新考察点并提出新问题。') + noRepeatNote + historicalQuestionNote + closeNote
+                ? 'The candidate chose to skip the previous question. Do not comment on the skip and do not revisit that topic. Smoothly move to a fresh, approachable angle for this round and ask one clear question.'
+                : '候选人选择跳过刚才这个问题。不要点评或提及跳过，也不要回到刚才的话题，自然切入本轮一个全新的考察角度，先从好开口的具体情境问起。') + noRepeatNote + historicalQuestionNote + closeNote
             : (language === 'en'
-                ? 'The candidate has answered. Continue in character: probe deeper or ask your next question. Do NOT evaluate the answer.'
-                : '候选人已回答。请以你的人设继续面试：追问细节或提出下一个问题。不要评价回答。') + noRepeatNote + historicalQuestionNote + closeNote,
+                ? 'The candidate just finished answering. Respond like a real interviewer: briefly pick up one concrete detail from what they said (without praising or grading), then ask your next logical question following the turn plan.'
+                : '候选人刚回答完。请像真人面试官一样先用半句平实的话接住对方刚才提到的具体内容（不评价不夸奖），再严格按本轮规划顺理成章提出下一个递进问题。') + noRepeatNote + historicalQuestionNote + closeNote,
     });
     if (effectiveTurnPlan) {
       llmMessages[llmMessages.length - 1].content += buildInterviewTurnPlanPrompt(effectiveTurnPlan, language);
@@ -1416,7 +1352,7 @@ export async function POST(request: NextRequest) {
               activeRole,
               language,
               sessionInterviewers,
-              companyVoice,
+              { style: effectiveVoiceStyle, source: companyVoice.source },
               session.session_seed,
             );
             if (isSwitchNext) {
@@ -1438,7 +1374,7 @@ export async function POST(request: NextRequest) {
               action: turnAction,
               timedOut: isTimeout,
               earlyExit,
-              voiceStyle: companyVoice.style,
+              voiceStyle: effectiveVoiceStyle,
               sessionSeed: session.session_seed,
             });
             sendSseEvent(controller, encoder, 'interviewer.delta', { content: fullContent }, { requestId: clientRequestId, revision: currentRevision }, continuationStreamState);
@@ -1589,8 +1525,14 @@ export async function POST(request: NextRequest) {
             latestInterviewer?.role === 'interviewer' && latestInterviewer.questionHash
               ? {
                   question: latestInterviewer.content,
-                  intentKey: latestQuestionClassification?.intentKey,
-                  dimension: latestQuestionClassification?.dimension,
+                  intentKey: effectiveTurnPlan?.intentKey || latestQuestionClassification?.intentKey,
+                  dimension: effectiveTurnPlan?.dimension || latestQuestionClassification?.dimension,
+                  threadAction: isSkipQuestion
+                    ? 'skip'
+                    : isSwitchNext
+                      ? 'opening'
+                      : effectiveTurnPlan?.action ?? 'probe',
+                  depth: effectiveTurnPlan?.depth ?? (isSwitchNext || isSkipQuestion ? 1 : undefined),
                 }
               : {},
           );

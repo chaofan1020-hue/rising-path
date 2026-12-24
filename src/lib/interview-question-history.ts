@@ -111,6 +111,38 @@ export async function getRecentInterviewQuestions(
   return result;
 }
 
+export async function getRecentInterviewOpenings(
+  client: SupabaseClient,
+  userId: string,
+  limit = 5,
+): Promise<string[]> {
+  const { data, error } = await client
+    .from('interview_sessions')
+    .select('id, messages')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(Math.max(limit * 2, 8));
+
+  if (error || !data) return [];
+
+  const rows = data as Array<{ id: number; messages: InterviewQuestionMessage[] | null }>;
+  const openings: string[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const firstInterviewer = (row.messages || []).find(
+      (msg) => msg.role === 'interviewer' && typeof msg.content === 'string' && msg.content.trim(),
+    );
+    const text = firstInterviewer?.content?.trim();
+    if (!text) continue;
+    const normalized = normalizeInterviewQuestion(text);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    openings.push(text.slice(0, 140));
+    if (openings.length >= limit) break;
+  }
+  return openings;
+}
+
 export function buildQuestionHistoryNote(
   questions: string[],
   language: string,

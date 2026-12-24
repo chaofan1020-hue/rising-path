@@ -94,6 +94,7 @@
     "test:interview-context-memory": "tsx scripts/test-interview-context-memory.ts",
     "test:interview-turn-commit": "tsx scripts/test-interview-turn-commit.ts",
     "test:interview-turn-plan": "tsx scripts/test-interview-turn-plan.ts",
+    "test:interview-dialogue-realism": "tsx scripts/test-interview-dialogue-realism.ts",
     "test:interview-round-flow": "tsx scripts/test-interview-round-flow.ts",
     "test:interview-answer-quality": "tsx scripts/test-interview-answer-quality.ts",
     "test:interview-asr-client": "tsx scripts/test-interview-asr-client.ts",

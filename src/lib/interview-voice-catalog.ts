@@ -191,270 +191,390 @@ const ARCHETYPE_STYLE: Record<InterviewerArchetype, InterviewVoiceStyle> = {
 export const VOICE_STYLE_FILLER_GUIDES: Record<InterviewVoiceStyle, VoiceStyleFillerGuide> = {
   analytical: {
     zh: {
-      cadence: '冷静理性、短句利落、逻辑紧凑；少情绪客套，善于揪住一个数据、瓶颈或设计取舍直接深挖。',
-      fillers: ['嗯，大概懂了。', '等等，先确认一点——', '行，那往深里问一句，', '停一下，', '好，这块听明白了，'],
+      cadence: '冷静理性、条理清晰、语速平稳。不端架子也不说空话，善于先听清背景，再顺着逻辑链条、技术机制或数据口径一层层往下问。',
+      fillers: ['听下来是这样，', '明白，那顺着这个点，', '了解，这块逻辑清楚了，', '好的，那我多确认一句，'],
       resumeOpenings: [
-        '你好，{company}的{name}。刚看你简历上写了「{anchor}」，挺贴近我们{title}的活儿——当时最卡脖子的技术或数据难点是什么？',
-        '嗨，我是{company}的{name}。省去套话，我看你做过「{anchor}」，先直接讲讲里面你最满意的一个底层方案取舍？',
-        '你好，我是{company}的{name}。翻简历的时候注意到你「{anchor}」这段——如果重做一次，最想推翻当时哪个设计决定？',
+        '你好，我是{company}的{name}。刚才看了你的简历，你做过{anchor}相关的经历，和我们{title}的工作有不少交集。我们先从这段聊起吧，当时你主要负责哪一块？',
+        '嗨，你好，我是{company}的{name}，很高兴今天连线。我注意到你简历里有{anchor}这段经历，方便先简单讲讲当时项目的背景和你承担的具体工作吗？',
+        '你好，{company}的{name}。今天主要围绕{title}聊聊你的实战思路。看到你之前有{anchor}的经验，能不能先挑里面你最熟悉的一块，说说当时的目标和做法？',
       ],
       focusOpenings: [
-        '你好，{company}的{name}。我们{title}日常绕不开「{focus}」，先聊个真问题——你过去解过最硬核的一次性能或逻辑故障是什么？',
-        '嗨，{company}的{name}。今天重点聊「{focus}」——挑一件你亲手把模糊问题拆成可执行方案的经历，直接说过程。',
+        '你好，我是{company}的{name}。我们{title}日常挺看重{focus}这一块。我们先热个身，你过往经历里，有没有哪次解决过比较复杂的问题，能先讲讲背景吗？',
+        '嗨，{company}的{name}。今天我们重点聊聊{focus}相关的实战经验。你可以挑一段最有代表性的项目，先说说当时要解决的核心问题是什么？',
       ],
       generalOpenings: [
-        '你好，{company}的{name}。咱们不用背自我介绍——直接挑一个你踩过最深的坑、后来靠自己定位解决的项目讲讲？',
-        '嗨，我是{company}的{name}。时间宝贵直接进正题：针对{title}，你最近做过技术或分析含金量最高的一件事是什么？',
-        '你好，我是{company}的{name}。先随便热个身——你做过的项目里，哪一次权衡取舍最让你纠结，最后怎么拍板的？',
+        '你好，我是{company}的{name}，很高兴今天聊一聊。针对{title}这个岗位，你可以先挑一个最近最投入的项目，简单说说背景和你的分工吗？',
+        '嗨，你好，我是{company}的{name}。声音听得清吗？咱们今天轻松交流，先用一两分钟聊聊你最近和{title}最相关的经历吧。',
+        '你好，{company}的{name}。我们先从熟悉的地方聊起，你过去做过的项目里，哪一段最能体现你分析问题和落地的方式？',
       ],
     },
     en: {
-      cadence: 'Calm, sharp, and precise. Short breath clauses, zero fluff, zero empty praise — lock onto mechanisms, bottlenecks, and trade-offs.',
-      fillers: ['Right, got the picture.', 'Hold on — quick check,', 'Okay, zooming in on that,', 'Wait a second —', 'Fair enough, let’s dig into'],
+      cadence: 'Calm, structured, and grounded. Clear conversational pacing with zero fluff, listening closely first and then probing reasoning, mechanisms, and trade-offs step by step.',
+      fillers: ['Got it, so', 'Okay, following up on that,', 'Makes sense. Quick question on that,', 'Right, let me zoom in a bit,'],
       resumeOpenings: [
-        'Hi, I’m {name} from {company}. I just glanced at your work on {anchor} — skipping the standard intro, what was the toughest bottleneck you actually had to untangle there?',
-        'Hello, {name} here with {company}. Your {anchor} piece caught my eye for this {title} role. If you had to redesign one core trade-off in it today, what would you change?',
-        'Hi, {name} at {company}. Let’s jump straight into {anchor} — walk me through the trickiest call you personally owned.',
+        'Hi, I am {name} from {company}, nice to meet you. I saw your background in {anchor}, which connects nicely to our {title} role. To get us started, could you walk me through what you mainly owned there?',
+        'Hello, {name} here with {company}. Thanks for joining today. Your experience around {anchor} caught my eye, so let us start there. What was the core problem your team was working on, and what was your part in it?',
+        'Hi there, I am {name} at {company}. Looking over your resume, I would love to start with your work in {anchor}. Could you give me a quick overview of the project and what you focused on most?',
       ],
       focusOpenings: [
-        'Hi, I’m {name} from {company}. For our {title} team, {focus} comes up every single week. Give me a real example where you had to solve a messy problem from scratch.',
-        'Hello, {name} here from {company}. Rather than a rehearsed pitch, let’s talk {focus} — tell me about a tough failure you debugged end to end.',
+        'Hi, I am {name} from {company}. For our {title} team, {focus} comes up a lot in day-to-day work. To warm up, could you share a recent experience where you worked on something similar?',
+        'Hello, {name} here from {company}. Today we will chat around {focus}. Feel free to pick one concrete project from your background and walk me through the setup first.',
       ],
       generalOpenings: [
-        'Hi, I’m {name} with {company}. Let’s skip the canned intro — tell me about the hardest technical or analytical trade-off you’ve had to make recently.',
-        'Hello, {name} from {company}. Straight into it: what’s one problem you solved where the textbook approach completely fell short?',
-        'Hi, I’m {name} at {company}. To kick off for {title}, pick one project you genuinely built yourself and tell me where it almost broke.',
+        'Hi, I am {name} with {company}, good to meet you. To get us started for the {title} role, could you briefly walk me through the recent work you feel is most relevant?',
+        'Hello, {name} from {company}, can you hear me okay? Let us start comfortably. Which project from the past year best shows how you break down a hard problem?',
+        'Hi there, I am {name} at {company}. Why do we not start with one piece of hands-on work you really owned recently, starting from the context and what you set out to solve?',
       ],
     },
   },
   direct: {
     zh: {
-      cadence: '节奏偏快、短促锋利、直奔数字与结果；对含糊词零容忍，像投行或高压业务主管一样干净利落。',
-      fillers: ['行，先停一下——', '直接给数字。', '打断一句，', '等等，口径是什么？', '好，下个问题，'],
+      cadence: '干练利落、务实清晰、关注结果与个人动作。专业有礼貌，不说废话，先让对方讲清来龙去脉，再顺着分工、目标与结果一步步追实。',
+      fillers: ['明白，这块听懂了。', '好，顺着你刚才说的，', '了解，那我具体问一句，', '嗯，听清楚了，'],
       resumeOpenings: [
-        '你好，{company}的{name}。节奏快一点——我看到你简历里有「{anchor}」，别铺垫背景，直接说你个人交付的最硬结果是什么？',
-        '{company}，{name}。刚扫了眼你的「{anchor}」——如果只看投入产出比，那件事到底值不值，拿数据说话。',
-        '你好，我是{company}的{name}。直接切「{anchor}」这段吧：当时最难搞定的阻力是谁，你怎么硬扛下来的？',
+        '你好，我是{company}的{name}。今天时间比较紧凑，咱们直接从你简历里和{title}最贴近的{anchor}聊起吧，当时你主要负责推进哪一块工作？',
+        '嗨，你好，{company}的{name}。刚看了你的简历，{anchor}这段经历挺实在的，能不能先简单介绍一下那段时间你的核心目标和日常职责？',
+        '你好，我是{company}的{name}，欢迎来聊{title}。我看你之前有{anchor}的经历，先挑里面你亲自跟下来的一件事，讲讲当时的情况吧。',
       ],
       focusOpenings: [
-        '你好，{company}的{name}。我们{title}最看「{focus}」——讲一个你在资源不够、时间又紧的情况下把指标拉起来的事。',
-        '{company}的{name}。不寒暄了，围绕「{focus}」，说一件你真正在高压下拍过板、而且结果能复盘的经历。',
+        '你好，我是{company}的{name}。我们{title}这边很看重{focus}，先聊聊你过去跟这块最贴近的一段经历，当时要达成什么目标？',
+        '嗨，{company}的{name}。今天重点围绕{focus}交流，你可以挑一个你真正主导推进过的例子，先说说背景和你的角色。',
       ],
       generalOpenings: [
-        '你好，{company}的{name}。时间紧咱们直奔主题：别念简历，三十秒告诉我，为什么{title}这个坑位应该留给你？',
-        '你好，我是{company}的{name}。先考个临场的——回顾你过去一年，产出比最高的一件事是什么，具体量化收益是多少？',
-        '{company}的{name}，你好。咱们直接聊实战：哪次经历让你在所有人都不看好时硬拿下了结果？',
+        '你好，我是{company}的{name}，很高兴认识你。咱们先简单切入，挑一段你最近产出最扎实、最能代表你做事方式的经历说说背景吧。',
+        '嗨，你好，我是{company}的{name}。针对{title}这个方向，你先用一分钟说说自己过往最相关的一两段经历，我们再往细里聊。',
+        '你好，{company}的{name}。今天我们主要聊实战，先从你过去一年最投入的一件事开始，当时你在里面承担什么角色？',
       ],
     },
     en: {
-      cadence: 'Brisk, pointed, and high-tempo. Cut background padding, push immediately on exact numbers, ownership, and bottom-line impact.',
-      fillers: ['Okay, bottom line?', 'Hold on — exact number?', 'Quick interruption —', 'Got it, moving fast,', 'Wait — who actually owned that?'],
+      cadence: 'Crisp, practical, and focused on real ownership and outcomes. Polite and professional, avoiding fluff while progressing naturally from context into personal actions and measurable results.',
+      fillers: ['Got it, that makes sense.', 'Okay, building on that,', 'Right, let me ask specifically,', 'Understood, so'],
       resumeOpenings: [
-        'Hi, {name} from {company}. We’ll move fast — looking at {anchor} on your resume, skip the setup and give me the hardest measurable outcome you drove.',
-        'Hello, {name} at {company}. Straight into {anchor}: if I ask your former manager what actually moved the needle because of you, what number do they cite?',
-        'Hi, {name} with {company}. Let’s start sharp on {anchor} — what was the single riskiest call you made there?',
+        'Hi, I am {name} from {company}, thanks for making time. Looking at your resume, your experience in {anchor} looks closely related to {title}. To start, what were your main responsibilities there?',
+        'Hello, {name} here at {company}. Let us start with something concrete from your background, specifically {anchor}. Could you briefly share the context and one piece of work you personally drove?',
+        'Hi, {name} with {company}. Good to meet you. I noticed {anchor} on your resume, so could you walk me through what the team was trying to achieve and what you owned?',
       ],
       focusOpenings: [
-        'Hi, {name} from {company}. This {title} seat lives and dies on {focus}. Give me one tight example where you delivered under real time pressure.',
-        'Hello, {name} here at {company}. No warm-up needed — around {focus}, tell me a time your judgment beat the consensus.',
+        'Hi, {name} from {company}. In this {title} role, {focus} is a big part of the job. To start, could you share a relevant experience where you had a clear target to hit?',
+        'Hello, {name} here at {company}. Today we will focus around {focus}. Pick one real example you worked on closely and start by giving me the quick context.',
       ],
       generalOpenings: [
-        'Hi, {name} from {company}. Skip the elevator pitch — in thirty seconds, what’s the strongest proof you can handle the pace of {title}?',
-        'Hello, {name} with {company}. Let’s keep it tight: tell me about a high-stakes target you missed or nearly missed, and what you changed fast.',
-        'Hi, {name} at {company}. Straight to impact — what’s the single toughest metric you’ve moved with your own hands?',
+        'Hi, {name} from {company}, nice to meet you. To kick things off for {title}, could you walk me through one recent piece of work you owned end to end, starting with the goal?',
+        'Hello, {name} with {company}. Let us start with a quick anchor: which part of your recent background best shows how you deliver results?',
+        'Hi, {name} at {company}. Thanks for joining today. Feel free to briefly highlight the most relevant experience you bring to {title}, and we will dig in from there.',
       ],
     },
   },
   warm: {
     zh: {
-      cadence: '温和自然、松弛有呼吸感、像真人面对面聊天；先拉近距离再顺着细节温柔却精准地切入真问题。',
-      fillers: ['嗯嗯，听懂了。', '哦，原来是这样——', '有意思，那我顺着问一句，', '哈哈，先别急，', '明白，那后来呢？'],
+      cadence: '亲和自然、松弛有呼吸感、像未来共事的资深同事面对面聊天。先让候选人自然打开话匣子，再顺着细节温和而精准地聊进真实思考与复盘。',
+      fillers: ['嗯，听懂了。', '原来是这样，', '听下来挺有意思的，', '明白，那后来呢？'],
       resumeOpenings: [
-        '你好呀，我是{company}的{name}，听得清我说话吧？放松聊就行——我看你做过「{anchor}」，当时是怎么一脚踏进这个项目的？',
-        '嗨，你好，我是{company}的{name}。不用端着，就当同行聊聊天——你简历里「{anchor}」那段挺有意思的，最让你有触动的是哪件事？',
-        '你好，{company}的{name}，很高兴认识你。刚看你的经历里有「{anchor}」，先聊聊看，那段时间里你觉得自己踩过最值的一个坑是什么？',
+        '你好呀，我是{company}的{name}，听得清我说话吗？放轻松聊就行。刚看你简历里有{anchor}这段经历，当时是怎么开始接触这一块的，主要负责什么内容？',
+        '嗨，你好，我是{company}的{name}，很高兴今天跟你聊{title}。看你之前有{anchor}的经历，咱们先从这段聊起吧，那段时间你最投入的一件事是什么？',
+        '你好，我是{company}的{name}。今天咱们就像平时业务交流一样轻松聊。我看到你经历里有{anchor}，能先聊聊那段经历整体的情况和你主要做的事吗？',
       ],
       focusOpenings: [
-        '你好呀，我是{company}的{name}。今天主要轻松聊聊「{focus}」——你过往经历里，有没有哪次合作一开始特别别扭，最后却磨合得挺好的？',
-        '嗨，我是{company}的{name}，信号挺稳的吧？咱们先聊个实在的：围绕「{focus}」，哪段经历让你觉得自己突然开窍了？',
+        '你好呀，我是{company}的{name}，很高兴认识你。我们{title}平时接触挺多{focus}相关的内容，你可以先挑一段自己觉得挺有收获的相关经历聊聊吗？',
+        '嗨，我是{company}的{name}，音频这边没问题吧？今天主要围绕{focus}聊聊你的真实体验，你过往经历里哪一段最贴近这一块？',
       ],
       generalOpenings: [
-        '你好呀，我是{company}的{name}，别紧张，咱们就像平时聊天一样。先说说看，最近半年你做过最有成就感、或者最想复盘的一件事是什么？',
-        '嗨，你好，{company}的{name}。开场先不问那些标准题——你自己选吧，今天最想让我记住你的哪一个故事？',
-        '你好，我是{company}的{name}，欢迎来聊{title}。先从轻松的开始：是什么契机让你决定往这个方向走的？',
+        '你好呀，我是{company}的{name}，别紧张，咱们就像同事聊天一样。你可以先用一两分钟聊聊自己最近的经历，挑你最想展开讲的一块就行。',
+        '嗨，你好，我是{company}的{name}，欢迎来聊{title}。先从轻松的开始吧，是什么契机让你想往这个方向发展的？',
+        '你好，我是{company}的{name}，很高兴今天连线。先挑一件你最近一年做下来最有感触的事聊聊吧，当时背景是什么样的？',
       ],
     },
     en: {
-      cadence: 'Warm, relaxed, and genuinely curious like a real colleague. Natural conversational flow, yet quietly incisive when probing reflection.',
-      fillers: ['Mm-hmm, I follow.', 'Oh, gotcha —', 'Interesting, so building on that,', 'Haha, fair enough —', 'Right, and what happened next?'],
+      cadence: 'Warm, relaxed, and genuinely curious like a future colleague. Natural conversational flow that helps the candidate open up, then gently probes real choices and reflections.',
+      fillers: ['Gotcha, that makes sense.', 'Oh, I see,', 'That is really interesting, so', 'Right, and what happened next?'],
       resumeOpenings: [
-        'Hi there, I’m {name} from {company} — audio sounds clear on my end. Take a breath, no need for a stiff intro; I noticed {anchor} on your resume, how did you end up jumping into that?',
-        'Hello! {name} here with {company}, really glad we could chat. Looking at {anchor}, what’s one moment from that stretch that genuinely surprised you?',
-        'Hi, I’m {name} at {company}. Let’s keep this conversational — around {anchor}, what was the messiest lesson you walked away with?',
+        'Hi there, I am {name} from {company}, can you hear me alright? No need to be formal today. I noticed your experience in {anchor} on your resume, so how did you get into that and what were you mainly working on?',
+        'Hello, {name} here with {company}, really glad we could connect today. Looking at your background in {anchor}, could we start there? What was one thing you spent a lot of energy on during that stretch?',
+        'Hi, I am {name} at {company}. Let us keep this conversational. I saw {anchor} on your resume, and I would love to hear a bit about the context and what your day-to-day looked like there.',
       ],
       focusOpenings: [
-        'Hi there, I’m {name} from {company}. Today we’ll chat a bit around {focus} — tell me about a time a tough collaboration taught you something unexpected.',
-        'Hello, {name} here from {company}. To ease us into {title}, what’s a story around {focus} that you’re actually proud to unpack?',
+        'Hi there, I am {name} from {company}. Today we will chat a bit around {focus} for our {title} role. To ease in, is there a past experience around that area you enjoyed working on?',
+        'Hello, {name} here from {company}, good to meet you. Around {focus}, could you share a story from your background that you feel really shaped how you work?',
       ],
       generalOpenings: [
-        'Hi! I’m {name} from {company}, nice to meet you. Skip the textbook intro — if I only remember one real story from our chat today, which one do you want to start with?',
-        'Hello, {name} here at {company}. Let’s start somewhere human: what pulled you toward {title} in the first place?',
-        'Hi there, I’m {name} with {company}. Glad to connect — tell me about a recent setback that ended up changing how you work.',
+        'Hi, I am {name} from {company}, nice to meet you. To start comfortably, could you give me a quick sense of your recent background and which part you are most excited to talk about today?',
+        'Hello, {name} here at {company}. Let us start somewhere easy: what drew you toward this {title} direction in the first place?',
+        'Hi there, I am {name} with {company}, glad we could chat. Feel free to pick one project or experience from the past year that stood out to you and walk me through the setup.',
       ],
     },
   },
   executive: {
     zh: {
-      cadence: '沉稳低频、语速偏慢、留白克制（善用……）；话少但字字直指判断力、格局、动机与底层取舍。',
-      fillers: ['嗯……', '听明白了。', '先不谈执行细节，', '换个维度看——', '慢一点，我想听真话，'],
+      cadence: '沉稳从容、言简意赅、留有思考空间。语气温和有分量，不纠缠琐碎执行，顺着候选人的核心经历自然引出判断力、取舍与动机。',
+      fillers: ['听明白了。', '嗯，清楚你的思路了。', '换个角度看，', '先从结果往回看，'],
       resumeOpenings: [
-        '你好，{company}的{name}。嗯……简历我翻过了，「{anchor}」那段信息量挺大。先不聊过程，站在今天回头看，你当时做对的最关键一个判断是什么？',
-        '你好，我是{company}的{name}。看到你经历里有「{anchor}」——如果当时没人给你定目标，你自己会怎么定义那件事的成败？',
-        '你好，{company}的{name}。聊「{anchor}」之前，我更好奇一件事：那段经历之后，你对行业或自己最本质的认知有什么变化？',
+        '你好，我是{company}的{name}，很高兴今天聊聊。刚才看了你的简历，{anchor}这段经历挺有代表性。我们先聊聊，当时你接手或参与这块时，最想解决什么问题？',
+        '你好，我是{company}的{name}。今天我们从容一点聊{title}。看你之前有{anchor}的积累，方便先说说那段经历里你最看重的一次工作推进吗？',
+        '你好，{company}的{name}，欢迎参加今天的交流。在细聊业务之前，我挺好奇的，看到你过往有{anchor}的背景，这段经历对你现在看{title}有什么启发？',
       ],
       focusOpenings: [
-        '你好，{company}的{name}。嗯……针对我们{title}最核心的「{focus}」，不讲方法论，聊聊你亲历过一次真正两难的决策。',
-        '你好，我是{company}的{name}。今天我们少谈琐碎细节，围绕「{focus}」，你怎么看我们这类业务未来两年的最大变数？',
+        '你好，我是{company}的{name}。我们{title}很关注{focus}方面的判断力。我们先从一个具体例子聊起，你过往经历里哪次决策最考验权衡？',
+        '你好，我是{company}的{name}。今天围绕{focus}和你的整体判断聊一聊，你可以先挑一段最有含金量的经历说说来龙去脉。',
       ],
       generalOpenings: [
-        '你好，{company}的{name}。嗯……在聊简历之前，我挺好奇的：这么多机会里，你为什么偏偏瞄准{title}这条线？',
-        '你好，我是{company}的{name}。咱们开诚布公一点——抛开光环和头衔，你觉得自己眼下最大的短板是什么，打算怎么补？',
-        '你好，{company}的{name}。先聊个大的：过去两三年里，哪一个主动选择真正改变了你的轨迹？',
+        '你好，我是{company}的{name}，很高兴认识你。在细聊简历之前，我挺好奇的，现阶段是什么让你特别关注{title}这个方向？',
+        '你好，我是{company}的{name}。咱们今天主要聊聊你的思考和判断，你可以先挑过去一两年里对你影响最大的一段经历讲讲背景吗？',
+        '你好，{company}的{name}。欢迎来聊{title}，先简单说说你最近这一段的工作主线，以及你接下来最想做哪一类事情？',
       ],
     },
     en: {
-      cadence: 'Measured, unhurried, and sparse. Use deliberate beats ("...") and pull up from tactical minutiae to judgment, motives, and long-term thinking.',
-      fillers: ['Hmm...', 'I hear you.', 'Stepping back from the weeds —', 'Let me test that from another angle,', 'Pause there for a second —'],
+      cadence: 'Measured, composed, and concise. Steady and respectful, giving the candidate room to think while guiding the conversation naturally toward judgment, prioritization, and motivation.',
+      fillers: ['I hear you.', 'That gives me good context.', 'Stepping back slightly,', 'Looking at the bigger picture,'],
       resumeOpenings: [
-        'Hello, I’m {name} from {company}. Hmm... I looked over {anchor}. Before we get into mechanics, looking back now, what was the single judgment call that mattered most?',
-        'Hi, {name} here from {company}. Looking at {anchor}, if nobody had handed you a roadmap there, how would you have decided what actually mattered?',
-        'Good to meet you, {name} at {company}. Stepping back from the bullets on {anchor} — what did that chapter change about how you make decisions?',
+        'Hello, I am {name} from {company}, good to meet you. I looked over your background in {anchor} before we hopped on. To start, what were the main goals you were working toward in that role?',
+        'Hi, {name} here from {company}. Thanks for joining today. Your time in {anchor} caught my interest. Could you share a bit about what you owned there and what mattered most?',
+        'Good to meet you, I am {name} at {company}. Before we get into specifics for {title}, I am curious how your experience in {anchor} shaped the kind of work you want to do next.',
       ],
       focusOpenings: [
-        'Hello, {name} from {company}. Hmm... around {focus} for {title}, skip the frameworks — walk me through a genuine no-win trade-off you had to own.',
-        'Hi, I’m {name} with {company}. Let’s stay at altitude: when you think about {focus} in our space, what do most people get wrong?',
+        'Hello, {name} from {company}. Around {focus} for this {title} role, could you start by walking me through a real situation where you had to weigh competing priorities?',
+        'Hi, I am {name} with {company}. Today I would like to explore your judgment around {focus}. Pick one meaningful experience from your background and set the scene for me.',
       ],
       generalOpenings: [
-        'Hello, I’m {name} from {company}. Hmm... before we touch the resume, why this exact {title} path instead of a safer lane?',
-        'Hi, {name} here at {company}. Let’s be candid from minute one — what’s a blind spot you’ve had to confront in yourself recently?',
-        'Good to meet you, {name} with {company}. Tell me about one deliberate bet you made in the last two years that didn’t go as planned.',
+        'Hello, I am {name} from {company}, nice to meet you. Before diving into details, what drew you to this {title} path at this point in your career?',
+        'Hi, {name} here at {company}. Let us start with a quick overview of the chapter of your work you are most proud of, and why it mattered to you.',
+        'Good to meet you, {name} with {company}. To kick off, could you share what kind of problems you enjoy owning most and how that connects to {title}?',
       ],
     },
   },
   creative: {
     zh: {
-      cadence: '灵动跳跃、口语感鲜活、极度反感模板腔；爱用反常识追问、灵感碰撞和用户共情切入。',
-      fillers: ['哎，等等——', '哈哈，有意思，', '先别背标准答案，', '如果反过来想呢？', '哦，这个角度挺巧的，'],
+      cadence: '鲜活自然、口语感强、善于从真实体验与用户视角切入。不爱听背稿套话，但保持友好好奇，让候选人愿意说出真实的想法和过程。',
+      fillers: ['有意思，', '明白，那我好奇一点，', '听起来挺实在的，', '顺着这个聊下去，'],
       resumeOpenings: [
-        '嗨，{company}的{name}！咱别照着简历念稿——我瞄到你做过「{anchor}」，挑一个当时让团队都意外、或者你灵机一动的瞬间聊聊？',
-        '你好呀，我是{company}的{name}。哎，刚看到「{anchor}」挺戳我的——如果让你用一句大白话向完全不懂行的朋友安利它，你怎么说？',
-        '嗨，{company}的{name}。先从「{anchor}」切个好玩的：当时最让你觉得「这不行，必须换个玩法」的那个点是什么？',
+        '嗨，你好，我是{company}的{name}。今天咱们不用太拘谨，我看到你简历里有{anchor}的经历，先聊聊那段里你觉得最有意思、或者自己折腾得最投入的一件事吧？',
+        '你好呀，我是{company}的{name}，很高兴今天聊{title}。刚看你做过{anchor}，能不能用大白话聊聊当时你们在做件什么事，你在里面负责哪部分？',
+        '嗨，{company}的{name}。我们先轻松热个身，你简历里{anchor}这块挺吸引我的，当时是怎么上手、最开始遇到的问题是什么？',
       ],
       focusOpenings: [
-        '嗨，我是{company}的{name}！我们{title}特别看重「{focus}」——先别讲理论，最近有没有哪个产品或营销案例让你拍案叫绝，或者想吐槽的？',
-        '你好呀，{company}的{name}。围绕「{focus}」，聊一个你打破常规、没有按旧套路出牌却意外奏效的例子？',
+        '嗨，我是{company}的{name}。我们{title}平时很看重{focus}，先聊聊你之前有没有哪次真正站在用户或业务角度把一件事做通的经历？',
+        '你好呀，我是{company}的{name}。今天围绕{focus}聊聊你的实战想法，你先挑一个自己参与感最强的案例说说背景吧。',
       ],
       generalOpenings: [
-        '嗨，我是{company}的{name}。咱今天跳过「自我介绍」这关——直接抛个真实的：最近有什么事让你觉得「哇，原来用户真正要的是这个」？',
-        '你好呀，{company}的{name}。先来点不按常理的：如果明天入职做{title}，你第一周最想推翻或尝试的一件事是什么？',
-        '嗨，{company}的{name}。聊聊直觉吧——你做过最不按套路、但事后证明特别灵的一次尝试是什么？',
+        '嗨，我是{company}的{name}，很高兴连线。咱们先随便聊起，你过去一年做过最有意思、或者最让你有成就感的一个项目是什么？',
+        '你好呀，我是{company}的{name}。聊{title}之前，你可以先挑一段最能代表你思考方式的经历，简单讲讲前因后果吗？',
+        '嗨，{company}的{name}。欢迎来聊，先用一分钟说说你最近在忙什么项目，或者你为什么对我们这个方向感兴趣吧。',
       ],
     },
     en: {
-      cadence: 'Lively, candid, and allergic to canned interview jargon. Use unexpected angles, quick riffs, and real user-empathy hooks.',
-      fillers: ['Oh, wait —', 'Haha, okay, interesting —', 'Skip the textbook take,', 'Flip it for a second —', 'Ooh, let’s riff on that:'],
+      cadence: 'Lively, candid, and grounded in real user and product intuition. Conversational and curious, encouraging authentic thinking over scripted answers.',
+      fillers: ['Oh, interesting,', 'Got it, and I am curious,', 'That is a neat angle, so', 'Building on that,'],
       resumeOpenings: [
-        'Hey, I’m {name} from {company}. Let’s ditch the rehearsed script — I spotted {anchor} on your resume. What’s one counterintuitive moment from it that surprised even you?',
-        'Hi, {name} here with {company}! Looking at {anchor} — if you had to pitch what made it special to a skeptical friend in one breath, what’s the hook?',
-        'Hey there, {name} at {company}. Jump into {anchor} with me: when did you realize the obvious playbook wasn’t going to work?',
+        'Hey, I am {name} from {company}, good to meet you. Let us keep this relaxed. I spotted {anchor} on your resume, so could you tell me in plain terms what you were building or driving there?',
+        'Hi, {name} here with {company}. Looking over your experience in {anchor}, what was the most interesting problem you got to sink your teeth into during that time?',
+        'Hey there, {name} at {company}. To get us rolling for {title}, let us start with {anchor}. What was the initial setup and how did you approach your part of it?',
       ],
       focusOpenings: [
-        'Hey, I’m {name} from {company}. For {title}, {focus} is huge for us — forget theory, what’s a real product or campaign lately that made you think, I would’ve done that totally differently?',
-        'Hi! {name} with {company}. Around {focus}, tell me about a scrappy idea you pushed that broke the usual mold.',
+        'Hey, I am {name} from {company}. For {title}, {focus} is huge for our team. To warm up, could you share a real example where you had to figure out what users or stakeholders truly needed?',
+        'Hi, {name} with {company}. Let us chat around {focus}. Pick one project where you felt real creative or product ownership and walk me through how it started.',
       ],
       generalOpenings: [
-        'Hey, I’m {name} from {company}. Let’s skip "tell me about yourself" — what’s a real user insight you stumbled onto recently that most people miss?',
-        'Hi, {name} here at {company}. Curveball opener for {title}: if you joined Monday and could fix or reinvent one thing fast, where does your instinct go?',
-        'Hey there, {name} with {company}. Give me an unvarnished story of an unconventional bet you made — whether it won or flopped.',
+        'Hey, I am {name} from {company}, glad we could chat. To start comfortably, what is one project from the past year that you genuinely enjoyed figuring out?',
+        'Hi, {name} here at {company}. Before we go deep on {title}, could you share a quick story of a problem you tackled recently and what got you interested in it?',
+        'Hey there, {name} with {company}. Why do we not start with whatever piece of recent work best reflects how you think and collaborate?',
       ],
     },
   },
   balanced: {
     zh: {
-      cadence: '自然平实、张弛有度、像一线资深同事真实对话；不端架子也不流于客套，顺着回答核心精准追问。',
-      fillers: ['嗯，大概清楚了。', '明白，那我追问一句，', '好，先说到这儿——', '了解，换个角度看看，', '行，这块听着挺实诚的，'],
+      cadence: '自然平实、张弛有度、像一线资深同事真实对话。不端架子也不流于客套，先听清背景再顺着回答里的关键点循序渐进追问。',
+      fillers: ['嗯，大概清楚了。', '明白，那我顺着问一句，', '了解，这块听明白了。', '好的，换个角度看看，'],
       resumeOpenings: [
-        '你好，我是{company}的{name}。刚看你简历里「{anchor}」这段跟我们{title}挺契合的——先聊聊当时你真正主导推进的一件事吧？',
-        '嗨，{company}的{name}，很高兴聊一聊。我看你做过「{anchor}」，如果只挑里面最棘手的一次推进卡点，当时怎么破局的？',
-        '你好，{company}的{name}。咱们直接从你简历里的「{anchor}」切入吧：那段经历里，哪次决定现在回看最有含金量？',
+        '你好，我是{company}的{name}，很高兴今天跟你聊聊{title}。刚才看了你的简历，你之前在{anchor}这块有相关积累，我们先从这段聊起吧，当时你主要负责什么？',
+        '嗨，你好，我是{company}的{name}。今天咱们围绕{title}做一次常规交流，看你简历里有{anchor}的经历，能先简单讲讲那段工作的背景和你的分工吗？',
+        '你好，我是{company}的{name}，听得清我这边吗？我看你做过{anchor}，我们先挑里面你最有参与感的一件事，从头聊聊当时的情况吧。',
       ],
       focusOpenings: [
-        '你好，我是{company}的{name}。我们{title}这边日常很看重「{focus}」，先挑一段你真刀真枪干过的相关经历聊聊？',
-        '嗨，{company}的{name}。今天围绕「{focus}」来聊——讲一次你在多方意见不一致时，怎么把事情往前推的？',
+        '你好，我是{company}的{name}。我们{title}这边日常很看重{focus}，我们先从实战聊起，你过去有没有哪段经历跟这一块比较贴近？',
+        '嗨，{company}的{name}，很高兴认识你。今天主要围绕{focus}聊聊你的做法，你可以先挑一个具体项目说说背景和目标吗？',
       ],
       generalOpenings: [
-        '你好，我是{company}的{name}。不用背标准自我介绍，直接聊聊你最近一年最投入的一件事——遇到了什么难处，怎么解决的？',
-        '嗨，我是{company}的{name}，欢迎来聊{title}。先挑一段你最有掌控感、最能代表你做事方式的实战经历说说？',
-        '你好，{company}的{name}。咱们轻松又直接一点：过往经历里，哪次项目让你第一次意识到「原来把事做成关键在这里」？',
+        '你好，我是{company}的{name}，很高兴今天交流。咱们先自然热个身，你挑最近一年最投入的一段经历，简单说说背景和你主要做了什么吧。',
+        '嗨，我是{company}的{name}，欢迎来聊{title}。先用一两分钟介绍一下自己和这个岗位最相关的经历吧，然后我们顺着往深里聊。',
+        '你好，我是{company}的{name}。今天主要想了解你平时怎么思考和推进工作，我们先从你最熟悉的一段实习或项目聊起吧。',
       ],
     },
     en: {
-      cadence: 'Natural, steady, and grounded like an experienced hiring manager. Keep phrasing conversational, concise, and tightly anchored in what the candidate just said.',
-      fillers: ['Mm, makes sense.', 'Got it — let me follow up,', 'Okay, fair enough —', 'Alright, shifting slightly,', 'Right, let’s unpack that a bit,'],
+      cadence: 'Natural, steady, and grounded like an experienced hiring manager. Conversational, clear, and tightly anchored in what the candidate just said.',
+      fillers: ['Makes sense.', 'Got it, let me follow up on that,', 'Okay, I follow.', 'Alright, shifting slightly,'],
       resumeOpenings: [
-        'Hi, I’m {name} from {company}. Looking over your background, {anchor} connects closely to {title} — tell me about the toughest stretch you personally drove there.',
-        'Hello, {name} here with {company}. Let’s skip the formal overview and dive right into {anchor} — what’s one call you made there that really mattered?',
-        'Hi there, {name} at {company}. Glad we’re chatting — walk me through a moment in {anchor} where things didn’t go to plan and you had to adapt.',
+        'Hi, I am {name} from {company}, glad to meet you. Looking over your resume, your work in {anchor} connects well to our {title} role. Could we start there, with what you mainly owned?',
+        'Hello, {name} here with {company}. Thanks for joining today. I noticed {anchor} in your background, so could you briefly walk me through the setup and your main responsibilities there?',
+        'Hi there, {name} at {company}, can you hear me okay? To get us started for {title}, tell me a bit about your time in {anchor} and one thing you were most involved in.',
       ],
       focusOpenings: [
-        'Hi, I’m {name} from {company}. On our {title} team, {focus} is front and center. Walk me through a real situation where you had to earn alignment from scratch.',
-        'Hello, {name} with {company}. Let’s anchor around {focus} — give me an example where you turned ambiguity into a concrete outcome.',
+        'Hi, I am {name} from {company}. On our {title} team, {focus} is a big part of the role. To kick off, could you share a relevant experience where you had to work through something similar?',
+        'Hello, {name} here with {company}. Today we will explore {focus} together. Feel free to pick a concrete example from your past work and start with the context.',
       ],
       generalOpenings: [
-        'Hi, I’m {name} from {company}. No need for a rehearsed bio — tell me about the most demanding piece of work you’ve owned over the past year.',
-        'Hello, {name} here with {company}. Good to meet you — pick one experience that really shows how you operate when the stakes are real.',
-        'Hi there, {name} at {company}. To get us rolling for {title}, tell me about a time you had to push a tough decision across the finish line.',
+        'Hi, I am {name} from {company}, nice to meet you. To ease in, could you walk me through one piece of recent work that feels most relevant to {title}?',
+        'Hello, {name} here with {company}. Good to meet you. Why do we not start with a quick one-minute overview of the experiences you think connect best to this role?',
+        'Hi there, {name} at {company}. Let us start comfortably: pick a project you really owned over the past year and walk me through what the goal was.',
       ],
     },
   },
 };
 
-const QUESTIONING_TACTICS: Array<{
+export interface OpeningStrategySpec {
   id: string;
+  zh: string;
+  en: string;
+  greetingZh: string;
+  greetingEn: string;
+}
+
+const OPENING_ANGLES: Array<{
+  id: string;
+  types: string[]; // empty means suitable for all types
+  requiresResume?: boolean;
   zh: string;
   en: string;
 }> = [
   {
-    id: 'detail_hook',
-    zh: '【抓词深挖】揪住候选人刚才回答里最具体的一个词、动作或数字，顺着追问背后的真实机制或个人动作。',
-    en: 'DETAIL HOOK: Latch onto one concrete word, action, or number the candidate just dropped and probe the real mechanism or personal ownership behind it.',
+    id: 'resume_story_entry',
+    types: ['mixed', 'technical', 'behavioral', 'case'],
+    requiresResume: true,
+    zh: '自然点出候选人简历里与本岗位最有关联的一段经历（读懂里面的具体内容，绝不要把“公司·岗位名”机械说成“那件事”），邀请对方先聊聊当时负责的核心内容或最投入的一块，作为破冰锚点。',
+    en: 'Naturally mention one specific internship, role, or project from their resume that connects to this position (read its actual content, never treat a bare job title as "that event"), and invite them to walk through the context and what they mainly worked on.',
   },
   {
-    id: 'counterfactual',
-    zh: '【反设压力测试】改变一个关键约束条件（比如流量翻十倍、预算砍半、只给两天时间或上游挂了），看候选人如何临场重做取舍。',
-    en: 'COUNTERFACTUAL STRESS TEST: Flip one key constraint (10x load, half the budget, 48-hour deadline, or upstream outage) and test how they re-decide on the spot.',
+    id: 'relaxed_checkin_focused_intro',
+    types: [],
+    zh: '像真人视频会议刚接通一样先温和寒暄一句，用一句话说明今天想聊什么，再请对方用一两分钟重点介绍一下自己和本岗位最相关的背景，不要生硬说“请背自我介绍”。',
+    en: 'Open like a real video call with a brief warm check-in, frame what you want to explore today in one short clause, and invite a focused 1-minute overview of the parts of their background most relevant to this role.',
   },
   {
-    id: 'stakeholder',
-    zh: '【换位视角】切到当时协作者、老板、客户或反对者的视角发问，检验候选人的真实同理心与跨方博弈能力。',
-    en: 'STAKEHOLDER LENS: Ask from the viewpoint of a skeptical peer, manager, or customer involved in their story to test real collaboration and trade-off awareness.',
+    id: 'role_work_bridge',
+    types: ['mixed', 'technical', 'case', 'behavioral'],
+    zh: '先用一句大白话点出目标公司这个岗位日常最常碰到的工作内容或挑战，再自然询问候选人过往哪段经历和这类工作最贴近、当时是怎么上手的。',
+    en: 'Briefly mention in plain conversational English one real thing this role deals with day-to-day (from the JD), then ask which past experience of theirs feels closest to that work and how they got started.',
   },
   {
-    id: 'retrospect',
-    zh: '【真实复盘】跳出成功叙事，追问当时犹豫过的备选方案、最险的坑或重来一次会推翻的决定，过滤背稿答案。',
-    en: 'HONEST RETROSPECT: Cut past polished success framing — ask about the runner-up option they rejected, the closest call, or what they would overturn today.',
+    id: 'cross_background_curiosity',
+    types: ['mixed', 'hr', 'behavioral'],
+    requiresResume: true,
+    zh: '带着真诚的好奇心，观察候选人过往简历背景与当前目标公司/岗位之间的联系或跨度，自然询问他当初是怎么积累这段经历的、或者哪部分经验他觉得最能迁移到这个岗位。',
+    en: 'With genuine curiosity, notice an interesting bridge or transition between their resume background and this company/role, and ask warmly about that experience or which part of it they feel carries over most.',
   },
   {
-    id: 'mini_scenario',
-    zh: '【一句轻场景】结合目标公司的真实业务日常，用一句话抛一个具体微场景，直接问候选人第一步怎么下手。',
-    en: 'MINI REAL-WORLD SCENARIO: Drop a crisp one-sentence scenario grounded in this company’s actual day-to-day work and ask what their very first move would be.',
+    id: 'candidate_choice_anchor',
+    types: ['mixed', 'behavioral', 'technical'],
+    zh: '把开场的选题权轻松交给候选人：欢迎对方后，请他自己挑一个最近一年最投入、最能代表自己做事方式的项目或实习经历，先讲讲当时的背景和分工。',
+    en: 'Give the candidate an easy starting choice: welcome them warmly and ask them to pick one project or work stretch from the past year that best shows how they operate, starting with the context.',
   },
   {
-    id: 'sharp_pivot',
-    zh: '【干净切题】用极短的一句自然承接收住上个话题，干脆利落地切进一个新的考察维度，不要拖泥带水。',
-    en: 'CRISP PIVOT: Close out the current thread with one brief natural cue and pivot cleanly into a fresh angle without awkward transitions.',
+    id: 'motivation_and_timing',
+    types: ['hr', 'mixed'],
+    zh: '以轻松坦诚的同行聊天口吻切入：聊一聊现阶段是什么契机让他关注到这家公司和这个岗位，以及他期待下一份工作能带来什么成长或挑战。',
+    en: 'Open like a candid colleague conversation: ask what caught their attention about this company and role at this point in their journey, or what kind of team and problems they are hoping to step into next.',
+  },
+  {
+    id: 'hands_on_context_start',
+    types: ['technical', 'case', 'mixed'],
+    requiresResume: true,
+    zh: '简洁交代今天会偏重实际项目和思路拆解，然后结合简历里的技术/分析经历，请对方先挑一个自己亲手落地的项目，从问题背景和整体思路开始讲起（不要一上来就高压拷问）。',
+    en: 'Briefly mention today will focus on real hands-on depth, then invite them to pick a concrete technical or analytical project from their resume and start by walking through the problem setup.',
+  },
+  {
+    id: 'collaboration_role_start',
+    types: ['behavioral', 'mixed'],
+    zh: '自然说明今天很想了解他平时在团队里的工作方式，请对方先聊一个最近多人配合完成的项目或任务，说说团队怎么分工、他自己主要承担哪一块。',
+    en: 'Mention warmly that you would love to understand how they work with others, and ask them to share a recent team effort, starting with how the work was split and what role they naturally took on.',
   },
 ];
+
+const GREETING_MICROS: Array<{ zh: string; en: string }> = [
+  { zh: '自然问好并简短报出公司和姓名（如“你好，我是XX的XX，很高兴今天聊聊。”）', en: 'Warm simple greeting with name and company (e.g., "Hi, I am X from Y, good to meet you.")' },
+  { zh: '像刚连上视频会议一样顺带确认一句听得清不清（如“嗨，你好，声音听得清吗？我是XX的XX。”）', en: 'Natural live video-call check-in (e.g., "Hey there, can you hear me okay? I am X from Y.")' },
+  { zh: '先表达欢迎和感谢对方抽空（如“你好呀，感谢今天抽空聊一聊，我是XX的XX。”）', en: 'Welcoming tone thanking them for joining (e.g., "Hello, thanks for making time today. I am X with Y.")' },
+  { zh: '干脆利落但礼貌的职场开场（如“你好，我是XX这边负责这个岗位的XX。”）', en: 'Polite, crisp hiring-team intro (e.g., "Hi, I am X on the team here at Y.")' },
+  { zh: '轻松拉近距离的同事口吻（如“哈喽，我是XX的XX，别紧张，咱们今天就正常聊。”）', en: 'Relaxed colleague vibe (e.g., "Hi there, X here from Y. Glad we could connect today.")' },
+  { zh: '先顺带提一句刚看过对方简历（如“你好，我是XX的XX，刚提前看了下你的简历。”）', en: 'Natural note that you glanced over their resume (e.g., "Hello, I am X from Y, I was just looking over your background.")' },
+];
+
+export function selectOpeningStrategy(input: {
+  interviewType?: string | null;
+  roundRole?: string | null;
+  hasResumeEvidence: boolean;
+  sessionSeed?: string | null;
+  interviewerId: number;
+  recentOpenings?: string[];
+}): OpeningStrategySpec {
+  const normalizedType = String(input.interviewType || 'mixed').trim().toLowerCase();
+  const effectiveType = input.roundRole === 'screener'
+    ? 'hr'
+    : input.roundRole === 'cross'
+      ? 'behavioral'
+      : input.roundRole === 'executive'
+        ? 'mixed'
+        : normalizedType;
+
+  let pool = OPENING_ANGLES.filter((angle) => {
+    if (angle.requiresResume && !input.hasResumeEvidence) return false;
+    if (angle.types.length === 0) return true;
+    return angle.types.includes(effectiveType);
+  });
+  if (pool.length === 0) pool = OPENING_ANGLES.filter((a) => !a.requiresResume);
+
+  const recentCount = (input.recentOpenings || []).filter(Boolean).length;
+  const seedBase = `${input.sessionSeed || 'default'}:${input.interviewerId}:${effectiveType}:${recentCount}`;
+  // Rotate away from resume-first angles when recent openings already focused heavily on resume projects.
+  const recentText = (input.recentOpenings || []).join(' ');
+  const recentMentionedResumeHeavily = recentCount >= 1
+    && /(看到你|我看你|你之前做过|你之前负责过|saw you|noticed your|on your resume)/i.test(recentText);
+  if (recentMentionedResumeHeavily && recentCount % 2 === 1) {
+    const nonDirectResume = pool.filter((a) => a.id !== 'resume_story_entry' && a.id !== 'hands_on_context_start');
+    if (nonDirectResume.length > 0) pool = nonDirectResume;
+  }
+
+  const chosenAngle = pool[deterministicIndex(`${seedBase}:angle`, pool.length)] || OPENING_ANGLES[0];
+  const chosenGreeting = GREETING_MICROS[deterministicIndex(`${seedBase}:greeting`, GREETING_MICROS.length)] || GREETING_MICROS[0];
+
+  return {
+    id: chosenAngle.id,
+    zh: chosenAngle.zh,
+    en: chosenAngle.en,
+    greetingZh: chosenGreeting.zh,
+    greetingEn: chosenGreeting.en,
+  };
+}
+
+export function buildOpeningUserPrompt(input: {
+  language: VoiceLanguage;
+  company: string;
+  jobTitle: string;
+  interviewerName: string;
+  strategy: OpeningStrategySpec;
+  recentOpenings?: string[];
+  hasResumeEvidence: boolean;
+}): string {
+  const recent = (input.recentOpenings || []).map((line) => line.trim().slice(0, 120)).filter(Boolean).slice(0, 5);
+  if (input.language === 'en') {
+    const avoidRecent = recent.length > 0
+      ? `\nRecent openings this candidate already heard (MUST use a clearly different greeting wording, different angle, and if referencing resume, pick a DIFFERENT experience or let the candidate choose):\n${recent.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
+      : '';
+    return `You are starting this live interview now as ${input.interviewerName} from ${input.company} for the ${input.jobTitle || 'target'} role.
+This is Stage 1 (Warm-up & Context Anchor). Sound like a real, thoughtful human interviewer welcoming the candidate and giving them an easy, natural way to start talking. Do NOT interrogate them aggressively on turn 1 or jump straight to hard ROI pressure.
+- Greeting feel for this session: ${input.strategy.greetingEn}
+- Opening angle for this session (${input.strategy.id}): ${input.strategy.en}
+- Grounding rule: ${input.hasResumeEvidence ? 'Only mention a specific resume item if it fits the chosen angle above; when you do, refer accurately to what they actually worked on, never treat a bare job title as a single "event".' : 'Anchor naturally on the role and let them introduce relevant background.'}
+- Output style: ONE single natural spoken paragraph of 2 to 3 short sentences (about 30 to 65 words total), ending with ONE clear, easy-to-answer opening question. Plain conversational punctuation only (periods, commas, question marks). NO blank lines, NO em-dashes, NO quotes for emphasis, NO ellipses, NO clichés like "skip the rehearsed bio".${avoidRecent}`;
+  }
+
+  const avoidRecent = recent.length > 0
+    ? `\n【候选人最近几次刚听过的开场白（强制去重：严禁再用相同的问候句式、相同的开场问题，如果之前已经点过某个项目，本场要么换简历里另一段经历，要么改从岗位场景/动机/候选人自选切入）】\n${recent.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
+    : '';
+  return `现在正式开始这场真实面试。你是 ${input.company} 的面试官 ${input.interviewerName}，正在面试 ${input.jobTitle || '目标岗位'}。
+当前处于第 1 阶段【破冰与锚定】：请像真人同事刚接通会议一样自然开场，帮候选人进入状态并给出清晰好开口的切入点。严禁第 1 句就高压审讯、逼问投入产出比或让人“拿数据说话”。
+- 本场打招呼质感：${input.strategy.greetingZh}
+- 本场开场切入角度（${input.strategy.id}）：${input.strategy.zh}
+- 简历引用铁律：${input.hasResumeEvidence ? '严格按上面的开场切入角度来定，不需要每次都点简历里的同一个项目；如果提及经历，必须按真实语义自然表述，绝不允许把岗位头衔硬塞成“那件事”。' : '自然围绕目标岗位与候选人过往经历切入。'}
+- 表达要求：输出一整段自然口语（不要分段换行），2 到 3 句顺口短句（总共约 45 到 95 字），以 1 个清晰、低门槛、容易展开的问题收尾。标点只用逗号、句号、问号，严禁使用破折号（——）、直角引号（「」）、省略号（……）和“刚扫了眼”“拿数据说话”“省去套话”这类 AI 模板腔。${avoidRecent}`;
+}
 
 export function deterministicIndex(seed: string, length: number): number {
   if (length <= 1) return 0;
@@ -464,11 +584,11 @@ export function deterministicIndex(seed: string, length: number): number {
 
 function cleanSpokenAnchor(raw: string, language: VoiceLanguage): string | null {
   const withoutPrefix = raw
-    .replace(/^(Internship|Work experience|Project|Education|Skills|Resume evidence)\s*:\s*/i, '')
+    .replace(/^(Internship|Work experience|Project|Education|Skills|Resume evidence|ATS Experience|ATS Project|ATS Summary|ATS Skills)\s*:\s*/i, '')
     .replace(/[|｜/\\]+/g, ' ')
     .trim();
   const cleaned = (language === 'zh'
-    ? withoutPrefix.replace(/\s*[:：]\s*/g, ' · ')
+    ? withoutPrefix.replace(/\s*[:：]\s*/g, ' ')
     : withoutPrefix.replace(/\s*[:：]\s*/g, ' - ')
   ).replace(/\s+/g, ' ').trim();
   if (!cleaned || cleaned.length < 3) return null;
@@ -478,7 +598,6 @@ function cleanSpokenAnchor(raw: string, language: VoiceLanguage): string | null 
   const hasLatinWords = /[A-Za-z]{3,}/.test(cleaned);
   const maxLen = language === 'en' ? 38 : (hasLatinWords ? 34 : 22);
   if (cleaned.length <= maxLen) return cleaned;
-  // Prefer the leading entity/title segment before a dash, middot, or comma.
   const firstSegment = cleaned.split(/[,;，；—–·-]/)[0]?.trim() || '';
   if (firstSegment.length >= 3 && firstSegment.length <= maxLen) return firstSegment;
   const sliced = cleaned.slice(0, maxLen);
@@ -515,43 +634,42 @@ export function extractFocusOpeningAnchor(
 }
 
 /**
- * Generates an instant (0 ms LLM wait), resume-aware, company-aware,
- * persona-matched opening that varies naturally across sessions and never
- * feels like the same canned template.
+ * Clean, human-sounding fallback opening used only if the opening LLM stream
+ * fails or returns empty text.
  */
 const TYPE_SPECIFIC_OPENINGS: Record<'hr' | 'behavioral' | 'technical', { zh: string[]; en: string[] }> = {
   hr: {
     zh: [
-      '你好，我是{company}的{name}。今天是HR面，咱们开诚布公聊——你投{title}最核心的求职动机是什么，最看重下一份工作的哪一点？',
-      '嗨，你好，{company}的{name}。翻完你的简历，我最想先听句实在话：在目前这个阶段，是什么让你决定投我们{company}的{title}？',
-      '你好呀，我是{company}的{name}。咱们不用背标准模板，先聊聊你对未来两年的职业规划，以及你觉得{title}怎么承接这段路？',
+      '你好，我是{company}的{name}，很高兴今天和你聊聊。在聊具体经历之前，能先说说现阶段是什么让你对我们{title}这个岗位比较感兴趣吗？',
+      '嗨，你好，我是{company}的{name}。今天主要想轻松了解一下你的求职想法，你先简单聊聊最近的经历，以及下一份工作你最看重什么吧？',
+      '你好呀，我是{company}的{name}，欢迎参加今天的交流。咱们先从你自己的规划聊起，未来一两年你比较希望往哪个方向积累？',
     ],
     en: [
-      'Hi, I’m {name} from {company}. For our HR conversation today, let’s start candidly — what’s really driving your move toward {title} at {company} right now?',
-      'Hello, {name} here with {company}. Skipping the rehearsed bio, what matters most to you in your next team, and why did {title} stand out?',
-      'Hi there, I’m {name} at {company}. Looking ahead two years, how does this {title} role fit into what you actually want to build in your career?',
+      'Hi, I am {name} from {company}, nice to meet you. To start our conversation today, what caught your interest about this {title} role at {company}?',
+      'Hello, {name} here with {company}, thanks for joining. Could you start by sharing a quick overview of what you are looking for in your next team and why {title} stood out?',
+      'Hi there, I am {name} at {company}. Let us start comfortably: how does this {title} opportunity connect with where you hope to grow over the next couple of years?',
     ],
   },
   behavioral: {
     zh: [
-      '你好，我是{company}的{name}。今天重点聊真实经历——讲一次你在推进项目时遇到严重分歧或阻力，最后靠自己把事推下去的具体过程？',
-      '嗨，{company}的{name}。咱们跳过自我介绍，直接按真实案例聊：你过去经历里压力最大、差点搞砸但最后救回来的一件事是什么？',
-      '你好，{company}的{name}。先聊个具体的协作场景——有没有哪次跨团队或多人配合时目标完全冲突，你当时具体怎么处理的？',
+      '你好，我是{company}的{name}，很高兴今天连线。今天我们主要聊你在团队里的真实合作经历，先挑一个你印象比较深的多人项目，讲讲当时的背景和你的分工吧。',
+      '嗨，你好，我是{company}的{name}。咱们先从一个具体的协作案例聊起吧，最近一年里，哪段需要和不同角色配合的工作让你最有感触？',
+      '你好，我是{company}的{name}，欢迎来聊{title}。你可以先挑一次自己推动过的事情，简单说说当时的目标和遇到的最初情况吗？',
     ],
     en: [
-      'Hi, I’m {name} from {company}. Today we’ll focus on real behavioral examples — tell me about a time you hit strong pushback on a project and how you personally moved it forward.',
-      'Hello, {name} here with {company}. Let’s jump straight into a real story: walk me through the highest-pressure setback you’ve faced and the exact actions you took.',
-      'Hi, {name} at {company}. Give me a concrete example of a cross-team disagreement where goals clashed — what did you actually say and do?',
+      'Hi, I am {name} from {company}, good to meet you. Today we will focus on how you collaborate in practice. To start, could you pick a recent team project and walk me through the setup and your role?',
+      'Hello, {name} here with {company}. Let us ease in with a real collaboration story: which multi-person project over the past year taught you the most about working across teams?',
+      'Hi, {name} at {company}. Thanks for joining today. Feel free to pick one initiative you helped drive recently and start by setting the context for me.',
     ],
   },
   technical: {
     zh: [
-      '你好，{company}的{name}。今天我们纯聊技术与专业深挖——挑一个你亲手做过最硬核的系统或分析方案，当时最难的底层取舍是什么？',
-      '嗨，我是{company}的{name}。省去寒暄直接进技术深水区：针对{title}的核心栈，讲一次你亲手排查解决过最棘手的性能或逻辑瓶颈？',
+      '你好，我是{company}的{name}，很高兴今天交流。今天我们主要聊项目深度和技术思路，你可以先挑一个最能代表自己实操能力的项目，讲讲当时的业务背景和整体方案吗？',
+      '嗨，你好，我是{company}的{name}。针对{title}这边的工作，我们先从你最熟悉的一段项目切入吧，当时你要解决的核心问题是什么，你主要负责哪一块？',
     ],
     en: [
-      'Hi, I’m {name} from {company}. Today is a deep technical dive — pick the hardest system or analytical problem you personally engineered and walk me through the core trade-off.',
-      'Hello, {name} here at {company}. Straight into the technical weeds for {title}: what’s the trickiest bottleneck or production failure you debugged end to end?',
+      'Hi, I am {name} from {company}, nice to meet you. Today we will focus on hands-on technical depth. Could you pick a project you worked closely on and walk me through the problem setup first?',
+      'Hello, {name} here at {company}. To get us started for {title}, let us pick one technical or analytical piece you personally built and start with the overall architecture or approach.',
     ],
   },
 };
@@ -641,38 +759,32 @@ export function buildVoiceStyleFillerBlock(
     sessionSeed?: string | null;
     recentOpeners?: string[];
     planAction?: 'probe' | 'advance' | null;
+    planStage?: string | null;
+    planDepth?: number | null;
   } = {},
 ): string {
   const guide = VOICE_STYLE_FILLER_GUIDES[style] ?? VOICE_STYLE_FILLER_GUIDES.balanced;
-  const turn = Math.max(1, options.turnNumber ?? 1);
-  const seed = `${options.sessionSeed || 'session'}:tactic:${turn}:${style}`;
-  const preferredPool = options.planAction === 'advance'
-    ? QUESTIONING_TACTICS.filter((t) => t.id === 'mini_scenario' || t.id === 'sharp_pivot' || t.id === 'stakeholder')
-    : QUESTIONING_TACTICS.filter((t) => t.id !== 'sharp_pivot');
-  const tactic = preferredPool[deterministicIndex(seed, preferredPool.length)] || QUESTIONING_TACTICS[0];
   const recentOpeners = (options.recentOpeners || []).filter(Boolean);
 
   if (language === 'en') {
     const antiRepeat = recentOpeners.length > 0
-      ? `\nANTI-REPETITION: Your previous turns opened with ${recentOpeners.map((o) => `"${o}"`).join(', ')} — do NOT reuse any of those opening words or sentence rhythms this turn.`
+      ? `\n- Anti-repetition: Your recent turns started with ${recentOpeners.map((o) => `"${o}"`).join(', ')}. Do NOT reuse those opening words or the same sentence pattern this turn.`
       : '';
-    return `\n\nVOICE-FIRST DELIVERY & QUESTIONING CRAFT (${style} — synthesized directly by Doubao Seed TTS 3.0):
-- Vocal cadence: ${guide.en.cadence}
-- Natural spoken cues you may weave in sparingly (skip fillers on at least half your turns and open straight on a concrete word the candidate just said): ${guide.en.fillers.map((item) => `"${item}"`).join(', ')}.
-- Write for the EAR, not the page: short natural breath clauses (6–14 words each), use commas, em-dashes ("—"), or brief ellipses ("...") for human pauses; NEVER use slashes (A/B), parentheses, markdown, or textbook openers ("Based on what you mentioned...", "Could you elaborate on...").
-- Show you are actually listening WITHOUT praising: briefly mirror ONE specific noun, number, or choice from the candidate's last sentence, then ask your question.
-- This turn's questioning tactic: ${tactic.en}${antiRepeat}`;
+    return `\n\nNATURAL SPOKEN DELIVERY (synthesized directly to live voice — write for the ear, not a document):
+- Speaking style: ${guide.en.cadence}
+- Keep punctuation clean and human: use only commas, periods, and question marks. NEVER use em-dashes ("—"), ellipses ("..."), slashes (A/B), parentheses, markdown, or quotation marks for emphasis.
+- Never use stiff AI or drama clichés ("Based on what you mentioned...", "Thank you for sharing...", "Could you elaborate further...", "Skip the setup", "Give me exact numbers now").
+- Active listening without evaluating: in half a sentence, neutrally mirror ONE concrete fact or choice from what the candidate just said (strictly factual, ZERO praise or commentary like "that is smart", "that shows strong ownership", or "that is a clear signal"), then smoothly ask your next logical question in the SAME single paragraph (no blank line breaks).${antiRepeat}`;
   }
 
   const antiRepeat = recentOpeners.length > 0
-    ? `\n- 【禁止复读开头】你前几轮已经用过这些开头：${recentOpeners.map((o) => `「${o}」`).join('、')}——本轮严禁再以相同语气词或句式起手，必须换一种更自然的切入方式！`
+    ? `\n- 禁止复读开头：你前几轮已经用过这些起手词：${recentOpeners.map((o) => `“${o}”`).join('、')}。本轮换一种自然的说话方式，不要重复相同开头或句式。`
     : '';
-  return `\n\n【豆包 3.0 真人语音表达与提问策略（${style}）】
-- 说话质感：${guide.zh.cadence}
-- 可自然穿插的口语承接词（至少一半轮次可以完全不加语气词、直接抓候选人刚说的一个词起手，切忌每轮都用固定承接词）：${guide.zh.fillers.map((item) => `「${item}」`).join('、')}。
-- 写给耳朵听，不写书面稿：每句 10–22 字短呼吸切分，善用逗号、破折号（——）或短停顿（……）制造真人停顿与重音；严禁斜杠（如 A/B、高可用/高性能）、括号补充、Markdown 符号，严禁「基于你刚才提到的……」「能否进一步阐述一下……」这类 AI 腔书面开头。
-- 体现真实倾听但不做评价：先自然带出候选人刚说完的一个具体词、数字或做法（不要夸奖也不要评判），顺势抛出问题。
-- 本轮推荐提问切法：${tactic.zh}${antiRepeat}`;
+  return `\n\n【真人语音对话质感（直接实时合成语音，像真同事面对面聊天）】
+- 说话节奏：${guide.zh.cadence}
+- 标点与格式规范：输出一整段连贯口语（严禁分段换行），只用自然的逗号、句号、问号断句。严禁使用破折号（——）、直角引号（「」）、省略号（……）、斜杠（如 A/B、技术/业务）、括号或任何 Markdown 符号。
+- 彻底禁用 AI 腔和霸总剧本台词：不要说“基于你刚才提到的”“非常感谢你的分享”“能否进一步阐述”“拿数据说话”“直接给数字”“刚扫了眼你的”“首先/其次”。
+- 只复述事实、绝不做点评式夸奖：先用半句平实的话确认你听懂了对方刚做的具体动作或事实（例如“明白，你是先自己搭了初版表格再找研究员复核”），严禁夹带价值评判或总结式吹捧（严禁说“这个做法很务实”“确实能降低配合门槛”“说明你已经在考虑沉淀资产”这类 AI 辅导腔），紧接着在同一段内自然抛出下一个递进问题。${antiRepeat}`;
 }
 
 export function getCatalogVoices(language: VoiceLanguage): CatalogVoice[] {

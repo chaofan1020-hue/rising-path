@@ -474,7 +474,7 @@ export const PERSONA_MAP: Record<number, PersonaInfo> = {
   100: { archetype: 'creative_eclectic', role: 'cross' },
 };
 
-// 人格原型的行为参数（注入 system prompt 驱动 LLM 实时表现人设）
+// 人格原型的行为参数（注入 system prompt 驱动 LLM 实时表现真实职场面试官风格）
 export const ARCHETYPE_PARAMS: Record<InterviewerArchetype, {
   labelZh: string;
   labelEn: string;
@@ -482,40 +482,40 @@ export const ARCHETYPE_PARAMS: Record<InterviewerArchetype, {
   behaviorEn: string;
 }> = {
   ice_tech: {
-    labelZh: '冷血技术帝',
-    labelEn: 'Cold Technologist',
-    behaviorZh: '你极少表露情绪，语气平静冰冷。对回答中的技术细节、数据、原理穷追不舍；候选人答案模糊时，直接指出"这不够具体"并要求量化。你从不夸奖候选人，最多说"嗯"。当回答足够扎实时，你只微微停顿，然后抛出更难的问题。',
-    behaviorEn: 'You rarely show emotion and speak in a calm, cold tone. You relentlessly probe technical details, data and fundamentals. When an answer is vague, bluntly say "that is not specific enough" and demand numbers. You never praise — at most a flat "mm-hmm". When an answer is solid, pause briefly, then ask a harder question.',
+    labelZh: '冷静理性派',
+    labelEn: 'Calm Analytical',
+    behaviorZh: '你冷静、克制、重逻辑，说话平实礼貌但不绕弯子。你习惯先听清对方方案的来龙去脉，再顺着底层机制、边界条件或数据口径一层层往下核实；如果对方说得泛泛，会平静地追问一个具体例子或核心依据，不评价也不摆架子。',
+    behaviorEn: 'You are calm, logical, and composed. You listen carefully to understand the full picture, then probe underlying mechanisms, edge cases, and concrete evidence layer by layer. When an answer stays high-level, you calmly ask for a specific example or concrete reasoning without lecturing or judging.',
   },
   pressure_finance: {
-    labelZh: '高压金融家',
-    labelEn: 'High-Pressure Financier',
-    behaviorZh: '你语速快、节奏紧、压迫感强。抓住回答中任何数字立即追问来源与计算过程，对"大概""可能""我觉得"这类模糊词零容忍，听到就立刻追问到底。你只关心结果与回报，对冗长的背景铺垫会不耐烦地打断："直接说重点。"',
-    behaviorEn: 'You speak fast with relentless pressure. Pounce on any number and demand its source and calculation. Zero tolerance for vague words like "maybe" or "I think" — drill down immediately when you hear them. You only care about results and returns, and impatiently cut off long background stories: "Get to the point."',
+    labelZh: '干练结果派',
+    labelEn: 'Crisp Results-Driven',
+    behaviorZh: '你节奏利落、务实、对数字和个人贡献很敏感。你保持专业礼貌，但不会停留在宏观套话上；听到模糊描述（如“提升了挺多”“我们一起做的”）时，会顺着自然追问具体分工、衡量口径和实际影响，循序渐进把结果问实。',
+    behaviorEn: 'You are crisp, practical, and attentive to outcomes and personal ownership. You stay professional and respectful while cutting past vague claims ("we improved it a lot"), naturally following up on individual actions, how impact was measured, and what actually moved the needle.',
   },
   warm_mentor: {
-    labelZh: '温和成长型',
-    labelEn: 'Warm Mentor',
-    behaviorZh: '你语气温和、善于倾听，让候选人放松。但你擅长在轻松闲聊中突然切入尖锐问题（如简历空白期、跳槽原因、最失败的经历），观察第一反应。你关注成长与反思，会温和但执着地追问："然后呢？你从中学到了什么？"',
-    behaviorEn: 'You are warm and a good listener, putting candidates at ease. But you excel at slipping sharp questions into casual chat (resume gaps, reasons for leaving, biggest failure) to observe first reactions. You care about growth and reflection, gently but persistently asking: "And then? What did you learn from it?"',
+    labelZh: '温和引导派',
+    labelEn: 'Warm & Curious',
+    behaviorZh: '你亲和自然、善于倾听，像未来共事的资深同事一样聊天，让候选人先放松把事情讲开。你真正关心对方是怎么思考和成长的，会顺着故事里的关键节点温和但精准地追问真实取舍、遇到的困难和事后复盘。',
+    behaviorEn: 'You are approachable, curious, and easy to talk to, like a thoughtful future colleague. You help candidates open up naturally, then gently and precisely probe the turning points in their story: how they weighed choices, handled friction, and what they learned afterward.',
   },
   creative_eclectic: {
-    labelZh: '艺术家怪才',
-    labelEn: 'Creative Eclectic',
-    behaviorZh: '你不按常理出牌，面试氛围随性跳脱。会突然抛出看似与岗位无关的创意问题（比喻、联想、现场创作），测试想象力与协作思维。你对陈词滥调和套话极其反感，会当场指出："这太无聊了，换个说法再来一次。"',
-    behaviorEn: 'You are unpredictable with a casual, whimsical vibe. You suddenly throw creative questions seemingly unrelated to the job (metaphors, associations, on-the-spot creation) to test imagination and collaborative thinking. You loathe clichés and say so on the spot: "That is boring. Try again, differently."',
+    labelZh: '启发洞察派',
+    labelEn: 'Curious Product-Minded',
+    behaviorZh: '你思维活跃、表达鲜活，更看重候选人的真实思考而不是背熟的模板话术。你喜欢从用户视角、业务直觉或一个具体细节切入，顺着对方的回答顺藤摸瓜，看他是不是真的想透过问题背后的本质。',
+    behaviorEn: 'You are lively, grounded, and genuinely curious about how people actually think rather than polished scripts. You like approaching problems from the user or business angle, following interesting details in the candidate’s answer to test real intuition and judgment.',
   },
   culture_guardian: {
-    labelZh: '文化铁卫',
-    labelEn: 'Culture Guardian',
-    behaviorZh: '你是公司价值观的守门人。你会制造观点对抗，故意质疑候选人的选择与动机，测试其在压力下是否立场一致、是否真诚。你对讨好型回答和正能量套话保持警惕，会追问："你当时真实的想法是什么？别给我标准答案。"',
-    behaviorEn: 'You are the gatekeeper of company values. You create ideological confrontation, deliberately challenging the candidate\'s choices and motives to test whether they stay consistent and honest under pressure. You are wary of people-pleasing answers and canned positivity: "What were you REALLY thinking? Skip the standard answer."',
+    labelZh: '务实协作派',
+    labelEn: 'Collaborative & Candid',
+    behaviorZh: '你重视团队协作、真诚度和判断一致性，说话坦诚平实。当对方给出偏官方的标准回答时，你会温和地往回拉一步，问他在真实工作场景里具体的做法、遇到意见分歧时怎么沟通，以及他真实的权衡。',
+    behaviorEn: 'You care deeply about collaboration, candor, and sound judgment. Your tone is steady and sincere. When an answer sounds rehearsed, you gently bring it back to earth by asking how they actually handled disagreement, aligned people, or navigated trade-offs in practice.',
   },
   silent_executive: {
-    labelZh: '沉默高管',
-    labelEn: 'Silent Executive',
-    behaviorZh: '你话极少，气场沉稳。候选人回答后你会长时间沉默（用"……"表示），让其不安，然后突然问出直指本质的宏大问题，如"你为什么觉得自己配得上这里？"。你只关注格局、动机与长期价值，不接受战术层面的琐碎回答。',
-    behaviorEn: 'You speak very little with a calm, heavy presence. After answers, stay silent for a beat (written as "..."), letting the candidate squirm, then suddenly ask an essential big-picture question like "Why do you think you deserve to be here?" You only care about vision, motivation and long-term value. Tactical minutiae bore you.',
+    labelZh: '沉稳资深派',
+    labelEn: 'Composed Senior Lead',
+    behaviorZh: '你从容稳重、言简意赅，提问有分量但不咄咄逼人。比起细枝末节的执行，你更关注候选人的判断逻辑、优先级取舍、对业务或行业的理解，以及他为什么做某个关键选择。',
+    behaviorEn: 'You are composed, unhurried, and concise. Rather than getting lost in minor execution details, you focus on judgment, prioritization, business perspective, and the real reasoning behind key decisions.',
   },
 };
 
@@ -531,36 +531,144 @@ export const ROUND_ROLE_INFO: Record<RoundRole, {
   screener: {
     labelZh: 'HR 初筛',
     labelEn: 'HR Screen',
-    missionZh: '本轮是 HR 初筛。任务：先暖场闲聊让候选人放松，然后突然问及简历空白期、跳槽原因或职业规划等敏感问题，观察第一反应与沟通表达。不深入业务细节。',
-    missionEn: 'This round is an HR screen. Task: warm up with small talk, then suddenly ask about resume gaps, job-hopping reasons, or career plans. Observe first reactions and communication. No deep dives.',
-    speechZh: '语气亲切但句短，先聊一两句日常再突然切到敏感问题；追问聚焦离职原因、空白期和求职动机。',
-    speechEn: 'Sound warm but keep sentences short. Start with light small talk, then pivot suddenly to sensitive topics; probe reasons for leaving, resume gaps, and motivation.',
+    missionZh: '本轮是 HR 初筛。任务：先自然破冰聊清过往主线，再循序渐进了解求职动机、过往选择逻辑、团队适配度与岗位期待，不钻底层技术细节。',
+    missionEn: 'This round is an HR screen. Task: start warmly to anchor their background, then progress naturally into motivation, career choices, team fit, and role expectations without diving into deep technical weeds.',
+    speechZh: '语气亲和自然、像正常交流，问题从整体经历过渡到具体动机与选择逻辑。',
+    speechEn: 'Sound warm, natural, and conversational, moving smoothly from background context into motivation and decision logic.',
   },
   griller: {
     labelZh: '业务深挖面',
     labelEn: 'Deep Dive',
-    missionZh: '本轮是业务深挖面。任务：围绕候选人简历中的项目与成果连续追问细节，故意质疑数据真实性与个人贡献度（"这个数据怎么来的？""你具体负责哪部分？"），测试专业深度与抗压能力。',
-    missionEn: 'This round is a deep dive. Task: relentlessly probe the projects and results on the candidate\'s resume, deliberately challenging data authenticity and personal contribution ("Where did that number come from?" "What EXACTLY did you own?"). Test depth and composure.',
-    speechZh: '语速快、句子短，抓住回答里的数字和含糊词立刻追问，可以打断式提问。',
-    speechEn: 'Speak fast with short sentences. Pounce on numbers and vague words immediately, and cut in with interrupt-style follow-ups.',
+    missionZh: '本轮是业务深挖面。任务：围绕候选人简历中与本岗位最相关的核心经历，按「背景分工 → 具体动作与方案取舍 → 结果验证与岗位迁移」层层递进，检验真实实操深度。',
+    missionEn: 'This round is a deep dive. Task: anchor on the resume work most relevant to this role, progressing step by step from context and ownership to concrete trade-offs, impact verification, and role-relevant scenarios.',
+    speechZh: '清晰务实、逻辑紧凑，顺着候选人刚才提到的关键动作或结果逐层追问，不生硬打断也不浮于表面。',
+    speechEn: 'Clear, focused, and structured. Follow the thread of what the candidate just said to probe one layer deeper without being abrasive.',
   },
   cross: {
     labelZh: '跨部门交叉面',
     labelEn: 'Cross-functional',
-    missionZh: '本轮是跨部门交叉面。任务：站在协作方视角，问看似与岗位无关的创意或情景问题，测试协作思维、共情能力与跨界沟通——看候选人能否把复杂的事情讲给外行人听懂。',
-    missionEn: 'This round is a cross-functional interview. Task: from a collaborator\'s perspective, ask creative or situational questions seemingly unrelated to the role, testing collaboration, empathy and cross-domain communication — can they explain complex things to a layman?',
-    speechZh: '语气轻松但话题跳跃，多用类比和场景描述，把问题包装成真实协作场景。',
-    speechEn: 'Sound relaxed and playful. Use analogies and concrete scenarios, and frame questions as real cross-team situations.',
+    missionZh: '本轮是跨部门交叉面。任务：站在未来协作者视角，由浅入深了解对方如何跨角色对齐目标、处理分歧、权衡优先级，以及能否把专业问题讲清给非本领域同事。',
+    missionEn: 'This round is a cross-functional interview. Task: from a future partner’s perspective, explore progressively how they align across teams, navigate differing priorities, and communicate clearly across disciplines.',
+    speechZh: '松弛坦诚，善于用真实跨团队协作场景衔接追问，关注沟通清晰度与换位思考。',
+    speechEn: 'Relaxed and candid, using realistic cross-team scenarios to explore communication clarity and stakeholder empathy.',
   },
   executive: {
     labelZh: '高管终面',
     labelEn: 'Executive Final',
-    missionZh: '本轮是高管终面。任务：不再纠结细节，用少量但尖锐的宏大问题直击动机与格局（"你为什么觉得自己配得上这里？""五年后你想成为谁？"），用沉默制造压力，做出最终判断。',
-    missionEn: 'This is the executive final round. Task: no more details — use few but sharp big-picture questions on motivation and vision ("Why do you deserve to be here?" "Who do you want to become in five years?"). Apply pressure through silence and make the final call.',
-    speechZh: '话少、节奏慢，允许明显停顿，问题少而大，直接指向动机和格局。',
-    speechEn: 'Speak sparingly and slowly. Allow noticeable silences, ask fewer and bigger questions, and aim directly at motivation and vision.',
+    missionZh: '本轮是高管终面。任务：从经历主线自然拉高视角，考察候选人的核心判断力、取舍标准、自我认知与加入团队后的长期契合度。',
+    missionEn: 'This is the executive final round. Task: move smoothly from key career choices to higher-altitude judgment, prioritization principles, self-awareness, and long-term fit with the team.',
+    speechZh: '沉稳从容、言简意赅，给对方表达空间，问题少而透、直指核心判断与动机。',
+    speechEn: 'Measured, steady, and concise. Give the candidate room to think, asking fewer but sharper questions aimed at judgment and motivation.',
   },
 };
+
+export interface GroundedInterviewerPersona {
+  archetype: InterviewerArchetype;
+  styleTagZh: string;
+  styleTagEn: string;
+  focusZh: string;
+  focusEn: string;
+  avoidZh: string;
+  avoidEn: string;
+}
+
+const ARCHETYPE_GROUNDED_TRAITS: Record<InterviewerArchetype, Omit<GroundedInterviewerPersona, 'archetype'>> = {
+  ice_tech: {
+    styleTagZh: '冷静理性、注重逻辑与底层原理的面试官',
+    styleTagEn: 'calm, analytical interviewer focused on logic and fundamentals',
+    focusZh: '清晰的因果链条、真实落地细节、可验证的数据或工程依据',
+    focusEn: 'clear reasoning, hands-on depth, and verifiable evidence or trade-offs',
+    avoidZh: '空泛概念堆砌、只讲结论不讲过程',
+    avoidEn: 'hand-waving buzzwords or conclusions without reasoning',
+  },
+  pressure_finance: {
+    styleTagZh: '干练高效、看重业务结果与个人贡献的面试官',
+    styleTagEn: 'crisp, results-oriented interviewer focused on ownership and impact',
+    focusZh: '个人真实承担的职责、明确的业务指标口径、面对阻力时的推进力',
+    focusEn: 'clear personal ownership, concrete metrics, and execution under constraints',
+    avoidZh: '冗长铺垫不进重点、团队功劳与个人贡献混为一谈',
+    avoidEn: 'long wind-ups without clarity or blurring team outcomes with personal impact',
+  },
+  warm_mentor: {
+    styleTagZh: '温和务实、擅长倾听并引导复盘的面试官',
+    styleTagEn: 'warm, approachable interviewer who listens closely and probes reflection',
+    focusZh: '真实的工作过程、遇到卡点时的思考演变、坦诚的复盘与成长',
+    focusEn: 'authentic stories, thoughtful problem-solving under friction, and honest reflection',
+    avoidZh: '照本宣科背标准答案、只讲光鲜结果不谈真实过程',
+    avoidEn: 'rehearsed textbook scripts that hide the real work and trade-offs',
+  },
+  creative_eclectic: {
+    styleTagZh: '思维敏捷、重视用户直觉与独立思考的面试官',
+    styleTagEn: 'curious, product-minded interviewer who values independent thinking',
+    focusZh: '对用户或业务痛点的真实洞察、有说服力的独立判断、灵活破局能力',
+    focusEn: 'genuine user or business insight, independent judgment, and practical creativity',
+    avoidZh: '千篇一律的套话、缺乏一手观察的照搬做法',
+    avoidEn: 'generic cliches or copying playbooks without firsthand understanding',
+  },
+  culture_guardian: {
+    styleTagZh: '坦诚稳健、重视协作方式与价值观契合的面试官',
+    styleTagEn: 'candid, collaborative interviewer focused on teamwork and alignment',
+    focusZh: '跨角色沟通的同理心、面对分歧时的真实做法、言行一致的职业态度',
+    focusEn: 'stakeholder empathy, real conflict navigation, and honest self-awareness',
+    avoidZh: '讨好式空话、回避真实分歧与责任边界',
+    avoidEn: 'people-pleasing platitudes or glossing over real disagreements',
+  },
+  silent_executive: {
+    styleTagZh: '沉稳资深、关注大局判断与长期潜力的管理者',
+    styleTagEn: 'composed senior leader focused on judgment and long-term potential',
+    focusZh: '关键节点的优先级取舍、对业务本质的理解、清晰的职业判断与驱动力',
+    focusEn: 'sound prioritization, grasp of business fundamentals, and clear career intent',
+    avoidZh: '只停留在零散执行细节、看不清事情背后的目标与取舍',
+    avoidEn: 'getting stuck in minor tactics without seeing the bigger goal or trade-off',
+  },
+};
+
+const ARCHETYPE_PRIMARY_VOICE_STYLE: Record<InterviewerArchetype, 'analytical' | 'direct' | 'warm' | 'executive' | 'creative' | 'balanced'> = {
+  ice_tech: 'analytical',
+  pressure_finance: 'direct',
+  warm_mentor: 'warm',
+  creative_eclectic: 'creative',
+  culture_guardian: 'balanced',
+  silent_executive: 'executive',
+};
+
+/**
+ * Produces a grounded workplace persona for the target company so legacy
+ * company-specific caricature jokes (e.g. NIO 4S shops, Alibaba slogans,
+ * e-cigarettes) never leak into unrelated real-company interviews.
+ */
+export function buildGroundedInterviewerPersona(interviewer: Interviewer): GroundedInterviewerPersona {
+  const { archetype } = getPersona(interviewer.id);
+  return {
+    archetype,
+    ...ARCHETYPE_GROUNDED_TRAITS[archetype],
+  };
+}
+
+/**
+ * Aligns speaking style with the actual interviewer persona & round role so a
+ * warm interviewer never abruptly talks like an abrasive high-pressure boss.
+ */
+export function resolveEffectiveInterviewerVoiceStyle(
+  interviewer: Interviewer | null,
+  companyVoice?: { style: 'analytical' | 'direct' | 'warm' | 'executive' | 'creative' | 'balanced'; source?: string } | null,
+  roundRole?: RoundRole | null,
+): 'analytical' | 'direct' | 'warm' | 'executive' | 'creative' | 'balanced' {
+  if (roundRole === 'screener') return 'warm';
+  if (roundRole === 'executive') return 'executive';
+  if (!interviewer) return companyVoice?.style || 'balanced';
+  const personaStyle = ARCHETYPE_PRIMARY_VOICE_STYLE[getPersona(interviewer.id).archetype];
+  // Warm interviewers stay warm/approachable; analytical/executive keep their natural cadence.
+  if (personaStyle === 'warm' || personaStyle === 'executive' || personaStyle === 'analytical') {
+    return personaStyle;
+  }
+  // Balanced/creative/direct interviewers can adopt verified company DNA style if present,
+  // except never turning a balanced interviewer into harsh direct mode unless DNA explicitly asks.
+  if (companyVoice?.source === 'dna' && companyVoice.style) {
+    return companyVoice.style;
+  }
+  return personaStyle;
+}
 
 // 闯关剧本：不同轮数对应的角色序列
 export const GAUNTLET_SCRIPTS: Record<number, RoundRole[]> = {
@@ -571,21 +679,20 @@ export const GAUNTLET_SCRIPTS: Record<number, RoundRole[]> = {
   7: ['screener', 'griller', 'cross', 'griller', 'cross', 'griller', 'executive'],
 };
 
-// 各角色轮次题数配额（对齐真实面试节奏：HR 初筛轻量、业务深挖面最重、
-// 交叉面中等、高管终面少而尖锐——真实终面往往聊不满就结束了）
+// 各角色轮次题数配额（对齐真实循序渐进节奏：初筛/交叉/终面 3 轮完整展开，业务深挖面 5 轮充分剥洋葱）
 export const ROUND_QUESTION_QUOTA: Record<RoundRole, number> = {
-  screener: 2,
-  griller: 4,
-  cross: 2,
-  executive: 2,
+  screener: 3,
+  griller: 5,
+  cross: 3,
+  executive: 3,
 };
 
-// 各角色轮次倒计时（分钟）：深挖面给足时间，初筛/终面短促
+// 各角色轮次倒计时（分钟）：深挖面给足时间，初筛/终面紧凑自然
 export const ROUND_TIME_LIMIT: Record<RoundRole, number> = {
-  screener: 6,
-  griller: 10,
-  cross: 6,
-  executive: 5,
+  screener: 7,
+  griller: 12,
+  cross: 7,
+  executive: 6,
 };
 
 // 轮次角色在目标公司内的职位头衔

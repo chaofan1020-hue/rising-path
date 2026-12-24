@@ -86,26 +86,26 @@ export function buildInterviewRoundClosing({
       }
       if (timedOut) {
         return pick([
-          'We’re right at time, so let’s wrap up today’s interview here. Thanks for coming in.',
-          'Looks like we hit the clock — we’ll end today’s session here. Appreciate your time.',
+          'We are right at time, so let us wrap up today’s interview here. Thanks for coming in.',
+          'Looks like we hit the clock, so we will end today’s session here. Appreciate your time.',
         ], seed);
       }
       return pick([
         'Alright, that concludes our interview today. Thanks for walking me through your work.',
-        'Got everything I needed. Thanks for your time today — that concludes the interview.',
-        'That covers what I wanted to explore today. Appreciate the conversation, and we’ll wrap up here.',
+        'Got everything I needed. Thanks for your time today, and that concludes the interview.',
+        'That covers what I wanted to explore today. Appreciate the conversation, and we will wrap up here.',
       ], seed);
     }
     if (timedOut) {
       return pick([
-        'We’re at time for this round, so I’ll hand you over to the next interviewer shortly.',
-        'That brings this round to time — hang tight, the next interviewer will jump in right after.',
+        'We are at time for this round, so I will hand you over to the next interviewer shortly.',
+        'That brings this round to time. Hang tight, the next interviewer will jump in right after.',
       ], seed);
     }
     return pick([
-      'Great, that’s everything for my round. I’ll pass you along to the next interviewer in a moment.',
-      'Alright, I’ve got what I need for this round — the next interviewer will join you shortly.',
-      'Thanks for walking me through that. We’ll pause here and bring in the next interviewer.',
+      'Great, that is everything for my round. I will pass you along to the next interviewer in a moment.',
+      'Alright, I have what I need for this round. The next interviewer will join you shortly.',
+      'Thanks for walking me through that. We will pause here and bring in the next interviewer.',
     ], seed);
   }
 

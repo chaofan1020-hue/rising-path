@@ -1,4 +1,9 @@
-import { getPersona, type Interviewer, type InterviewerArchetype } from './interviewers';
+import {
+  getPersona,
+  resolveEffectiveInterviewerVoiceStyle,
+  type Interviewer,
+  type InterviewerArchetype,
+} from './interviewers';
 import type { InterviewVoiceSource, InterviewVoiceStyle } from './interview-company-context';
 import { selectInterviewVoice, type VoiceLanguage } from './interview-voice-catalog';
 
@@ -15,12 +20,12 @@ export interface InterviewerVoiceConfig {
 export type { VoiceLanguage } from './interview-voice-catalog';
 
 const SPEECH_PROFILES: Record<InterviewerArchetype, Omit<InterviewerVoiceConfig, 'voice'>> = {
-  ice_tech: { speechRate: -4, loudnessRate: 0, pitch: 0, pauseMs: 240, voiceStyle: 'analytical', voiceSource: 'job_fallback' },
-  pressure_finance: { speechRate: 10, loudnessRate: 4, pitch: 0, pauseMs: 180, voiceStyle: 'direct', voiceSource: 'job_fallback' },
-  warm_mentor: { speechRate: 4, loudnessRate: 0, pitch: 0, pauseMs: 280, voiceStyle: 'warm', voiceSource: 'job_fallback' },
-  creative_eclectic: { speechRate: 6, loudnessRate: 0, pitch: 0, pauseMs: 220, voiceStyle: 'creative', voiceSource: 'job_fallback' },
-  culture_guardian: { speechRate: 0, loudnessRate: 0, pitch: 0, pauseMs: 300, voiceStyle: 'balanced', voiceSource: 'job_fallback' },
-  silent_executive: { speechRate: -8, loudnessRate: 0, pitch: 0, pauseMs: 400, voiceStyle: 'executive', voiceSource: 'job_fallback' },
+  ice_tech: { speechRate: -3, loudnessRate: 0, pitch: 0, pauseMs: 240, voiceStyle: 'analytical', voiceSource: 'job_fallback' },
+  pressure_finance: { speechRate: 6, loudnessRate: 2, pitch: 0, pauseMs: 200, voiceStyle: 'direct', voiceSource: 'job_fallback' },
+  warm_mentor: { speechRate: 2, loudnessRate: 0, pitch: 0, pauseMs: 280, voiceStyle: 'warm', voiceSource: 'job_fallback' },
+  creative_eclectic: { speechRate: 4, loudnessRate: 0, pitch: 0, pauseMs: 230, voiceStyle: 'creative', voiceSource: 'job_fallback' },
+  culture_guardian: { speechRate: 0, loudnessRate: 0, pitch: 0, pauseMs: 280, voiceStyle: 'balanced', voiceSource: 'job_fallback' },
+  silent_executive: { speechRate: -6, loudnessRate: 0, pitch: 0, pauseMs: 340, voiceStyle: 'executive', voiceSource: 'job_fallback' },
 };
 
 export function assignSessionVoiceConfigs(
@@ -33,7 +38,7 @@ export function assignSessionVoiceConfigs(
   const assigned = new Map<number, InterviewerVoiceConfig>();
   for (const [slot, interviewer] of interviewers.entries()) {
     const persona = getPersona(interviewer.id);
-    const style = companyVoice?.style ?? SPEECH_PROFILES[persona.archetype].voiceStyle;
+    const style = resolveEffectiveInterviewerVoiceStyle(interviewer, companyVoice ?? null);
     const gender = interviewer.gender === 'female' ? 'female' : 'male';
     const voice = selectInterviewVoice({
       language,

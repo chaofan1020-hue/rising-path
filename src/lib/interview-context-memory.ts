@@ -50,12 +50,26 @@ export interface InterviewFactClaim {
   topics: string[];
 }
 
+export type InterviewStage = 'warmup' | 'deep_dive' | 'scenario' | 'wrap_up';
+
+export interface InterviewTopicThread {
+  topicKey: string;
+  dimension: string;
+  depth: number;
+  turnsOnThread: number;
+  stalledTurns: number;
+  anchorSummary: string;
+}
+
 export interface InterviewFactLedger {
   version: 1;
   coveredIntents: string[];
   coveredDimensions: string[];
   candidateClaims: InterviewFactClaim[];
   openGaps: string[];
+  resolvedGaps?: string[];
+  activeThread?: InterviewTopicThread | null;
+  turnCount?: number;
   lastQuestion: string;
   lastAnswer: string;
 }
@@ -93,6 +107,9 @@ interface LedgerQuestionInput {
   question?: string | null;
   intentKey?: string | null;
   dimension?: string | null;
+  threadAction?: 'opening' | 'probe' | 'advance' | 'skip';
+  depth?: number;
+  anchorSummary?: string | null;
 }
 
 const MAX_DIGEST_CHARS = 15_000;
@@ -407,6 +424,9 @@ export function emptyInterviewFactLedger(): InterviewFactLedger {
     coveredDimensions: [],
     candidateClaims: [],
     openGaps: [],
+    resolvedGaps: [],
+    activeThread: null,
+    turnCount: 0,
     lastQuestion: '',
     lastAnswer: '',
   };
@@ -465,6 +485,24 @@ export function parseInterviewContextDigest(value: unknown): InterviewContextDig
   });
 }
 
+function parseActiveThread(value: unknown): InterviewTopicThread | null {
+  const source = asRecord(value);
+  const topicKey = compact(text(source.topicKey), 80);
+  const dimension = compact(text(source.dimension), 100);
+  if (!topicKey && !dimension) return null;
+  const depth = Math.max(1, Math.min(3, Math.floor(Number(source.depth) || 1)));
+  const turnsOnThread = Math.max(1, Math.min(12, Math.floor(Number(source.turnsOnThread) || 1)));
+  const stalledTurns = Math.max(0, Math.min(6, Math.floor(Number(source.stalledTurns) || 0)));
+  return {
+    topicKey: topicKey || 'general',
+    dimension: dimension || '综合能力',
+    depth,
+    turnsOnThread,
+    stalledTurns,
+    anchorSummary: compact(text(source.anchorSummary), 160),
+  };
+}
+
 export function parseInterviewFactLedger(value: unknown): InterviewFactLedger {
   const source = asRecord(value);
   const claims = asArray(source.candidateClaims).map((item) => {
@@ -477,15 +515,54 @@ export function parseInterviewFactLedger(value: unknown): InterviewFactLedger {
       topics: unique(asArray(claim.topics).map(text), 12),
     };
   }).filter((claim): claim is InterviewFactClaim => Boolean(claim));
+  const activeThread = parseActiveThread(source.activeThread);
+  const resolvedGaps = unique(asArray(source.resolvedGaps).map(text), MAX_GAPS);
+  const turnCount = Math.max(0, Math.min(50, Math.floor(Number(source.turnCount) || 0)));
   return {
     version: 1,
     coveredIntents: unique(asArray(source.coveredIntents).map(text), 24),
     coveredDimensions: unique(asArray(source.coveredDimensions).map(text), 24),
     candidateClaims: claims.slice(-MAX_CLAIMS),
     openGaps: unique(asArray(source.openGaps).map(text), MAX_GAPS),
+    ...(resolvedGaps.length > 0 ? { resolvedGaps } : {}),
+    ...(activeThread ? { activeThread } : {}),
+    ...(turnCount > 0 ? { turnCount } : {}),
     lastQuestion: compact(text(source.lastQuestion), 700),
     lastAnswer: compact(text(source.lastAnswer), 900),
   };
+}
+
+export function isShallowOrEvasiveAnswer(answer: string): boolean {
+  const normalized = answer.trim();
+  if (normalized.length < 22) return true;
+  if (/(?:不知道|不清楚|记不清|没做过|没参与|不太了解|没什么印象|没想过|不好说|no\s+idea|not\s+sure|don't\s+remember|can't\s+recall|haven't\s+done|didn't\s+work\s+on)/iu.test(normalized) && normalized.length < 72) {
+    return true;
+  }
+  return false;
+}
+
+export function isInterviewGapResolvedByAnswer(gap: string, answer: string): boolean {
+  const normalized = answer.trim();
+  if (!normalized) return false;
+  const lower = gap.toLocaleLowerCase();
+  if (lower.includes('context') || lower.includes('decision')) {
+    return normalized.length >= 60
+      || /(?:当时|后来|所以|因为|决定|选择|对比|方案|通过|推动|推进|解决|先|再|because|decided|chose|built|compared|implemented|proposed|after|first)/iu.test(normalized);
+  }
+  if (lower.includes('metric') || lower.includes('baseline') || lower.includes('attribution')) {
+    return /(?:\d|%|同比|环比|提升|下降|降低|对照|基线|转化|留存|成单|没有统计|没统计|没有量化|baseline|percent|increase|decrease|reduce|control|before|after|didn't\s+track|no\s+exact)/iu.test(normalized);
+  }
+  if (lower.includes('technical') || lower.includes('trade-off') || lower.includes('mechanism')) {
+    return /(?:因为|权衡|取舍|对比|架构|方案|原理|瓶颈|缓存|索引|算法|复杂度|一致性|instead\s+of|trade.?off|because|bottleneck|architecture|option|alternative|versus|latency|throughput)/iu.test(normalized);
+  }
+  if (lower.includes('ownership')) {
+    return /(?:我负责|我主导|我当时|我自己|我推动|我写|我设计|我联系|我提出|我拍板|我牵头|i\s+personally|i\s+led|i\s+owned|i\s+built|i\s+designed|i\s+drove|my\s+part|i\s+decided|i\s+proposed)/iu.test(normalized);
+  }
+  return normalized.length >= 80;
+}
+
+export function filterUnresolvedGaps(gaps: ReadonlyArray<string>, answer: string): string[] {
+  return gaps.filter((gap) => !isInterviewGapResolvedByAnswer(gap, answer));
 }
 
 function extractClaims(answer: string, sourceTurn: number): InterviewFactClaim[] {
@@ -522,16 +599,69 @@ export function advanceInterviewFactLedger(
   questionInput: LedgerQuestionInput = {},
 ): InterviewFactLedger {
   const next = parseInterviewFactLedger(current);
+  const resolvedSet = new Set(next.resolvedGaps || []);
+
   if (answerInput.answer?.trim()) {
-    const claims = extractClaims(answerInput.answer, answerInput.answerTurnIndex || 0);
+    const answerText = answerInput.answer.trim();
+    const claims = extractClaims(answerText, answerInput.answerTurnIndex || 0);
     next.candidateClaims = [...next.candidateClaims, ...claims].slice(-MAX_CLAIMS);
-    next.openGaps = unique([...next.openGaps, ...inferGaps(answerInput.answer, answerInput.currentIntent)], MAX_GAPS);
-    next.lastAnswer = compact(answerInput.answer, 900);
+
+    // Resolve any existing open gaps that the candidate just answered.
+    const stillOpen: string[] = [];
+    for (const gap of next.openGaps) {
+      if (isInterviewGapResolvedByAnswer(gap, answerText)) {
+        resolvedSet.add(gap);
+      } else {
+        stillOpen.push(gap);
+      }
+    }
+    const newlyInferred = inferGaps(answerText, answerInput.currentIntent)
+      .filter((gap) => !resolvedSet.has(gap));
+    next.openGaps = unique([...stillOpen, ...newlyInferred], MAX_GAPS);
+    next.resolvedGaps = unique([...resolvedSet], MAX_GAPS);
+    next.lastAnswer = compact(answerText, 900);
+
+    if (next.activeThread) {
+      next.activeThread = {
+        ...next.activeThread,
+        stalledTurns: isShallowOrEvasiveAnswer(answerText)
+          ? Math.min(6, next.activeThread.stalledTurns + 1)
+          : 0,
+      };
+    }
   }
+
   if (questionInput.question?.trim()) {
     if (questionInput.intentKey) next.coveredIntents = unique([...next.coveredIntents, questionInput.intentKey], 24);
     if (questionInput.dimension) next.coveredDimensions = unique([...next.coveredDimensions, questionInput.dimension], 24);
     next.lastQuestion = compact(questionInput.question, 700);
+    next.turnCount = (next.turnCount || 0) + 1;
+
+    const action = questionInput.threadAction;
+    if (action === 'probe' && next.activeThread) {
+      next.activeThread = {
+        ...next.activeThread,
+        depth: Math.min(3, Math.max(next.activeThread.depth + 1, questionInput.depth || 2)),
+        turnsOnThread: Math.min(12, next.activeThread.turnsOnThread + 1),
+        anchorSummary: questionInput.anchorSummary
+          ? compact(questionInput.anchorSummary, 160)
+          : next.activeThread.anchorSummary,
+      };
+    } else if (action === 'advance' || action === 'skip' || action === 'opening' || !next.activeThread) {
+      // Starting a fresh topic thread clears stale gaps from the previous thread.
+      if (action === 'advance' || action === 'skip') {
+        next.openGaps = [];
+        next.resolvedGaps = [];
+      }
+      next.activeThread = {
+        topicKey: compact(questionInput.intentKey || 'general', 80) || 'general',
+        dimension: compact(questionInput.dimension || '综合能力', 100) || '综合能力',
+        depth: Math.max(1, Math.min(3, questionInput.depth || 1)),
+        turnsOnThread: 1,
+        stalledTurns: 0,
+        anchorSummary: compact(questionInput.anchorSummary || questionInput.question, 160),
+      };
+    }
   }
   return next;
 }
@@ -576,6 +706,7 @@ export function buildInterviewMemoryPrompt(input: BuildMemoryPromptInput): strin
     resumeSourceNote,
     digest.candidate.skills.length ? `Candidate skills: ${formatList(digest.candidate.skills, 16)}` : '',
     evidence.length ? `Relevant resume evidence:\n${evidence.map((item) => `- [${item.id}] ${item.label}: ${item.content}`).join('\n')}` : '',
+    ledger.activeThread ? `Current topic thread: ${ledger.activeThread.dimension} (depth L${ledger.activeThread.depth}/3, turn ${ledger.activeThread.turnsOnThread} on this thread)` : '',
     ledger.coveredIntents.length ? `Already tested intents: ${formatList(ledger.coveredIntents, 18)}` : '',
     ledger.coveredDimensions.length ? `Already tested dimensions: ${formatList(ledger.coveredDimensions, 12)}` : '',
     ledger.candidateClaims.length ? `Candidate claims to probe when relevant:\n${ledger.candidateClaims.slice(-6).map((claim) => `- ${claim.text}`).join('\n')}` : '',
