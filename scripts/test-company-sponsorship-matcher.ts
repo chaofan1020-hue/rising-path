@@ -274,4 +274,57 @@ const multiRecords = matchCompaniesToSponsorship(
 check(multiRecords.some((r) => r.company_id === 301 && r.country_code === 'NL' && r.program === 'nl_ind_sponsor'), 'NL match emitted');
 check(multiRecords.some((r) => r.company_id === 302 && r.country_code === 'CA' && r.program === 'ca_lmia' && r.filings_3yr === 12), 'CA LMIA match emitted with cleaned name');
 
+// 10. U5-3A short curated target (EY), Canada/Netherlands/Europe base stripping & enterprise aliases
+const u53UsCsv = [
+  'Fiscal Year,Employer,Initial Approval,Initial Denial,Continuing Approval,Continuing Denial',
+  '2023,"ERNST & YOUNG U.S. LLP",1000,10,4000,20',
+  '2023,"OPTUM SERVICES, INC.",300,5,900,10',
+  '2023,"THE BANK OF NEW YORK MELLON",120,2,350,4',
+  '2023,"WSP USA INC.",180,3,420,5',
+].join('\n');
+const u53UkCsv = [
+  'Organisation Name,Town/City,County,Type & Rating,Route',
+  '"Ernst & Young",London,,Worker (A rating),Skilled Worker',
+  '"TikTok Information Technologies UK Limited",London,,Worker (A rating),Skilled Worker',
+  '"Jane Street Europe Limited",London,,Worker (A rating),Skilled Worker',
+  '"Facebook UK",London,,Worker (A rating),Skilled Worker',
+].join('\n');
+const u53CaCsv = [
+  'Employer,Province,Program Stream,Approved Positions,Year',
+  '"Royal Bank of Canada",ON,High-Wage,36,2025',
+  '"Amazon Development Centre Canada ULC",BC,Global Talent Stream,436,2025',
+  '"Ubisoft Divertissements Inc.",QC,High-Wage,144,2025',
+].join('\n');
+const u53Records = matchCompaniesToSponsorship(
+  [
+    { id: 401, name: 'EY' },
+    { id: 402, name: 'UnitedHealth Group' },
+    { id: 403, name: 'BNY Mellon' },
+    { id: 404, name: 'WSP' },
+    { id: 405, name: 'TikTok' },
+    { id: 406, name: 'Jane Street' },
+    { id: 407, name: 'Meta' },
+    { id: 408, name: 'RBC' },
+    { id: 409, name: 'Amazon' },
+    { id: 410, name: 'Ubisoft' },
+    { id: 411, name: 'AI' },
+  ],
+  parseUscisH1bCsv(u53UsCsv),
+  parseUkSponsorCsv(u53UkCsv),
+  {},
+  { caMap: parseCaLmiaCsv(u53CaCsv) },
+);
+check(u53Records.some((r) => r.company_id === 401 && r.country_code === 'US' && r.filings_3yr === 5000), 'U5-3A EY (2-char curated target) matches US Ernst & Young U.S. LLP');
+check(u53Records.some((r) => r.company_id === 401 && r.country_code === 'GB'), 'U5-3A EY matches UK Ernst & Young');
+check(u53Records.some((r) => r.company_id === 402 && r.country_code === 'US'), 'U5-3A UnitedHealth Group matches Optum Services');
+check(u53Records.some((r) => r.company_id === 403 && r.country_code === 'US'), 'U5-3A BNY Mellon matches The Bank of New York Mellon');
+check(u53Records.some((r) => r.company_id === 404 && r.country_code === 'US'), 'U5-3A WSP matches WSP USA');
+check(u53Records.some((r) => r.company_id === 405 && r.country_code === 'GB'), 'U5-3A TikTok matches TikTok Information Technologies UK');
+check(u53Records.some((r) => r.company_id === 406 && r.country_code === 'GB'), 'U5-3A Jane Street matches Jane Street Europe');
+check(u53Records.some((r) => r.company_id === 407 && r.country_code === 'GB'), 'U5-3A Meta matches Facebook UK');
+check(u53Records.some((r) => r.company_id === 408 && r.country_code === 'CA' && r.filings_3yr === 36), 'U5-3A RBC matches Royal Bank of Canada CA LMIA');
+check(u53Records.some((r) => r.company_id === 409 && r.country_code === 'CA' && r.filings_3yr === 436), 'U5-3A Amazon matches Amazon Development Centre Canada');
+check(u53Records.some((r) => r.company_id === 410 && r.country_code === 'CA' && r.filings_3yr === 144), 'U5-3A Ubisoft matches Ubisoft Divertissements');
+check(!u53Records.some((r) => r.company_id === 411), 'U5-3A generic 2-char AI remains blocked');
+
 console.log(`test-company-sponsorship-matcher: ${passed} checks passed`);

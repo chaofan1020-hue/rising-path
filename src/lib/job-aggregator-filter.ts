@@ -184,6 +184,8 @@ const BLOCKED_SOURCE_KEYS = new Set([
   'recruitee:werkenviaforp',
   'teamtailor:aputeam',
   'greenhouse:candidaturasdirecionadasxpinc',
+  // Stage U5-4 audited internal-only duplicate board (public greenhouse:coupang stays live)
+  'greenhouse:coupanginternal',
 ]);
 
 /**
@@ -488,6 +490,31 @@ const LOCAL_SERVICE_SOURCE_KEYS = new Set([
   'greenhouse:connectedcannabis',
   'breezy:bald-head-island-club',
   'teamtailor:communitycaretrust',
+  // Stage U5-4 audited non-white-collar caregiver / clinical / locum / retail-store / security / K-12 boards
+  'greenhouse:pulse',
+  'greenhouse:urpt',
+  'greenhouse:ouihelp',
+  'lever:vohra',
+  'lever:lifestance',
+  'greenhouse:skilledwoundcare',
+  'greenhouse:accelschools',
+  'greenhouse:plscareers',
+  'lever:gopuff',
+  'greenhouse:jdsportsfr',
+  'teamtailor:anicuraglobal',
+  'greenhouse:convenientmd',
+  'greenhouse:onemedical',
+  'greenhouse:luminishealth',
+  'greenhouse:blueskytelepsych',
+  'lever:cscgeneration-2',
+  'greenhouse:marksman',
+  'greenhouse:waldensecurity',
+  'greenhouse:thesciongroupllc',
+  'lever:solidcore',
+  'lever:buckmason',
+  'lever:menta',
+  'greenhouse:toojaysdeli',
+  'greenhouse:housebuyersofamerica',
 ]);
 
 const LOCAL_SERVICE_NAME_ALLOWLIST = new Set([

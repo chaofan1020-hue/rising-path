@@ -605,7 +605,7 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
   // payload carrying them fails the whole row. When on, a title change re-derives
   // the function on update as well, so the value never goes stale.
   if (deriveFieldsEnabled()) {
-    Object.assign(payload as Record<string, unknown>, deriveJobFields(job));
+    Object.assign(payload as Record<string, unknown>, deriveJobFields(payload));
   }
   if (!deriveDirectionFieldsEnabled()) {
     delete (payload as Record<string, unknown>).direction_code;

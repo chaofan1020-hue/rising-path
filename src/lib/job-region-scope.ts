@@ -152,27 +152,27 @@ const AU_STATE_COMMA_RE = /,\s*(?:NSW|VIC|QLD|SA|TAS|ACT|NT)(?:\b|$)/;
 const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   `\\b(`
   // India
-  + `india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
+  + `india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|dehradun|perungalathur|bhoruka tech park|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
   // Brazil & Latin America
-  + `brazil|brasil|são paulo|sao paulo|rio de janeiro|belo horizonte|curitiba|porto alegre|florianopolis|florianópolis|campinas|recife|salvador|fortaleza|brasilia|brasília|resende|blumenau|`
-  + `latin america|latam|south america|mexico|méxico|mexico city|ciudad de méxico|cdmx|guadalajara|monterrey|tijuana|querétaro|queretaro|puebla|cancun|cancún|boca del rio|boca del río|tecate|apodaca|cabo san lucas|baja california|`
+  + `brazil|brasil|são paulo|sao paulo|rio de janeiro|belo horizonte|curitiba|porto alegre|florianopolis|florianópolis|campinas|recife|salvador|fortaleza|brasilia|brasília|resende|blumenau|goiania|goiânia|barueri|macae|macaé|niteroi|niterói|rio branco|rio claro|rio verde|manaus|br-rj-|bra barueri|`
+  + `latin america|latam|south america|mexico|méxico|mexico city|ciudad de méxico|cdmx|guadalajara|monterrey|tijuana|querétaro|queretaro|puebla|cancun|cancún|boca del rio|boca del río|tecate|apodaca|cabo san lucas|baja california|nayarit|ixtlán del río|`
   + `colombia|bogota|bogotá|medellin|medellín|cali|barranquilla|`
   + `argentina|buenos aires|cordoba|córdoba|rosario|mendoza|`
-  + `chile|santiago|valparaiso|peru|perú|lima|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|el salvador|honduras|nicaragua|bolivia|paraguay|venezuela|caracas|`
-  // Mainland China (explicitly excluded per D11; HK & TW are allowed)
-  + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|中国|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|`
+  + `chile|santiago|valparaiso|peru|perú|lima|arequipa|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|el salvador|honduras|nicaragua|bolivia|paraguay|venezuela|caracas|guyana|trinidad and tobago|port of spain|bahamas|nassau|cuba|guantanamo|`
+  // Mainland China & Macau (explicitly excluded per D11; HK & TW are allowed)
+  + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|macau|macao|中国|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|`
   // Other Asia & Middle East
   + `malaysia|kuala lumpur|penang|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|`
-  + `philippines|manila|makati|taguig|bgc|cebu|pasig|quezon city|davao|`
+  + `philippines|manila|makati|taguig|bgc|cebu|pasig|pasay city|quezon city|davao|manulife chinabank|cagayan|zamboanga|leyte|bulacan|olongapo|pagadian|bataan|phl remote|phl site|`
   + `vietnam|ho chi minh|hanoi|da nang|`
-  + `thailand|bangkok|chiang mai|phuket|`
+  + `thailand|bangkok|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
   + `indonesia|jakarta|bandung|surabaya|bali|`
-  + `pakistan|karachi|lahore|islamabad|bangladesh|dhaka|sri lanka|colombo|nepal|kathmandu|cambodia|phnom penh|myanmar|mongolia|`
-  + `israel|tel aviv|haifa|jerusalem|herzliya|petah tikva|ra'anana|beer sheva|yokneam|rehovot|`
-  + `united arab emirates|u\\.a\\.e\\.?|uae|dubai|abu dhabi|sharjah|saudi arabia|riyadh|jeddah|dammam|alkhobar|al khobar|qatar|doha|kuwait|bahrain|oman|muscat|jordan|amman|lebanon|beirut|iraq|egypt|cairo|alexandria,? egypt|`
+  + `pakistan|karachi|lahore|islamabad|bangladesh|dhaka|sri lanka|colombo|nepal|kathmandu|cambodia|phnom penh|mongolia|`
+  + `israel|tel aviv|haifa|jerusalem|herzliya|petah tikva|ra'anana|raanana|beer sheva|yokneam|rehovot|palestine|ramallah|rawabi|`
+  + `united arab emirates|u\\.a\\.e\\.?|uae|dubai|abu dhabi|sharjah|saudi arabia|riyadh|jeddah|dammam|alkhobar|al khobar|qatar|doha|kuwait|bahrain|manama|oman|muscat|jordan|amman|lebanon|beirut|iraq|egypt|cairo|alexandria,? egypt|`
   + `turkey|türkiye|istanbul|ankara|izmir|armenia|yerevan|azerbaijan|baku|kazakhstan|almaty|astana|uzbekistan|tashkent|tbilisi|`
   // Africa
-  + `africa|south africa|johannesburg|cape town|pretoria|durban|nigeria|lagos|abuja|kenya|nairobi|morocco|casablanca|rabat|tunisia|tunis|ghana|accra|ethiopia|addis ababa|tanzania|uganda|rwanda|kigali|angola|algeria|senegal|mauritius|libya|tripoli|`
+  + `africa|south africa|johannesburg|cape town|pretoria|durban|nigeria|lagos|abuja|kenya|nairobi|morocco|casablanca|rabat|tunisia|tunis|ghana|accra|ethiopia|addis ababa|tanzania|uganda|rwanda|kigali|angola|luanda|algeria|senegal|mauritius|libya|tripoli|abidjan|ivory coast|cote d'ivoire|côte d'ivoire|côte d’ivoire|cameroon|djibouti|mozambique|zambia|kabwe|botswana|mauritania|sudan|namibia|walvis bay|port gentil|burkina faso|democratic republic of the congo|congo,? democratic republic|`
   // Sanctioned Europe
   + `russia|russian federation|moscow|saint petersburg|st\\. petersburg|novosibirsk|belarus|minsk`
   + `)\\b`,
@@ -238,12 +238,21 @@ export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'rej
     return 'allow';
   }
 
-  // Strip deceptive substrings before non-target vs target matching:
+  // Strip deceptive substrings and split glued camelCase/underscore tokens
+  // (e.g. "ShanghaiCHN", "INDPune", "VietnamDa Nang", "Shanghai_Tianshan",
+  // "PHL_REMOTE_Pasig") so word boundaries catch leaked non-target plant codes.
   // - "New Mexico" is a US state (must not trigger "Mexico")
+  // - "West Jordan" / "South Jordan" are Utah cities (must not trigger "Jordan")
   // - "Baja California" is Mexican (must not trigger US "California")
   // - "Santiago de Compostela" is Spanish (must not trigger "Santiago", Chile)
-  const sanitizedForNonTarget = combined
+  const tokenSplit = combined
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z]{2,})/g, '$1 $2')
+    .replace(/([A-Z]{2,})([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z])([A-Z][a-z])/g, '$1 $2');
+  const sanitizedForNonTarget = tokenSplit
     .replace(/\bnew\s+mexico\b/gi, 'US_NEW_MEXICO')
+    .replace(/\b(?:west|south)\s+jordan\b/gi, 'US_UTAH_JORDAN')
     .replace(/\bsantiago\s+de\s+compostela\b/gi, 'ES_SANTIAGO_DE_COMPOSTELA')
     .replace(/\bcordoba\b(?=[^;]*\b(?:spain|españa)\b)/gi, 'ES_CORDOBA');
   const sanitizedForTarget = combined

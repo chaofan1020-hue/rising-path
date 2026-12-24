@@ -550,16 +550,19 @@ function inferJobType(item: JobsFeedItem): '实习' | '校招' | '社招' | '兼
   const titleText = text(item.title).toLowerCase();
   const value = `${titleText} ${employmentText} ${text(item.level).toLowerCase()}`;
   // Do not match the "intern" substring in international/internal.
-  if (/\b(?:intern|internship|co-?op)\b|\bsummer\s+(?:analyst|associate|intern)\b/.test(value)) return '实习';
-  if (/\b(?:graduate|new\s+grad(?:uate)?|entry[- ]?level|campus|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b/.test(value)) return '校招';
-  if (/\b(?:part[- _]?time|prn)\b/.test(`${employmentText} ${titleText}`)) return '兼职';
   if (
-    /\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal)\b/.test(employmentText)
-    || /(?:\(\s*contract(?:or)?\s*\)|[-–—]\s*contract(?:or)?\s*$)/.test(titleText)
+    /\b(?:intern|internship|co-?op|werkstudent(?:in)?|praktikum|praktikant(?:in)?|stagiaire|alternance|working\s+student|apprentice(?:ship)?)\b|\bsummer\s+(?:analyst|associate|intern)\b|インターン|인턴|实习/.test(value)
+    || /\bstage\b(?:\s+(?:de\s+fin|h\/f|f\/h|m\/f|\d))/.test(titleText)
+  ) return '实习';
+  if (/\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|trainee|associate|software|role)|graduate|entry[- ]?level|campus|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b|新卒|신입|校招/.test(value)) return '校招';
+  if (/\b(?:part[- _]?time|prn|teilzeit|deeltijd|temps\s+partiel)\b/.test(`${employmentText} ${titleText}`)) return '兼职';
+  if (
+    /\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal|cdd|zeitarbeit|befristet)\b/.test(employmentText)
+    || /(?:\(\s*contract(?:or)?\s*\)|[-–—]\s*contract(?:or)?\s*$|\bcdd\b)/.test(titleText)
   ) {
     return '合同';
   }
-  if (/\b(?:experienced|professional|senior|manager|director|full[- _]?time|permanent|regular|vice\s+president|vp|associate)\b/.test(value)) return '社招';
+  if (/\b(?:experienced|professional|senior|manager|director|full[- _]?time|permanent|regular|vice\s+president|vp|associate|vollzeit|voltijd|cdi|tiempo\s+completo)\b/.test(value)) return '社招';
   return '未知';
 }
 

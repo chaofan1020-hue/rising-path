@@ -306,6 +306,41 @@ try {
   ok(!isBlockedAggregatorSource({ company: 'Aledade PBC', sourceKey: 'lever:aledade' }), 'U4-5 preserves Aledade PBC');
   ok(!isBlockedAggregatorSource({ company: 'Optiver', sourceKey: 'greenhouse:optiverus' }), 'U4-5 preserves real Optiver');
 
+  // Stage U5-4 regression cases: glued camelCase/underscore non-target leaks, US city guards, & non-white-collar boards
+  for (const [loc, label] of [
+    ['ShanghaiCHN', 'glued ShanghaiCHN'],
+    ['Shenzhen_OLD', 'underscore Shenzhen_OLD'],
+    ['Shanghai_Tianshan', 'underscore Shanghai_Tianshan'],
+    ['INDPune', 'glued INDPune'],
+    ['BangaloreIND', 'glued BangaloreIND'],
+    ['IndiaMaharashtraPune411014', 'glued IndiaMaharashtraPune'],
+    ['Home, MobileIndia', 'glued MobileIndia'],
+    ['VietnamDa Nang', 'glued VietnamDa Nang'],
+    ['UAEDubai', 'glued UAEDubai'],
+    ['Sao PauloBRA', 'glued Sao PauloBRA'],
+    ['MexicoMEX', 'glued MexicoMEX'],
+    ['PHL_REMOTE_Pasig', 'underscore PHL_REMOTE_Pasig'],
+    ['Abidjan, Côte d’Ivoire', 'Ivory Coast Abidjan'],
+    ['Palestine Rawabi', 'Palestine Rawabi'],
+    ['BRA Barueri', 'Brazil Barueri'],
+    ['GOIANIA', 'Brazil Goiania'],
+    ['Bataan, Manulife Chinabank Life Assuance Corporation (MCBL)', 'Philippines Manulife Chinabank'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'reject', `U5-4 rejects ${label}`);
+  }
+  for (const [loc, label] of [
+    ['Client Site - USA - UT - West Jordan - 6835', 'US West Jordan, UT (not Jordan)'],
+    ['NA-US-DE-PENCADER, United States', 'DuPont US (not Namibia NA)'],
+    ['Rio Rancho, NM', 'US Rio Rancho, NM'],
+    ['Alexandria, VA', 'US Alexandria, VA'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'allow', `U5-4 preserves ${label}`);
+  }
+  ok(isBlockedAggregatorSource({ company: 'Ouihelp', sourceKey: 'greenhouse:ouihelp' }), 'U5-4 blocks Ouihelp home aides');
+  ok(isBlockedAggregatorSource({ company: 'Pulse Healthcare', sourceKey: 'greenhouse:pulse' }), 'U5-4 blocks Pulse Healthcare locums');
+  ok(isBlockedAggregatorSource({ company: 'Coupang', sourceKey: 'greenhouse:coupanginternal' }), 'U5-4 blocks Coupang internal duplicate board');
+  ok(!isBlockedAggregatorSource({ company: 'Coupang', sourceKey: 'greenhouse:coupang' }), 'U5-4 preserves public Coupang board');
+
   const bayadaItem: JobsFeedItem = {
     id: 'bay-1',
     external_job_id: 'bay-1',
