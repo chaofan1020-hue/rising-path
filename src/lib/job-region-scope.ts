@@ -160,13 +160,14 @@ const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   + `argentina|buenos aires|cordoba|córdoba|rosario|mendoza|`
   + `chile|santiago|valparaiso|peru|perú|lima|arequipa|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|haina,? dom|el salvador|honduras|nicaragua|bolivia|paraguay|asunción|asuncion|venezuela|caracas|guyana|trinidad and tobago|port of spain|bahamas|nassau|cuba|guantanamo|`
   // Mainland China & Macau (explicitly excluded per D11; HK & TW are allowed)
-  + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|macau|macao|中国|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|`
+  + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|taicang|pinghu|anting|yinchuan|xiangtan|changchun|nantong|changzhou|jiaxing|shaoxing|wuhu|taizhou|yangzhou|zhenjiang|yantai|weifang|huizhou|zhongshan|jiangmen|langfang|baoding|shijiazhuang|taiyuan|kunming|guiyang|nanning|haikou|urumqi|lanzhou|nanchang|quanzhou|zhangjiagang|changshu|jiangyin|yiwu|macau|macao|中国|中国大陆|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|太仓|平湖|安亭|银川|湘潭|长春|南通|常州|嘉兴|无锡|昆山|大连|青岛|厦门|宁波|合肥|长沙|郑州|`
   // Other Asia & Middle East
   + `malaysia|bukit jalil|kuala lumpur|penang|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|,\\s*mys\\b|`
   + `philippines|manila|makati|taguig|bgc|cebu|pasig|pasay city|quezon city|davao|manulife chinabank|cagayan|zamboanga|leyte|bulacan|olongapo|pagadian|bataan|phl remote|phl site|`
   + `vietnam|ho chi minh|hanoi|da nang|`
-  + `thailand|bangkok|samut prakan|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
+  + `thailand|bangkok|chonburi|rayong|ayutthaya|pathum thani|samut prakan|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
   + `indonesia|jakarta|bandung|surabaya|bali|pasuruan|kejayan|`
+  + `hosur|savli|maneja|sanand|oragadam|sorocaba|irapuato|saltillo|silao|aguascalientes|chihuahua|hermosillo|reynosa|matamoros|juarez|juárez|toluca|san luis potosi|san luis potosí|`
   + `pakistan|karachi|lahore|islamabad|bangladesh|dhaka|sri lanka|colombo|nepal|kathmandu|cambodia|phnom penh|mongolia|`
   + `israel|tel aviv|haifa|jerusalem|herzliya|petah tikva|ra'anana|raanana|beer sheva|yokneam|rehovot|palestine|ramallah|rawabi|`
   + `united arab emirates|u\\.a\\.e\\.?|uae|dubai|abu dhabi|sharjah|saudi arabia|riyadh|jeddah|dammam|alkhobar|al khobar|qatar|doha|kuwait|bahrain|manama|oman|muscat|jordan|amman|lebanon|beirut|iraq|egypt|cairo|alexandria,? egypt|`
@@ -179,12 +180,41 @@ const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   'i',
 );
 
+// Case-sensitive unambiguous 2-letter non-target ISO country codes embedded in
+// multi-part ATS locations such as SuccessFactors "Pinghu, CN, 314200" or
+// "Chonburi, TH, 20110". Every code here has ZERO collision with US/CA/AU
+// state/province codes or allowed target country codes.
+const UNAMBIGUOUS_NON_TARGET_ISO2_RE = /(?:^|,\s*)(?:CN|TH|BR|MX|MY|PH|VN|AE|ZA|RU|BY|CL|CR|TR|EG|NG|KE|PK|BD|LK|EC|UY|QA|KW|BH|OM|JO|LB|MA|KZ|UZ|AZ|AM|KH|MM)(?:\s*(?:,|$|\d{4,6}\b))/;
+// India 6-digit PIN code with ", IN," never collides with 5-digit US ZIP codes.
+const INDIA_PIN_ISO2_RE = /,\s*IN,\s*\d{6}\b/;
+
+// Explicit parenthetical Mainland-China city tag in job titles (used ONLY when
+// location/country are completely missing or "unknown").
+const TITLE_EXPLICIT_CN_CITY_RE = /[（(]\s*(?:太仓|平湖|安亭|上海|北京|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|大连|青岛|厦门|宁波|合肥|长沙|郑州|无锡|昆山|常熟|张家港|南通|常州|嘉兴|烟台|银川|湘潭|长春|中国|中国大陆)\s*[）)]/;
+
+function extractSuccessFactorsUrlCityHint(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const url = new URL(rawUrl);
+    // SuccessFactors RMK URLs: /job/{City-and-Title-Slug}/{numericId}/
+    const m = url.pathname.match(/\/job\/([^/]+)\/\d+\/?$/i);
+    if (!m) return null;
+    const slug = decodeURIComponent(m[1]).replace(/[-_]+/g, ' ').trim();
+    // Only inspect the leading 1–3 words (the city prefix RMK prepends to the slug)
+    const leading = slug.split(/\s+/).slice(0, 3).join(' ');
+    return leading || null;
+  } catch {
+    return null;
+  }
+}
+
 export interface MarketDecisionInput {
   location?: string | null;
   country?: string | null;
   countryCode?: string | null;
   jobUrl?: string | null;
   description?: string | null;
+  title?: string | null;
 }
 
 /**
@@ -209,7 +239,29 @@ export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'rej
   }
 
   const combined = [locText, countryText].filter(Boolean).join(', ').trim();
-  if (!combined) return 'unknown';
+  if (!combined || /^unknown$/i.test(combined)) {
+    // When upstream delivered no location at all (e.g. unhydrated SuccessFactors
+    // listing), still reject explicit excluded-market city prefixes in the URL
+    // slug (e.g. `/job/Taicang-.../1469308833/`, `/job/Mexico-City-.../123/`) or
+    // explicit Chinese parenthetical city tags in the title (e.g. `（太仓）`).
+    const titleStr = String(input.title ?? '').trim();
+    if (titleStr && TITLE_EXPLICIT_CN_CITY_RE.test(titleStr)) {
+      return 'reject';
+    }
+    const urlCity = extractSuccessFactorsUrlCityHint(input.jobUrl);
+    if (urlCity) {
+      if (/\b(?:hong kong|taiwan|taipei|kowloon|hsinchu|taichung|kaohsiung|taoyuan)\b/i.test(urlCity)) {
+        return 'allow';
+      }
+      const sanitizedUrlCity = urlCity
+        .replace(/\bnew\s+mexico\b/gi, 'US_NEW_MEXICO')
+        .replace(/\b(?:west|south)\s+jordan\b/gi, 'US_UTAH_JORDAN');
+      if (NON_TARGET_MARKET_TEXT_RE.test(sanitizedUrlCity)) {
+        return 'reject';
+      }
+    }
+    return 'unknown';
+  }
 
   // Check exact 2-letter ISO code in `country` field (excluding ambiguous US state codes when no non-US cue)
   if (/^[A-Za-z]{2}$/.test(countryText)) {
@@ -259,7 +311,9 @@ export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'rej
     .replace(/\bbaja\s+california(?:\s+sur)?\b/gi, 'MX_BAJA_CALIF')
     .replace(/\bnorth\s+america\/mex\b/gi, 'MX_REGION');
 
-  const hasNonTarget = NON_TARGET_MARKET_TEXT_RE.test(sanitizedForNonTarget);
+  const hasNonTarget = NON_TARGET_MARKET_TEXT_RE.test(sanitizedForNonTarget)
+    || UNAMBIGUOUS_NON_TARGET_ISO2_RE.test(combined)
+    || INDIA_PIN_ISO2_RE.test(combined);
   const hasExplicitTargetCountry = EXPLICIT_TARGET_COUNTRY_RE.test(sanitizedForTarget);
   const hasWeakTarget = TARGET_MARKET_TEXT_RE.test(sanitizedForTarget)
     || US_STATE_COMMA_RE.test(sanitizedForTarget)

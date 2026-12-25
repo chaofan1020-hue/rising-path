@@ -321,6 +321,21 @@ _BR_STATE_NAMES: frozenset[str] = frozenset({
     "mato grosso do sul",
 })
 
+_DE_STATE_NAMES: frozenset[str] = frozenset({
+    "baden wuerttemberg", "baden württemberg", "baden-wuerttemberg", "baden-württemberg",
+    "bavaria", "bayern", "berlin", "brandenburg", "bremen", "hamburg",
+    "hesse", "hessen", "lower saxony", "niedersachsen",
+    "mecklenburg vorpommern", "mecklenburg-vorpommern", "mecklenburg western pomerania",
+    "north rhine westphalia", "north rhine-westphalia", "nordrhein westfalen", "nordrhein-westfalen",
+    "rhineland palatinate", "rhineland-palatinate", "rheinland pfalz", "rheinland-pfalz",
+    "saarland", "saxony", "sachsen", "saxony anhalt", "saxony-anhalt", "sachsen anhalt", "sachsen-anhalt",
+    "schleswig holstein", "schleswig-holstein", "thuringia", "thuringen", "thüringen",
+})
+
+_DE_STATE_CODES: frozenset[str] = frozenset({
+    "BW", "BY", "BE", "BB", "HB", "HH", "HE", "MV", "NI", "NW", "RP", "SL", "SN", "ST", "SH", "TH",
+})
+
 _ISO2_COUNTRY: dict[str, str] = {
     "AE": "United Arab Emirates", "AR": "Argentina", "AT": "Austria",
     "AU": "Australia", "BD": "Bangladesh", "BE": "Belgium", "BG": "Bulgaria",
@@ -1066,6 +1081,10 @@ def infer_country(location: str | None) -> str | None:
             codes.add(code)
 
     has_ca_province = bool(codes & _CA_PROVINCE_CODES)
+    has_de_state = any(has(name.replace("-", " ")) for name in _DE_STATE_NAMES)
+    raw_upper_tokens = set(re.findall(r"(?<![A-Za-z])[A-Z]{2}(?![A-Za-z])", raw))
+    has_de_subdivision_code = bool(raw_upper_tokens & _DE_STATE_CODES)
+    has_india_pin = bool(re.search(r",\s*IN,\s*\d{6}\b", raw))
 
     def resolve_code(code: str) -> str | None:
         # Codes that collide with a country code or another country's
@@ -1074,9 +1093,9 @@ def infer_country(location: str | None) -> str | None:
         if code in _US_STATE_CODES:
             if code == "CA" and (has_ca_province or city_country == "Canada"):
                 return "Canada"
-            if code == "IN" and city_country == "India":
+            if code == "IN" and (city_country == "India" or has_india_pin):
                 return "India"
-            if code == "DE" and city_country == "Germany":
+            if code == "DE" and (city_country == "Germany" or has_de_state or has_de_subdivision_code):
                 return "Germany"
             if code == "WA" and city_country == "Australia":
                 return "Australia"

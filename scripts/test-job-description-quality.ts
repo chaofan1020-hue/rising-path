@@ -122,6 +122,64 @@ assert.equal(detectPollutedDescription('').polluted, true);
 assert.equal(detectPollutedDescription(null).polluted, true);
 assert.equal(detectPollutedDescription('{"widget":"redirect","externalSpa":true}').reason, 'content_shell');
 
+// 10. Stage U6-5: Multilingual SuccessFactors RMK cookie/nav/search shells
+const schaefflerZhShell = [
+  '模具DMG车铣操机员（太仓） 职位详细信息 | Schaeffler',
+  '我们使用 cookie 为您提供最佳的网站体验。修改 Cookie 首选项 拒绝所有 Cookie 接受所有 Cookie',
+  '跳至主要内容',
+  '语言',
+  '- Čeština (Česká republika)',
+  '- Deutsch (Deutschland)',
+  '- English (United States)',
+  '- Tiếng Việt (Việt Nam)',
+  '- 简体中文 (中国大陆)',
+  '查看个人资料',
+  '员工登录',
+  '按关键字搜索',
+  '按地点搜索',
+].join('\n');
+assert.deepEqual(detectPollutedDescription(schaefflerZhShell), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
+const engieFrShell = 'B01477N - Ordonnanceur Détails du poste | ENGIE\nPasser au contenu principal\nLangue\nDeutsch (Deutschland)\nEnglish (United States)\nFrançais (France)';
+assert.deepEqual(detectPollutedDescription(engieFrShell), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
+const dsvDeShell = 'Ausbildung: Fachlagerist (m/w/d) 2027 Stellendetails | DSV\nZum Hauptinhalt\nWir verwenden Cookies, um Ihnen die beste Erfahrung zu bieten.';
+assert.deepEqual(detectPollutedDescription(dsvDeShell), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
+const daiichiJaShell = 'DSHQ 生成AI研究開発担当 求人詳細 | DAIICHI SANKYO\n弊社は、cookie を使用して最高の Web サイトのエクスペリエンスを提供しています。';
+assert.deepEqual(detectPollutedDescription(daiichiJaShell), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
+const burberryKoShell = 'Client Advisor 직무 세부사항 | Burberry\n당사의 쿠키 사용 당사는 당사 사이트의 작동을 위해 필수 쿠키를 사용합니다.';
+assert.deepEqual(detectPollutedDescription(burberryKoShell), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
+const localeDropdownOnly = [
+  'Job Details | Company',
+  '- Deutsch (Deutschland)',
+  '- English (United States)',
+  '- Español (España)',
+  '- Français (France)',
+  'Some job text after header.',
+].join('\n');
+assert.deepEqual(detectPollutedDescription(localeDropdownOnly), {
+  polluted: true,
+  reason: 'page_chrome',
+});
+
 // ------------------------------------------------------------ Legitimate JDs (must NOT false-positive)
 
 const normalEnglishJd = [

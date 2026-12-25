@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { extractOfficialJobRequirements, looksLikeBlockedPage, usableOfficialContent } from '@/lib/job-maintenance';
 import { deutscheBankDetailsFromApi, extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
+import { extractPageMetadata } from '@/lib/safe-external-fetch';
 import { parseExperience } from '@/lib/job-connectors/utils';
 
 const page = `
@@ -249,5 +250,68 @@ for (let index = 0; index < 20; index += 1) {
   assert.ok(ubsDetails?.description?.includes('Serve clients'));
   assert.ok(ubsDetails?.employmentType);
 }
+
+// Stage U6-5: SAP SuccessFactors RMK microdata + nested jobdescription extraction
+// must extract the complete JD + location without leaking cookie/nav chrome.
+const sfRawHtml = `
+<html><head><title>模具DMG车铣操机员（太仓） 职位详细信息 | Schaeffler</title></head><body>
+<div class="cookie-banner">我们使用 cookie 为您提供最佳的网站体验。修改 Cookie 首选项 拒绝所有 Cookie 接受所有 Cookie</div>
+<a href="#main">跳至主要内容</a>
+<ul><li>Deutsch (Deutschland)</li><li>English (United States)</li><li>Tiếng Việt (Việt Nam)</li><li>简体中文 (中国大陆)</li></ul>
+<div>查看个人资料 员工登录 按关键字搜索 按地点搜索</div>
+<div class="jobDisplayShell" itemscope itemtype="http://schema.org/JobPosting">
+  <span itemprop="jobLocation" itemscope itemtype="http://schema.org/Place">
+    <span itemprop="address" itemscope itemtype="http://schema.org/PostalAddress">
+      <meta itemprop="streetAddress" content="Taicang, CN, 215400">
+    </span>
+  </span>
+  <meta itemprop="datePosted" content="Fri Dec 25 00:00:00 UTC 2026">
+  <span data-careersite-propertyid="title">模具DMG车铣操机员（太仓）</span>
+  <span data-careersite-propertyid="location"><p class="jobLocation"><span class="jobGeoLocation">Taicang, CN, 215400</span></p><style>#job-location{display:inline;}</style></span>
+  <span itemprop="description" data-careersite-propertyid="description">
+    <span class="jobdescription">
+      <p><span><span>Schaeffler 是一家充满活力的全球性科技公司，作为所有主要汽车制造商的重要合作伙伴。</span></span></p>
+      <div><div><h2><b>您的主要职责</b></h2></div><div><p>负责精密车床设备操作与程序编写。</p></div></div>
+      <div><div><h2><b>您的任职资格</b></h2></div><div><p>3-5年以上模具加工经验，配合三班运行。</p></div></div>
+    </span>
+  </span>
+</div></body></html>`;
+const sfMeta = extractPageMetadata(sfRawHtml);
+const sfDetails = extractOfficialJobDetails({
+  title: '模具DMG车铣操机员（太仓） 职位详细信息 | Schaeffler',
+  content: '我们使用 cookie 为您提供最佳的网站体验。跳至主要内容 查看个人资料 员工登录',
+  url: 'https://jobs.schaeffler.com/job/Taicang-role/1469308833/',
+  httpStatus: 200,
+  metadata: sfMeta,
+});
+assert.equal(sfDetails?.source, 'official_structured_data');
+assert.equal(sfDetails?.location, 'Taicang, CN, 215400');
+assert.ok(sfDetails?.description?.includes('您的主要职责'));
+assert.ok(sfDetails?.description?.includes('您的任职资格'), 'must not truncate nested spans/divs');
+assert.equal(sfDetails?.description?.includes('cookie'), false, 'must not leak cookie banner');
+
+// SuccessFactors tenant with itemprop="description" and "Job Location:" label (Danfoss/Grundfos style)
+const sfItempropHtml = `
+<html><body>
+<div><span>We use cookies to offer you the best possible website experience. Skip to main content</span></div>
+<div><span aria-level="2">Job Location: </span> <span xml:lang="en-GB" lang="en-GB">Brookshire, Texas, United States </span></div>
+<span xml:lang="en-GB" itemprop="description" class="rtltextaligneligible">
+  <div><div><h2><b>The Role</b></h2></div><div><p>Ensure every precision industrial pump meets strict ISO quality standards across manufacturing cells in Texas.</p></div></div>
+  <div><div><h2><b>Qualifications</b></h2></div><div><p>Minimum 2 years quality inspection experience and familiarity with CMM metrology tools.</p></div></div>
+</span>
+</body></html>`;
+const sfItempropDetails = extractOfficialJobDetails({
+  title: 'Quality Technician | Grundfos',
+  content: 'We use cookies Skip to main content',
+  url: 'https://jobs.grundfos.com/job/Brookshire-Quality-Technician-TX-77423/1463152633/',
+  httpStatus: 200,
+  metadata: extractPageMetadata(sfItempropHtml),
+});
+assert.equal(sfItempropDetails?.source, 'official_structured_data');
+assert.equal(sfItempropDetails?.location, 'Brookshire, Texas, United States');
+assert.ok(sfItempropDetails?.description?.includes('ISO quality standards'));
+assert.ok(sfItempropDetails?.description?.includes('CMM metrology tools'));
+assert.equal(sfItempropDetails?.description?.includes('We use cookies'), false);
+
 console.log('job maintenance content tests passed');
 

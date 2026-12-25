@@ -8,6 +8,7 @@ import {
   type JobLinkHealth,
 } from '@/lib/job-link-health';
 import { isDisplayableJobDescription } from '@/lib/job-content';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
 import { isMissingLocationText } from '@/lib/job-location';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
@@ -219,7 +220,9 @@ export async function verifyJobLink(
   const summary = toSummary(record, job.description, maxAgeHours);
   const lastCheckedMs = summary.checkedAt ? Date.parse(summary.checkedAt) : NaN;
   const intervalFresh = Number.isFinite(lastCheckedMs) && Date.now() - lastCheckedMs < minIntervalMs;
-  const contentNeedsRefresh = !isDisplayableJobDescription(job.description) || isJobContentShell(job.description);
+  const contentNeedsRefresh = !isDisplayableJobDescription(job.description)
+    || isJobContentShell(job.description)
+    || detectPollutedDescription(job.description).polluted;
   const shouldCheck = options.force === true
     || !intervalFresh
     || (options.refreshWhenContentInvalid === true && contentNeedsRefresh);
@@ -254,7 +257,12 @@ export async function verifyJobLink(
     }
 
     const detailPatch: Record<string, unknown> = {};
-    if (officialDetails?.description && officialDetails.description.length >= 160 && contentNeedsRefresh) {
+    if (
+      officialDetails?.description
+      && officialDetails.description.length >= 160
+      && !detectPollutedDescription(officialDetails.description).polluted
+      && contentNeedsRefresh
+    ) {
       detailPatch.description = officialDetails.description;
     }
     const existingSponsor = typeof job.sponsorship === 'string' ? job.sponsorship.trim().toLowerCase() : '';

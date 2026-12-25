@@ -191,6 +191,79 @@ def test_source_structural_guards_u5_1() -> None:
     assert "market_prio" in svc_src
     assert "ranked.c.mkt_prio.asc()" in svc_src
 
+    # U6-5: SuccessFactorsConnector.fetch_detail must NEVER call full-page _VisibleTextParser()
+    sf_block = conn_src.split("class SuccessFactorsConnector")[1].split("CONNECTORS:")[0]
+    sf_fetch_detail = sf_block.split("async def fetch_detail")[1].split("async def fetch(")[0]
+    assert "_VisibleTextParser(" not in sf_fetch_detail
+
+
+def test_successfactors_balanced_nested_and_itemprop_u6_5() -> None:
+    # 1) Schaeffler nested <span>/<div> inside jobdescription + cookie chrome outside
+    schaeffler_html = """
+    <html><body>
+      <div>我们使用 cookie 为您提供最佳的网站体验。跳至主要内容 查看个人资料 员工登录</div>
+      <div class="jobDisplayShell" itemscope itemtype="http://schema.org/JobPosting">
+        <span itemprop="jobLocation" itemscope itemtype="http://schema.org/Place">
+          <span itemprop="address" itemscope itemtype="http://schema.org/PostalAddress">
+            <meta itemprop="streetAddress" content="Taicang, CN, 215400">
+          </span>
+        </span>
+        <span data-careersite-propertyid="location"><p class="jobLocation"><span class="jobGeoLocation">Taicang, CN, 215400</span></p><style>#job-location{display:inline;}</style></span>
+        <span itemprop="description" data-careersite-propertyid="description">
+          <span class="jobdescription">
+            <p><span><span>Schaeffler 是一家充满活力的全球性科技公司。</span></span></p>
+            <div><div><h2><b>您的主要职责</b></h2></div><div><p>负责精密车床设备操作与程序编写。</p></div></div>
+            <div><div><h2><b>您的任职资格</b></h2></div><div><p>3-5年以上模具加工经验，配合三班运行。</p></div></div>
+          </span>
+        </span>
+      </div>
+    </body></html>
+    """
+    desc, meta = connectors.SuccessFactorsConnector._extract_sf_detail_html(schaeffler_html)
+    assert desc and "您的主要职责" in desc and "您的任职资格" in desc
+    assert "cookie" not in desc.lower()
+    assert meta.get("detail_location") == "Taicang, CN, 215400"
+
+    # 2) Danfoss / Grundfos / SATS / Daiichi Sankyo template: itemprop="description" only + "Job Location:" label
+    grundfos_html = """
+    <html><body>
+      <div>We use cookies to offer you the best website experience. Skip to main content</div>
+      <div><span aria-level="2">Job Location: </span> <span xml:lang="en-GB">Brookshire, Texas, United States </span></div>
+      <span xml:lang="en-GB" itemprop="description" class="rtltextaligneligible">
+        <div><div><h2><b>The Role</b></h2></div><div><p>Ensure precision pump manufacturing meets ISO quality standards across Texas facilities.</p></div></div>
+        <div><div><h2><b>Qualifications</b></h2></div><div><p>Minimum 2 years quality inspection experience and familiarity with CMM tools.</p></div></div>
+      </span>
+    </body></html>
+    """
+    desc2, meta2 = connectors.SuccessFactorsConnector._extract_sf_detail_html(grundfos_html)
+    assert desc2 and "ISO quality standards" in desc2 and "CMM tools" in desc2
+    assert "cookies" not in desc2.lower()
+    assert meta2.get("detail_location") == "Brookshire, Texas, United States"
+
+    # 3) Cookie/nav-only page MUST NOT fall back to full-page text
+    shell_html = """
+    <html><body>
+      <div>我们使用 cookie 为您提供最佳的网站体验。跳至主要内容 查看个人资料 员工登录 按关键字搜索 按地点搜索</div>
+    </body></html>
+    """
+
+    class _FakeDetailClient:
+        async def get(self, url, headers=None):
+            return _FakeResp(shell_html, url)
+
+    raw = connectors.RawJob("999", "Test", "https://jobs.schaeffler.com/job/test/999/", None, None, None, {})
+    detailed = asyncio.run(connectors.SuccessFactorsConnector.fetch_detail(_FakeDetailClient(), raw, {}))
+    assert detailed.description is None
+    assert detailed.payload["detail_status"] == "detail_unavailable"
+
+
+def test_infer_country_german_de_and_india_pin_u6_5() -> None:
+    svc_src = (COLLECTOR_DIR / "services.py").read_text(encoding="utf-8")
+    assert "_DE_STATE_NAMES" in svc_src
+    assert "_DE_STATE_CODES" in svc_src
+    assert "has_de_state" in svc_src
+    assert "has_india_pin" in svc_src
+
 
 if __name__ == "__main__":
     tests = [
@@ -199,6 +272,8 @@ if __name__ == "__main__":
         test_successfactors_jsonld_country_object,
         test_avature_extracts_posted_date_from_subtitle,
         test_source_structural_guards_u5_1,
+        test_successfactors_balanced_nested_and_itemprop_u6_5,
+        test_infer_country_german_de_and_india_pin_u6_5,
     ]
     for fn in tests:
         fn()

@@ -361,7 +361,136 @@ export function extractPageMetadata(value: string): Record<string, unknown> {
     if (parsed !== null) structuredData.push(parsed);
   }
   if (structuredData.length > 0) metadata.structured_data = structuredData;
+
+  // Fallback for SAP SuccessFactors RMK (Jobs2Web) portals that render microdata
+  // (`itemtype="http://schema.org/JobPosting"` + `itemprop="description"` /
+  // `class="jobdescription"`) instead of JSON-LD. Extracting the balanced
+  // description element prevents full-page cookie banners, language switchers,
+  // and search forms from ever being treated as the official job description.
+  if (!hasJobPostingStructuredData(metadata.structured_data)) {
+    const sfPosting = extractSuccessFactorsPosting(value);
+    if (sfPosting) {
+      metadata.structured_data = [...structuredData, sfPosting];
+    }
+  }
   return metadata;
+}
+
+/**
+ * Extract the inner HTML of the first HTML element matching `openTagPattern`,
+ * tracking nested same-tag depth so nested `<span>` or `<div>` elements never
+ * truncate the description prematurely.
+ */
+function extractBalancedTagInnerHtml(html: string, openTagPattern: RegExp): string | null {
+  const startMatch = openTagPattern.exec(html);
+  if (!startMatch || startMatch.index == null) return null;
+  const tagName = startMatch[1].toLowerCase();
+  const contentStart = startMatch.index + startMatch[0].length;
+  const tokenRe = new RegExp(`<(\\/)?${tagName}\\b[^>]*>`, 'gi');
+  tokenRe.lastIndex = contentStart;
+  let depth = 1;
+  let token: RegExpExecArray | null;
+  while ((token = tokenRe.exec(html)) !== null) {
+    const full = token[0];
+    if (token[1]) {
+      depth -= 1;
+      if (depth === 0) {
+        return html.slice(contentStart, token.index);
+      }
+    } else if (!full.endsWith('/>')) {
+      depth += 1;
+    }
+  }
+  return null;
+}
+
+function extractSuccessFactorsPosting(html: string): Record<string, unknown> | null {
+  const isSuccessFactors = /data-careersite-propertyid\s*=|class="[^"]*\b(?:jobDisplayShell|jobdescription|rtltextaligneligible)\b|itemtype="https?:\/\/schema\.org\/JobPosting"/i.test(html);
+  if (!isSuccessFactors) return null;
+
+  const descInner = extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|section)\b[^>]*class="[^"]*\bjobdescription\b[^"]*"[^>]*>/i,
+  ) || extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|section)\b[^>]*data-careersite-propertyid="description"[^>]*>/i,
+  ) || extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|section)\b[^>]*itemprop="description"[^>]*>/i,
+  );
+  if (!descInner) return null;
+  const description = htmlToText(descInner);
+  const isCjk = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(description);
+  if (description.length < (isCjk ? 40 : 80)) return null;
+
+  const titleInner = extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|h1|h2)\b[^>]*data-careersite-propertyid="title"[^>]*>/i,
+  ) || extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|h1|h2)\b[^>]*itemprop="title"[^>]*>/i,
+  );
+  const title = titleInner ? htmlToText(titleInner).replace(/\s+/g, ' ').trim().slice(0, 220) : '';
+
+  const metaVal = (prop: string): string | null => {
+    const m = html.match(new RegExp(`<meta\\b[^>]*itemprop=["']${prop}["'][^>]*content=["']([^"']+)["']`, 'i'))
+      || html.match(new RegExp(`<meta\\b[^>]*content=["']([^"']+)["'][^>]*itemprop=["']${prop}["']`, 'i'));
+    return m?.[1] ? decodeHtmlAttribute(m[1]).trim() : null;
+  };
+
+  let location: string | null = null;
+  const geoInner = extractBalancedTagInnerHtml(
+    html,
+    /<(span|div|p)\b[^>]*class="[^"]*\bjobGeoLocation\b[^"]*"[^>]*>/i,
+  );
+  if (geoInner) {
+    const cleaned = htmlToText(geoInner).replace(/\s+/g, ' ').trim().replace(/^[,;|\s-]+|[,;|\s-]+$/g, '');
+    if (cleaned && cleaned.length <= 200) location = cleaned;
+  }
+  if (!location) {
+    const parts = [metaVal('addressLocality'), metaVal('addressRegion'), metaVal('addressCountry')]
+      .filter((v): v is string => Boolean(v && v.trim()));
+    if (parts.length > 0) {
+      location = [...new Set(parts)].join(', ');
+    } else {
+      location = metaVal('streetAddress');
+    }
+  }
+  if (!location) {
+    const locInner = extractBalancedTagInnerHtml(
+      html,
+      /<(span|div|p)\b[^>]*data-careersite-propertyid="location"[^>]*>/i,
+    );
+    if (locInner) {
+      const cleaned = htmlToText(locInner).replace(/\s+/g, ' ').trim().replace(/^[,;|\s-]+|[,;|\s-]+$/g, '');
+      if (cleaned && cleaned.length <= 200 && !/^(?:all|select|search)\b/i.test(cleaned)) {
+        location = cleaned;
+      }
+    }
+  }
+  if (!location) {
+    const labelMatch = html.match(
+      /(?:(?:Job|Work)\s+)?(?:Location|地点|Standort|Lieu|Localisation|Ubicación|勤務地)\s*[:：]\s*<\/(?:span|div|b|strong|dt|th|label)>\s*<(?:span|div|dd|td|p)[^>]*>([\s\S]{1,260}?)<\/(?:span|div|dd|td|p)>/i,
+    );
+    if (labelMatch?.[1]) {
+      const cleaned = htmlToText(labelMatch[1]).replace(/\s+/g, ' ').trim().replace(/^[,;|\s-]+|[,;|\s-]+$/g, '');
+      if (cleaned && cleaned.length <= 200 && !/^(?:all|select|search)\b/i.test(cleaned)) {
+        location = cleaned;
+      }
+    }
+  }
+
+  const datePosted = metaVal('datePosted');
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'JobPosting',
+    ...(title ? { title } : {}),
+    description,
+    ...(location ? { jobLocation: location } : {}),
+    ...(datePosted ? { datePosted } : {}),
+    source: 'successfactors_rmk_html',
+  };
 }
 
 function extractJsonArrayAfterMarker(source: string, marker: string): unknown[] | null {

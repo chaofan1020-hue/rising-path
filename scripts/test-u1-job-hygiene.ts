@@ -355,6 +355,68 @@ try {
   };
   eq(normalizeFeedItem(bayadaItem), null, 'rejects BAYADA Home Health Care');
   eq(normalizeSkipReason(bayadaItem), 'blocked_aggregator', 'skip reason is blocked_aggregator');
+
+  // Stage U6-5 regression cases: SuccessFactors ", CN/TH/BR/MX/..." ISO codes,
+  // unknown-location URL/title China detection, and polluted-description ingest stripping.
+  for (const [loc, label] of [
+    ['Pinghu, CN, 314200', 'SuccessFactors Pinghu, CN'],
+    ['Anting, CN, 201805', 'SuccessFactors Anting, CN'],
+    ['Taicang, CN, 215400', 'SuccessFactors Taicang, CN'],
+    ['Chonburi, TH, 20110', 'SuccessFactors Chonburi, TH'],
+    ['Oragadam, IN, 602105', 'SuccessFactors India 6-digit PIN'],
+    ['Sorocaba, BR, 18087', 'SuccessFactors Sorocaba, BR'],
+    ['Saltillo, MX, 25000', 'SuccessFactors Saltillo, MX'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'reject', `U6-5 rejects ${label}`);
+  }
+  eq(
+    detectMarketDecision({
+      location: 'unknown',
+      title: '模具DMG车铣操机员（太仓）',
+      jobUrl: 'https://jobs.schaeffler.com/job/Taicang-%E6%A8%A1%E5%85%B7-215400/1469308833/',
+    }),
+    'reject',
+    'U6-5 rejects unhydrated Taicang China SuccessFactors job via title/URL',
+  );
+  eq(
+    detectMarketDecision({
+      location: 'unknown',
+      title: 'Service Commercial Professional',
+      jobUrl: 'https://careers.vestas.com/job/Mexico-City-Service-Commercial-Professional/1459984733/',
+    }),
+    'reject',
+    'U6-5 rejects unhydrated Mexico City SuccessFactors job via URL slug',
+  );
+  eq(
+    detectMarketDecision({ location: 'Hong Kong, CN' }),
+    'allow',
+    'U6-5 preserves Hong Kong, CN',
+  );
+  eq(
+    detectMarketDecision({ location: 'Taipei, CN' }),
+    'allow',
+    'U6-5 preserves Taipei, CN',
+  );
+  eq(
+    detectMarketDecision({ location: 'Indianapolis, IN, 46204' }),
+    'allow',
+    'U6-5 preserves 5-digit US ZIP Indianapolis, IN',
+  );
+  const pollutedSfItem: JobsFeedItem = {
+    id: 'sf-polluted-1',
+    external_job_id: 'sf-polluted-1',
+    source_key: 'successfactors:engie',
+    title: 'Software Engineer',
+    company_name: 'Engie',
+    source_url: 'https://jobs.engie.com/job/Paris-Software-Engineer/123456/',
+    location: 'Paris, France',
+    country: 'France',
+    description: 'Software Engineer Détails du poste | ENGIE\nPasser au contenu principal\nNous utilisons des cookies pour améliorer votre expérience.',
+    status: 'open',
+  };
+  const normPolluted = normalizeFeedItem(pollutedSfItem);
+  ok(normPolluted !== null, 'keeps valid France job even when upstream description is polluted');
+  eq(normPolluted?.description, null, 'U6-5 strips polluted cookie/nav shell description at ingest');
 } finally {
   if (prevRegionFilter === undefined) delete process.env.JOBS_FEED_REGION_FILTER;
   else process.env.JOBS_FEED_REGION_FILTER = prevRegionFilter;

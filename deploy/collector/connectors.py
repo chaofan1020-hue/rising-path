@@ -799,6 +799,8 @@ async def fetch_public_detail(url: str, *, timeout: float = 30,
     text_parser = _VisibleTextParser()
     text_parser.feed(response.text)
     text = text_parser.text
+    if _looks_like_page_chrome(text):
+        text = ""
     if len(text) >= 300 and (jsonld_candidate is None or len(text) > len(jsonld_candidate[0])):
         return text, {"detail_status": "fetched_html"}
     if jsonld_candidate is not None:
@@ -6336,6 +6338,123 @@ class TikTokCareersConnector(Connector):
         return jobs
 
 
+_PAGE_CHROME_RE = re.compile(
+    r"skip to (?:main )?content|skip to menu|skip to navigation|toggle navigation|"
+    r"we use cookies to (?:offer|provide|give) you|accept all cookies|reject all cookies|cookie (?:settings|preferences|consent manager)|"
+    r"我们使用\s*cookie|修改\s*cookie\s*首选项|拒绝所有\s*cookie|接受所有\s*cookie|跳至主要内容|查看个人资料[\s\S]{0,80}员工登录|按关键字搜索[\s\S]{0,80}按地点搜索|"
+    r"wir (?:verwenden|nutzen) cookies|alle cookies akzeptieren|cookie-einstellungen|(?:über|&uuml;ber)\s+cookies|zum hauptinhalt(?:\s+springen)?|"
+    r"nous utilisons des cookies|en poursuivant la navigation sur ce site web,?\s*vous acceptez|accepter tous les cookies|passer au contenu principal|"
+    r"utilizamos cookies|aceptar todas las cookies|saltar al contenido principal|"
+    r"utilizziamo i cookie|accetta tutti i cookie|vai al contenuto principale|"
+    r"usamos cookies|aceitar todos os cookies|pular para o conteúdo principal|"
+    r"弊社は、?\s*cookie\s*を使用して|クッキーを使用して|メインコンテンツへスキップ|"
+    r"당사의\s*쿠키\s*사용|쿠키를\s*사용하여|본문으로 건너뛰기|"
+    r"używamy plików cookie|przejdź do głównej treści|"
+    r"používáme soubory cookie|přeskočit na hlavní obsah|"
+    r"sütiket használunk|ugrás a fő tartalomra|"
+    r"folosim cookie|sari la conținutul principal|"
+    r"(?:sign in/view profile|view profile)[\s\S]{0,80}employee login|"
+    r"search by keyword[\s\S]{0,80}search by location",
+    re.I,
+)
+
+
+def _looks_like_page_chrome(text: str | None) -> bool:
+    if not text:
+        return False
+    return bool(_PAGE_CHROME_RE.search(text[:1500]))
+
+
+class _SuccessFactorsDescriptionExtractor(HTMLParser):
+    """Balanced-tag extractor for SAP SuccessFactors RMK job descriptions.
+
+    Supports all three RMK tenant templates without regex truncation on nested
+    `<span>` / `<div>` markup:
+    - `<span|div class="... jobdescription ...">`
+    - `<span|div data-careersite-propertyid="description">`
+    - `<span|div itemprop="description">`
+    """
+
+    void_tags = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    ignored_tags = {"script", "style", "noscript", "svg"}
+    block_tags = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "blockquote"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._capture_tag: str | None = None
+        self._capture_depth = 0
+        self._ignored_depth = 0
+        self._chunks: list[str] = []
+        self.candidates: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        values = {k.lower(): (v or "") for k, v in attrs}
+        if self._capture_tag is None:
+            if tag in {"span", "div", "section", "article"}:
+                classes = set(values.get("class", "").lower().split())
+                if (
+                    "jobdescription" in classes
+                    or values.get("data-careersite-propertyid", "").lower() == "description"
+                    or values.get("itemprop", "").lower() == "description"
+                ):
+                    self._capture_tag = tag
+                    self._capture_depth = 1
+                    self._ignored_depth = 0
+                    self._chunks = []
+            return
+        if tag in self.ignored_tags:
+            self._ignored_depth += 1
+        if tag == self._capture_tag and tag not in self.void_tags:
+            self._capture_depth += 1
+        if not self._ignored_depth:
+            if tag == "br":
+                self._chunks.append("\n")
+            elif tag == "li":
+                self._chunks.append("\n- ")
+            elif tag in self.block_tags:
+                self._chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._capture_tag is None or self._ignored_depth:
+            return
+        text = re.sub(r"[ \t\r\n]+", " ", unescape(data))
+        if text:
+            self._chunks.append(text)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._capture_tag is None:
+            return
+        tag = tag.lower()
+        if tag in self.ignored_tags and self._ignored_depth:
+            self._ignored_depth -= 1
+        if not self._ignored_depth and tag in self.block_tags:
+            self._chunks.append("\n")
+        if tag == self._capture_tag:
+            self._capture_depth -= 1
+            if self._capture_depth <= 0:
+                raw = "".join(self._chunks)
+                lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
+                cleaned = "\n".join(ln for ln in lines if ln).strip()
+                if cleaned:
+                    self.candidates.append(cleaned)
+                self._capture_tag = None
+                self._capture_depth = 0
+                self._ignored_depth = 0
+                self._chunks = []
+
+    @property
+    def best_text(self) -> str | None:
+        usable = [
+            c for c in self.candidates
+            if (len(c) >= 80 or (len(c) >= 40 and bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", c))))
+            and not _looks_like_page_chrome(c)
+        ]
+        if not usable:
+            return None
+        return max(usable, key=len)
+
+
 class _SuccessFactorsListingParser(HTMLParser):
     """Parse SAP SuccessFactors RMK (Jobs2Web) both table (`data-row`) and tile (`job-tile`) search pages."""
 
@@ -6470,26 +6589,17 @@ class SuccessFactorsConnector(Connector):
                             meta["detail_location"] = ", ".join(dict.fromkeys(parts))
                     break
 
-        # 2) Extract RMK <span class="jobdescription">...</span> or data-careersite-propertyid="description"
+        # 2) Balanced-tag extraction for RMK description containers:
+        #    class="jobdescription", data-careersite-propertyid="description",
+        #    or microdata itemprop="description" (used by Daiichi Sankyo, Vestas,
+        #    SATS, Danfoss, Grundfos, ST Engineering, Engie, etc.).
         if not description:
-            m_desc = re.search(
-                r'<(?:span|div)[^>]*(?:class="[^"]*\bjobdescription\b[^"]*"|data-careersite-propertyid="description")[^>]*>([\s\S]*?)</(?:span|div)>\s*(?:</div>|</section>|\s*<div[^>]*class="[^"]*joblayouttoken|\s*<p[^>]*class="job-location")',
-                html,
-                re.I,
-            )
-            if not m_desc:
-                m_desc = re.search(
-                    r'<(?:span|div)[^>]*(?:class="[^"]*\bjobdescription\b[^"]*"|data-careersite-propertyid="description")[^>]*>([\s\S]*?)</span>',
-                    html,
-                    re.I,
-                )
-            if m_desc:
-                vp = _VisibleTextParser()
-                vp.feed(m_desc.group(1))
-                text = vp.text.strip()
-                if len(text) >= 80:
-                    description = text
-                    sources["description"] = "official_description"
+            desc_extractor = _SuccessFactorsDescriptionExtractor()
+            desc_extractor.feed(html)
+            extracted_desc = desc_extractor.best_text
+            if extracted_desc:
+                description = extracted_desc
+                sources["description"] = "official_description"
 
         # 3) Extract explicit labelled RMK fields (title / location / date / department)
         for pat in (
@@ -6503,19 +6613,42 @@ class SuccessFactorsConnector(Connector):
                     meta["detail_title"] = val
                     break
         if not meta.get("detail_location"):
+            # Strip <style> blocks inside RMK location wrappers (e.g. Schaeffler)
             for pat in (
-                r'data-careersite-propertyid="location"[^>]*>([\s\S]*?)</(?:span|div|p)>',
                 r'class="[^"]*\b(?:jobGeoLocation|jobLocation|job-location)\b[^"]*"[^>]*>([\s\S]*?)</(?:span|div|p)>',
+                r'data-careersite-propertyid="location"[^>]*>([\s\S]*?)</(?:span|div|p)>',
                 r'<meta[^>]+name="location"[^>]+content="([^"]+)"',
-                r'Location\s*:\s*</(?:span|div|b|strong|dt|th)>\s*<(?:span|div|dd|td)[^>]*>([\s\S]*?)</(?:span|div|dd|td)>',
+                r'(?:(?:Job|Work)\s+)?(?:Location|地点|Standort|Lieu|Localisation|Ubicación|勤務地)\s*[:：]\s*</(?:span|div|b|strong|dt|th|label)>\s*<(?:span|div|dd|td|p)[^>]*>([\s\S]{1,260}?)</(?:span|div|dd|td|p)>',
             ):
                 m_loc = re.search(pat, html, re.I)
                 if m_loc:
-                    val = re.sub(r"<[^>]+>", " ", unescape(m_loc.group(1)))
+                    raw_loc = re.sub(r"<style\b[^>]*>[\s\S]*?</style>", " ", m_loc.group(1), flags=re.I)
+                    val = re.sub(r"<[^>]+>", " ", unescape(raw_loc))
                     val = re.sub(r"\s+", " ", val).strip(" ,;|-")
                     if val and len(val) <= 200 and not re.match(r"^(?:all|select|search)\b", val, re.I):
                         meta["detail_location"] = val
                         break
+        if not meta.get("detail_location"):
+            # Microdata schema.org PostalAddress metas (e.g. Schaeffler)
+            md_parts: list[str] = []
+            for prop in ("addressLocality", "addressRegion", "addressCountry"):
+                m_md = re.search(rf'<meta[^>]+itemprop="{prop}"[^>]+content="([^"]+)"', html, re.I) or re.search(
+                    rf'<meta[^>]+content="([^"]+)"[^>]+itemprop="{prop}"', html, re.I
+                )
+                if m_md:
+                    v = unescape(m_md.group(1)).strip(" ,;|-")
+                    if v and v not in md_parts:
+                        md_parts.append(v)
+            if md_parts:
+                meta["detail_location"] = ", ".join(md_parts)
+            else:
+                m_st = re.search(r'<meta[^>]+itemprop="streetAddress"[^>]+content="([^"]+)"', html, re.I) or re.search(
+                    r'<meta[^>]+content="([^"]+)"[^>]+itemprop="streetAddress"', html, re.I
+                )
+                if m_st:
+                    v = unescape(m_st.group(1)).strip(" ,;|-")
+                    if v and len(v) <= 200:
+                        meta["detail_location"] = v
         if not meta.get("detail_location"):
             loc_parts: list[str] = []
             for prop in ("city", "state", "country"):
@@ -6560,11 +6693,11 @@ class SuccessFactorsConnector(Connector):
         response = await client.get(raw.url, headers=headers)
         response.raise_for_status()
         description, meta = cls._extract_sf_detail_html(response.text)
-        if not description:
-            vp = _VisibleTextParser()
-            vp.feed(response.text)
-            if len(vp.text.strip()) >= 120:
-                description = vp.text.strip()
+        # Never fall back to full-page _VisibleTextParser on SuccessFactors RMK:
+        # dumping the whole page captures multilingual cookie banners, language
+        # dropdowns, employee login nav, and search forms as fake descriptions.
+        if description and _looks_like_page_chrome(description):
+            description = None
         payload = dict(raw.payload or {})
         payload.update(meta)
         payload["detail_status"] = "fetched_html" if description else "detail_unavailable"

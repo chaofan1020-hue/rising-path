@@ -7,6 +7,7 @@ import {
   type JobSyncRecord,
 } from '@/lib/job-sync';
 import { cleanPlainJobText, jobHtmlToPlainText, sanitizeJobContent } from '@/lib/job-content';
+import { detectPollutedDescription } from '@/lib/job-description-quality';
 import { normalizeWorkplace, parseExperience } from '@/lib/job-connectors/utils';
 import {
   isTargetMarketAllowed,
@@ -614,7 +615,12 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   // Normalize rich text before writing it to the shared jobs table. The feed
   // frequently returns HTML (and sometimes encoded HTML), so keeping the raw
   // payload here would reintroduce markup every time an existing job is synced.
-  const description = jobHtmlToPlainText(item.description);
+  // Also reject scraped website chrome / cookie / nav shells at ingest so
+  // polluted upstream text never enters jobs_v3 or drives fake field extraction.
+  const rawPlainDescription = jobHtmlToPlainText(item.description);
+  const description = rawPlainDescription && !detectPollutedDescription(rawPlainDescription).polluted
+    ? rawPlainDescription
+    : '';
   const required = list(item.required_skills);
   const preferred = list(item.preferred_skills);
   // Prefer the actual listing location, enrich it with official office data,
@@ -633,7 +639,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const rawLocation = rescuedLocation || rawLocationJoined;
   const location = cleanPlainJobText(joinLocationParts([rawLocation, rawCountry])) || 'unknown';
   if (regionFilterMode() === 'market') {
-    if (!isTargetMarketAllowed({ location, country: rawCountry, jobUrl: text(item.apply_url) || sourceUrl, description })) {
+    if (!isTargetMarketAllowed({ location, country: rawCountry, jobUrl: text(item.apply_url) || sourceUrl, description, title })) {
       return null;
     }
   } else if (!regionFilterDisabled() && !isTargetRegion(rawLocation, rawCountry)) return null;
@@ -913,6 +919,7 @@ export function normalizeSkipReason(item: JobsFeedItem): string | null {
       country: skipRawCountry,
       jobUrl: text(item.apply_url) || text(item.source_url),
       description: text(item.description),
+      title: text(item.title),
     })) return 'outside_target_region';
   } else if (!regionFilterDisabled() && !isTargetRegion(
     skipRawLoc,
