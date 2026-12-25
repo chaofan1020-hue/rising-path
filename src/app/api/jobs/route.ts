@@ -1592,7 +1592,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           limit: pageLimit,
           returned: jobsWithLogo.length,
           ...(foldCrossLocation ? { folded_count: foldedCount } : {}),
-          total: exactTotal ?? count ?? 0,
+          total: Math.max(exactTotal ?? count ?? 0, offset + jobRows.length),
           total_is_estimate: exactTotal === null,
           // The planner has no statistics for the derived market column, so its
           // estimate for a market filter is unreliable (it falls back to the

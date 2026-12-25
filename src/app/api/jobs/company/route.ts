@@ -23,7 +23,6 @@ const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},listed_status,t
 
 const HUB_CACHE_TTL_MS = 5 * 60 * 1000;
 const HUB_CACHE_MAX = 300;
-const STAT_SAMPLE_LIMIT = 4000;
 
 interface CompanyHubPayload {
   company: {
@@ -130,19 +129,63 @@ async function fetchCuratedOverride(
   }
 }
 
+const STAT_PAGE_SIZE = 1000;
+const STAT_MAX_PAGES = 3;
+
+async function fetchExactCategoryCounts(
+  client: ReturnType<typeof getSupabaseClient>,
+  canonicalName: string,
+): Promise<{ intern: number | null; newgrad: number | null; remote: number | null }> {
+  const countOne = async (col: string, val: string): Promise<number | null> => {
+    try {
+      const { count, error } = await client
+        .from('jobs_search_v1')
+        .select('id', { count: 'exact', head: true })
+        .eq('is_active', true)
+        .eq('company', canonicalName)
+        .eq(col, val);
+      if (!error && typeof count === 'number') return count;
+    } catch {
+      // fall through
+    }
+    return null;
+  };
+  const [intern, newgrad, remote] = await Promise.all([
+    countOne('employment_kind', '实习'),
+    countOne('employment_kind', '校招'),
+    countOne('workplace_mode', 'remote'),
+  ]);
+  return { intern, newgrad, remote };
+}
+
 async function fetchCompanyStatRows(
   client: ReturnType<typeof getSupabaseClient>,
   canonicalName: string,
+  expectedTotal: number | null,
 ): Promise<CompanyJobStatRow[]> {
   try {
-    const { data, error } = await client
-      .from(jobReadTable())
-      .select('country_code,employment_kind,workplace_type,direction_code,direction')
-      .eq('is_active', true)
-      .eq('company', canonicalName)
-      .limit(STAT_SAMPLE_LIMIT);
-    if (!error && Array.isArray(data)) {
-      return data as CompanyJobStatRow[];
+    const pagesToFetch = expectedTotal && expectedTotal > STAT_PAGE_SIZE
+      ? Math.min(STAT_MAX_PAGES, Math.ceil(expectedTotal / STAT_PAGE_SIZE))
+      : 1;
+    const pagePromises = Array.from({ length: pagesToFetch }, (_, idx) => {
+      const from = idx * STAT_PAGE_SIZE;
+      const to = from + STAT_PAGE_SIZE - 1;
+      return client
+        .from(jobReadTable())
+        .select('country_code,employment_kind,workplace_type,direction_code,direction')
+        .eq('is_active', true)
+        .eq('company', canonicalName)
+        .range(from, to);
+    });
+    const results = await Promise.all(pagePromises);
+    if (!results[0]?.error) {
+      const merged: CompanyJobStatRow[] = [];
+      for (const r of results) {
+        if (!r.error && Array.isArray(r.data)) {
+          merged.push(...(r.data as CompanyJobStatRow[]));
+        }
+      }
+      return merged;
     }
     // Fallback without direction_code if running against pre-0181 schema
     const fallback = await client
@@ -150,7 +193,7 @@ async function fetchCompanyStatRows(
       .select('country_code,employment_kind,workplace_type,direction')
       .eq('is_active', true)
       .eq('company', canonicalName)
-      .limit(STAT_SAMPLE_LIMIT);
+      .range(0, STAT_PAGE_SIZE - 1);
     return !fallback.error && Array.isArray(fallback.data)
       ? (fallback.data as CompanyJobStatRow[])
       : [];
@@ -196,8 +239,16 @@ export async function GET(request: NextRequest) {
       ? masterRow.name.trim()
       : rawName;
 
-    const statRows = await fetchCompanyStatRows(client, canonicalName);
+    const [statRows, exactCats] = await Promise.all([
+      fetchCompanyStatRows(client, canonicalName, exactVolume),
+      exactVolume && exactVolume > STAT_PAGE_SIZE
+        ? fetchExactCategoryCounts(client, canonicalName)
+        : Promise.resolve({ intern: null, newgrad: null, remote: null }),
+    ]);
     const stats = aggregateCompanyJobStats(statRows, exactVolume);
+    if (typeof exactCats.intern === 'number') stats.intern_jobs = exactCats.intern;
+    if (typeof exactCats.newgrad === 'number') stats.newgrad_jobs = exactCats.newgrad;
+    if (typeof exactCats.remote === 'number') stats.remote_jobs = exactCats.remote;
 
     if (!masterRow && stats.active_jobs === 0) {
       return NextResponse.json(

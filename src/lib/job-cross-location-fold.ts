@@ -91,11 +91,43 @@ function locationLabelOf(job: FoldCandidateJob): string {
   return cc || 'Multiple locations';
 }
 
+const COUNTRY_NOISE_TOKENS = new Set([
+  'united states', 'usa', 'us', 'united kingdom', 'uk', 'gb', 'great britain',
+  'canada', 'ca', 'australia', 'au', 'germany', 'de', 'france', 'fr',
+  'netherlands', 'nl', 'singapore', 'sg', 'japan', 'jp', 'south korea', 'korea', 'kr',
+  'taiwan', 'tw', 'hong kong', 'hk', 'ireland', 'ie', 'switzerland', 'ch',
+  'sweden', 'se', 'poland', 'pl', 'spain', 'es', 'italy', 'it', 'new zealand', 'nz',
+  'remote', 'hybrid', 'onsite', 'on-site',
+]);
+
+function normalizeLocalityToken(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9\u4e00-\u9fff\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function locationKeyOf(opt: CrossLocationOption): string {
-  const city = (opt.city ?? '').trim().toLowerCase();
   const cc = (opt.country_code ?? '').trim().toUpperCase();
-  if (city) return `${city}|${cc}`;
-  return `${opt.label.trim().toLowerCase()}|${cc}`;
+  const city = normalizeLocalityToken(opt.city ?? '');
+  if (city && !COUNTRY_NOISE_TOKENS.has(city)) {
+    return `${city}|${cc}`;
+  }
+  const parts = opt.label
+    .split(/[,/|·-]+/)
+    .map((p) => normalizeLocalityToken(p))
+    .filter((p) => p && !COUNTRY_NOISE_TOKENS.has(p) && p.length > 2);
+  if (parts.length > 0) {
+    // Prefer the most specific city segment: when formatted "Country, State, City"
+    // the last non-noise segment is the city; for "City, Country" parts.length === 1.
+    const picked = parts.length >= 2 && opt.label.toLowerCase().startsWith('united ')
+      ? parts[parts.length - 1]
+      : parts[0];
+    return `${picked}|${cc}`;
+  }
+  return `${normalizeLocalityToken(opt.label)}|${cc}`;
 }
 
 function toOption(job: FoldCandidateJob): CrossLocationOption | null {

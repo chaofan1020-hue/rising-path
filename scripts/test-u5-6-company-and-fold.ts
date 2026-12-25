@@ -78,6 +78,20 @@ test('foldCrossLocationJobs dedupes same-location duplicates without showing bog
   assert.equal(folded[0].locationGroup, null);
 });
 
+test('foldCrossLocationJobs dedupes cross-format same city (Hsinchu, TW vs Hsinchu, Taiwan)', () => {
+  const rows = [
+    { id: 351, company: 'NVIDIA', title: 'Mixed Signal Intern', city: 'Taipei', region: 'Taipei, Taiwan', country_code: 'TW' },
+    { id: 352, company: 'NVIDIA', title: 'Mixed Signal Intern', city: 'Hsinchu', region: 'Hsinchu, Taiwan', country_code: 'TW' },
+    { id: 353, company: 'NVIDIA', title: 'Mixed Signal Intern', city: null, region: 'Hsinchu, Taiwan', country_code: 'TW' },
+  ];
+  const folded = foldCrossLocationJobs(rows);
+  assert.equal(folded.length, 1);
+  assert.ok(folded[0].locationGroup);
+  assert.equal(folded[0].locationGroup.distinct_locations, 2);
+  assert.equal(folded[0].locationGroup.count, 3);
+  assert.equal(folded[0].locationGroup.locations.length, 2);
+});
+
 test('foldCrossLocationJobs respects maxLocations cap while keeping honest total count', () => {
   const cities = ['London', 'Paris', 'Berlin', 'Munich', 'Zurich', 'Amsterdam'];
   const rows = cities.map((city, i) => ({
