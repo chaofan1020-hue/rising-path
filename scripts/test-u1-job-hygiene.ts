@@ -402,6 +402,17 @@ try {
     'allow',
     'U6-5 preserves 5-digit US ZIP Indianapolis, IN',
   );
+  for (const [loc, label] of [
+    ['Boston, MA', 'US Massachusetts MA'],
+    ['Cambridge, MA, 02139', 'US Cambridge MA'],
+    ['Phoenix, AZ', 'US Arizona AZ'],
+    ['Munich, BY, DE, 80331', 'Germany Bavaria BY'],
+    ['Jena, TH, DE, 07743', 'Germany Thuringia TH'],
+    ['Cuneo, CN, IT, 12100', 'Italy Cuneo CN'],
+    ['Brindisi, BR, IT, 72100', 'Italy Brindisi BR'],
+  ]) {
+    eq(detectMarketDecision({ location: loc }), 'allow', `U6-5 preserves ${label}`);
+  }
   const pollutedSfItem: JobsFeedItem = {
     id: 'sf-polluted-1',
     external_job_id: 'sf-polluted-1',

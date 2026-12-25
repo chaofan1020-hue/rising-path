@@ -180,11 +180,15 @@ const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   'i',
 );
 
-// Case-sensitive unambiguous 2-letter non-target ISO country codes embedded in
-// multi-part ATS locations such as SuccessFactors "Pinghu, CN, 314200" or
-// "Chonburi, TH, 20110". Every code here has ZERO collision with US/CA/AU
-// state/province codes or allowed target country codes.
-const UNAMBIGUOUS_NON_TARGET_ISO2_RE = /(?:^|,\s*)(?:CN|TH|BR|MX|MY|PH|VN|AE|ZA|RU|BY|CL|CR|TR|EG|NG|KE|PK|BD|LK|EC|UY|QA|KW|BH|OM|JO|LB|MA|KZ|UZ|AZ|AM|KH|MM)(?:\s*(?:,|$|\d{4,6}\b))/;
+// Case-sensitive 2-letter non-target ISO country codes embedded in multi-part
+// ATS locations such as SuccessFactors "Pinghu, CN, 314200" or "Chonburi, TH, 20110".
+// Excludes ALL US state codes (MA, AZ, AR, CO, ID, IN, LA, MO, PA, SC, SD, TN...),
+// CA provinces, AU states, and German state codes (BY, TH). Also guarded against
+// European province collisions (e.g. Cuneo, CN, IT / Brindisi, BR, IT) by
+// requiring no target-country ISO2 token in the same location string.
+const UNAMBIGUOUS_NON_TARGET_ISO2_RE = /(?:^|,\s*)(?:CN|BR|MX|MY|PH|VN|AE|ZA|RU|CL|CR|TR|EG|NG|KE|PK|BD|LK|EC|UY|QA|KW|BH|OM|JO|LB|KZ|UZ|AM|KH|MM)(?:\s*(?:,|$|\d{4,6}\b))/;
+const THAILAND_ISO2_RE = /(?:^|,\s*)TH(?:\s*(?:,|$|\d{4,6}\b))/;
+const TARGET_COUNTRY_ISO2_GUARD_RE = /(?:^|,\s*)(?:US|CA|GB|UK|DE|FR|IT|ES|NL|CH|AT|BE|SE|NO|DK|FI|PL|CZ|HU|RO|PT|IE|AU|NZ|JP|KR|SG|HK|TW)(?:\s*(?:,|$|\d))/;
 // India 6-digit PIN code with ", IN," never collides with 5-digit US ZIP codes.
 const INDIA_PIN_ISO2_RE = /,\s*IN,\s*\d{6}\b/;
 
@@ -311,11 +315,16 @@ export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'rej
     .replace(/\bbaja\s+california(?:\s+sur)?\b/gi, 'MX_BAJA_CALIF')
     .replace(/\bnorth\s+america\/mex\b/gi, 'MX_REGION');
 
-  const hasNonTarget = NON_TARGET_MARKET_TEXT_RE.test(sanitizedForNonTarget)
-    || UNAMBIGUOUS_NON_TARGET_ISO2_RE.test(combined)
-    || INDIA_PIN_ISO2_RE.test(combined);
+  const hasTargetIso2 = TARGET_COUNTRY_ISO2_GUARD_RE.test(combined);
+  const hasIso2NonTarget = !hasTargetIso2 && (
+    UNAMBIGUOUS_NON_TARGET_ISO2_RE.test(combined)
+    || (THAILAND_ISO2_RE.test(combined) && !/\b(?:germany|deutschland|thüringen|thuringia)\b/i.test(combined))
+    || INDIA_PIN_ISO2_RE.test(combined)
+  );
+  const hasNonTarget = NON_TARGET_MARKET_TEXT_RE.test(sanitizedForNonTarget) || hasIso2NonTarget;
   const hasExplicitTargetCountry = EXPLICIT_TARGET_COUNTRY_RE.test(sanitizedForTarget);
   const hasWeakTarget = TARGET_MARKET_TEXT_RE.test(sanitizedForTarget)
+    || hasTargetIso2
     || US_STATE_COMMA_RE.test(sanitizedForTarget)
     || CA_PROVINCE_COMMA_RE.test(sanitizedForTarget)
     || AU_STATE_COMMA_RE.test(sanitizedForTarget);
