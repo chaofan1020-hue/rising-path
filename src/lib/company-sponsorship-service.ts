@@ -3,11 +3,23 @@ import path from 'node:path';
 import type { CompanySponsorshipHistory } from '@/lib/job-card-v2';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
+export type CompanySponsorshipProgram =
+  | 'us_h1b'
+  | 'us_perm'
+  | 'us_cap_exempt'
+  | 'us_everify'
+  | 'uk_skilled_worker'
+  | 'ca_lmia'
+  | 'nl_ind_sponsor'
+  | 'ie_dete_permit'
+  | 'au_accredited_sponsor'
+  | 'nz_aewv_accredited';
+
 export interface CompanySponsorshipRecord {
   company_id: number;
   company_name?: string;
   country_code: string;
-  program: 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia' | 'nl_ind_sponsor';
+  program: CompanySponsorshipProgram;
   status: string;
   filings_3yr: number;
   initial_approvals_3yr: number;
@@ -15,16 +27,52 @@ export interface CompanySponsorshipRecord {
   approval_rate: number | null;
   license_rating: string | null;
   fiscal_years: string[];
+  matched_employer_names?: string[];
   source_name: string;
   source_url: string;
   active_jobs?: number;
 }
 
+export interface UsVisaFourPieceProfile {
+  h1b: {
+    filings3yr: number;
+    initialApprovals3yr: number;
+    approvalRate: number | null;
+    fiscalYears: string[];
+    tier: 'strong' | 'limited';
+    sourceName: string;
+    sourceUrl: string;
+  } | null;
+  perm: {
+    certified3yr: number;
+    approvalRate: number | null;
+    fiscalYears: string[];
+    sourceName: string;
+    sourceUrl: string;
+  } | null;
+  capExempt: {
+    basis: string;
+    acwiaFilings: number;
+    fiscalYears: string[];
+    sourceName: string;
+    sourceUrl: string;
+  } | null;
+  eVerify: {
+    attestingJobs: number;
+    quote: string | null;
+    sourceName: string;
+    sourceUrl: string;
+  } | null;
+}
+
 export interface SponsorshipLookupIndex {
   byCompanyIdCountry: Map<string, CompanySponsorshipRecord>;
   byCompanyNameCountry: Map<string, CompanySponsorshipRecord>;
+  byCompanyIdProgram: Map<string, CompanySponsorshipRecord>;
+  byCompanyNameProgram: Map<string, CompanySponsorshipRecord>;
   qualifiedCompanyIdsByCountry: Map<string, number[]>;
   qualifiedCompanyNamesByCountry: Map<string, string[]>;
+  qualifiedCompanyNamesByProgram: Map<CompanySponsorshipProgram, string[]>;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -37,10 +85,23 @@ function emptyIndex(): SponsorshipLookupIndex {
   return {
     byCompanyIdCountry: new Map(),
     byCompanyNameCountry: new Map(),
+    byCompanyIdProgram: new Map(),
+    byCompanyNameProgram: new Map(),
     qualifiedCompanyIdsByCountry: new Map(),
     qualifiedCompanyNamesByCountry: new Map(),
+    qualifiedCompanyNamesByProgram: new Map(),
   };
 }
+
+const PRIMARY_PROGRAM_BY_COUNTRY: Record<string, CompanySponsorshipProgram> = {
+  US: 'us_h1b',
+  GB: 'uk_skilled_worker',
+  IE: 'ie_dete_permit',
+  AU: 'au_accredited_sponsor',
+  NZ: 'nz_aewv_accredited',
+  NL: 'nl_ind_sponsor',
+  CA: 'ca_lmia',
+};
 
 /**
  * Determine whether an employer's official government record qualifies a posting
@@ -53,10 +114,20 @@ export function qualifiesForLikelySponsor(record: CompanySponsorshipRecord | nul
   switch (record.program) {
     case 'us_h1b':
       return record.filings_3yr >= 5 || record.initial_approvals_3yr >= 2;
+    case 'us_cap_exempt':
+      return true;
+    case 'us_perm':
+      return record.filings_3yr >= 3;
+    case 'us_everify':
+      return record.filings_3yr >= 1;
     case 'uk_skilled_worker':
     case 'nl_ind_sponsor':
       return !/revok|suspend/i.test(record.license_rating ?? '');
+    case 'au_accredited_sponsor':
+    case 'nz_aewv_accredited':
+      return !/revok|suspend|expir|declin/i.test(record.license_rating ?? '');
     case 'ca_lmia':
+    case 'ie_dete_permit':
       return record.filings_3yr >= 1;
     default:
       return false;
@@ -71,23 +142,47 @@ export function hasLimitedSponsorHistory(record: CompanySponsorshipRecord | null
 export function buildSponsorshipLookupIndex(records: ReadonlyArray<CompanySponsorshipRecord>): SponsorshipLookupIndex {
   const index = emptyIndex();
   const qualifiedRecordsByCountry = new Map<string, CompanySponsorshipRecord[]>();
+  const qualifiedRecordsByProgram = new Map<CompanySponsorshipProgram, CompanySponsorshipRecord[]>();
 
   for (const record of records) {
     const cc = String(record.country_code || '').trim().toUpperCase();
     if (!cc || cc.length !== 2) continue;
 
-    if (Number.isFinite(record.company_id) && record.company_id > 0) {
-      index.byCompanyIdCountry.set(`${record.company_id}::${cc}`, record);
-    }
+    const hasId = Number.isFinite(record.company_id) && record.company_id > 0;
     const nameKey = (record.company_name ?? '').trim().toLowerCase();
+
+    if (hasId) {
+      index.byCompanyIdProgram.set(`${record.company_id}::${record.program}`, record);
+    }
     if (nameKey) {
-      index.byCompanyNameCountry.set(`${nameKey}::${cc}`, record);
+      index.byCompanyNameProgram.set(`${nameKey}::${record.program}`, record);
+    }
+
+    const isPrimary = PRIMARY_PROGRAM_BY_COUNTRY[cc] === record.program;
+    if (isPrimary) {
+      if (hasId) {
+        index.byCompanyIdCountry.set(`${record.company_id}::${cc}`, record);
+      }
+      if (nameKey) {
+        index.byCompanyNameCountry.set(`${nameKey}::${cc}`, record);
+      }
+      if (qualifiesForLikelySponsor(record)) {
+        const list = qualifiedRecordsByCountry.get(cc) ?? [];
+        list.push(record);
+        qualifiedRecordsByCountry.set(cc, list);
+      }
+    } else if (cc === 'US' && record.program === 'us_cap_exempt' && record.status === 'verified') {
+      // Cap-exempt US universities & research institutes also qualify for Visa Friendly (US)
+      // without overwriting an employer's primary `us_h1b` record in `byCompanyIdCountry`.
+      const list = qualifiedRecordsByCountry.get('US') ?? [];
+      list.push(record);
+      qualifiedRecordsByCountry.set('US', list);
     }
 
     if (qualifiesForLikelySponsor(record)) {
-      const list = qualifiedRecordsByCountry.get(cc) ?? [];
-      list.push(record);
-      qualifiedRecordsByCountry.set(cc, list);
+      const pList = qualifiedRecordsByProgram.get(record.program) ?? [];
+      pList.push(record);
+      qualifiedRecordsByProgram.set(record.program, pList);
     }
   }
 
@@ -117,6 +212,25 @@ export function buildSponsorshipLookupIndex(records: ReadonlyArray<CompanySponso
     index.qualifiedCompanyNamesByCountry.set(cc, names);
   }
 
+  for (const [prog, list] of qualifiedRecordsByProgram.entries()) {
+    list.sort(
+      (a, b) =>
+        ((b.active_jobs ?? 0) - (a.active_jobs ?? 0)) ||
+        (b.filings_3yr - a.filings_3yr) ||
+        (a.company_id - b.company_id),
+    );
+    const names: string[] = [];
+    const seenNames = new Set<string>();
+    for (const item of list) {
+      const trimmedName = (item.company_name ?? '').trim();
+      if (trimmedName && !seenNames.has(trimmedName)) {
+        seenNames.add(trimmedName);
+        names.push(trimmedName);
+      }
+    }
+    index.qualifiedCompanyNamesByProgram.set(prog, names);
+  }
+
   return index;
 }
 
@@ -140,7 +254,7 @@ async function loadFromDatabase(): Promise<CompanySponsorshipRecord[] | null> {
       const { data, error } = await supabase
         .from('company_sponsorship_records')
         .select(
-          'company_id,country_code,program,status,filings_3yr,initial_approvals_3yr,continuing_approvals_3yr,approval_rate,license_rating,fiscal_years,source_name,source_url,company:companies(name)',
+          'company_id,country_code,program,status,filings_3yr,initial_approvals_3yr,continuing_approvals_3yr,approval_rate,license_rating,fiscal_years,matched_employer_names,source_name,source_url,company:companies(name)',
         )
         .range(from, from + pageSize - 1);
 
@@ -159,7 +273,7 @@ async function loadFromDatabase(): Promise<CompanySponsorshipRecord[] | null> {
           company_id: Number(raw.company_id),
           company_name: joinedName ?? undefined,
           country_code: String(raw.country_code || ''),
-          program: raw.program as CompanySponsorshipRecord['program'],
+          program: raw.program as CompanySponsorshipProgram,
           status: String(raw.status || 'verified'),
           filings_3yr: Number(raw.filings_3yr) || 0,
           initial_approvals_3yr: Number(raw.initial_approvals_3yr) || 0,
@@ -167,6 +281,7 @@ async function loadFromDatabase(): Promise<CompanySponsorshipRecord[] | null> {
           approval_rate: raw.approval_rate == null ? null : Number(raw.approval_rate),
           license_rating: typeof raw.license_rating === 'string' ? raw.license_rating : null,
           fiscal_years: Array.isArray(raw.fiscal_years) ? raw.fiscal_years.map(String) : [],
+          matched_employer_names: Array.isArray(raw.matched_employer_names) ? raw.matched_employer_names.map(String) : [],
           source_name: String(raw.source_name || ''),
           source_url: String(raw.source_url || ''),
         });
@@ -242,7 +357,88 @@ export function lookupCompanySponsorship(
   return null;
 }
 
-const SPONSOR_COUNTRY_ORDER = ['US', 'GB', 'NL', 'CA'] as const;
+export function lookupCompanyProgramRecord(
+  index: SponsorshipLookupIndex,
+  companyId: number | null | undefined,
+  companyName: string | null | undefined,
+  program: CompanySponsorshipProgram,
+): CompanySponsorshipRecord | null {
+  if (typeof companyId === 'number' && Number.isFinite(companyId) && companyId > 0) {
+    const byId = index.byCompanyIdProgram.get(`${companyId}::${program}`);
+    if (byId) return byId;
+  }
+  const nameKey = (companyName ?? '').trim().toLowerCase();
+  if (nameKey) {
+    return index.byCompanyNameProgram.get(`${nameKey}::${program}`) ?? null;
+  }
+  return null;
+}
+
+/**
+ * Look up the US Visa "4-Piece" employer intelligence bundle:
+ *   1. H-1B Sponsorship History (USCIS / DOL LCA)
+ *   2. DOL PERM Green Card Sponsorship (FY2024-FY2026)
+ *   3. H-1B Cap-Exempt Status (DOL ACWIA / NCES IPEDS / NSF FFRDC)
+ *   4. E-Verify STEM OPT Participation (Direct Employer Official ATS Notice)
+ *
+ * Returns null if the employer has no verified US visa program records at all.
+ */
+export function lookupCompanyUsVisaProfile(
+  index: SponsorshipLookupIndex,
+  companyId: number | null | undefined,
+  companyName: string | null | undefined,
+): UsVisaFourPieceProfile | null {
+  const h1bRec = lookupCompanyProgramRecord(index, companyId, companyName, 'us_h1b');
+  const permRec = lookupCompanyProgramRecord(index, companyId, companyName, 'us_perm');
+  const capRec = lookupCompanyProgramRecord(index, companyId, companyName, 'us_cap_exempt');
+  const evRec = lookupCompanyProgramRecord(index, companyId, companyName, 'us_everify');
+
+  const h1b = h1bRec && h1bRec.status === 'verified' && h1bRec.filings_3yr >= 1
+    ? {
+      filings3yr: h1bRec.filings_3yr,
+      initialApprovals3yr: h1bRec.initial_approvals_3yr,
+      approvalRate: h1bRec.approval_rate,
+      fiscalYears: h1bRec.fiscal_years,
+      tier: (qualifiesForLikelySponsor(h1bRec) ? 'strong' : 'limited') as 'strong' | 'limited',
+      sourceName: h1bRec.source_name,
+      sourceUrl: h1bRec.source_url,
+    }
+    : null;
+
+  const perm = permRec && permRec.status === 'verified' && permRec.filings_3yr >= 1
+    ? {
+      certified3yr: permRec.filings_3yr,
+      approvalRate: permRec.approval_rate,
+      fiscalYears: permRec.fiscal_years,
+      sourceName: permRec.source_name,
+      sourceUrl: permRec.source_url,
+    }
+    : null;
+
+  const capExempt = capRec && capRec.status === 'verified'
+    ? {
+      basis: capRec.license_rating || 'higher_education',
+      acwiaFilings: capRec.filings_3yr,
+      fiscalYears: capRec.fiscal_years,
+      sourceName: capRec.source_name,
+      sourceUrl: capRec.source_url,
+    }
+    : null;
+
+  const eVerify = evRec && evRec.status === 'verified'
+    ? {
+      attestingJobs: Math.max(1, evRec.filings_3yr),
+      quote: (evRec.matched_employer_names && evRec.matched_employer_names[0]) || null,
+      sourceName: evRec.source_name,
+      sourceUrl: evRec.source_url,
+    }
+    : null;
+
+  if (!h1b && !perm && !capExempt && !eVerify) return null;
+  return { h1b, perm, capExempt, eVerify };
+}
+
+const SPONSOR_COUNTRY_ORDER = ['US', 'GB', 'IE', 'AU', 'NZ', 'NL', 'CA'] as const;
 
 export interface CompanySponsorshipSummaryItem {
   country_code: string;
@@ -301,7 +497,12 @@ export function toCompanySponsorshipHistory(record: CompanySponsorshipRecord | n
   const strong = qualifiesForLikelySponsor(record);
   const limited = !strong && hasLimitedSponsorHistory(record);
   if (!strong && !limited) return null;
-  const countLike = (record.program === 'uk_skilled_worker' || record.program === 'nl_ind_sponsor')
+  const countLike = (
+    record.program === 'uk_skilled_worker'
+    || record.program === 'nl_ind_sponsor'
+    || record.program === 'au_accredited_sponsor'
+    || record.program === 'nz_aewv_accredited'
+  )
     ? Math.max(1, record.filings_3yr)
     : record.filings_3yr;
   return {

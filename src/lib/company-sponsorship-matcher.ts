@@ -1,4 +1,11 @@
-export type SponsorshipProgram = 'us_h1b' | 'uk_skilled_worker' | 'ca_lmia' | 'nl_ind_sponsor';
+export type SponsorshipProgram =
+  | 'us_h1b'
+  | 'uk_skilled_worker'
+  | 'ca_lmia'
+  | 'nl_ind_sponsor'
+  | 'ie_dete_permit'
+  | 'au_accredited_sponsor'
+  | 'nz_aewv_accredited';
 export type SponsorshipMatchConfidence = 'exact' | 'normalized' | 'manual';
 
 export interface CompanyRef {
@@ -38,9 +45,28 @@ export interface CaLmiaAggregate {
   rawNames: string[];
 }
 
+export interface IeDeteAggregate {
+  key: string;
+  permits: number;
+  fiscalYears: string[];
+  rawNames: string[];
+}
+
+export interface AuSponsorAggregate {
+  key: string;
+  licenseRating: string;
+  rawNames: string[];
+}
+
+export interface NzSponsorAggregate {
+  key: string;
+  licenseRating: string;
+  rawNames: string[];
+}
+
 export interface CompanySponsorshipRecordInput {
   company_id: number;
-  country_code: 'US' | 'GB' | 'NL' | 'CA';
+  country_code: 'US' | 'GB' | 'NL' | 'CA' | 'IE' | 'AU' | 'NZ';
   program: SponsorshipProgram;
   status: 'verified';
   filings_3yr: number;
@@ -76,6 +102,10 @@ const LEGAL_SUFFIXES = new Set([
   'nv',
   'pty',
   'pte',
+  'proprietary',
+  'unlimited',
+  'dac',
+  'uc',
   'ulc',
   'pc',
   'pa',
@@ -89,6 +119,9 @@ const MULTI_WORD_LEGAL_SUFFIXES: ReadonlyArray<readonly string[]> = [
   ['n', 'v'],
   ['b', 'v'],
   ['s', 'a'],
+  ['pty', 'ltd'],
+  ['pty', 'limited'],
+  ['proprietary', 'limited'],
 ];
 
 const BASE_TRAILING_TOKENS = new Set([
@@ -98,6 +131,15 @@ const BASE_TRAILING_TOKENS = new Set([
   'canada',
   'netherlands',
   'nederland',
+  'ireland',
+  'dublin',
+  'australia',
+  'australian',
+  'australasia',
+  'nz',
+  'emea',
+  'apac',
+  'anz',
   'europe',
   'holdings',
   'group',
@@ -109,6 +151,8 @@ const BASE_TRAILING_PAIRS: ReadonlyArray<readonly string[]> = [
   ['u', 'k'],
   ['united', 'kingdom'],
   ['north', 'america'],
+  ['new', 'zealand'],
+  ['n', 'z'],
 ];
 
 const GENERIC_SINGLE_TOKENS = new Set([
@@ -200,8 +244,22 @@ export const CURATED_EMPLOYER_ALIASES: Record<string, string> = {
   'google netherlands': 'google',
   microsoft: 'microsoft',
   'microsoft datacenter netherlands': 'microsoft',
+  'microsoft ireland operations': 'microsoft',
+  'microsoft ireland research': 'microsoft',
   apple: 'apple',
   'apple europe': 'apple',
+  'apple distribution': 'apple',
+  'apple distribution international': 'apple',
+  'amazon data services': 'amazon',
+  'stripe payments': 'stripe',
+  'stripe payments europe': 'stripe',
+  'iqvia rds': 'iqvia',
+  'australia and new zealand banking': 'anz bank',
+  'zurich financial services': 'zurich insurance',
+  bmw: 'bmw',
+  'bmw group': 'bmw',
+  dhl: 'dhl',
+  abb: 'abb',
   nvidia: 'nvidia',
   'salesforce com': 'salesforce',
   'salesforce com canada': 'salesforce',
@@ -580,19 +638,19 @@ export function isGenericSingleToken(key: string): boolean {
   return GENERIC_SINGLE_TOKENS.has(trimmed);
 }
 
+const CURATED_CANONICAL_TARGETS = new Set<string>(Object.values(CURATED_EMPLOYER_ALIASES));
+
 export function normalizeEmployerBaseName(raw: string): string {
   const norm = normalizeEmployerName(raw);
   if (!norm) return '';
   const tokens = norm.split(' ').filter(Boolean);
   const stripped = stripSuffixTokens(tokens, BASE_TRAILING_TOKENS, BASE_TRAILING_PAIRS);
   const candidate = stripped.join(' ');
-  if (candidate.length < 4 || isGenericSingleToken(candidate)) {
+  if ((candidate.length < 4 && !CURATED_CANONICAL_TARGETS.has(candidate)) || isGenericSingleToken(candidate)) {
     return norm;
   }
   return candidate;
 }
-
-const CURATED_CANONICAL_TARGETS = new Set<string>(Object.values(CURATED_EMPLOYER_ALIASES));
 
 function resolveAlias(key: string): string {
   return Object.hasOwn(CURATED_EMPLOYER_ALIASES, key) ? CURATED_EMPLOYER_ALIASES[key] : key;
@@ -1189,22 +1247,120 @@ function matchEmployer<T extends { key: string; rawNames: string[] }>(
   return null;
 }
 
+export function parseIeDeteRows(
+  rows: ReadonlyArray<{ name: string; year: string; permits: number }>,
+): Map<string, IeDeteAggregate> {
+  const buckets = new Map<string, { permits: number; years: Set<string>; rawNames: Set<string> }>();
+  for (const row of rows) {
+    const rawName = (row.name || '').trim();
+    const permits = Math.max(0, Math.floor(Number(row.permits) || 0));
+    if (!rawName || permits <= 0) continue;
+    const key = resolveEmployerCanonicalKey(rawName, false);
+    if (!key) continue;
+    let b = buckets.get(key);
+    if (!b) {
+      b = { permits: 0, years: new Set(), rawNames: new Set() };
+      buckets.set(key, b);
+    }
+    b.permits += permits;
+    if (row.year) b.years.add(String(row.year));
+    if (b.rawNames.size < 10) b.rawNames.add(rawName);
+  }
+  const result = new Map<string, IeDeteAggregate>();
+  for (const [key, b] of buckets.entries()) {
+    result.set(key, {
+      key,
+      permits: b.permits,
+      fiscalYears: [...b.years].sort(),
+      rawNames: [...b.rawNames],
+    });
+  }
+  return result;
+}
+
+export function parseAuAccreditedNames(
+  names: ReadonlyArray<string>,
+  licenseRating = 'Accredited Sponsor',
+): Map<string, AuSponsorAggregate> {
+  const buckets = new Map<string, { rating: string; rawNames: Set<string> }>();
+  for (const raw of names) {
+    const clean = (raw || '').trim();
+    if (!clean) continue;
+    const key = resolveEmployerCanonicalKey(clean, false);
+    if (!key) continue;
+    let b = buckets.get(key);
+    if (!b) {
+      b = { rating: licenseRating, rawNames: new Set() };
+      buckets.set(key, b);
+    }
+    if (b.rawNames.size < 10) b.rawNames.add(clean);
+  }
+  const result = new Map<string, AuSponsorAggregate>();
+  for (const [key, b] of buckets.entries()) {
+    result.set(key, {
+      key,
+      licenseRating: b.rating,
+      rawNames: [...b.rawNames],
+    });
+  }
+  return result;
+}
+
+export function parseNzAewvRows(
+  rows: ReadonlyArray<{ name: string; rating?: string | null }>,
+): Map<string, NzSponsorAggregate> {
+  const buckets = new Map<string, { rating: string; rawNames: Set<string> }>();
+  for (const row of rows) {
+    const clean = (row.name || '').trim();
+    if (!clean) continue;
+    const key = resolveEmployerCanonicalKey(clean, false);
+    if (!key) continue;
+    const rating = (row.rating || '').trim() || 'Accredited Employer';
+    let b = buckets.get(key);
+    if (!b) {
+      b = { rating, rawNames: new Set() };
+      buckets.set(key, b);
+    } else if (/high\s+volume/i.test(rating) && !/high\s+volume/i.test(b.rating)) {
+      b.rating = rating;
+    }
+    if (b.rawNames.size < 10) b.rawNames.add(clean);
+  }
+  const result = new Map<string, NzSponsorAggregate>();
+  for (const [key, b] of buckets.entries()) {
+    result.set(key, {
+      key,
+      licenseRating: b.rating,
+      rawNames: [...b.rawNames],
+    });
+  }
+  return result;
+}
+
 export interface MatchSourcesMeta {
   uscisSourceUrl?: string;
   ukSourceUrl?: string;
   nlSourceUrl?: string;
   caSourceUrl?: string;
+  ieSourceUrl?: string;
+  auSourceUrl?: string;
+  nzSourceUrl?: string;
 }
 
 export interface ExtraSponsorMaps {
   nlMap?: Map<string, NlSponsorAggregate>;
   caMap?: Map<string, CaLmiaAggregate>;
+  ieMap?: Map<string, IeDeteAggregate>;
+  auMap?: Map<string, AuSponsorAggregate>;
+  nzMap?: Map<string, NzSponsorAggregate>;
 }
 
 const DEFAULT_USCIS_SOURCE_URL = 'https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub';
 const DEFAULT_UK_SOURCE_URL = 'https://www.gov.uk/government/publications/register-of-licensed-sponsors-workers';
 const DEFAULT_NL_SOURCE_URL = 'https://ind.nl/en/public-register-recognised-sponsors/public-register-regular-labour-and-highly-skilled-migrants';
 const DEFAULT_CA_SOURCE_URL = 'https://open.canada.ca/';
+const DEFAULT_IE_SOURCE_URL = 'https://enterprise.gov.ie/en/publications/employment-permit-statistics-2026.html';
+const DEFAULT_AU_SOURCE_URL = 'https://www.homeaffairs.gov.au/foi/files/2025/fa-250101229-document-released.PDF';
+const DEFAULT_NZ_SOURCE_URL = 'https://www.immigration.govt.nz/new-zealand-visas/preparing-a-visa-application/working-in-nz/check-if-an-employer-is-accredited';
 
 export function matchCompaniesToSponsorship(
   companies: ReadonlyArray<CompanyRef>,
@@ -1217,6 +1373,9 @@ export function matchCompaniesToSponsorship(
   const ukIndexes = buildLookupIndexes(ukMap);
   const nlIndexes = extraMaps.nlMap ? buildLookupIndexes(extraMaps.nlMap) : null;
   const caIndexes = extraMaps.caMap ? buildLookupIndexes(extraMaps.caMap) : null;
+  const ieIndexes = extraMaps.ieMap ? buildLookupIndexes(extraMaps.ieMap) : null;
+  const auIndexes = extraMaps.auMap ? buildLookupIndexes(extraMaps.auMap) : null;
+  const nzIndexes = extraMaps.nzMap ? buildLookupIndexes(extraMaps.nzMap) : null;
   const records: CompanySponsorshipRecordInput[] = [];
 
   for (const company of companies) {
@@ -1302,6 +1461,72 @@ export function matchCompaniesToSponsorship(
           match_confidence: caMatch.confidence,
           source_name: 'Canada ESDC Positive LMIA Employers List',
           source_url: meta.caSourceUrl || DEFAULT_CA_SOURCE_URL,
+        });
+      }
+    }
+
+    if (ieIndexes) {
+      const ieMatch = matchEmployer(cleanName, ieIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, ieIndexes) : null);
+      if (ieMatch && ieMatch.entry.permits >= 1) {
+        records.push({
+          company_id: company.id,
+          country_code: 'IE',
+          program: 'ie_dete_permit',
+          status: 'verified',
+          filings_3yr: ieMatch.entry.permits,
+          initial_approvals_3yr: 0,
+          continuing_approvals_3yr: 0,
+          approval_rate: null,
+          license_rating: null,
+          fiscal_years: ieMatch.entry.fiscalYears,
+          matched_employer_names: ieMatch.entry.rawNames,
+          match_confidence: ieMatch.confidence,
+          source_name: 'Ireland DETE Employment Permits Register',
+          source_url: meta.ieSourceUrl || DEFAULT_IE_SOURCE_URL,
+        });
+      }
+    }
+
+    if (auIndexes) {
+      const auMatch = matchEmployer(cleanName, auIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, auIndexes) : null);
+      if (auMatch) {
+        records.push({
+          company_id: company.id,
+          country_code: 'AU',
+          program: 'au_accredited_sponsor',
+          status: 'verified',
+          filings_3yr: 0,
+          initial_approvals_3yr: 0,
+          continuing_approvals_3yr: 0,
+          approval_rate: null,
+          license_rating: auMatch.entry.licenseRating,
+          fiscal_years: ['2025'],
+          matched_employer_names: auMatch.entry.rawNames,
+          match_confidence: auMatch.confidence,
+          source_name: 'Australia Home Affairs Accredited Sponsors (FA 25/01/01229)',
+          source_url: meta.auSourceUrl || DEFAULT_AU_SOURCE_URL,
+        });
+      }
+    }
+
+    if (nzIndexes) {
+      const nzMatch = matchEmployer(cleanName, nzIndexes) ?? (cleanName !== company.name ? matchEmployer(company.name, nzIndexes) : null);
+      if (nzMatch) {
+        records.push({
+          company_id: company.id,
+          country_code: 'NZ',
+          program: 'nz_aewv_accredited',
+          status: 'verified',
+          filings_3yr: 0,
+          initial_approvals_3yr: 0,
+          continuing_approvals_3yr: 0,
+          approval_rate: null,
+          license_rating: nzMatch.entry.licenseRating,
+          fiscal_years: ['2024'],
+          matched_employer_names: nzMatch.entry.rawNames,
+          match_confidence: nzMatch.confidence,
+          source_name: 'Immigration New Zealand AEWV Accredited Employers',
+          source_url: meta.nzSourceUrl || DEFAULT_NZ_SOURCE_URL,
         });
       }
     }

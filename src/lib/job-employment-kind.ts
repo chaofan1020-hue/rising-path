@@ -56,6 +56,29 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   'summer analyst': '实习',
   'summer associate': '实习',
   placement: '实习',
+  werkstudent: '实习',
+  werkstudentin: '实习',
+  praktikum: '实习',
+  praktikant: '实习',
+  praktikantin: '实习',
+  pflichtpraktikum: '实习',
+  ausbildung: '实习',
+  'duales studium': '实习',
+  stage: '实习',
+  stagiaire: '实习',
+  alternance: '实习',
+  alternant: '实习',
+  alternante: '实习',
+  apprentissage: '实习',
+  apprenti: '实习',
+  apprenticeship: '实习',
+  'off-cycle intern': '实习',
+  'winter intern': '实习',
+  'インターン': '实习',
+  'インターンシップ': '实习',
+  '인턴': '实习',
+  '實習': '实习',
+  '實習生': '实习',
 
   // New grad / campus
   校招: '校招',
@@ -68,10 +91,18 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   graduate: '校招',
   'graduate program': '校招',
   'graduate programme': '校招',
+  'graduate scheme': '校招',
+  'university grad': '校招',
   'entry level': '校招',
   'entry-level': '校招',
   'entry_level': '校招',
   'early career': '校招',
+  traineeprogramm: '校招',
+  berufseinsteiger: '校招',
+  '新卒': '校招',
+  '第二新卒': '校招',
+  '신입': '校招',
+  '應屆': '校招',
 
   // Experienced / full time
   社招: '社招',
@@ -131,8 +162,8 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
 
 const PART_TIME = /part[ _-]?time|teilzeit/;
 const CONTRACT = /contract|temporar|locum|freelance|1099|prn|seasonal|fixed[ _-]?term/;
-const INTERN = /intern|trainee|apprentice|working student|co[ _-]?op/;
-const NEW_GRAD = /new[ _-]?grad|graduate|campus|entry[ _-]?level|early career/;
+const INTERN = /intern|trainee|apprentice|working student|co[ _-]?op|werkstudent|praktik|ausbildung|duales studium|stagiaire|alternan|apprenti|インターン|인턴|實習/;
+const NEW_GRAD = /new[ _-]?grad|graduate|campus|entry[ _-]?level|early career|traineeprogramm|berufseinsteiger|新卒|신입|應屆/;
 const FULL_TIME = /full[ _-]?time/;
 
 /**
@@ -189,4 +220,38 @@ export function formatEmploymentKind(
   if (!code) return null;
   const key = EMPLOYMENT_KIND_LABEL_KEYS[code as EmploymentKindCode];
   return key ? t(key) : null;
+}
+
+// ------------------------------------------------------------------ U6-3 title-based early-career promotion
+
+const TITLE_INTERN_EXCLUDE_RE =
+  /\b(?:director|manager|head|vp|vice\s+president|lead|coordinator|recruiter|advisor)\s+(?:of\s+)?(?:intern(?:ship)?s?|campus|early\s+career|university|graduate\s+program|apprentice(?:ship)?)\b|\b(?:stage\s+(?:manager|hand|crew|tech|lighting|sound|design|production)|on[- ]stage|backstage|late[- ]stage|early[- ]stage|mid[- ]stage|multi[- ]stage|two[- ]stage|all[- ]stages|staging)\b/i;
+
+const TITLE_INTERN_STRONG_RE =
+  /\b(?:werkstudent(?:in)?|praktikum|praktikant(?:in)?|pflichtpraktikum|abschlussarbeit|bachelorarbeit|masterarbeit|duales\s+studium|ausbildung|stagiaire|alternance|alternant(?:e)?|apprentissage|apprenti(?:e)?|contrat\s+d['’]apprentissage|contrat\s+de\s+professionnalisation|intern(?:ship)?|co-?op|working\s+student|summer\s+(?:analyst|associate|intern)|winter\s+intern|fall\s+intern|spring\s+intern|off[- ]cycle\s+intern|placement\s+student|industrial\s+placement|apprentice(?:ship)?)\b|(?:^|[\s(\-\/])stage(?:\s+(?:de\s+fin|ing[ée]nieur|d[ée]veloppeur|analyste|marketing|finance|data|rh|juridique|commercial|audit|conseil|\d+\s*mois|h\/f|f\/h|m\/f)|\s*[-–—:]|\s*\(h\/f\))|インターン|인턴|實習生?|实习生?/i;
+
+const TITLE_NEW_GRAD_EXCLUDE_RE =
+  /\b(?:senior|sr\.?|principal|staff|director|vp|vice\s+president|chief|head\s+of|postgraduate|undergraduate|graduate\s+(?:school|studies|admissions|coordinator|advisor|director|recruiter|manager|faculty))\b/i;
+
+const TITLE_NEW_GRAD_STRONG_RE =
+  /\b(?:new\s+grad(?:uate)?|campus\s+hire|university\s+grad(?:uate)?|early\s+career|entry[- ]level|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|consultant|trainee|associate|software|data|scientist|accountant|auditor|architect|nurse|pharmacist|rotational|role|opportunity|track|cohort)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
+
+/**
+ * Deterministic title-only early-career classifier (Stage U6-3).
+ * Rescues multilingual internships (`Werkstudent`, `Praktikum`, `Ausbildung`,
+ * `Stage`, `Alternance`, `Apprentissage`, `インターン`, `인턴`, `Co-op`) and
+ * new-grad / graduate-scheme roles whose ATS feed only reported `Full-time` or `unknown`.
+ */
+export function inferEarlyCareerKindFromTitle(
+  title: string | null | undefined,
+): '实习' | '校招' | null {
+  const s = (title ?? '').trim();
+  if (!s) return null;
+  if (!TITLE_INTERN_EXCLUDE_RE.test(s) && TITLE_INTERN_STRONG_RE.test(s)) {
+    return '实习';
+  }
+  if (!TITLE_NEW_GRAD_EXCLUDE_RE.test(s) && TITLE_NEW_GRAD_STRONG_RE.test(s)) {
+    return '校招';
+  }
+  return null;
 }
