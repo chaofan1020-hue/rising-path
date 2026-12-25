@@ -153,6 +153,7 @@
 ## 排障知识库
 
 - 登录页注册成功动画或 `Lanyard` 的卡顿、闪现、空白、WebGL 上下文丢失、Three/Rapier/Drei 模块加载失败：先阅读 `docs/3d-lanyard-troubleshooting.md`，按文档的分类和验证标准排查。
+- 前端缓存版本号（`?v=`）、Nginx 缓存/压缩/同域 Logo 反代、`/etc/hosts` 本机回环、按需懒加载模块（`js/lazy-modules.js`）及按量带宽排查与回滚：修改或排障前先阅读 `docs/perf-bandwidth-runbook.md`。
 
 ## 公司岗位字段接入规则
 
