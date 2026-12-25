@@ -88,6 +88,7 @@ const SCALAR_KEYS = [
   'salary_min',
   'salary_max',
   'posted',
+  'fold',
 ] as const;
 
 type Entry = {

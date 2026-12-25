@@ -242,6 +242,60 @@ export function lookupCompanySponsorship(
   return null;
 }
 
+const SPONSOR_COUNTRY_ORDER = ['US', 'GB', 'NL', 'CA'] as const;
+
+export interface CompanySponsorshipSummaryItem {
+  country_code: string;
+  program: CompanySponsorshipRecord['program'];
+  status: string;
+  qualifies_likely: boolean;
+  sponsorship_tier: 'strong' | 'limited';
+  filings_3yr: number;
+  initial_approvals_3yr: number;
+  continuing_approvals_3yr: number;
+  approval_rate: number | null;
+  license_rating: string | null;
+  fiscal_years: string[];
+  source_name: string;
+  source_url: string;
+}
+
+/**
+ * Look up ALL verified official government sponsorship records across supported
+ * countries (US / GB / NL / CA) for a single company (Company Careers Hub, U5-6).
+ * Uses the already-cached in-memory index (0 DB round-trips).
+ */
+export function lookupCompanySponsorshipAllCountries(
+  index: SponsorshipLookupIndex,
+  companyId: number | null | undefined,
+  companyName: string | null | undefined,
+): CompanySponsorshipSummaryItem[] {
+  const out: CompanySponsorshipSummaryItem[] = [];
+  for (const cc of SPONSOR_COUNTRY_ORDER) {
+    const rec = lookupCompanySponsorship(index, companyId, companyName, cc);
+    if (!rec || rec.status !== 'verified') continue;
+    const strong = qualifiesForLikelySponsor(rec);
+    const limited = !strong && hasLimitedSponsorHistory(rec);
+    if (!strong && !limited) continue;
+    out.push({
+      country_code: rec.country_code,
+      program: rec.program,
+      status: rec.status,
+      qualifies_likely: strong,
+      sponsorship_tier: strong ? 'strong' : 'limited',
+      filings_3yr: rec.filings_3yr,
+      initial_approvals_3yr: rec.initial_approvals_3yr,
+      continuing_approvals_3yr: rec.continuing_approvals_3yr,
+      approval_rate: rec.approval_rate,
+      license_rating: rec.license_rating,
+      fiscal_years: rec.fiscal_years,
+      source_name: rec.source_name,
+      source_url: rec.source_url,
+    });
+  }
+  return out;
+}
+
 export function toCompanySponsorshipHistory(record: CompanySponsorshipRecord | null): CompanySponsorshipHistory | null {
   if (!record) return null;
   const strong = qualifiesForLikelySponsor(record);

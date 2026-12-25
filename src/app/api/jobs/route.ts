@@ -6,6 +6,10 @@ import { isDisplayableJobDescription, sanitizeJobContent } from '@/lib/job-conte
 import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPostgrestClauses } from '@/lib/job-region-scope';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { diversifyPageByCompany, qualityRankingEnabled } from '@/lib/company-quality-tier';
+import {
+  type CrossLocationGroup,
+  foldCrossLocationJobs,
+} from '@/lib/job-cross-location-fold';
 import { resolveDisplayLogoUrls } from '@/lib/company-logo';
 import { fetchStoredCompanyLogos } from '@/lib/company-logo-source';
 import { isVerifiedField } from '@/lib/job-field-provenance';
@@ -691,6 +695,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
     const sponsorIndex = await loadCompanySponsorshipIndex();
     const diverseFeed = searchParams.get('diverse') === '1';
+    const foldCrossLocation = searchParams.get('fold') === '1' || searchParams.get('fold') === 'true';
     const limit = searchParams.get('limit');
     const offsetParam = searchParams.get('offset');
     const pageParam = searchParams.get('page');
@@ -783,9 +788,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       && (searchPlan.intent === 'keyword' || (searchPlan.intent === 'compound' && searchPlan.companyNames.length === 0)),
     );
     const searchRankTarget = needsRelevanceWindow ? Math.min(Math.max(pageLimit * 3, 120), 160) : 0;
+    const foldTarget = foldCrossLocation ? Math.min(Math.max(pageLimit * 3, 60), 180) : 0;
     const fetchLimit = Math.max(
       searchRankTarget,
       qualityDiversityTarget,
+      foldTarget,
       Math.min(pageLimit + Math.max(firstPageCushion, aggregatorCushion), 115),
     );
     const rangeEnd = offset + fetchLimit;
@@ -1315,9 +1322,24 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const orderedRows = applyQualityDiversity
       ? diversifyPageByCompany(orderedBase, 2)
       : orderedBase;
-    const hasMore = jobRows.length > pageLimit
+    const locationGroupByPrimaryId = new Map<number, CrossLocationGroup>();
+    let foldedCount = 0;
+    let finalOrderedRows = orderedRows;
+    if (foldCrossLocation) {
+      const folded = foldCrossLocationJobs(orderedRows);
+      finalOrderedRows = folded.map((entry) => {
+        const pid = Number(entry.primary.id);
+        if (entry.locationGroup && Number.isFinite(pid)) {
+          locationGroupByPrimaryId.set(pid, entry.locationGroup);
+        }
+        foldedCount += entry.collapsedCount;
+        return entry.primary;
+      });
+    }
+    const hasMore = finalOrderedRows.length > pageLimit
+      || jobRows.length > pageLimit
       || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
-    const filteredJobs = orderedRows.slice(0, pageLimit);
+    const filteredJobs = finalOrderedRows.slice(0, pageLimit);
 
     // A short page proves the exact total without a COUNT(*) over the whole
     // index. Otherwise an indexable query already carries the exact count from
@@ -1554,6 +1576,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         ...(liteSummary ? {} : { region_category: visibleLocation ? getRegionCategory(cleanedRegion) : null }),
         direction_category: getDirectionCategory(job.direction),
         ...(!liteSummary ? { needs_detail: jobReadinessTier(cardSource) === 0 } : {}),
+        ...(locationGroupByPrimaryId.has(Number(job.id))
+          ? { location_group: locationGroupByPrimaryId.get(Number(job.id)) }
+          : {}),
         ...logos,
       };
     });
@@ -1566,6 +1591,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           offset,
           limit: pageLimit,
           returned: jobsWithLogo.length,
+          ...(foldCrossLocation ? { folded_count: foldedCount } : {}),
           total: exactTotal ?? count ?? 0,
           total_is_estimate: exactTotal === null,
           // The planner has no statistics for the derived market column, so its
