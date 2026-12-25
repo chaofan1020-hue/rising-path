@@ -21,8 +21,13 @@ import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import {
   loadCompanySponsorshipIndex,
   lookupCompanySponsorship,
+  lookupCompanyUsVisaProfile,
   toCompanySponsorshipHistory,
 } from '@/lib/company-sponsorship-service';
+import {
+  evaluatePublishedSalaryVsDolLevels,
+  loadDolWageIntelligence,
+} from '@/lib/dol-wage-service';
 import {
   buildCompanyShowcaseProfile,
   extractJdAboutFallback,
@@ -367,12 +372,22 @@ export async function GET(
       typeof jobRow.company_id === 'number'
         ? jobRow.company_id
         : (typeof companyRow?.id === 'number' ? companyRow.id : null);
-    const companySponsorRecord = lookupCompanySponsorship(
-      sponsorIndex,
-      resolvedCompanyId,
-      company,
-      countryCode,
-    );
+    const isUsJob = (countryCode ?? '').trim().toUpperCase() === 'US';
+    const [companySponsorRecord, usVisaProfile, dolWageRaw] = await Promise.all([
+      Promise.resolve(lookupCompanySponsorship(sponsorIndex, resolvedCompanyId, company, countryCode)),
+      Promise.resolve(isUsJob ? lookupCompanyUsVisaProfile(sponsorIndex, resolvedCompanyId, company) : null),
+      isUsJob
+        ? loadDolWageIntelligence(client, {
+          country_code: countryCode,
+          company_id: resolvedCompanyId,
+          direction_code: textOrNull(jobRow.direction_code),
+          direction: textOrNull(job.direction),
+          job_function: textOrNull(job.job_function),
+          region: textOrNull(job.region),
+          city: textOrNull(job.city),
+        })
+        : Promise.resolve(null),
+    ]);
     const sponsorshipSignal = readSponsorshipV2(
       effectiveSponsor,
       effectiveSponsorEntry ? { fields: { sponsorship: effectiveSponsorEntry } } : null,
@@ -396,7 +411,18 @@ export async function GET(
       companyMomentum: companyMomentum
         ? { ...companyMomentum, activeJobs: effectiveActiveJobs ?? companyMomentum.activeJobs }
         : null,
+      usVisaProfile,
+      dolWage: dolWageRaw,
     });
+    if (intelligence.dolWage && intelligence.compensation.published?.currency === 'USD') {
+      intelligence.dolWage = {
+        ...intelligence.dolWage,
+        publishedVsDolLevel: evaluatePublishedSalaryVsDolLevels(
+          intelligence.compensation.published.annualMid,
+          intelligence.dolWage,
+        ),
+      };
+    }
 
     const { logo_url, logo_fallback_url } = company
       ? resolveDisplayLogoUrls(

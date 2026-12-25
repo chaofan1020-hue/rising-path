@@ -842,7 +842,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // company IN lists; `exclude_no` is a NOT-EQ predicate across 590k+ rows)
     // also force heavy buffer scans under COUNT(*), so keep their count planned.
     const regionTextScan = stateFilters.length > 0 || (regions.length > 0 && !regionListingFilter);
-    const wideSponsorScan = sponsors.includes('supported') || sponsors.includes('exclude_no');
+    const wideSponsorScan =
+      sponsors.includes('supported')
+      || sponsors.includes('exclude_no')
+      || sponsors.includes('perm')
+      || sponsors.includes('cap_exempt')
+      || sponsors.includes('everify');
     const wideFacetArrayScan = facetArrayFiltersEnabled && hasFacetArrayFilters;
     const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan && !wideFacetArrayScan;
 
@@ -968,6 +973,20 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
               .or(['sponsorship.eq.yes', ...countryClauses].join(','));
           } else {
             query = query.eq('sponsorship', 'yes');
+          }
+        } else if (sponsors.includes('perm') || sponsors.includes('cap_exempt') || sponsors.includes('everify')) {
+          const prog = sponsors.includes('cap_exempt')
+            ? 'us_cap_exempt'
+            : (sponsors.includes('perm') ? 'us_perm' : 'us_everify');
+          const names = sponsorIndex.qualifiedCompanyNamesByProgram.get(prog) ?? [];
+          const quoted = quotePostgrestInValues(names, 180);
+          if (quoted.length > 0 && options.countryIndex) {
+            query = query
+              .eq('country_code', 'US')
+              .or('sponsorship.is.null,sponsorship.neq.no')
+              .or(`company.in.(${quoted.join(',')})`);
+          } else {
+            query = query.eq('id', -1);
           }
         } else if (sponsors.includes('explicit')) {
           query = query.eq('sponsorship', 'yes');

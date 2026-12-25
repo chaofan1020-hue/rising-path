@@ -9,7 +9,9 @@ import { buildCompanyShowcaseProfile } from '@/lib/company-showcase';
 import {
   loadCompanySponsorshipIndex,
   lookupCompanySponsorshipAllCountries,
+  lookupCompanyUsVisaProfile,
   type CompanySponsorshipSummaryItem,
+  type UsVisaFourPieceProfile,
 } from '@/lib/company-sponsorship-service';
 import { jobReadTable } from '@/lib/job-read-source';
 import { aggregateCompanyJobStats, type CompanyJobStatRow, type CompanyJobStats } from '@/lib/company-hub';
@@ -44,6 +46,7 @@ interface CompanyHubPayload {
     sources: Array<{ kind: string; label: string; url: string | null }>;
   };
   sponsorship: CompanySponsorshipSummaryItem[];
+  us_visa_profile: UsVisaFourPieceProfile | null;
   stats: CompanyJobStats;
 }
 
@@ -289,6 +292,7 @@ export async function GET(request: NextRequest) {
       ? Math.trunc(masterRow.id)
       : null;
     const sponsorship = lookupCompanySponsorshipAllCountries(sponsorIndex, companyId, canonicalName);
+    const usVisaProfile = lookupCompanyUsVisaProfile(sponsorIndex, companyId, canonicalName);
 
     const rawTier = typeof masterRow?.quality_tier === 'string' && masterRow.quality_tier.trim()
       ? masterRow.quality_tier.trim().toUpperCase()
@@ -314,6 +318,7 @@ export async function GET(request: NextRequest) {
         sources: showcase?.sources ?? [],
       },
       sponsorship,
+      us_visa_profile: usVisaProfile,
       stats,
     };
 

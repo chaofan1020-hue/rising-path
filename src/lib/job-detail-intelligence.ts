@@ -15,6 +15,8 @@ import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
 import { isMarqueeSTierBrand } from '@/lib/company-quality-tier';
 import type { SalaryBenchmark } from '@/lib/salary-benchmark';
 import type { JobLinkCheckSummary } from '@/lib/job-link-verify';
+import type { UsVisaFourPieceProfile } from '@/lib/company-sponsorship-service';
+import type { DolWageIntelligence } from '@/lib/dol-wage-service';
 
 export type PostingFreshness = 'fresh_req' | 'active' | 'aging' | 'evergreen' | 'unknown';
 
@@ -142,6 +144,8 @@ export interface JobDetailIntelligence {
   compensation: CompensationIntelligence;
   companyMomentum: CompanyHiringMomentum | null;
   hiringIntel: HiringIntelBrief;
+  usVisaProfile?: UsVisaFourPieceProfile | null;
+  dolWage?: DolWageIntelligence | null;
 }
 
 /* ----------------------------------------------------- 1. Posting Freshness */
@@ -678,10 +682,12 @@ export function buildJobDetailIntelligence(params: {
   salaryBenchmark: SalaryBenchmark | null;
   linkCheck: JobLinkCheckSummary | null;
   companyMomentum: CompanyHiringMomentum | null;
+  usVisaProfile?: UsVisaFourPieceProfile | null;
+  dolWage?: DolWageIntelligence | null;
   nowMs?: number;
 }): JobDetailIntelligence {
   const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
-  const { job, companyRow, salaryBenchmark, linkCheck, companyMomentum, nowMs } = params;
+  const { job, companyRow, salaryBenchmark, linkCheck, companyMomentum, usVisaProfile, dolWage, nowMs } = params;
 
   const posting = computePostingIntelligence(
     {
@@ -724,5 +730,7 @@ export function buildJobDetailIntelligence(params: {
     compensation,
     companyMomentum,
     hiringIntel,
+    ...(usVisaProfile ? { usVisaProfile } : {}),
+    ...(dolWage ? { dolWage } : {}),
   };
 }
