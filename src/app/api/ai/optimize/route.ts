@@ -783,7 +783,7 @@ ${diagnosisSection}
   }
 
   const payload = {
-    optimized_content: optimizedContent,
+    optimized_content: finalResumeData,
     resume_data: finalResumeData,
     change_items: changeItems,
     original_content: resumeContent,
@@ -959,7 +959,7 @@ export async function PATCH(request: NextRequest) {
     const parsed = optimizedResumeSchema.omit({ change_items: true }).safeParse(body?.resumeData);
     const changeItems = body?.changeItems === undefined
       ? null
-      : optimizationChangeStateSchema.array().max(12).safeParse(body.changeItems);
+      : optimizationChangeStateSchema.array().max(24).safeParse(body.changeItems);
     if (optimizationId === null || !parsed.success || (changeItems && !changeItems.success)) {
       return NextResponse.json(
         {
@@ -988,7 +988,7 @@ export async function PATCH(request: NextRequest) {
       .update(updates)
       .eq('id', optimizationId)
       .eq('user_id', auth.user.id)
-      .select('id, resume_id, job_id, resume_profile_version, target_company, target_position, target_region, optimized_content, reviewed_content, is_english, created_at, updated_at')
+      .select(OPTIMIZATION_LEGACY_SELECT)
       .single();
     if (error || !data) throw new Error(`更新简历优化版本失败: ${error?.message || '未找到记录'}`);
 

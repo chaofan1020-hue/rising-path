@@ -45,6 +45,9 @@ const changeItemSchema = z.object({
 });
 
 export const optimizationChangeStateSchema = changeItemSchema.extend({
+  // Relax title/rationale on PATCH so legacy or sparse change items never fail save validation with 400.
+  title: z.string().trim().max(200).default(''),
+  rationale: z.string().trim().max(1000).default(''),
   // `skipped` is what the workspace client sends for a change the user turned off; without it
   // every partially-accepted save was rejected by validation with a generic 400.
   status: z.enum(['pending', 'accepted', 'rejected', 'skipped']),
