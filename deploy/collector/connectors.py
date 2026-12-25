@@ -2416,6 +2416,54 @@ class RssConnector(Connector):
                 for job in jobs:
                     job.payload["fetch_endpoint"] = request_url
             return jobs
+        # Employer job-board XML feeds (<source><job>...</job></source>, used by
+        # SAP, ServiceNow, and similar Radancy/Indeed-compatible official feeds).
+        xml_job_nodes = [node for node in root if node.tag.rsplit("}", 1)[-1].lower() == "job"]
+        if xml_job_nodes:
+            jobs: list[RawJob] = []
+            for node in xml_job_nodes:
+                fields = {
+                    child.tag.rsplit("}", 1)[-1].lower(): (child.text or "").strip()
+                    for child in node
+                }
+                title = fields.get("title") or "Untitled"
+                url = fields.get("url") or fields.get("link") or source_url
+                job_id = (
+                    fields.get("apijobid")
+                    or fields.get("requisitionid")
+                    or fields.get("referencenumber")
+                    or fields.get("id")
+                    or url.rstrip("/").rsplit("/", 1)[-1]
+                )
+                loc_parts: list[str] = []
+                for key in ("city", "state", "country"):
+                    val = fields.get(key)
+                    if val and val.lower() not in {p.lower() for p in loc_parts}:
+                        loc_parts.append(val)
+                location = ", ".join(loc_parts) or fields.get("location") or None
+                department = fields.get("category") or fields.get("department") or fields.get("function") or None
+                raw_desc = fields.get("description") or ""
+                description = _decode_official_html_text(raw_desc) if raw_desc else None
+                pub_raw = fields.get("date") or fields.get("pubdate") or None
+                pub_iso = _normalize_iso_date(pub_raw)
+                payload: dict[str, Any] = {
+                    "published_at": pub_raw,
+                    **({"date_posted": pub_iso} if pub_iso else {}),
+                    **({"employment_type": fields["jobtype"]} if fields.get("jobtype") else {}),
+                    **({"workplace_type": fields["remotetype"]} if fields.get("remotetype") else {}),
+                    **({"experience_level": fields["experience"]} if fields.get("experience") else {}),
+                    **({"salary_range": fields["salary"]} if fields.get("salary") else {}),
+                    **({"requisition_id": fields["requisitionid"]} if fields.get("requisitionid") else {}),
+                    **({"country": fields["country"]} if fields.get("country") else {}),
+                    **({"city": fields["city"]} if fields.get("city") else {}),
+                }
+                if description:
+                    payload["official_description"] = description
+                jobs.append(RawJob(job_id or None, title, url, location, department, description, payload))
+            if record_endpoint:
+                for job in jobs:
+                    job.payload["fetch_endpoint"] = request_url
+            return jobs
         jobs: list[RawJob] = []
         for item in root.findall("./channel/item"):
             title = (item.findtext("title") or "Untitled").strip()

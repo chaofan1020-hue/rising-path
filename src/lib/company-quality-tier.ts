@@ -117,8 +117,8 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'LSEG', 'Nasdaq', 'CME Group', 'ICE', 'Intercontinental Exchange', 'Charles Schwab', 'Interactive Brokers',
   'FactSet', 'Morningstar', 'FIS', 'Fiserv', 'ADP', 'Equifax', 'TransUnion', 'Verisk', 'Worldpay',
   'Allianz', 'AXA', 'Zurich Insurance', 'Swiss Re', 'Munich Re', 'Chubb', 'Aon', 'Marsh McLennan',
-  'Willis Towers Watson', 'Travelers', 'Allstate', 'Progressive', 'Liberty Mutual', 'MetLife', 'Prudential',
-  'Manulife', 'Sun Life',
+  'Willis Towers Watson', 'Travelers', 'Allstate', 'Progressive', 'Liberty Mutual', 'MetLife', 'Prudential', 'Prudential Financial',
+  'Manulife', 'Sun Life', 'Geneva Trading',
 
   // MBB, Big-4 & Tier-1 Consulting / Advisory
   'McKinsey', 'McKinsey & Company', 'Boston Consulting Group', 'BCG', 'Bain & Company', 'Bain',
@@ -147,6 +147,7 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'Richemont', 'Burberry', 'Ferrari', 'Mondelez', 'Mondelez International', 'Mars', 'Carlsberg', 'Shiseido',
   'Singapore Airlines', 'ST Engineering', 'Orica', 'Lendlease', 'Origin Energy', 'IAG', 'DSV', 'Kuehne+Nagel', 'ZF Group',
   'Alstom', 'Engie', 'Danfoss', 'Grundfos', 'Norsk Hydro', 'SATS', 'Coloplast', 'Barry Callebaut', 'Metso', 'Wartsila', 'Yara International', 'Schaeffler', 'Mapletree', 'E.ON',
+  'Eurofins', 'Veolia', 'Atlas Copco', 'Alten', 'Devoteam', 'Schindler', 'Sonova', 'Umicore', 'JTI', 'Air Liquide', 'Lonza', 'Logitech', 'EssilorLuxottica', 'CD PROJEKT RED', 'Air New Zealand', 'NEXTDC', 'Ledger', 'Stability AI', 'TrueLayer', 'bunq', 'Oatly',
   'PepsiCo', 'Coca-Cola', 'Nike', 'Adidas', 'Lululemon', 'Diageo', 'Reckitt', 'Danone', 'Heineken',
   'Disney', 'Walt Disney', 'Warner Bros Discovery', 'Comcast', 'AT&T', 'Verizon', 'T-Mobile', 'Vodafone', 'BT',
   'Marriott', 'Hilton', 'Delta Air Lines', 'United Airlines', 'American Airlines', 'Qantas',
@@ -166,7 +167,7 @@ const S_TIER_EXACT_LOWER: ReadonlySet<string> = new Set([
   'slb', 'ups', 'dhl', 'bmw', 'jll', 'wsp', 'rtx', 'csl', 'kla', 'ptc', 'nxp', 'fis', 'adp',
   'ice', 'aqr', 'drw', 'imc', 'hrt', 'sig', 'msci', 'lseg', 'lvmh', 'asml', 'tsmc', 'meta',
   'uber', 'snap', 'okta', 'snyk', 'miro', 'wise', 'grab', 'sony', 'ebay', 'nike', 'ford',
-  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai', 'dsv', 'gic', 'iag', 'sats', 'e.on',
+  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai', 'dsv', 'gic', 'iag', 'sats', 'e.on', 'jti', 'bunq', 'ocbc',
 ]);
 
 export function isMarqueeSTierBrand(companyName: string | null | undefined): boolean {
