@@ -112,6 +112,21 @@ const SANITY_MAX: Record<SalaryPeriod, number> = {
 
 const DEFAULT_MAX_ANNUAL = 2_500_000;
 
+const CURRENCY_MAX_ANNUAL: Record<string, number> = {
+  JPY: 200_000_000,
+  KRW: 2_000_000_000,
+  TWD: 30_000_000,
+  HKD: 15_000_000,
+  SEK: 15_000_000,
+  NOK: 15_000_000,
+  DKK: 15_000_000,
+  PLN: 10_000_000,
+};
+
+function maxAnnualForCurrency(currency: string | null): number {
+  return (currency && CURRENCY_MAX_ANNUAL[currency.toUpperCase()]) || DEFAULT_MAX_ANNUAL;
+}
+
 /** R4: an `M`-suffixed amount above this is revenue/budget, never pay. */
 const BUDGET_SCALE = 10_000_000;
 
@@ -158,7 +173,10 @@ function parseSingleRange(
   const period = periods[0] ?? (context === text ? null : detectPeriod(context));
 
   const assumed: SalaryPeriod = period ?? 'year';
-  const ceiling = SANITY_MAX[assumed];
+  const maxAnnual = maxAnnualForCurrency(currency);
+  const ceiling = assumed === 'year'
+    ? Math.max(SANITY_MAX[assumed], maxAnnual)
+    : Math.max(SANITY_MAX[assumed], Math.ceil(maxAnnual / PERIOD_TO_ANNUAL[assumed]));
   const plausible = entries.map((entry) => entry.value).filter((value) => value > 0 && value <= ceiling);
   if (plausible.length === 0) return { parsed: null, refusal: 'out_of_range' };
 
@@ -196,7 +214,7 @@ function parseSingleRange(
 
   const annualMin = Math.round(min * PERIOD_TO_ANNUAL[assumed]);
   const annualMax = Math.round(max * PERIOD_TO_ANNUAL[assumed]);
-  if (annualMax > DEFAULT_MAX_ANNUAL) return { parsed: null, refusal: 'out_of_range' };
+  if (annualMax > maxAnnual) return { parsed: null, refusal: 'out_of_range' };
 
   return {
     parsed: {

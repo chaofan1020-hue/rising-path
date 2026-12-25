@@ -15,16 +15,16 @@ export interface ExtractedJobFields {
   skills: string[];
 }
 
-const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+base(?:\s+salary)?|pay\s+range|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay)\b/gi;
+const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+(?:base\s+)?salary|annual\s+base|pay\s+range|pay\s+band|salary\s+band|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay|starting\s+(?:salary|pay)|us\s+remote\s+range|salary\s+for\s+this\s+(?:role|position)|pay\s+for\s+this\s+(?:role|position)|salary\s+is|salary\s+of)\b|\b(?:salary|compensation)\s*[:：]/gi;
 
-const CURRENCY_TOKEN = '(?:US\\$|CA\\$|AU\\$|NZ\\$|HK\\$|S\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|HKD|SGD|CNY|RMB|JPY)\\b)';
-const SUFFIX_CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|GBP|EUR|HKD|SGD|CNY|RMB|JPY)\\b|€|£)';
-const AMOUNT_TOKEN = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{4,7}(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{1,2})?\\s*[kK]|\\d{2,3}(?:\\.\\d{1,2})?)(?!\\d)';
+const CURRENCY_TOKEN = '(?:US\\$|CA\\$|AU\\$|NZ\\$|HK\\$|NT\\$|S\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b)';
+const SUFFIX_CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b|€|£)';
+const AMOUNT_TOKEN = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{3})+(?!\\d)|\\d{4,8}(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{1,2})?\\s*[kK]|\\d{2,3}(?:\\.\\d{1,2})?)(?!\\d)';
 const RANGE_SEP = '\\s*(?:-|–|—|~|to)\\s*';
 const PERIOD_SUFFIX = '(?:(?:\\s*(?:per\\s*(?:year|yr|annum|month|mo|week|wk|day|hour|hr)|\\/\\s*(?:yr|year|mo|month|wk|week|day|hr|hour)|a\\s+year|an\\s+hour))|(?:(?:\\s*[-–—]\\s*|\\s+)(?:hourly|annually|yearly|monthly|weekly|daily)))?';
 const EXPLICIT_PERIOD_ONLY = '(?:\\s*(?:per\\s*(?:year|annum|month|hour)|\\/\\s*(?:yr|year|mo|month|hr|hour)|annually|per\\s+annum|an\\s+hour))';
 
-const PREFIX_SALARY_CORE = `${CURRENCY_TOKEN}\\s*(?:${AMOUNT_TOKEN})(?:${RANGE_SEP}(?:${CURRENCY_TOKEN})?\\s*(?:${AMOUNT_TOKEN}))?`;
+const PREFIX_SALARY_CORE = `${CURRENCY_TOKEN}\\s*(?:${AMOUNT_TOKEN})(?:(?:${RANGE_SEP}(?:${CURRENCY_TOKEN})?|\\s+and\\s+${CURRENCY_TOKEN})\\s*(?:${AMOUNT_TOKEN}))?(?:\\s*${SUFFIX_CURRENCY_TOKEN})?`;
 const SUFFIX_SALARY_RANGE_CORE = `(?:${AMOUNT_TOKEN})(?:\\s*${SUFFIX_CURRENCY_TOKEN})?${RANGE_SEP}(?:${AMOUNT_TOKEN})\\s*${SUFFIX_CURRENCY_TOKEN}`;
 const SUFFIX_SALARY_SINGLE_CORE = `(?:${AMOUNT_TOKEN})\\s*${SUFFIX_CURRENCY_TOKEN}`;
 
@@ -40,6 +40,17 @@ const EXPLICIT_PERIOD_SALARY_RE = new RegExp(
 
 const NON_SALARY_CONTEXT_RE = /\b(?:revenue|funding|raised|valuation|arr|gmv|series\s+[a-f]|aum|assets\s+under\s+management|market\s+cap|stipend|relocation|sign-?on\s+bonus|signing\s+bonus|reimbursement|401k|401\(k\)|deductible|copay|match\s+up\s+to|tuition|wellness)\b/i;
 
+const CURRENCY_MIN_ANNUAL: Record<string, number> = {
+  JPY: 1_500_000,
+  KRW: 18_000_000,
+  TWD: 300_000,
+  HKD: 80_000,
+  SEK: 120_000,
+  NOK: 120_000,
+  DKK: 100_000,
+  PLN: 60_000,
+};
+
 function validateSalaryCandidate(rawCandidate: string, surroundingContext: string): ExtractedSalary | null {
   if (NON_SALARY_CONTEXT_RE.test(surroundingContext)) return null;
   const cleaned = rawCandidate.replace(/\s+/g, ' ').trim();
@@ -51,7 +62,8 @@ function validateSalaryCandidate(rawCandidate: string, surroundingContext: strin
   // Reject bare single small numbers inferred as hourly (e.g., "USD 124") without a range or explicit /hr unit.
   if (parsed.periodInferred === true && parsed.min === parsed.max) return null;
   const low = parsed.annualMin ?? parsed.annualMax ?? 0;
-  if (low < 15_000) return null;
+  const minFloor = CURRENCY_MIN_ANNUAL[parsed.currency.toUpperCase()] ?? 15_000;
+  if (low < minFloor) return null;
   return { rawText: cleaned, parsed };
 }
 
@@ -67,12 +79,14 @@ export function extractSalaryFromDescription(text: string): ExtractedSalary | nu
   let labelMatch: RegExpExecArray | null;
   while ((labelMatch = SALARY_LABEL_RE.exec(source)) !== null) {
     const start = labelMatch.index;
-    const windowText = source.slice(start + labelMatch[0].length, start + labelMatch[0].length + 160);
-    // Allow up to 5 short lines for multi-line ATS compensation blocks (e.g. SmartRecruiters).
-    const bounded = windowText.split(/\r?\n/).slice(0, 5).join(' ');
+    const windowText = source.slice(start + labelMatch[0].length, start + labelMatch[0].length + 300);
+    // Allow up to 7 short lines for multi-state pay transparency blocks (Okta, Accenture, EY).
+    const bounded = windowText.split(/\r?\n/).slice(0, 7).join(' ');
     const amountMatch = LABELED_SALARY_RE.exec(bounded);
     if (!amountMatch) continue;
-    const context = source.slice(Math.max(0, start - 60), start + labelMatch[0].length + (amountMatch.index || 0) + amountMatch[0].length + 40);
+    const matchPos = start + labelMatch[0].length + (amountMatch.index || 0);
+    // Keep non-salary context guard focused right around the amount itself (avoid tripping on a Stipend line 200 chars earlier).
+    const context = source.slice(Math.max(start, matchPos - 45), matchPos + amountMatch[0].length + 35);
     const validated = validateSalaryCandidate(amountMatch[1], context);
     if (validated) return validated;
   }
@@ -105,11 +119,11 @@ export function extractExperienceFromDescription(text: string): ParsedExperience
 }
 
 const REMOTE_EXPLICIT_RE =
-  /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|remote[- ]only|remote[- ]eligible|eligible\s+for\s+remote\s+work|work\s+from\s+anywhere|work\s+from\s+home|remote\s+(?:role|position|opportunity|job|friendly|work\s+option|within\s+(?:the\s+)?(?:us|u\.s\.|uk|u\.k\.|eu|canada|europe|north\s+america|australia))|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:fully\s+|100%\s+)?remote|(?:full|part)[- ]?time\s+and\s+remote|telecommut(?:e|ing)\s+(?:role|position|opportunity|eligible)|fully\s+distributed\s+(?:team|company|role))\b|\(\s*remote(?:\s*[,/|][^)]{0,30})?\s*\)|(?:100%\s+homeoffice|télétravail\s+complet)/i;
+  /\b(?:100%\s+remote|fully\s+remote|remote[- ]first|remote[- ]only|remote[- ]eligible|eligible\s+for\s+remote\s+work|work\s+from\s+anywhere|work\s+from\s+home|remote\s+(?:(?:[a-z]+\s+)?(?:role|position|opportunity|job)|friendly|work\s+option|within\s+(?:the\s+)?(?:us|u\.s\.|uk|u\.k\.|eu|canada|europe|north\s+america|australia))|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:fully\s+|100%\s+)?remote|(?:full|part)[- ]?time\s+and\s+remote|telecommut(?:e|ing)\s+(?:role|position|opportunity|eligible)|fully\s+distributed\s+(?:team|company|role))\b|\(\s*remote(?:\s*[,/|][^)]{0,30})?\s*\)|(?:100%\s+homeoffice|télétravail\s+complet)/i;
 const HYBRID_EXPLICIT_RE =
-  /\b(?:hybrid\s+(?:work(?:ing)?(?:\s+environment)?|role|position|schedule|model|office|arrangement|setting|policy|basis|eligible)|eligible\s+for\s+hybrid|work(?:ing)?\s+in\s+a\s+hybrid|(?:role|position|job)\s+(?:is|will\s+be)\s+hybrid|(?:full|part)[- ]?time\s+and\s+hybrid|(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)\s+(?:at\s+least\s+)?(?:[1-4]|one|two|three|four)\s*(?:(?:[-–]|to)\s*(?:[2-4]|two|three|four)\s*)?days?\s*(?:a|per)\s*week|(?:[1-4]|one|two|three|four)\s*(?:(?:[-–]|to)\s*(?:[2-4]|two|three|four)\s*)?days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|flex(?:ible)?\s+hybrid)\b|\(\s*hybrid(?:\s*[,/|][^)]{0,30})?\s*\)|(?:télétravail\s+partiel|hybrides?\s+arbeiten)/i;
+  /\b(?:hybrid\s+(?:work(?:ing)?(?:\s+environment)?|(?:[a-z]+\s+)?(?:role|position)|schedule|model|office|arrangement|setting|policy|basis|eligible)|eligible\s+for\s+hybrid|work(?:ing)?\s+in\s+a\s+hybrid|(?:role|position|job)\s+(?:is|will\s+be)\s+hybrid|(?:full|part)[- ]?time\s+and\s+hybrid|(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)\s+(?:at\s+least\s+)?(?:[1-4]|one|two|three|four)\s*(?:(?:[-–]|to)\s*(?:[2-4]|two|three|four)\s*)?days?\s*(?:a|per)\s*week|(?:[1-4]|one|two|three|four)\s*(?:(?:[-–]|to)\s*(?:[2-4]|two|three|four)\s*)?days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|flex(?:ible)?\s+hybrid)\b|\(\s*hybrid(?:\s*[,/|][^)]{0,30})?\s*\)|(?:télétravail\s+partiel|hybrides?\s+arbeiten)/i;
 const ONSITE_EXPLICIT_RE =
-  /\b(?:on[- ]?site\s+(?:role|position|work(?:ing)?(?:\s+environment)?|attendance|presence|only|required|basis|at\s+our|in\s+[A-Z])|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]?office\s+(?:role|position|attendance|presence|5\s+days)|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:based\s+|located\s+)?(?:on[- ]?site|in[- ]?office|in[- ]?person)|work(?:ing)?\s+(?:full[- ]?time\s+)?(?:on[- ]?site|in[- ]?office)\b|(?:full|part)[- ]?time\s+and\s+(?:on[- ]?site|in[- ]?person)|(?:full|part)[- ]?time\s*,\s*in[- ]?person|on[- ]?site,?\s+(?:five|5)\s+days?\s*(?:a|per)\s*week|office[- ]first\s+(?:company|culture|team|environment)|(?:five|5)\s+days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|(?:expected|required)\s+to\s+work\s+(?:on[- ]?site|in[- ]?person|in\s+(?:the|our)\s+office))\b|\(\s*(?:on[- ]?site|in[- ]?person)(?:\s*[,/|][^)]{0,30})?\s*\)|\|\s*in[- ]?person\b/i;
+  /\b(?:on[- ]?site\s+(?:(?:[a-z]+\s+)?(?:role|position)|work(?:ing)?(?:\s+environment)?|attendance|presence|only|required|basis|at\s+our|in\s+[A-Z])|100%\s+on[- ]?site|fully\s+on[- ]?site|in[- ]?office\s+(?:role|position|attendance|presence|5\s+days)|(?:role|position|job)\s+(?:is|will\s+be)\s+(?:based\s+|located\s+)?(?:on[- ]?site|in[- ]?office|in[- ]?person)|work(?:ing)?\s+(?:full[- ]?time\s+)?(?:on[- ]?site|in[- ]?office)\b|(?:full|part)[- ]?time\s+and\s+(?:on[- ]?site|in[- ]?person)|(?:full|part)[- ]?time\s*,\s*in[- ]?person|on[- ]?site,?\s+(?:five|5)\s+days?\s*(?:a|per)\s*week|office[- ]first\s+(?:company|culture|team|environment)|(?:five|5)\s+days?\s*(?:a|per)\s*week\s+(?:in[- ]office|on[- ]?site|in\s+(?:the|our)\s+office)|(?:expected|required)\s+to\s+work\s+(?:on[- ]?site|in[- ]?person|in\s+(?:the|our)\s+office))\b|\(\s*(?:on[- ]?site|in[- ]?person)(?:\s*[,/|][^)]{0,30})?\s*\)|\|\s*in[- ]?person\b/i;
 const REMOTE_NEGATION_RE = /\b(?:not|non|no)\s+(?:a\s+)?(?:fully\s+|100%\s+)?$/i;
 
 const LINKEDIN_WORKPLACE_TAG_RE = /#li[-_]?(remote|hybrid|on[-_]?site)\b/gi;

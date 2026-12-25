@@ -14,7 +14,7 @@ export type SalaryPeriod = 'year' | 'month' | 'biweek' | 'week' | 'day' | 'hour'
  * either hourly or a short yearly range, while "USD 27 - USD 48.8" is the usual
  * hourly-with-decimals writing.
  */
-export const EXPLICIT_CURRENCY = /\b(?:USD|EUR|GBP|CAD|AUD|SGD|HKD|NZD|CNY|RMB|JPY|KRW|INR)\b/i;
+export const EXPLICIT_CURRENCY = /\b(?:USD|EUR|GBP|CAD|AUD|SGD|HKD|NZD|CHF|SEK|NOK|DKK|PLN|TWD|CNY|RMB|JPY|KRW|INR)\b/i;
 
 const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
   [/\bHKD?\$|\bHK\$|港币|港元/i, 'HKD'],
@@ -22,10 +22,17 @@ const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
   [/\bCAD?\$|\bC\$|加币|加元/i, 'CAD'],
   [/\bAUD?\$|\bA\$|澳币|澳元/i, 'AUD'],
   [/\bNZD?\$|\bNZ\$/i, 'NZD'],
+  [/\bNTD?\$|\bNT\$|\bTWD\b|新台幣|新台币/i, 'TWD'],
+  [/\bCHF\b/i, 'CHF'],
+  [/\bSEK\b/i, 'SEK'],
+  [/\bNOK\b/i, 'NOK'],
+  [/\bDKK\b/i, 'DKK'],
+  [/\bPLN\b|zł/i, 'PLN'],
   [/\bSGD\b/i, 'SGD'],
   [/\bHKD\b/i, 'HKD'],
   [/\bCAD\b/i, 'CAD'],
   [/\bAUD\b/i, 'AUD'],
+  [/\bNZD\b/i, 'NZD'],
   [/\bUSD?\b|美元|美金/i, 'USD'],
   [/\bEUR?\b|欧元/i, 'EUR'],
   [/\bGBP?\b|英镑|英鎊/i, 'GBP'],

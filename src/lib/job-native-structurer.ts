@@ -20,6 +20,10 @@ import {
   extractSkillsFromDescription,
   extractWorkplaceFromDescription,
 } from '@/lib/job-text-extractor';
+import {
+  extractLanguagesFromDescription,
+  extractPerksFromDescription,
+} from '@/lib/job-perks-languages';
 import type {
   RequirementFacets,
   RequirementSectionKey,
@@ -816,11 +820,20 @@ function applyQualityGate(
 // ------------------------------------------------------------------ facets
 
 const DEGREES: Array<[NonNullable<RequirementFacets['education_level']>, RegExp]> = [
-  ['phd', /\b(?:ph\.?\s?d|doctorate|doctoral)\b|博士/i],
-  ['master', /\b(?:master'?s?|m\.?s\.?c?|mba|m\.?eng)\b|硕士|修士/i],
-  ['bachelor', /\b(?:bachelor'?s?|b\.?s\.?c?|b\.?a\.?|b\.?eng|undergraduate degree)\b|本科|学士/i],
-  ['associate', /\b(?:associate'?s? degree|associate degree|a\.?a\.?s)\b/i],
-  ['high_school', /\b(?:high school diploma|ged|secondary school)\b/i],
+  ['phd', /\b(?:ph\.?\s?d\.?|doctorate|doctoral)\b|博士/i],
+  ['master', /\b(?:master'?s?|m\.s\.c?\.?|m\.?sc\.?|mba|m\.?eng\.?|ms\s+(?:in|degree|or|\/)\b|(?:bs|ba)\/ms\b|ms\/phd\b)\b|硕士|修士/i],
+  ['bachelor', /\b(?:bachelor'?s?|b\.s\.c?\.?|b\.?sc\.?|b\.a\.|b\.?eng\.?|undergraduate\s+degree|(?:bs|ba)\s+(?:in|degree|or|\/)\b|ba\/bs\b|bs\/ms\b)\b|本科|学士/i],
+  ['associate', /\b(?:associate'?s?\s+degree|a\.a\.s\.?)\b/i],
+  ['high_school', /\b(?:high\s+school\s+diploma|ged\s+(?:required|preferred|equivalent|or)|secondary\s+school\s+diploma)\b/i],
+];
+
+// Stricter degree patterns for full-JD prose fallback (avoids matching "MS Office" or "BA").
+const FULL_TEXT_DEGREES: Array<[NonNullable<RequirementFacets['education_level']>, RegExp]> = [
+  ['phd', /\b(?:ph\.?\s?d\.?|doctorate|doctoral\s+degree)\b|博士/i],
+  ['master', /\b(?:master'?s?\s+(?:degree|in\b)|m\.s\.c?\.?\s+(?:in|degree|or|\/)|mba\s+(?:degree|preferred|required)|m\.?eng\b|m\.?sc\.?\s+(?:in|degree)|(?:bs|ba)\/ms\b|ms\/phd\b)\b|硕士|修士/i],
+  ['bachelor', /\b(?:bachelor'?s?\s+(?:degree|in\b)|bachelor\s+of\s+(?:science|arts|engineering)|undergraduate\s+degree|bs\/ms|ba\/bs|b\.s\.\/m\.s\.|b\.a\.\/b\.s\.|b\.?sc\.?\s+(?:in|degree))\b|本科|学士/i],
+  ['associate', /\b(?:associate'?s?\s+degree)\b/i],
+  ['high_school', /\b(?:high\s+school\s+diploma|ged\s+(?:required|equivalent))\b/i],
 ];
 
 const EDUCATION_FIELD_RE =
@@ -854,8 +867,17 @@ function extractFacets(items: string[], fullCleanText: string, title?: string | 
       break;
     }
   }
+  // Fall back to fullCleanText if structured bullet items didn't include the degree line
+  if (!out.education_level && fullCleanText) {
+    for (const [level, pattern] of FULL_TEXT_DEGREES) {
+      if (pattern.test(fullCleanText)) {
+        out.education_level = level;
+        break;
+      }
+    }
+  }
 
-  const fieldMatch = EDUCATION_FIELD_RE.exec(blob);
+  const fieldMatch = EDUCATION_FIELD_RE.exec(blob) ?? (fullCleanText ? EDUCATION_FIELD_RE.exec(fullCleanText) : null);
   if (fieldMatch) {
     const field = fieldMatch[1].replace(/^[ ,;/]+|[ ,;/]+$/g, '').replace(/\s+/g, ' ').trim();
     if (field.length > 2 && field.length < 60) {
@@ -868,6 +890,16 @@ function extractFacets(items: string[], fullCleanText: string, title?: string | 
   const resolvedSkills = skills.length > 0 ? skills : extractSkillsFromDescription(fullCleanText, 10);
   if (resolvedSkills.length > 0) {
     out.skills = resolvedSkills;
+  }
+
+  const perks = extractPerksFromDescription(fullCleanText || blob, 8);
+  if (perks.length > 0) {
+    out.perks = perks;
+  }
+
+  const languages = extractLanguagesFromDescription(fullCleanText || blob, 4);
+  if (languages.length > 0) {
+    out.languages = languages;
   }
 
   const certs = [...new Set(blob.match(CERT_NAMED_RE) ?? [])].sort();
@@ -1046,6 +1078,16 @@ export function mergeNativeStructuredRequirements(
       if (!Array.isArray(prevFacets.skills) || prevFacets.skills.length === 0) {
         if (computed.facets.skills && computed.facets.skills.length > 0) {
           mergedFacets.skills = computed.facets.skills;
+        }
+      }
+      if (!Array.isArray(prevFacets.perks) || prevFacets.perks.length === 0) {
+        if (computed.facets.perks && computed.facets.perks.length > 0) {
+          mergedFacets.perks = computed.facets.perks;
+        }
+      }
+      if (!Array.isArray(prevFacets.languages) || prevFacets.languages.length === 0) {
+        if (computed.facets.languages && computed.facets.languages.length > 0) {
+          mergedFacets.languages = computed.facets.languages;
         }
       }
       return {

@@ -9,6 +9,8 @@
  * the field is absent - that is what the legacy `|`-separated fallback is for.
  */
 
+import type { JobLanguageRequirement, JobPerkSlug } from '@/lib/job-perks-languages';
+
 export type RequirementSectionKey =
   | 'responsibilities'
   | 'requirements'
@@ -24,6 +26,8 @@ export interface RequirementFacets {
   education_level?: 'phd' | 'master' | 'bachelor' | 'associate' | 'high_school';
   education_field?: string;
   skills?: string[];
+  perks?: JobPerkSlug[];
+  languages?: JobLanguageRequirement[];
   certifications?: string[];
   has_certification_requirement?: boolean;
   work_authorization?: string[];

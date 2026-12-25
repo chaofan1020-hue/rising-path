@@ -246,6 +246,7 @@ export async function GET(
         : loadSalaryBenchmark(client, {
           company,
           direction: textOrNull(job.direction),
+          job_function: textOrNull(job.job_function),
           country_code: textOrNull(job.country_code),
           experience_min_years: job.experience_min_years,
         }),

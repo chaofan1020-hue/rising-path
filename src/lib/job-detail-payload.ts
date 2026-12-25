@@ -24,6 +24,7 @@ export const JOB_DETAIL_COLUMNS = [
   'city_source',
   'country_code',
   'direction',
+  'job_function',
   'audience',
   'job_type',
   'employment_category',

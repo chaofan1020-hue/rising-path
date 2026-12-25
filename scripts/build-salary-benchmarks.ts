@@ -1,27 +1,33 @@
 /**
- * Build same-role salary benchmarks from the postings we already have.
+ * Build same-role salary benchmarks from the postings we already have (U6-1).
  *
- * 84% of active postings publish no salary. Rather than guessing one, measure the
+ * ~65% of active postings publish no salary. Rather than guessing one, measure the
  * share that does and publish a clearly-labelled reference range (n / p25 / p50 /
- * p75). Only annual-interval salaries are used: hourly retail postings are not
- * comparable with salaried roles and would pull every median down.
+ * p75). Only annual-interval salaries are used: hourly postings are not comparable
+ * with salaried roles and would pull medians down.
+ *
+ * U6-1 upgrades:
+ * - Uses pre-parsed `salary_annual_min/max`, `salary_currency`, `salary_period`
+ *   (with `parseSalaryRangeDetailed` fallback) and currency-aware bounds so JPY,
+ *   KRW, TWD, HKD, CHF, SEK, PLN, EUR, GBP, AUD, CAD, SGD, USD all work cleanly.
+ * - Computes BOTH `direction` buckets (excluding `unknown`) AND `fn:<job_function>`
+ *   fallback buckets so jobs without a narrow `direction` still get accurate
+ *   country-native reference ranges.
+ * - Never writes `UNKNOWN` or non-2-letter country buckets.
  *
  * Usage:
  *   DB_URL=postgresql://... npx tsx scripts/build-salary-benchmarks.ts --dry-run
  *   DB_URL=postgresql://... npx tsx scripts/build-salary-benchmarks.ts --apply
- *
- * Safety: prints the target host first, refuses non-local hosts without --apply,
- * and refuses any local target (the product database is not local).
  */
 import pg from 'pg';
 
-import { parseSalaryRange } from '@/lib/job-card';
+import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
+import { annualBoundsForCurrency } from '@/lib/salary-benchmark';
 
-const PAGE_SIZE = 5000;
-const MIN_BUCKET = 30;
-const MIN_ANY_COUNTRY_BUCKET = 100;
-const MIN_ANNUAL = 1_000;
-const MAX_ANNUAL = 2_000_000;
+const PAGE_SIZE = 10_000;
+const MIN_COUNTRY_BAND_BUCKET = 15;
+const MIN_COUNTRY_ANY_BUCKET = 20;
+const MIN_ANY_COUNTRY_BUCKET = 80;
 
 type Band = 'entry' | 'mid' | 'senior' | 'lead' | 'any';
 
@@ -51,12 +57,25 @@ function percentile(sorted: number[], p: number): number {
   return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
 }
 
-function round(value: number): number {
+function roundForCurrency(value: number, currency: string): number {
+  const cur = currency.toUpperCase();
+  if (cur === 'JPY' || cur === 'KRW') return Math.round(value / 10_000) * 10_000;
+  if (cur === 'TWD') return Math.round(value / 1_000) * 1_000;
   return Math.round(value / 100) * 100;
+}
+
+function toFinite(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 async function main(): Promise<void> {
   const apply = process.argv.includes('--apply');
+  const allowLocal = process.argv.includes('--allow-local-prod-exec');
   const url = process.env.DB_URL || process.env.SUPABASE_DB_URL;
   if (!url) {
     console.error('DB_URL is required');
@@ -65,11 +84,8 @@ async function main(): Promise<void> {
   const parsedUrl = new URL(url);
   const host = parsedUrl.hostname;
   console.log(`target host: ${host}:${parsedUrl.port || 5432}`);
-  // The product database is not local: port 5432 on localhost is the dev box.
-  // Reaching production from a workstation goes through an SSH forward, which
-  // shows up as 127.0.0.1 with a non-default port (55432 in our runbook).
-  if (['127.0.0.1', 'localhost', '::1'].includes(host) && (parsedUrl.port || '5432') === '5432') {
-    console.error('refusing to run against the local dev database (use the SSH tunnel on port 55432)');
+  if (!allowLocal && ['127.0.0.1', 'localhost', '::1'].includes(host) && (parsedUrl.port || '5432') === '5432') {
+    console.error('refusing to run against the local dev database (use the SSH tunnel or pass --allow-local-prod-exec inside prod container)');
     process.exit(2);
   }
   if (!apply) console.log('DRY RUN — pass --apply to write job_salary_benchmarks\n');
@@ -78,16 +94,20 @@ async function main(): Promise<void> {
   await client.connect();
 
   const buckets = new Map<string, Bucket>();
-  const keyOf = (direction: string, country: string, band: Band, currency: string) => `${direction}|${country}|${band}|${currency}`;
+  const keyOf = (direction: string, country: string, band: Band, currency: string) =>
+    `${direction}|${country}|${band}|${currency}`;
 
-  const add = (direction: string, country: string, band: Band, currency: string, value: number) => {
-    if (value < MIN_ANNUAL || value > MAX_ANNUAL) return;
-    for (const [d, c, b] of [
-      [direction, country, band],
-      [direction, country, 'any'],
-      [direction, 'ANY', band],
-      [direction, 'ANY', 'any'],
-    ] as Array<[string, string, Band]>) {
+  const add = (scopeKey: string, country: string | null, band: Band, currency: string, value: number) => {
+    const [minBound, maxBound] = annualBoundsForCurrency(currency);
+    if (value < minBound || value > maxBound) return;
+    const targets: Array<[string, string, Band]> = [
+      [scopeKey, 'ANY', band],
+      [scopeKey, 'ANY', 'any'],
+    ];
+    if (country && /^[A-Z]{2}$/.test(country)) {
+      targets.push([scopeKey, country, band], [scopeKey, country, 'any']);
+    }
+    for (const [d, c, b] of targets) {
       const key = keyOf(d, c, b, currency);
       let bucket = buckets.get(key);
       if (!bucket) {
@@ -101,20 +121,32 @@ async function main(): Promise<void> {
   let lastId = 0;
   let scanned = 0;
   let usable = 0;
-  let hourlySkipped = 0;
+  let nonAnnualSkipped = 0;
   let unparsed = 0;
 
   for (;;) {
     const { rows } = await client.query<{
       id: string;
       direction: string | null;
+      direction_code: string | null;
+      job_function: string | null;
       country_code: string | null;
       experience_min_years: number | string | null;
       salary_range: string | null;
+      salary_annual_min: number | string | null;
+      salary_annual_max: number | string | null;
+      salary_currency: string | null;
+      salary_period: string | null;
+      salary_period_guessed: boolean | null;
     }>(
-      `select id, direction, country_code, experience_min_years, salary_range
+      `select id, direction, direction_code, job_function, country_code,
+              experience_min_years, salary_range,
+              salary_annual_min, salary_annual_max, salary_currency,
+              salary_period, salary_period_guessed
          from public.jobs_v3
-        where is_active and salary_range is not null and id > $1
+        where is_active
+          and (salary_annual_min is not null or salary_range is not null)
+          and id > $1
         order by id
         limit $2`,
       [lastId, PAGE_SIZE],
@@ -124,54 +156,100 @@ async function main(): Promise<void> {
     scanned += rows.length;
 
     for (const row of rows) {
-      const parsed = parseSalaryRange(row.salary_range);
-      if (!parsed) {
+      let currency: string | null = null;
+      let mid: number | null = null;
+
+      const period = (row.salary_period || '').trim().toLowerCase();
+      const preMin = toFinite(row.salary_annual_min);
+      const preMax = toFinite(row.salary_annual_max);
+      const preCur = (row.salary_currency || '').trim().toUpperCase();
+
+      if (period && period !== 'year') {
+        nonAnnualSkipped += 1;
+        continue;
+      }
+
+      if (preCur && (preMin != null || preMax != null) && (period === 'year' || row.salary_period_guessed === true)) {
+        const lo = preMin ?? preMax!;
+        const hi = preMax ?? preMin!;
+        currency = preCur;
+        mid = (lo + hi) / 2;
+      } else if (row.salary_range) {
+        const { parsed } = parseSalaryRangeDetailed(row.salary_range);
+        if (!parsed || !parsed.currency) {
+          unparsed += 1;
+          continue;
+        }
+        if (parsed.period && parsed.period !== 'year') {
+          nonAnnualSkipped += 1;
+          continue;
+        }
+        const lo = parsed.annualMin ?? parsed.annualMax;
+        const hi = parsed.annualMax ?? parsed.annualMin;
+        if (lo == null || hi == null) {
+          unparsed += 1;
+          continue;
+        }
+        currency = parsed.currency.toUpperCase();
+        mid = (lo + hi) / 2;
+      } else {
         unparsed += 1;
         continue;
       }
-      if (parsed.interval !== 'year') {
-        hourlySkipped += 1;
-        continue;
-      }
-      const min = parsed.min;
-      const max = parsed.max ?? parsed.min;
-      if (!Number.isFinite(min) || min <= 0) {
+
+      if (!currency || mid == null || !Number.isFinite(mid) || mid <= 0) {
         unparsed += 1;
         continue;
       }
-      const direction = (row.direction || '').trim();
-      const country = (row.country_code || '').trim().toUpperCase() || 'UNKNOWN';
-      if (!direction) continue;
+
+      const dirCode = (row.direction_code || '').trim().toLowerCase();
+      const direction = dirCode && dirCode !== 'unknown' ? (row.direction || '').trim() : '';
+      const fn = (row.job_function || '').trim().toLowerCase();
+      const validFn = fn && fn !== 'unknown' ? `fn:${fn}` : '';
+      if (!direction && !validFn) continue;
+
+      const rawCountry = (row.country_code || '').trim().toUpperCase();
+      const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : null;
+      const band = bandOf(row.experience_min_years);
+
       usable += 1;
-      add(direction, country, bandOf(row.experience_min_years), parsed.currency || 'USD', (min + max) / 2);
+      if (direction) add(direction, country, band, currency, mid);
+      if (validFn) add(validFn, country, band, currency, mid);
     }
-    process.stdout.write(`\rscanned ${scanned.toLocaleString()} · annual ${usable.toLocaleString()} · hourly skipped ${hourlySkipped.toLocaleString()}`);
   }
-  console.log('');
 
   const output: Array<{ bucket: Bucket; n: number; p25: number; p50: number; p75: number }> = [];
   for (const bucket of buckets.values()) {
     const n = bucket.values.length;
-    const threshold = bucket.country === 'ANY' ? MIN_ANY_COUNTRY_BUCKET : MIN_BUCKET;
+    const threshold = bucket.country === 'ANY'
+      ? MIN_ANY_COUNTRY_BUCKET
+      : bucket.band === 'any'
+        ? MIN_COUNTRY_ANY_BUCKET
+        : MIN_COUNTRY_BAND_BUCKET;
     if (n < threshold) continue;
     const sorted = [...bucket.values].sort((a, b) => a - b);
     output.push({
       bucket,
       n,
-      p25: round(percentile(sorted, 0.25)),
-      p50: round(percentile(sorted, 0.5)),
-      p75: round(percentile(sorted, 0.75)),
+      p25: roundForCurrency(percentile(sorted, 0.25), bucket.currency),
+      p50: roundForCurrency(percentile(sorted, 0.5), bucket.currency),
+      p75: roundForCurrency(percentile(sorted, 0.75), bucket.currency),
     });
   }
   output.sort((a, b) => b.n - a.n);
 
-  console.log(`\nscanned ${scanned.toLocaleString()} postings with salary`);
-  console.log(`annual-interval samples ${usable.toLocaleString()}, hourly skipped ${hourlySkipped.toLocaleString()}, unparsed ${unparsed.toLocaleString()}`);
-  console.log(`buckets kept ${output.length.toLocaleString()} (min ${MIN_BUCKET} samples, ANY-country ${MIN_ANY_COUNTRY_BUCKET})\n`);
-  console.log('top buckets (direction | country | band | n | p25 - p50 - p75):');
-  for (const row of output.slice(0, 12)) {
+  const byCountry = new Map<string, number>();
+  for (const r of output) {
+    byCountry.set(r.bucket.country, (byCountry.get(r.bucket.country) ?? 0) + 1);
+  }
+  console.log(`scanned ${scanned.toLocaleString()} postings with salary`);
+  console.log(`annual samples ${usable.toLocaleString()}, non-annual skipped ${nonAnnualSkipped.toLocaleString()}, unparsed ${unparsed.toLocaleString()}`);
+  console.log(`buckets kept ${output.length.toLocaleString()} across ${byCountry.size} countries`);
+  console.log('countries:', [...byCountry.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c}:${n}`).join(', '));
+  console.log('top buckets (direction | country | band | cur | n | p25 - p50 - p75):');
+  for (const row of output.slice(0, 15)) {
     console.log(
-      `  ${row.bucket.direction.padEnd(10)} ${row.bucket.country.padEnd(8)} ${row.bucket.band.padEnd(7)} n=${String(row.n).padStart(5)}  ${row.p25.toLocaleString()} / ${row.p50.toLocaleString()} / ${row.p75.toLocaleString()}`,
+      `  ${row.bucket.direction.padEnd(18)} ${row.bucket.country.padEnd(4)} ${row.bucket.band.padEnd(7)} ${row.bucket.currency.padEnd(4)} n=${String(row.n).padStart(5)}  ${row.p25.toLocaleString()} / ${row.p50.toLocaleString()} / ${row.p75.toLocaleString()}`,
     );
   }
 
