@@ -129,7 +129,7 @@ celery_app.conf.beat_schedule = {
     "crawl-citadel-sitemap": {"task": "app.tasks.crawl_citadel_sitemap", "schedule": crontab(hour=4, minute=15)},
     # Keep the remaining restricted official sources fresh from this server.
     "crawl-priority-official": {"task": "app.tasks.crawl_priority_official", "schedule": crontab(minute=17)},
-    "repair-job-details": {"task": "app.tasks.repair_job_details_task", "schedule": crontab(minute="5,15,25,35,45,55"), "kwargs": {"batch_size": 300}},
+    "repair-job-details": {"task": "app.tasks.repair_job_details_task", "schedule": crontab(minute="5,15,25,35,45,55"), "kwargs": {"batch_size": 600}},
     "promote-listing-teasers": {"task": "app.tasks.promote_listing_teasers_task", "schedule": crontab(minute=12)},
     "enrich-new": {"task": "app.tasks.enrich_new", "schedule": crontab(hour=1, minute=0)},
     "structured-fields": {"task": "app.tasks.backfill_structured_fields_task", "schedule": crontab(hour=1, minute=30)},

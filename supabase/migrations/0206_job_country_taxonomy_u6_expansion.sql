@@ -1,0 +1,97 @@
+-- 0206: Expand public.job_country_taxonomy with verified EU/UK/US/HK/SG/AU hubs
+-- and ISO-3 country aliases (Stage U6-2).
+--
+-- Pure additive INSERT ... ON CONFLICT DO NOTHING (zero DDL change, zero locks).
+-- Rollback: execute rollback_0206_job_country_taxonomy_u6_expansion.sql.
+
+insert into public.job_country_taxonomy (token, kind, country_code, country_name, continent, priority)
+values
+  -- France (Airbus, Thales, PwC, GE Vernova, GE HealthCare, Pennylane, IBM)
+  ('elancourt', 'city', 'FR', 'france', 'europe', 3),
+  ('élancourt', 'city', 'FR', 'france', 'europe', 3),
+  ('velizy-villacoublay', 'city', 'FR', 'france', 'europe', 3),
+  ('vélizy-villacoublay', 'city', 'FR', 'france', 'europe', 3),
+  ('velizy', 'city', 'FR', 'france', 'europe', 3),
+  ('limours', 'city', 'FR', 'france', 'europe', 3),
+  ('gennevilliers', 'city', 'FR', 'france', 'europe', 3),
+  ('la ferte-saint-aubin', 'city', 'FR', 'france', 'europe', 3),
+  ('la ferté-saint-aubin', 'city', 'FR', 'france', 'europe', 3),
+  ('neuilly-sur-seine', 'city', 'FR', 'france', 'europe', 3),
+  ('massy', 'city', 'FR', 'france', 'europe', 3),
+  ('cannes', 'city', 'FR', 'france', 'europe', 3),
+  ('palaiseau', 'city', 'FR', 'france', 'europe', 3),
+  ('belfort', 'city', 'FR', 'france', 'europe', 3),
+  ('cholet', 'city', 'FR', 'france', 'europe', 3),
+  ('etrelles', 'city', 'FR', 'france', 'europe', 3),
+  ('meudon', 'city', 'FR', 'france', 'europe', 3),
+  ('chatellerault', 'city', 'FR', 'france', 'europe', 3),
+  ('châtellerault', 'city', 'FR', 'france', 'europe', 3),
+  ('bois-colombes', 'city', 'FR', 'france', 'europe', 3),
+  ('bois colombes', 'city', 'FR', 'france', 'europe', 3),
+  ('bois colombes cedex', 'city', 'FR', 'france', 'europe', 3),
+  -- Spain (Airbus, Santander, Roche, ITW)
+  ('getafe', 'city', 'ES', 'spain', 'europe', 3),
+  ('boadilla del monte', 'city', 'ES', 'spain', 'europe', 3),
+  ('albacete', 'city', 'ES', 'spain', 'europe', 3),
+  ('andoain', 'city', 'ES', 'spain', 'europe', 3),
+  ('sant cugat del valles', 'city', 'ES', 'spain', 'europe', 3),
+  ('sant cugat del vallès', 'city', 'ES', 'spain', 'europe', 3),
+  -- Germany / Austria / Switzerland / Netherlands
+  ('friedrichshafen', 'city', 'DE', 'germany', 'europe', 3),
+  ('manching', 'city', 'DE', 'germany', 'europe', 3),
+  ('immenstaad am bodensee', 'city', 'DE', 'germany', 'europe', 3),
+  ('villach', 'city', 'AT', 'austria', 'europe', 3),
+  ('meyrin', 'city', 'CH', 'switzerland', 'europe', 3),
+  ('hengelo', 'city', 'NL', 'netherlands', 'europe', 3),
+  -- UK
+  ('canary wharf', 'city', 'GB', 'united kingdom', 'europe', 3),
+  ('canary wharf 1 churchill place', 'city', 'GB', 'united kingdom', 'europe', 3),
+  ('ampthill', 'city', 'GB', 'united kingdom', 'europe', 3),
+  ('abingdon', 'city', 'GB', 'united kingdom', 'europe', 3),
+  -- US
+  ('schenectady', 'city', 'US', 'united states', 'north_america', 3),
+  ('niskayuna', 'city', 'US', 'united states', 'north_america', 3),
+  ('waukesha', 'city', 'US', 'united states', 'north_america', 3),
+  ('appleton', 'city', 'US', 'united states', 'north_america', 3),
+  ('santa claraca', 'city', 'US', 'united states', 'north_america', 3),
+  ('sf office', 'city', 'US', 'united states', 'north_america', 3),
+  ('remote any state', 'city', 'US', 'united states', 'north_america', 3),
+  -- Hong Kong / Singapore / Australia
+  ('one island east', 'city', 'HK', 'hong kong', 'asia', 3),
+  ('woodlands', 'city', 'SG', 'singapore', 'asia', 3),
+  ('inflight catering centre 1', 'city', 'SG', 'singapore', 'asia', 3),
+  ('benalla', 'city', 'AU', 'australia', 'oceania', 3),
+  -- Non-target cities so job_country_code identifies leaks accurately for D11 filtering
+  ('samut prakan', 'city', 'TH', 'thailand', 'asia', 3),
+  ('asuncion', 'city', 'PY', 'paraguay', 'south_america', 3),
+  ('asunción', 'city', 'PY', 'paraguay', 'south_america', 3),
+  ('bukit jalil', 'city', 'MY', 'malaysia', 'asia', 3),
+  ('bukit jalil kl', 'city', 'MY', 'malaysia', 'asia', 3),
+  ('haina', 'city', 'DO', 'dominican republic', 'north_america', 3),
+  -- 3-letter ISO-3 aliases (target + non-target)
+  ('gbr', 'alias', 'GB', 'united kingdom', 'europe', 2),
+  ('sgp', 'alias', 'SG', 'singapore', 'asia', 2),
+  ('fra', 'alias', 'FR', 'france', 'europe', 2),
+  ('deu', 'alias', 'DE', 'germany', 'europe', 2),
+  ('nld', 'alias', 'NL', 'netherlands', 'europe', 2),
+  ('esp', 'alias', 'ES', 'spain', 'europe', 2),
+  ('ita', 'alias', 'IT', 'italy', 'europe', 2),
+  ('che', 'alias', 'CH', 'switzerland', 'europe', 2),
+  ('swe', 'alias', 'SE', 'sweden', 'europe', 2),
+  ('pol', 'alias', 'PL', 'poland', 'europe', 2),
+  ('irl', 'alias', 'IE', 'ireland', 'europe', 2),
+  ('aus', 'alias', 'AU', 'australia', 'oceania', 2),
+  ('jpn', 'alias', 'JP', 'japan', 'asia', 2),
+  ('kor', 'alias', 'KR', 'south korea', 'asia', 2),
+  ('twn', 'alias', 'TW', 'taiwan', 'asia', 2),
+  ('hkg', 'alias', 'HK', 'hong kong', 'asia', 2),
+  ('mys', 'alias', 'MY', 'malaysia', 'asia', 2),
+  ('dom', 'alias', 'DO', 'dominican republic', 'north_america', 2),
+  ('pry', 'alias', 'PY', 'paraguay', 'south_america', 2),
+  ('phl', 'alias', 'PH', 'philippines', 'asia', 2),
+  ('idn', 'alias', 'ID', 'indonesia', 'asia', 2),
+  ('tha', 'alias', 'TH', 'thailand', 'asia', 2),
+  ('bra', 'alias', 'BR', 'brazil', 'south_america', 2),
+  ('mex', 'alias', 'MX', 'mexico', 'north_america', 2),
+  ('chn', 'alias', 'CN', 'china', 'asia', 2)
+on conflict (token, kind) do nothing;

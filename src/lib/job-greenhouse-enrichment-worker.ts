@@ -16,10 +16,10 @@ import { buildWorkdayCxsDetailUrls } from '@/lib/safe-external-fetch';
 
 const DEFAULT_BATCH_SIZE = 60;
 const MAX_BATCH_SIZE = 200;
-const DEFAULT_WORKDAY_BATCH_SIZE = 20;
-const MAX_WORKDAY_BATCH_SIZE = 60;
-const DEFAULT_ORACLE_BATCH_SIZE = 15;
-const MAX_ORACLE_BATCH_SIZE = 40;
+const DEFAULT_WORKDAY_BATCH_SIZE = 35;
+const MAX_WORKDAY_BATCH_SIZE = 80;
+const DEFAULT_ORACLE_BATCH_SIZE = 35;
+const MAX_ORACLE_BATCH_SIZE = 80;
 const DEFAULT_CONCURRENCY = 6;
 const MAX_CONCURRENCY = 12;
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -227,7 +227,7 @@ async function enrichWorkdayEmptyDescriptions(options: {
     .eq('is_active', true)
     .eq('is_closed', false)
     .is('description', null)
-    .ilike('job_url', '%myworkdayjobs.com%')
+    .or('job_url.ilike.%myworkdayjobs.com%,job_url.ilike.%myworkdaysite.com%')
     .order('id', { ascending: false })
     .limit(batchSize);
 

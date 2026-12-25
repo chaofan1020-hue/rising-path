@@ -2675,6 +2675,23 @@ def _exclude_parked_blocked_details(statement, *, already_joined: bool):
     )
 
 
+# Stage U6-2: prioritize D11 target-market countries (and NULL-country rows whose
+# detail page may reveal a target-market location) ahead of non-target countries
+# during scheduled detail hydration so repair budget is never starved by India /
+# China / LatAm / Middle East queues.
+REPAIR_TARGET_MARKET_COUNTRIES: tuple[str, ...] = (
+    "United States", "Canada",
+    "United Kingdom", "Ireland", "Germany", "France", "Netherlands",
+    "Switzerland", "Austria", "Belgium", "Luxembourg",
+    "Sweden", "Norway", "Denmark", "Finland", "Iceland",
+    "Spain", "Portugal", "Italy", "Greece", "Malta", "Cyprus",
+    "Poland", "Czechia", "Czech Republic", "Slovakia", "Hungary",
+    "Romania", "Bulgaria", "Croatia", "Slovenia", "Serbia", "Ukraine",
+    "Estonia", "Latvia", "Lithuania",
+    "Australia", "New Zealand",
+    "Japan", "South Korea", "Singapore", "Hong Kong", "Taiwan",
+)
+
 DETAIL_PAGE_SOURCES = {
     "amazon", "avature", "beesite", "eightfold", "goldman_sachs", "google", "microsoft", "mckinsey", "oracle_hcm",
     "rothschild_web", "sitemap", "smartrecruiters", "successfactors", "symphony_talent", "talentbrew", "talent_gateway", "meta", "apple", "phenom", "jibe",
@@ -2947,25 +2964,32 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
             statement, already_joined=bool(company_name)
         )
     # Never-fetched rows (priority 0) always go before error retries (priority 1).
-    # Prefer non-Workday enterprise sources first so Workday pod cooldowns never
-    # starve SuccessFactors / Phenom / TalentBrew / Avature / Oracle HCM, and
-    # round-robin across companies (row_number per company) so no single giant
-    # tenant can monopolize a repair batch.
+    # Prioritize target-market countries (and NULL-country rows whose detail page
+    # may reveal a target-market location) before non-target queues, prefer
+    # non-Workday enterprise sources first so Workday pod cooldowns never starve
+    # SuccessFactors / Phenom / TalentBrew / Avature / Oracle HCM, and round-robin
+    # across companies (row_number per company) so no single giant tenant can
+    # monopolize a repair batch.
     priority = case((detail_status == "detail_error", 1), else_=0)
     source_prio = case((Job.source_type == "workday", 1), else_=0)
+    market_prio = case(
+        (or_(Job.country.is_(None), Job.country.in_(REPAIR_TARGET_MARKET_COUNTRIES)), 0),
+        else_=1,
+    )
     if company_name:
         candidates = session.scalars(
-            statement.order_by(priority, Job.last_seen_at.desc()).limit(max(1, batch_size))
+            statement.order_by(market_prio, priority, Job.last_seen_at.desc()).limit(max(1, batch_size))
         ).all()
     else:
         ranked = (
             statement.with_only_columns(
                 Job.id.label("job_id"),
+                market_prio.label("mkt_prio"),
                 priority.label("prio"),
                 source_prio.label("src_prio"),
                 func.row_number().over(
                     partition_by=Job.company_id,
-                    order_by=(priority.asc(), Job.last_seen_at.desc()),
+                    order_by=(market_prio.asc(), priority.asc(), Job.last_seen_at.desc()),
                 ).label("co_rn"),
                 Job.last_seen_at.label("last_seen_at"),
             )
@@ -2973,7 +2997,13 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
         )
         candidate_ids = session.scalars(
             select(ranked.c.job_id)
-            .order_by(ranked.c.prio.asc(), ranked.c.src_prio.asc(), ranked.c.co_rn.asc(), ranked.c.last_seen_at.desc())
+            .order_by(
+                ranked.c.mkt_prio.asc(),
+                ranked.c.prio.asc(),
+                ranked.c.src_prio.asc(),
+                ranked.c.co_rn.asc(),
+                ranked.c.last_seen_at.desc(),
+            )
             .limit(max(1, batch_size))
         ).all()
         candidates = (
@@ -3012,7 +3042,7 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
     async def fetch_all() -> list[tuple[Job, tuple[str, dict] | None]]:
         # Bound concurrency globally AND per hostname so multi-company batches
         # hydrate quickly without sending >2 parallel requests to any one host.
-        global_sem = asyncio.Semaphore(2 if company_name else 10)
+        global_sem = asyncio.Semaphore(2 if company_name else 16)
         host_sems: dict[str, asyncio.Semaphore] = {}
 
         def _host_sem(url: str) -> asyncio.Semaphore:

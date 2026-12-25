@@ -109,24 +109,24 @@ const EXPLICIT_TARGET_COUNTRY_RE = new RegExp(
 
 const TARGET_MARKET_TEXT_RE = new RegExp(
   `\\b(`
-  + `united states|usa|u\\.s\\.a?\\.?|canada|ontario|british columbia|alberta|quebec|québec|manitoba|nova scotia|toronto|vancouver|montreal|montréal|ottawa|calgary|waterloo|new york|san francisco|los angeles|seattle|chicago|boston|austin|dallas|houston|atlanta|denver|miami|philadelphia|washington|palo alto|mountain view|san diego|san jose|raleigh|charlotte|minneapolis|detroit|phoenix|portland|salt lake city|pittsburgh|columbus|nashville|indianapolis|arlington|bellevue|cambridge|sunnyvale|cupertino|menlo park|santa clara|redmond|irvine|jersey city|hoboken|stamford|north america|`
-  + `united kingdom|u\\.k\\.?|uk|england|scotland|wales|northern ireland|london|manchester|edinburgh|bristol|glasgow|birmingham|leeds|oxford|cambridge|belfast|cardiff|reading|`
-  + `germany|deutschland|berlin|munich|münchen|frankfurt|hamburg|stuttgart|cologne|köln|dusseldorf|düsseldorf|aachen|leipzig|dresden|karlsruhe|bonn|`
-  + `france|paris|lyon|marseille|toulouse|nice|nantes|bordeaux|lille|strasbourg|`
-  + `netherlands|holland|amsterdam|rotterdam|utrecht|eindhoven|the hague|den haag|delft|`
-  + `spain|españa|madrid|barcelona|valencia|seville|sevilla|malaga|málaga|bilbao|boadilla del monte|`
+  + `united states|usa|u\\.s\\.a?\\.?|canada|ontario|british columbia|alberta|quebec|québec|manitoba|nova scotia|toronto|vancouver|montreal|montréal|ottawa|calgary|waterloo|new york|san francisco|los angeles|seattle|chicago|boston|austin|dallas|houston|atlanta|denver|miami|philadelphia|washington|palo alto|mountain view|san diego|san jose|raleigh|charlotte|minneapolis|detroit|phoenix|portland|salt lake city|pittsburgh|columbus|nashville|indianapolis|arlington|bellevue|cambridge|sunnyvale|cupertino|menlo park|santa clara|redmond|irvine|jersey city|hoboken|stamford|schenectady|niskayuna|waukesha|appleton|north america|`
+  + `united kingdom|u\\.k\\.?|uk|gbr|england|scotland|wales|northern ireland|london|canary wharf|manchester|edinburgh|bristol|glasgow|birmingham|leeds|oxford|cambridge|belfast|cardiff|reading|ampthill|abingdon|`
+  + `germany|deutschland|deu|berlin|munich|münchen|frankfurt|hamburg|stuttgart|cologne|köln|dusseldorf|düsseldorf|aachen|leipzig|dresden|karlsruhe|bonn|friedrichshafen|manching|immenstaad|`
+  + `france|fra|paris|lyon|marseille|toulouse|nice|nantes|bordeaux|lille|strasbourg|elancourt|élancourt|velizy|vélizy|limours|gennevilliers|la ferté-saint-aubin|neuilly-sur-seine|massy|cannes|palaiseau|belfort|cholet|etrelles|meudon|chatellerault|bois-colombes|bois colombes|`
+  + `netherlands|holland|nld|amsterdam|rotterdam|utrecht|eindhoven|the hague|den haag|delft|hengelo|`
+  + `spain|españa|esp|madrid|barcelona|valencia|seville|sevilla|malaga|málaga|bilbao|boadilla del monte|getafe|albacete|sant cugat|andoain|`
   + `sweden|sverige|stockholm|gothenburg|göteborg|malmo|malmö|uppsala|`
   + `poland|polska|warsaw|warszawa|krakow|kraków|wroclaw|wrocław|gdansk|gdańsk|poznan|poznań|katowice|lodz|łódź|`
   + `ireland|dublin|cork|galway|limerick|`
   + `italy|italia|milan|milano|rome|roma|turin|torino|bologna|florence|firenze|naples|napoli|venice|`
-  + `switzerland|schweiz|suisse|zurich|zürich|geneva|genève|basel|bern|lausanne|zug|`
+  + `switzerland|schweiz|suisse|che|zurich|zürich|geneva|genève|basel|bern|lausanne|zug|meyrin|`
   + `portugal|lisbon|lisboa|porto|braga|`
   + `belgium|belgië|belgique|brussels|bruxelles|antwerp|ghent|leuven|zaventem|`
   + `norway|norge|oslo|bergen|trondheim|stavanger|`
   + `romania|românia|bucharest|bucurești|cluj|timisoara|iasi|`
   + `finland|suomi|helsinki|espoo|tampere|turku|oulu|`
   + `denmark|danmark|copenhagen|københavn|aarhus|odense|`
-  + `austria|österreich|vienna|wien|graz|linz|salzburg|`
+  + `austria|österreich|vienna|wien|graz|linz|salzburg|villach|`
   + `czech republic|czechia|prague|praha|brno|ostrava|`
   + `hungary|magyarország|budapest|debrecen|`
   + `ukraine|kyiv|kiev|lviv|kharkiv|odesa|`
@@ -137,8 +137,8 @@ const TARGET_MARKET_TEXT_RE = new RegExp(
   + `australia|sydney|melbourne|brisbane|perth|adelaide|canberra|hobart|gold coast|macquarie park|new south wales|victoria|queensland|western australia|new zealand|auckland|wellington|christchurch|anz|`
   + `japan|tokyo|osaka|yokohama|nagoya|fukuoka|kyoto|sapporo|shibuya|minato|shinjuku|`
   + `south korea|republic of korea|seoul|busan|incheon|pangyo|seongnam|suwon|cheonan|daejeon|`
-  + `singapore|sgp|woodlands|changi|jurong|`
-  + `hong kong|kowloon|central,? hk|`
+  + `singapore|sgp|woodlands|changi|jurong|inflight catering centre|`
+  + `hong kong|kowloon|one island east|central,? hk|`
   + `taiwan|taipei|hsinchu|taichung|kaohsiung|taoyuan|new taipei|`
   + `alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|west virginia|wisconsin|wyoming`
   + `)\\b`,
@@ -152,21 +152,21 @@ const AU_STATE_COMMA_RE = /,\s*(?:NSW|VIC|QLD|SA|TAS|ACT|NT)(?:\b|$)/;
 const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   `\\b(`
   // India
-  + `india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|dehradun|perungalathur|bhoruka tech park|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
+  + `india|ind-blr|ind-hyd|ind-pun|ind-maa|ind-bom|ind-del|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|dehradun|perungalathur|bhoruka tech park|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
   // Brazil & Latin America
   + `brazil|brasil|são paulo|sao paulo|rio de janeiro|belo horizonte|curitiba|porto alegre|florianopolis|florianópolis|campinas|recife|salvador|fortaleza|brasilia|brasília|resende|blumenau|goiania|goiânia|barueri|macae|macaé|niteroi|niterói|rio branco|rio claro|rio verde|manaus|br-rj-|bra barueri|`
-  + `latin america|latam|south america|mexico|méxico|mexico city|ciudad de méxico|cdmx|guadalajara|monterrey|tijuana|querétaro|queretaro|puebla|cancun|cancún|boca del rio|boca del río|tecate|apodaca|cabo san lucas|baja california|nayarit|ixtlán del río|`
+  + `latin america|latam|south america|mexico|méxico|mexico city|ciudad de méxico|cdmx|guadalajara|monterrey|tijuana|querétaro|queretaro|puebla|cancun|cancún|boca del rio|boca del río|tecate|apodaca|cabo san lucas|baja california|nayarit|ixtlán del río|chiapas|`
   + `colombia|bogota|bogotá|medellin|medellín|cali|barranquilla|`
   + `argentina|buenos aires|cordoba|córdoba|rosario|mendoza|`
-  + `chile|santiago|valparaiso|peru|perú|lima|arequipa|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|el salvador|honduras|nicaragua|bolivia|paraguay|venezuela|caracas|guyana|trinidad and tobago|port of spain|bahamas|nassau|cuba|guantanamo|`
+  + `chile|santiago|valparaiso|peru|perú|lima|arequipa|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|panama|panamá|guatemala|dominican republic|santo domingo|haina,? dom|el salvador|honduras|nicaragua|bolivia|paraguay|asunción|asuncion|venezuela|caracas|guyana|trinidad and tobago|port of spain|bahamas|nassau|cuba|guantanamo|`
   // Mainland China & Macau (explicitly excluded per D11; HK & TW are allowed)
   + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|macau|macao|中国|北京|上海|深圳|广州|杭州|成都|苏州|南京|武汉|西安|重庆|天津|`
   // Other Asia & Middle East
-  + `malaysia|kuala lumpur|penang|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|`
+  + `malaysia|bukit jalil|kuala lumpur|penang|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|,\\s*mys\\b|`
   + `philippines|manila|makati|taguig|bgc|cebu|pasig|pasay city|quezon city|davao|manulife chinabank|cagayan|zamboanga|leyte|bulacan|olongapo|pagadian|bataan|phl remote|phl site|`
   + `vietnam|ho chi minh|hanoi|da nang|`
-  + `thailand|bangkok|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
-  + `indonesia|jakarta|bandung|surabaya|bali|`
+  + `thailand|bangkok|samut prakan|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
+  + `indonesia|jakarta|bandung|surabaya|bali|pasuruan|kejayan|`
   + `pakistan|karachi|lahore|islamabad|bangladesh|dhaka|sri lanka|colombo|nepal|kathmandu|cambodia|phnom penh|mongolia|`
   + `israel|tel aviv|haifa|jerusalem|herzliya|petah tikva|ra'anana|raanana|beer sheva|yokneam|rehovot|palestine|ramallah|rawabi|`
   + `united arab emirates|u\\.a\\.e\\.?|uae|dubai|abu dhabi|sharjah|saudi arabia|riyadh|jeddah|dammam|alkhobar|al khobar|qatar|doha|kuwait|bahrain|manama|oman|muscat|jordan|amman|lebanon|beirut|iraq|egypt|cairo|alexandria,? egypt|`

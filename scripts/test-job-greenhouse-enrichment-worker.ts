@@ -61,6 +61,21 @@ function makeMockClient(rows: MockRow[]) {
         });
         return builder;
       },
+      or(expr: string) {
+        const clauses = expr.split(',').map((part) => part.trim()).filter(Boolean);
+        filters.push((row) => clauses.some((clause) => {
+          const m = /^([^.]+)\.ilike\.(.+)$/i.exec(clause);
+          if (!m) return false;
+          const v = (row as unknown as Record<string, unknown>)[m[1]];
+          if (typeof v !== 'string') return false;
+          const lower = v.toLowerCase();
+          const clean = m[2].toLowerCase();
+          if (clean.startsWith('%') && clean.endsWith('%')) return lower.includes(clean.slice(1, -1));
+          if (clean.endsWith('%')) return lower.startsWith(clean.slice(0, -1));
+          return lower === clean;
+        }));
+        return builder;
+      },
       order() {
         return builder;
       },
@@ -228,6 +243,11 @@ async function main() {
     'https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById%3BId%3D%22312455%22%2CsiteNumber%3Djobsearch',
   );
   assert.equal(buildOracleHcmDetailUrl('https://example.com/jobs/123'), null);
+  const { buildWorkdayCxsDetailUrl } = await import('../src/lib/safe-external-fetch');
+  assert.equal(
+    buildWorkdayCxsDetailUrl('https://wd3.myworkdaysite.com/recruiting/mdlz/External/job/Ennis-Texas-United-States/Role_R-185372'),
+    'https://wd3.myworkdaysite.com/wday/cxs/mdlz/External/job/Ennis-Texas-United-States/Role_R-185372',
+  );
   const evFields = (updates[0].payload.field_evidence as { fields: Record<string, Record<string, unknown>> }).fields;
   assert.equal(evFields.description.status, 'verified');
   assert.equal(evFields.description.source, 'official_payload');

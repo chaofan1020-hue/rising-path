@@ -181,9 +181,15 @@ def test_source_structural_guards_u5_1() -> None:
     assert "error_cooldown_cutoff" in svc_src
     assert "host_sems" in svc_src
 
-    # tasks.py must run repair-job-details every 10m and back off after 5 consecutive failures
+    # tasks.py must run repair-job-details every 10m with U6-2 batch_size=600 and back off after 5 consecutive failures
     assert 'minute="5,15,25,35,45,55"' in tasks_src
+    assert '"batch_size": 600' in tasks_src
     assert "len(recent_statuses) >= 5" in tasks_src
+
+    # U6-2: services.py must prioritize target-market countries ahead of non-target countries
+    assert "REPAIR_TARGET_MARKET_COUNTRIES" in svc_src
+    assert "market_prio" in svc_src
+    assert "ranked.c.mkt_prio.asc()" in svc_src
 
 
 if __name__ == "__main__":

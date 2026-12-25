@@ -242,7 +242,11 @@ export function buildWorkdayCxsDetailUrl(rawUrl: string): string | null {
     const parts = url.pathname.split('/').filter(Boolean);
     const jobIndex = parts.findIndex((part) => part.toLowerCase() === 'job');
     if (jobIndex < 1 || jobIndex === parts.length - 1) return null;
-    const tenant = url.hostname.split('.')[0];
+    const hostLower = url.hostname.toLowerCase();
+    const isWorkdaySite = /^wd\d+\.myworkdaysite\.com$/.test(hostLower);
+    const tenant = isWorkdaySite && parts[0]?.toLowerCase() === 'recruiting' && parts.length >= 3
+      ? parts[1]
+      : hostLower.split('.')[0];
     const site = parts[jobIndex - 1];
     const slugParts = parts.slice(jobIndex + 1);
     if (slugParts.at(-1)?.toLowerCase() === 'apply') slugParts.pop();
@@ -487,7 +491,7 @@ async function fetchAppleStructuredData(
   };
 }
 
-const WORKDAY_JOBS_HOST = /(?:\.myworkdayjobs\.com|\.wd\d+\.myworkdayjobs\.com)$/i;
+const WORKDAY_JOBS_HOST = /(?:\.myworkdayjobs\.com|\.wd\d+\.myworkdayjobs\.com|\.myworkdaysite\.com)$/i;
 
 /**
  * Fetch the public Workday CXS JSON detail payload for a validated Workday job
