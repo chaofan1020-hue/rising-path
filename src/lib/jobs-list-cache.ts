@@ -56,7 +56,19 @@ const KEY_VERSION = 'v1';
  * `parseJobFilters`): splitting, trimming and sorting them is semantics
  * preserving, because the route turns them into `in (...)` predicates.
  */
-const COMMA_LIST_KEYS = new Set(['country', 'continent', 'kind', 'function', 'mode', 'band', 'direction_code']);
+const COMMA_LIST_KEYS = new Set([
+  'country',
+  'continent',
+  'kind',
+  'function',
+  'mode',
+  'band',
+  'direction_code',
+  'skill',
+  'perk',
+  'lang',
+  'cohort',
+]);
 
 /**
  * Parameters that may repeat (`?region=美国&region=英国`) and whose order is not
@@ -227,7 +239,17 @@ function normalizeCommaList(key: string, values: string[]): string[] {
       // continents/modes/bands/functions are lower-case.
       if (key === 'country') {
         out.add(trimmed.toLowerCase() === 'unknown' ? 'unknown' : trimmed.toUpperCase());
-      } else if (key === 'continent' || key === 'mode' || key === 'band' || key === 'function') {
+      } else if (
+        key === 'continent'
+        || key === 'mode'
+        || key === 'band'
+        || key === 'function'
+        || key === 'direction_code'
+        || key === 'skill'
+        || key === 'perk'
+        || key === 'lang'
+        || key === 'cohort'
+      ) {
         out.add(trimmed.toLowerCase());
       } else {
         out.add(trimmed);

@@ -102,11 +102,11 @@ assert.deepEqual(companyCity.companyNames, ['Google']);
 assert.equal(companyCity.cityMatch?.canonical, 'london');
 assert.deepEqual(companyCity.keywords, []);
 
-// 4. Word-boundary regex rules
+// 4. Word-boundary & synonym regex rules
 assert.equal(buildPostgresWordRegex('go'), '\\m(go|golang)\\M');
 assert.equal(buildPostgresWordRegex('quant'), '\\mquant(itative|s)?\\M');
 assert.equal(buildPostgresWordRegex('ai'), '\\mai\\M');
-assert.equal(buildPostgresWordRegex('sde'), '\\m(sde|swe)\\M');
+assert.equal(buildPostgresWordRegex('sde'), '\\m(sde|swe|software\\s+(development\\s+)?engineer)\\M');
 assert.equal(buildPostgresWordRegex('backend'), null);
 
 // 5. PostgREST query builder recording & safe quoting (including commas/parens)

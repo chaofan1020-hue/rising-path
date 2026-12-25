@@ -31,6 +31,53 @@ export const SPONSOR_VALUES = ['yes', 'no', 'unknown', 'supported', 'explicit', 
 export const POSTED_VALUES = ['24h', '3d', '7d', '30d'] as const;
 export const SORT_VALUES = ['relevance', 'posted', 'salary'] as const;
 export const CONTINENT_VALUES = ['north_america', 'europe', 'asia', 'oceania', 'south_america', 'africa'] as const;
+export const PERK_VALUES = [
+  'equity',
+  'sign_on_bonus',
+  'performance_bonus',
+  'relocation',
+  'retirement',
+  'health_insurance',
+  'parental_leave',
+  'learning_stipend',
+  'pto',
+  'wellness',
+  'free_meals',
+] as const;
+export const LANGUAGE_FILTER_VALUES = [
+  'english_only',
+  'en',
+  'de',
+  'fr',
+  'ja',
+  'ko',
+  'zh',
+  'nl',
+  'es',
+  'it',
+  'sv',
+  'pl',
+  'pt',
+  'da',
+  'no',
+] as const;
+export const COHORT_FILTER_VALUES = [
+  'summer_2027',
+  'summer_2026',
+  'fall_2026',
+  'fall_2027',
+  'spring_2027',
+  'winter_2027',
+  '2027',
+  '2026',
+  '2028',
+  'summer',
+  'fall',
+  'spring',
+  'winter',
+  'coop',
+  'off_cycle',
+] as const;
 
 /**
  * Title-derived function (migration 0175/0177). `unknown` is part of the
@@ -66,6 +113,9 @@ export type SponsorSignal = (typeof SPONSOR_VALUES)[number];
 export type PostedWindow = (typeof POSTED_VALUES)[number];
 export type JobSort = (typeof SORT_VALUES)[number];
 export type JobFunction = (typeof FUNCTION_VALUES)[number];
+export type JobPerkFilter = (typeof PERK_VALUES)[number];
+export type JobLanguageFilter = (typeof LANGUAGE_FILTER_VALUES)[number];
+export type JobCohortFilter = (typeof COHORT_FILTER_VALUES)[number];
 
 export interface JobFilters {
   q: string;
@@ -76,6 +126,10 @@ export interface JobFilters {
   countries: string[];
   continents: string[];
   sponsors: SponsorSignal[];
+  skills: string[];
+  perks: JobPerkFilter[];
+  languages: JobLanguageFilter[];
+  cohorts: JobCohortFilter[];
   hasSalary: boolean;
   salaryMin: number | null;
   salaryMax: number | null;
@@ -98,6 +152,10 @@ export const EMPTY_JOB_FILTERS: JobFilters = {
   countries: [],
   continents: [],
   sponsors: [],
+  skills: [],
+  perks: [],
+  languages: [],
+  cohorts: [],
   hasSalary: false,
   salaryMin: null,
   salaryMax: null,
@@ -138,6 +196,31 @@ export function normalizeCountryFilterValue(raw: string): string | null {
   if (trimmed.toLowerCase() === 'unknown') return 'unknown';
   const upper = trimmed.toUpperCase();
   return /^[A-Z]{2}$/.test(upper) ? upper : null;
+}
+
+const SKILL_FILTER_ALIASES: Record<string, string> = {
+  golang: 'go',
+  js: 'javascript',
+  ts: 'typescript',
+  k8s: 'kubernetes',
+  cpp: 'c++',
+  csharp: 'c#',
+  postgres: 'postgresql',
+  ml: 'machine learning',
+  spark: 'apache spark',
+  powerbi: 'power bi',
+  nodejs: 'node.js',
+  reactjs: 'react',
+};
+
+export function normalizeSkillFilterValue(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (!trimmed || trimmed === '全部') return null;
+  const lower = trimmed.toLowerCase();
+  const mapped = SKILL_FILTER_ALIASES[lower] ?? lower;
+  if (mapped.length < 1 || mapped.length > 48) return null;
+  if (!/^[a-z0-9][a-z0-9+#./&\s-]{0,47}$/.test(mapped)) return null;
+  return mapped;
 }
 
 function pickNormalized<T extends string>(
@@ -186,6 +269,10 @@ export type FilterEnumParamName =
   | 'continent'
   | 'sponsor'
   | 'sponsorship'
+  | 'skill'
+  | 'perk'
+  | 'lang'
+  | 'cohort'
   | 'posted'
   | 'salary'
   | 'salary_min'
@@ -222,6 +309,9 @@ const normalizeBand = makeAllowListNormalizer(BAND_VALUES);
 const normalizeContinent = makeAllowListNormalizer(CONTINENT_VALUES);
 const normalizeSponsor = makeAllowListNormalizer(SPONSOR_VALUES);
 const normalizePosted = makeAllowListNormalizer(POSTED_VALUES);
+const normalizePerk = makeAllowListNormalizer(PERK_VALUES);
+const normalizeLanguage = makeAllowListNormalizer(LANGUAGE_FILTER_VALUES);
+const normalizeCohort = makeAllowListNormalizer(COHORT_FILTER_VALUES);
 
 /**
  * Parse query parameters and collect any invalid non-empty enum values instead
@@ -278,6 +368,26 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
     });
   }
 
+  const skillsResult = pickNormalized(readAll(input, 'skill'), normalizeSkillFilterValue);
+  if (skillsResult.invalid.length > 0) {
+    invalid.push({ param: 'skill', values: skillsResult.invalid, allowed: ['1..48 char skill token (e.g. python, c++, aws)'] });
+  }
+
+  const perksResult = pickNormalized(readAll(input, 'perk'), normalizePerk);
+  if (perksResult.invalid.length > 0) {
+    invalid.push({ param: 'perk', values: perksResult.invalid, allowed: PERK_VALUES });
+  }
+
+  const languagesResult = pickNormalized(readAll(input, 'lang'), normalizeLanguage);
+  if (languagesResult.invalid.length > 0) {
+    invalid.push({ param: 'lang', values: languagesResult.invalid, allowed: LANGUAGE_FILTER_VALUES });
+  }
+
+  const cohortsResult = pickNormalized(readAll(input, 'cohort'), normalizeCohort);
+  if (cohortsResult.invalid.length > 0) {
+    invalid.push({ param: 'cohort', values: cohortsResult.invalid, allowed: COHORT_FILTER_VALUES });
+  }
+
   const salaryRaw = (readOne(input, 'salary') ?? '').trim();
   const salaryLower = salaryRaw.toLowerCase();
   const hasSalary = SALARY_TRUE_VALUES.has(salaryLower);
@@ -326,6 +436,10 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
       countries: countriesResult.accepted,
       continents: continentsResult.accepted,
       sponsors: sponsorsResult.accepted,
+      skills: skillsResult.accepted.slice(0, 10),
+      perks: perksResult.accepted,
+      languages: languagesResult.accepted,
+      cohorts: cohortsResult.accepted,
       hasSalary,
       salaryMin,
       salaryMax,
@@ -353,6 +467,10 @@ export function serializeJobFilters(filters: JobFilters): URLSearchParams {
   if (filters.countries.length) params.set('country', filters.countries.join(','));
   if (filters.continents.length) params.set('continent', filters.continents.join(','));
   if (filters.sponsors.length) params.set('sponsor', filters.sponsors.join(','));
+  if (filters.skills.length) params.set('skill', filters.skills.join(','));
+  if (filters.perks.length) params.set('perk', filters.perks.join(','));
+  if (filters.languages.length) params.set('lang', filters.languages.join(','));
+  if (filters.cohorts.length) params.set('cohort', filters.cohorts.join(','));
   if (filters.hasSalary) params.set('salary', '1');
   if (filters.salaryMin !== null) params.set('salary_min', String(filters.salaryMin));
   if (filters.salaryMax !== null) params.set('salary_max', String(filters.salaryMax));
@@ -369,6 +487,8 @@ export function toggleValue<T extends string>(values: T[], value: T): T[] {
 
 export type FilterDescriptor =
   | { op: 'in'; column: string; values: string[] }
+  | { op: 'overlaps'; column: string; values: string[] }
+  | { op: 'contains'; column: string; values: string[] }
   | { op: 'is_null'; column: string }
   | { op: 'not_null'; column: string }
   | { op: 'in_or_null'; column: string; values: string[] }
@@ -419,6 +539,10 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
       out.push({ op: 'in', column: 'sponsorship', values: filters.sponsors });
     }
   }
+  if (filters.skills.length) out.push({ op: 'overlaps', column: 'skill_tags', values: filters.skills });
+  if (filters.perks.length) out.push({ op: 'contains', column: 'perk_tags', values: filters.perks });
+  if (filters.languages.length) out.push({ op: 'overlaps', column: 'language_tags', values: filters.languages });
+  if (filters.cohorts.length) out.push({ op: 'overlaps', column: 'cohort_tags', values: filters.cohorts });
   if (filters.hasSalary) out.push({ op: 'eq', column: 'has_salary', value: true });
   if (filters.salaryMin !== null || filters.salaryMax !== null) {
     out.push({ op: 'not_null', column: 'salary_annual_min' });
@@ -454,6 +578,10 @@ export function hasActiveFilters(filters: JobFilters): boolean {
       filters.countries.length ||
       filters.continents.length ||
       filters.sponsors.length ||
+      filters.skills.length ||
+      filters.perks.length ||
+      filters.languages.length ||
+      filters.cohorts.length ||
       filters.hasSalary ||
       filters.salaryMin !== null ||
       filters.salaryMax !== null ||

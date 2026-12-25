@@ -139,6 +139,7 @@ let countryIndexRetryAt = 0;
 let cityColumnRetryAt = 0;
 let qualityTierRetryAt = 0;
 let effectivePostedRetryAt = 0;
+let facetArraysRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
@@ -333,6 +334,10 @@ const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
   continent: 'INVALID_CONTINENT',
   sponsor: 'INVALID_SPONSORSHIP',
   sponsorship: 'INVALID_SPONSORSHIP',
+  skill: 'INVALID_SKILL',
+  perk: 'INVALID_PERK',
+  lang: 'INVALID_LANG',
+  cohort: 'INVALID_COHORT',
   posted: 'INVALID_POSTED',
   salary: 'INVALID_SALARY',
   salary_min: 'INVALID_SALARY',
@@ -590,14 +595,18 @@ type ListingQueryOptions = {
   city: boolean;
   qualityTier: boolean;
   effectivePosted: boolean;
+  facetArrays: boolean;
   broadSearchFallback?: boolean;
   excludeCompanies?: string[];
   rangeEndOverride?: number;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | 'facetArrays' | null {
   const code = error.code || '';
   const message = error.message || '';
+  if ((code === '42703' || code === 'PGRST204') && /\b(skill_tags|perk_tags|language_tags|cohort_tags)\b/i.test(message)) {
+    return 'facetArrays';
+  }
   if ((code === '42703' || code === 'PGRST204') && /\beffective_posted_at\b/i.test(message)) {
     return 'effectivePosted';
   }
@@ -742,12 +751,23 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // return the same rows. `JOBS_CANONICAL_KIND=false` is the rollback switch:
     // it restores the old raw-column predicate for a fast revert.
     const canonicalKinds = canonical.kinds;
+    // Stage U7-2: `direction_code` reached 97.5% audited accuracy in X2-4B,
+    // so `/api/jobs` defaults to canonical indexed `direction_code` filtering.
+    // Set `JOBS_CANONICAL_DIRECTION=false` for instant rollback to legacy `direction`.
+    const canonicalDirectionEnabled = process.env.JOBS_CANONICAL_DIRECTION === undefined
+      ? true
+      : canonicalDirectionFilterEnabled();
+    const facetArrayFiltersEnabled = (process.env.JOBS_FACET_ARRAY_FILTERS ?? 'true').toLowerCase() !== 'false';
     const requestedDirectionCodes = resolveDirectionCodes(searchParams.getAll('direction_code'));
     const directionCodesForFilter = requestedDirectionCodes.length > 0
       ? requestedDirectionCodes
-      : canonicalDirectionFilterEnabled()
+      : canonicalDirectionEnabled
         ? resolveDirectionCodes(directions)
         : [];
+    const hasFacetArrayFilters = canonical.skills.length > 0
+      || canonical.perks.length > 0
+      || canonical.languages.length > 0
+      || canonical.cohorts.length > 0;
     const wantsCanonical = canonicalKinds.length > 0
       || directionCodesForFilter.length > 0
       || canonical.functions.length > 0
@@ -756,7 +776,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || canonical.hasSalary
       || canonical.salaryMin !== null
       || canonical.salaryMax !== null
-      || canonical.posted !== null;
+      || canonical.posted !== null
+      || (facetArrayFiltersEnabled && hasFacetArrayFilters);
 
     const company = searchParams.get('company')?.trim() || '';
     const searchPlan: ParsedJobSearchPlan | null = search
@@ -822,7 +843,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // also force heavy buffer scans under COUNT(*), so keep their count planned.
     const regionTextScan = stateFilters.length > 0 || (regions.length > 0 && !regionListingFilter);
     const wideSponsorScan = sponsors.includes('supported') || sponsors.includes('exclude_no');
-    const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan;
+    const wideFacetArrayScan = facetArrayFiltersEnabled && hasFacetArrayFilters;
+    const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan && !wideFacetArrayScan;
 
     // Keep the public listing usable while a deployment is applying the target
     // region / listing view migration. The indexed path is fast; the fallback
@@ -980,6 +1002,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           const since = new Date(Date.now() - POSTED_INTERVAL_MS[canonical.posted]).toISOString();
           query = query.gte(recencyCol, since);
         }
+        if (options.facetArrays) {
+          if (canonical.skills.length > 0) query = query.overlaps('skill_tags', canonical.skills);
+          if (canonical.perks.length > 0) query = query.contains('perk_tags', canonical.perks);
+          if (canonical.languages.length > 0) query = query.overlaps('language_tags', canonical.languages);
+          if (canonical.cohorts.length > 0) query = query.overlaps('cohort_tags', canonical.cohorts);
+        }
       } else if (canonicalKindEnabled && canonicalKinds.length > 0) {
         // Degraded read path (0174 view unavailable during a rolling deploy):
         // never let a kind filter silently degrade into "all jobs".
@@ -1075,6 +1103,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       city: Date.now() >= cityColumnRetryAt,
       qualityTier: qualityRankingEnabled() && Date.now() >= qualityTierRetryAt,
       effectivePosted: Date.now() >= effectivePostedRetryAt,
+      facetArrays: facetArrayFiltersEnabled && Date.now() >= facetArraysRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -1093,6 +1122,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      if (missing === 'facetArrays' && options.facetArrays) {
+        facetArraysRetryAt = retryAt;
+        options.facetArrays = false;
+        result = await buildQuery(options);
+        continue;
+      }
       if (missing === 'effectivePosted' && options.effectivePosted) {
         effectivePostedRetryAt = retryAt;
         options.effectivePosted = false;
@@ -1156,6 +1191,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (options.city) cityColumnRetryAt = 0;
       if (options.qualityTier) qualityTierRetryAt = 0;
       if (options.effectivePosted) effectivePostedRetryAt = 0;
+      if (options.facetArrays && hasFacetArrayFilters) facetArraysRetryAt = 0;
     }
 
     // If the canonical view is missing (rollback / rolling deploy), `sort=salary`

@@ -14,22 +14,22 @@ import {
   isBlockedAggregatorSource,
   postgrestNotInBlockedAggregatorsValue,
 } from '@/lib/job-aggregator-filter';
+import {
+  extractNormalizedSkills,
+  rankSimilarJobCandidates,
+  type SimilarJobReason,
+} from '@/lib/job-similar-ranker';
 
 /**
- * 相似岗位：详情抽屉底部的「看看类似的」。
+ * 相似岗位：详情抽屉右侧的「看看类似的」（Stage U7-2 升级）。
  *
- * 旧详情页只有「同公司其它岗位」，同公司常常只有 1 条。这里按
- * 同方向 + 同地区（同国家）→ 同国家不限方向 → 同公司 逐级放宽，
- * 只返回 active + 列表可见（display_status）的岗位，排除自身，
- * 输出与列表卡完全一致的 `card_v2` 字段，外加 reason 说明为什么推荐。
- *
- * 取数只读卡片需要的列（不查 description 全文），每条额外只带 reason。
+ * 融合技能重合度（GIN `skill_tags` 候选池 + Jaccard）、职级/经验兼容度（避免给实习生推总监岗）、
+ * 细分赛道（`direction_code`）/ 职能（`job_function`）、标题词项与地理邻近度，并限流单公司 ≤2。
+ * 输出与列表卡一致的 `card_v2`，外加 `reason`、`shared_skills`、`level_match`。
  */
 export const dynamic = 'force-dynamic';
 
-type SimilarReason = 'like_direction' | 'like_region' | 'same_company';
-
-const SIMILAR_COLUMNS = [
+const SIMILAR_BASE_COLUMNS = [
   'id',
   'title',
   'company',
@@ -57,6 +57,8 @@ const SIMILAR_COLUMNS = [
   'display_status',
 ].join(',');
 
+const SIMILAR_ENRICHED_COLUMNS = `${SIMILAR_BASE_COLUMNS},city,direction_code,job_function,employment_kind`;
+
 const COMPANY_META_BASE_COLUMNS = 'name,description,industry,hq_country,size_band,logo_url,logo_status';
 // 0183 employer profile columns. Code can reach an environment before the
 // migration, so the projection has two shapes (see fetchCompanyMetaRows).
@@ -67,9 +69,13 @@ interface SimilarJobRow {
   title: string | null;
   company: string | null;
   region: string | null;
+  city?: string | null;
   direction: string | null;
+  direction_code?: string | null;
+  job_function?: string | null;
   country_code: string | null;
   sponsorship: string | null;
+  employment_kind?: string | null;
   employment_type: string | null;
   employment_category: string | null;
   experience_min_years: number | string | null;
@@ -92,10 +98,20 @@ interface SimilarJobRow {
 
 interface SeedJobRow {
   id: number;
+  title: string | null;
   direction: string | null;
+  direction_code?: string | null;
+  job_function?: string | null;
   region: string | null;
+  city?: string | null;
   country_code: string | null;
   company: string | null;
+  employment_kind?: string | null;
+  employment_type?: string | null;
+  employment_category?: string | null;
+  experience_min_years?: number | string | null;
+  experience_max_years?: number | string | null;
+  requirements_structured?: { facets?: { skills?: unknown } } | null;
   is_active: boolean | null;
 }
 
@@ -218,55 +234,123 @@ export async function GET(
 
   try {
     const client = getSupabaseClient();
-    const { data: seed, error: seedError } = await client
+    const seedSelectEnriched = 'id,title,direction,direction_code,job_function,region,city,country_code,company,employment_kind,employment_type,employment_category,experience_min_years,experience_max_years,requirements_structured,is_active';
+    const seedSelectBase = 'id,title,direction,region,country_code,company,employment_type,employment_category,experience_min_years,experience_max_years,requirements_structured,is_active';
+
+    let hasEnrichedCols = true;
+    let seedResult = await client
       .from(jobReadTable())
-      .select('id,direction,region,country_code,company,is_active')
+      .select(seedSelectEnriched)
       .eq('id', id)
       .maybeSingle();
-
-    if (seedError) throw seedError;
+    if (seedResult.error && (seedResult.error.code === '42703' || seedResult.error.code === 'PGRST204')) {
+      hasEnrichedCols = false;
+      seedResult = await client
+        .from(jobReadTable())
+        .select(seedSelectBase)
+        .eq('id', id)
+        .maybeSingle();
+    }
+    if (seedResult.error) throw seedResult.error;
     const allowInactive = request.nextUrl.searchParams.get('allowInactive') === '1';
-    const current = seed as SeedJobRow | null;
+    const current = seedResult.data as SeedJobRow | null;
     if (!current || (!allowInactive && current.is_active === false)) {
       return NextResponse.json({ error: '岗位不存在' }, { status: 404 });
     }
 
     const direction = (current.direction ?? '').trim();
+    const directionCode = (current.direction_code ?? '').trim().toLowerCase();
+    const hasKnownTrack = Boolean(directionCode && directionCode !== 'unknown');
+    const jobFunction = (current.job_function ?? '').trim().toLowerCase();
+    const hasKnownFn = Boolean(jobFunction && jobFunction !== 'unknown');
     const region = (current.region ?? '').trim();
     const country = (current.country_code ?? '').trim();
     const company = (current.company ?? '').trim();
-
-    const picked: Array<{ row: SimilarJobRow; reason: SimilarReason }> = [];
-    const seen = new Set<number>([currentId]);
-
-    // supabase 的 select 列串是运行时拼的，链式 builder 的类型在这里没有价值；
-    // 只约束我们用到的三个方法，执行结果按 SimilarJobRow 收窄。
-    type SimilarQuery = {
-      not(column: string, operator: string, value: string): SimilarQuery;
-      order(column: string, options: { ascending: boolean; nullsFirst?: boolean }): SimilarQuery;
-      limit(count: number): Promise<{ data: unknown; error: { message?: string } | null }>;
-    };
+    const seedSkillList = [...extractNormalizedSkills(current.requirements_structured).keys()].slice(0, 5);
 
     const excludeAggregators = blockAggregatorsEnabled();
-    const fetchRows = async (build: () => unknown): Promise<SimilarJobRow[]> => {
-      const remaining = limit - picked.length;
-      if (remaining <= 0) return [];
-      const query = build() as SimilarQuery;
-      const { data, error } = await query
-        .not('id', 'in', `(${[...seen].join(',')})`)
-        // 按 id 倒序走主键索引；posted_at 没有索引，同一条 SQL 排序要多花 2-3s
-        // （实测 3.0s vs 0.4-1.0s）。id 是序列，倒序≈新入库优先，够用。
-        .order('id', { ascending: false })
-        .limit(excludeAggregators ? remaining + 6 : remaining);
-      if (error) throw new Error(error.message || '相似岗位查询失败');
-      return (data ?? []) as SimilarJobRow[];
+    const cols = hasEnrichedCols ? SIMILAR_ENRICHED_COLUMNS : SIMILAR_BASE_COLUMNS;
+    const baseTable = jobReadTable();
+
+    type SimilarQuery = {
+      order(column: string, options: { ascending: boolean; nullsFirst?: boolean }): SimilarQuery;
+      limit(count: number): Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
     };
 
-    const pushRows = (rows: SimilarJobRow[], reason: SimilarReason) => {
+    const runPoolQuery = async (build: () => unknown, poolLimit: number, ignoreMissingCol = false): Promise<SimilarJobRow[]> => {
+      try {
+        const query = build() as SimilarQuery;
+        const { data, error } = await query
+          .order('id', { ascending: false })
+          .limit(poolLimit);
+        if (error) {
+          if (ignoreMissingCol && (error.code === '42703' || error.code === 'PGRST204' || error.code === '42P01')) {
+            return [];
+          }
+          console.warn('[similar] candidate pool skipped:', error.message);
+          return [];
+        }
+        return (data ?? []) as SimilarJobRow[];
+      } catch {
+        return [];
+      }
+    };
+
+    const visibleFrom = (tableName: string) => {
+      let query = client
+        .from(tableName)
+        .select(cols)
+        .eq('is_active', true)
+        .neq('id', currentId)
+        .in('display_status', ['listed', 'enriched']);
+      if (excludeAggregators) {
+        query = query.not('company', 'in', postgrestNotInBlockedAggregatorsValue());
+      }
+      return query;
+    };
+
+    const poolPromises: Array<Promise<SimilarJobRow[]>> = [];
+    const poolSize = Math.max(limit * 5, 30);
+
+    // Pool 1: Same track (`direction_code`) or same `job_function` in the same country
+    if (hasEnrichedCols && hasKnownTrack && country) {
+      poolPromises.push(
+        runPoolQuery(() => visibleFrom(baseTable).eq('direction_code', directionCode).eq('country_code', country), poolSize),
+      );
+    } else if (direction && country) {
+      poolPromises.push(
+        runPoolQuery(() => visibleFrom(baseTable).eq('direction', direction).eq('country_code', country), poolSize),
+      );
+    }
+    if (hasEnrichedCols && hasKnownFn && country && !hasKnownTrack) {
+      poolPromises.push(
+        runPoolQuery(() => visibleFrom(baseTable).eq('job_function', jobFunction).eq('country_code', country), poolSize),
+      );
+    }
+
+    // Pool 2: GIN-indexed skill overlap in the same country via `jobs_search_v1.skill_tags`
+    if (hasEnrichedCols && seedSkillList.length > 0 && country) {
+      poolPromises.push(
+        runPoolQuery(
+          () => visibleFrom('jobs_search_v1').overlaps('skill_tags', seedSkillList).eq('country_code', country),
+          Math.max(limit * 4, 24),
+          true,
+        ),
+      );
+    }
+
+    // Pool 3: Same region + same direction (boosts same-city candidates)
+    if (direction && region && !isMissingLocationText(region)) {
+      poolPromises.push(
+        runPoolQuery(() => visibleFrom(baseTable).eq('direction', direction).eq('region', region), 16),
+      );
+    }
+
+    const poolResults = await Promise.all(poolPromises);
+    const candidateMap = new Map<number, SimilarJobRow>();
+    const addCandidates = (rows: SimilarJobRow[]) => {
       for (const row of rows) {
-        if (picked.length >= limit) return;
-        if (seen.has(row.id)) continue;
-        // display_status 过滤在 SQL 里做了，这里再兜一次空值。
+        if (!row || row.id === currentId || candidateMap.has(row.id)) continue;
         if (!isDisplayableStatus(row.display_status)) continue;
         if (
           excludeAggregators
@@ -277,61 +361,29 @@ export async function GET(
             applyUrl: row.apply_url,
           })
         ) {
-          seen.add(row.id);
           continue;
         }
-        seen.add(row.id);
-        picked.push({ row, reason });
+        candidateMap.set(row.id, row);
       }
     };
+    poolResults.forEach(addCandidates);
 
-    const collect = async (build: () => unknown, reason: SimilarReason) => {
-      pushRows(await fetchRows(build), reason);
-    };
-
-    const visible = () => {
-      let query = client
-        .from(jobReadTable())
-        .select(SIMILAR_COLUMNS)
-        .eq('is_active', true)
-        .neq('id', currentId)
-        .in('display_status', ['listed', 'enriched']);
-      if (excludeAggregators) {
-        query = query.not('company', 'in', postgrestNotInBlockedAggregatorsValue());
-      }
-      return query;
-    };
-
-    // 同方向的两级放宽并行发，省一轮串行等待；结果按「同地区 → 同国家」顺序合并，
-    // 保证更贴近的岗位排在前面。
-    const directionRounds: Array<{ reason: SimilarReason; promise: Promise<SimilarJobRow[]> }> = [];
-    if (direction && region && !isMissingLocationText(region)) {
-      directionRounds.push({
-        reason: 'like_direction',
-        promise: fetchRows(() => visible().eq('direction', direction).eq('region', region)),
-      });
-    }
-    if (direction && country) {
-      directionRounds.push({
-        reason: 'like_direction',
-        promise: fetchRows(() => visible().eq('direction', direction).eq('country_code', country)),
-      });
-    }
-    const directionRows = await Promise.all(directionRounds.map((round) => round.promise));
-    directionRounds.forEach((round, index) => pushRows(directionRows[index], round.reason));
-
-    // 同国家，不限方向
-    if (picked.length < limit) {
+    // Fallback pools when narrow track/skills yielded too few candidates
+    if (candidateMap.size < limit * 2) {
+      const fallbacks: Array<Promise<SimilarJobRow[]>> = [];
       if (country) {
-        await collect(() => visible().eq('country_code', country), 'like_region');
+        fallbacks.push(runPoolQuery(() => visibleFrom(baseTable).eq('country_code', country), 24));
       } else if (region && !isMissingLocationText(region)) {
-        await collect(() => visible().eq('region', region), 'like_region');
+        fallbacks.push(runPoolQuery(() => visibleFrom(baseTable).eq('region', region), 24));
       }
+      if (company) {
+        fallbacks.push(runPoolQuery(() => visibleFrom(baseTable).eq('company', company), 12));
+      }
+      (await Promise.all(fallbacks)).forEach(addCandidates);
     }
-    // 同公司，其它方向兜底
-    if (company && picked.length < limit) {
-      await collect(() => visible().eq('company', company), 'same_company');
-    }
+
+    const picked: Array<{ row: SimilarJobRow; reason: SimilarJobReason; sharedSkills: string[]; levelMatch: boolean }> =
+      rankSimilarJobCandidates(current, [...candidateMap.values()], limit, 2);
 
     // 公司 logo / 档案一次批量取，避免每条岗位再查一次。
     // companies 是抽取值，company_config 是人工校对值（与 /api/jobs 同一套优先级：
@@ -376,9 +428,11 @@ export async function GET(
       }
     }
 
-    const jobs = picked.map(({ row, reason }) => ({
+    const jobs = picked.map(({ row, reason, sharedSkills, levelMatch }) => ({
       ...buildCard(row, metaByCompany.get(row.company || ''), logoByCompany.get(row.company || '') ?? null),
       reason,
+      shared_skills: sharedSkills,
+      level_match: levelMatch,
     }));
 
     return NextResponse.json({

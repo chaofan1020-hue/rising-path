@@ -14,6 +14,8 @@ import { toFilterDescriptors } from '@/lib/job-filter-params';
 export interface JobQueryBuilder {
   eq(column: string, value: unknown): JobQueryBuilder;
   in(column: string, values: readonly unknown[]): JobQueryBuilder;
+  overlaps?(column: string, values: readonly unknown[]): JobQueryBuilder;
+  contains?(column: string, values: readonly unknown[]): JobQueryBuilder;
   is?(column: string, value: null): JobQueryBuilder;
   not?(column: string, operator: string, value: unknown): JobQueryBuilder;
   gte(column: string, value: unknown): JobQueryBuilder;
@@ -67,6 +69,10 @@ export function applyJobFilters<T extends JobQueryBuilder>(
   for (const descriptor of toFilterDescriptors(filters, now)) {
     if (descriptor.op === 'in') {
       next = next.in(descriptor.column, descriptor.values);
+    } else if (descriptor.op === 'overlaps') {
+      next = typeof next.overlaps === 'function' ? next.overlaps(descriptor.column, descriptor.values) : next;
+    } else if (descriptor.op === 'contains') {
+      next = typeof next.contains === 'function' ? next.contains(descriptor.column, descriptor.values) : next;
     } else if (descriptor.op === 'is_null') {
       next = typeof next.is === 'function' ? next.is(descriptor.column, null) : next.or(`${descriptor.column}.is.null`);
     } else if (descriptor.op === 'not_null') {

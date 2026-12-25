@@ -38,16 +38,137 @@ const AMBIGUOUS_ROLE_OR_SKILL_WORDS = new Set([
   'core', 'global', 'digital', 'group', 'solutions', 'systems', 'labs',
   'capital', 'ventures', 'partners', 'media', 'health', 'energy', 'scale',
   'block', 'box', 'target', 'unity', 'square', 'chase',
+  // U7-2 role abbreviations that must never lock to a company name
+  'mle', 'llm', 'genai', 'nlp', 'cv', 'ds', 'da', 'de', 'ba', 'bi',
+  'tpm', 'apm', 'fe', 'be', 'fs', 'sdet', 'ib', 'ibd', 'pe', 'vc',
+  's&t', 'fpa', 'fp&a', 'ux', 'ui', 'ng', 'newgrad', 'asic', 'rtl', 'fpga',
 ]);
 
-// Special curated regex expansions for notoriously noisy short terms.
-// - `quant` -> matches `quant`, `quants`, `quantitative`, excludes `quantity surveyor` / `quantum` / `quantization`
-// - `go` -> matches standalone `go` or `golang`, excludes `mongodb` / `agoda` / `chicago` / `category`
-const SPECIAL_TOKEN_REGEX: Record<string, string> = {
-  quant: '\\mquant(itative|s)?\\M',
-  go: '\\m(go|golang)\\M',
-  sde: '\\m(sde|swe)\\M',
-  swe: '\\m(swe|sde)\\M',
+interface RoleSynonymSpec {
+  /** PostgreSQL POSIX regex (`~*`, `\m` / `\M` word boundaries). */
+  pg: string;
+  /** Equivalent JS regex for in-memory relevance scoring. */
+  js: RegExp;
+  /** Restrict match strictly to job title (avoids noisy company-name hits). */
+  titleOnly?: boolean;
+}
+
+// Curated English abbreviations + Chinese career terms -> high-precision regexes (Stage U7-2).
+// Every short English token uses strict word boundaries so `go` never hits `MongoDB`,
+// `cv` never hits `CVS`, `de` never hits `de` (French/German), and `quant` excludes `Quantity Surveyor`.
+const ROLE_SYNONYM_SPECS: Record<string, RoleSynonymSpec> = {
+  // Core S8-1 short terms (preserved exact PG patterns where existing tests assert them)
+  quant: { pg: '\\mquant(itative|s)?\\M', js: /(?:^|[^a-z0-9])quant(?:itative|s)?(?:$|[^a-z0-9])/i },
+  go: { pg: '\\m(go|golang)\\M', js: /(?:^|[^a-z0-9])(?:go|golang)(?:$|[^a-z0-9])/i },
+  golang: { pg: '\\m(go|golang)\\M', js: /(?:^|[^a-z0-9])(?:go|golang)(?:$|[^a-z0-9])/i, titleOnly: true },
+  sde: { pg: '\\m(sde|swe|software\\s+(development\\s+)?engineer)\\M', js: /\b(?:sde|swe|software\s+(?:development\s+)?engineer)\b/i, titleOnly: true },
+  swe: { pg: '\\m(swe|sde|software\\s+(development\\s+)?engineer)\\M', js: /\b(?:swe|sde|software\s+(?:development\s+)?engineer)\b/i, titleOnly: true },
+
+  // English role abbreviations (U7-2)
+  mle: { pg: '\\m(mle|ml\\s+engineer|machine\\s+learning\\s+engineer)\\M', js: /\b(?:mle|ml\s+engineer|machine\s+learning\s+engineer)\b/i, titleOnly: true },
+  llm: { pg: '\\m(llm|large\\s+language\\s+model)\\M', js: /\b(?:llm|large\s+language\s+model)\b/i, titleOnly: true },
+  genai: { pg: '\\m(genai|gen\\s*ai|generative\\s+ai)\\M', js: /\b(?:genai|gen\s*ai|generative\s+ai)\b/i, titleOnly: true },
+  nlp: { pg: '\\m(nlp|natural\\s+language\\s+processing)\\M', js: /\b(?:nlp|natural\s+language\s+processing)\b/i, titleOnly: true },
+  cv: { pg: '\\mcomputer\\s+vision\\M', js: /\bcomputer\s+vision\b/i, titleOnly: true },
+  ds: { pg: '\\mdata\\s+scien(tist|ce)\\M', js: /\bdata\s+scien(?:tist|ce)\b/i, titleOnly: true },
+  da: { pg: '\\mdata\\s+analy(st|tics)\\M', js: /\bdata\s+analy(?:st|tics)\b/i, titleOnly: true },
+  de: { pg: '\\mdata\\s+engineer(ing)?\\M', js: /\bdata\s+engineer(?:ing)?\b/i, titleOnly: true },
+  ba: { pg: '\\mbusiness\\s+analy(st|tics)\\M', js: /\bbusiness\s+analy(?:st|tics)\b/i, titleOnly: true },
+  bi: { pg: '\\m(bi|business\\s+intelligence)\\M', js: /\b(?:bi|business\s+intelligence)\b/i, titleOnly: true },
+  pm: { pg: '\\m(pm|product\\s+manager|product\\s+management)\\M', js: /\b(?:pm|product\s+manager|product\s+management)\b/i, titleOnly: true },
+  tpm: { pg: '\\m(tpm|technical\\s+program\\s+manager)\\M', js: /\b(?:tpm|technical\s+program\s+manager)\b/i, titleOnly: true },
+  apm: { pg: '\\m(apm|associate\\s+product\\s+manager)\\M', js: /\b(?:apm|associate\s+product\s+manager)\b/i, titleOnly: true },
+  sre: { pg: '\\m(sre|site\\s+reliability)\\M', js: /\b(?:sre|site\s+reliability)\b/i, titleOnly: true },
+  devops: { pg: '\\m(devops|devsecops|site\\s+reliability)\\M', js: /\b(?:devops|devsecops|site\s+reliability)\b/i, titleOnly: true },
+  fe: { pg: '\\mfront[- ]?end\\M', js: /\bfront[- ]?end\b/i, titleOnly: true },
+  be: { pg: '\\mback[- ]?end\\M', js: /\bback[- ]?end\b/i, titleOnly: true },
+  fs: { pg: '\\mfull[- ]?stack\\M', js: /\bfull[- ]?stack\b/i, titleOnly: true },
+  fullstack: { pg: '\\mfull[- ]?stack\\M', js: /\bfull[- ]?stack\b/i, titleOnly: true },
+  qa: { pg: '\\m(qa|sdet|quality\\s+assurance|test\\s+engineer)\\M', js: /\b(?:qa|sdet|quality\s+assurance|test\s+engineer)\b/i, titleOnly: true },
+  sdet: { pg: '\\m(sdet|qa|quality\\s+assurance|test\\s+engineer)\\M', js: /\b(?:sdet|qa|quality\s+assurance|test\s+engineer)\b/i, titleOnly: true },
+  ib: { pg: '\\m(ibd|investment\\s+banking|m&a)\\M', js: /\b(?:ibd|investment\s+banking|m&a)\b/i, titleOnly: true },
+  ibd: { pg: '\\m(ibd|investment\\s+banking|capital\\s+markets|m&a)\\M', js: /\b(?:ibd|investment\s+banking|capital\s+markets|m&a)\b/i, titleOnly: true },
+  pe: { pg: '\\mprivate\\s+equity\\M', js: /\bprivate\s+equity\b/i, titleOnly: true },
+  vc: { pg: '\\mventure\\s+capital\\M', js: /\bventure\s+capital\b/i, titleOnly: true },
+  's&t': { pg: '\\m(sales\\s*(&|and)\\s*trading|global\\s+markets)\\M', js: /\b(?:sales\s*(?:&|and)\s*trading|global\s+markets)\b/i, titleOnly: true },
+  fpa: { pg: '\\m(fp&a|financial\\s+planning)\\M', js: /\b(?:fp&a|financial\s+planning)\b/i, titleOnly: true },
+  'fp&a': { pg: '\\m(fp&a|financial\\s+planning)\\M', js: /\b(?:fp&a|financial\s+planning)\b/i, titleOnly: true },
+  ux: { pg: '\\m(ux|user\\s+experience|product\\s+design(er)?)\\M', js: /\b(?:ux|user\s+experience|product\s+design(?:er)?)\b/i, titleOnly: true },
+  ui: { pg: '\\m(ui|user\\s+interface|ui/ux)\\M', js: /\b(?:ui|user\s+interface|ui\/ux)\b/i, titleOnly: true },
+  newgrad: { pg: '\\m(new\\s+grad(uate)?|graduate\\s+(engineer|analyst|program|scheme|role))\\M', js: /\b(?:new\s+grad(?:uate)?|graduate\s+(?:engineer|analyst|program|scheme|role))\b/i, titleOnly: true },
+  ng: { pg: '\\m(new\\s+grad(uate)?|graduate\\s+(engineer|analyst|program|scheme|role))\\M', js: /\b(?:new\s+grad(?:uate)?|graduate\s+(?:engineer|analyst|program|scheme|role))\b/i, titleOnly: true },
+
+  // Chinese career terms & abbreviations (U7-2)
+  '软件开发': { pg: '\\m(software\\s+engineer|software\\s+developer|sde|swe)\\M', js: /\b(?:software\s+engineer|software\s+developer|sde|swe)\b/i, titleOnly: true },
+  '软件工程': { pg: '\\m(software\\s+engineer|software\\s+developer|sde|swe)\\M', js: /\b(?:software\s+engineer|software\s+developer|sde|swe)\b/i, titleOnly: true },
+  '软件工程师': { pg: '\\m(software\\s+engineer|software\\s+developer|sde|swe)\\M', js: /\b(?:software\s+engineer|software\s+developer|sde|swe)\b/i, titleOnly: true },
+  '码农': { pg: '\\m(software\\s+engineer|software\\s+developer|sde|swe)\\M', js: /\b(?:software\s+engineer|software\s+developer|sde|swe)\b/i, titleOnly: true },
+  '开发': { pg: '\\m(software\\s+engineer|developer|sde|swe)\\M', js: /\b(?:software\s+engineer|developer|sde|swe)\b/i, titleOnly: true },
+  '后端': { pg: '\\m(back[- ]?end|server[- ]?side)\\M', js: /\b(?:back[- ]?end|server[- ]?side)\b/i, titleOnly: true },
+  '后端开发': { pg: '\\m(back[- ]?end|server[- ]?side)\\M', js: /\b(?:back[- ]?end|server[- ]?side)\b/i, titleOnly: true },
+  '后端工程师': { pg: '\\m(back[- ]?end|server[- ]?side)\\M', js: /\b(?:back[- ]?end|server[- ]?side)\b/i, titleOnly: true },
+  '前端': { pg: '\\m(front[- ]?end|web\\s+developer)\\M', js: /\b(?:front[- ]?end|web\s+developer)\b/i, titleOnly: true },
+  '前端开发': { pg: '\\m(front[- ]?end|web\\s+developer)\\M', js: /\b(?:front[- ]?end|web\s+developer)\b/i, titleOnly: true },
+  '前端工程师': { pg: '\\m(front[- ]?end|web\\s+developer)\\M', js: /\b(?:front[- ]?end|web\s+developer)\b/i, titleOnly: true },
+  '全栈': { pg: '\\mfull[- ]?stack\\M', js: /\bfull[- ]?stack\b/i, titleOnly: true },
+  '全栈开发': { pg: '\\mfull[- ]?stack\\M', js: /\bfull[- ]?stack\b/i, titleOnly: true },
+  '全栈工程师': { pg: '\\mfull[- ]?stack\\M', js: /\bfull[- ]?stack\b/i, titleOnly: true },
+  '算法': { pg: '\\m(machine\\s+learning|ml\\s+engineer|algorithm|deep\\s+learning)\\M', js: /\b(?:machine\s+learning|ml\s+engineer|algorithm|deep\s+learning)\b/i, titleOnly: true },
+  '算法工程师': { pg: '\\m(machine\\s+learning|ml\\s+engineer|algorithm|deep\\s+learning)\\M', js: /\b(?:machine\s+learning|ml\s+engineer|algorithm|deep\s+learning)\b/i, titleOnly: true },
+  '机器学习': { pg: '\\m(machine\\s+learning|ml\\s+engineer|mle|deep\\s+learning)\\M', js: /\b(?:machine\s+learning|ml\s+engineer|mle|deep\s+learning)\b/i, titleOnly: true },
+  '人工智能': { pg: '\\m(artificial\\s+intelligence|machine\\s+learning|ai\\s+engineer|ai\\s+research)\\M', js: /\b(?:artificial\s+intelligence|machine\s+learning|ai\s+engineer|ai\s+research)\b/i, titleOnly: true },
+  '大模型': { pg: '\\m(llm|large\\s+language\\s+model|generative\\s+ai|genai|foundation\\s+model)\\M', js: /\b(?:llm|large\s+language\s+model|generative\s+ai|genai|foundation\s+model)\b/i, titleOnly: true },
+  '数据科学': { pg: '\\mdata\\s+scien(tist|ce)\\M', js: /\bdata\s+scien(?:tist|ce)\b/i, titleOnly: true },
+  '数据科学家': { pg: '\\mdata\\s+scien(tist|ce)\\M', js: /\bdata\s+scien(?:tist|ce)\b/i, titleOnly: true },
+  '数据分析': { pg: '\\m(data\\s+analy(st|tics)|business\\s+intelligence)\\M', js: /\b(?:data\s+analy(?:st|tics)|business\s+intelligence)\b/i, titleOnly: true },
+  '数据分析师': { pg: '\\m(data\\s+analy(st|tics)|business\\s+intelligence)\\M', js: /\b(?:data\s+analy(?:st|tics)|business\s+intelligence)\b/i, titleOnly: true },
+  '数分': { pg: '\\m(data\\s+analy(st|tics)|business\\s+intelligence)\\M', js: /\b(?:data\s+analy(?:st|tics)|business\s+intelligence)\b/i, titleOnly: true },
+  '数据工程': { pg: '\\m(data\\s+engineer(ing)?|analytics\\s+engineer)\\M', js: /\b(?:data\s+engineer(?:ing)?|analytics\s+engineer)\b/i, titleOnly: true },
+  '数据工程师': { pg: '\\m(data\\s+engineer(ing)?|analytics\\s+engineer)\\M', js: /\b(?:data\s+engineer(?:ing)?|analytics\s+engineer)\b/i, titleOnly: true },
+  '数仓': { pg: '\\m(data\\s+engineer(ing)?|data\\s+warehouse|analytics\\s+engineer)\\M', js: /\b(?:data\s+engineer(?:ing)?|data\s+warehouse|analytics\s+engineer)\b/i, titleOnly: true },
+  '商业分析': { pg: '\\mbusiness\\s+analy(st|tics)\\M', js: /\bbusiness\s+analy(?:st|tics)\b/i, titleOnly: true },
+  '商分': { pg: '\\mbusiness\\s+analy(st|tics)\\M', js: /\bbusiness\s+analy(?:st|tics)\b/i, titleOnly: true },
+  '产品经理': { pg: '\\m(product\\s+manager|product\\s+management|product\\s+owner)\\M', js: /\b(?:product\s+manager|product\s+management|product\s+owner)\b/i, titleOnly: true },
+  '产品': { pg: '\\m(product\\s+manager|product\\s+management|product\\s+owner)\\M', js: /\b(?:product\s+manager|product\s+management|product\s+owner)\b/i, titleOnly: true },
+  '量化': { pg: '\\mquant(itative|s)?\\M', js: /(?:^|[^a-z0-9])quant(?:itative|s)?(?:$|[^a-z0-9])/i, titleOnly: true },
+  '量化研究': { pg: '\\mquant(itative)?\\s+(research(er)?|analyst)\\M', js: /\bquant(?:itative)?\s+(?:research(?:er)?|analyst)\b/i, titleOnly: true },
+  '量化交易': { pg: '\\mquant(itative)?\\s+(trad(er|ing))\\M', js: /\bquant(?:itative)?\s+trad(?:er|ing)\b/i, titleOnly: true },
+  '投行': { pg: '\\m(investment\\s+banking|ibd|capital\\s+markets|m&a)\\M', js: /\b(?:investment\s+banking|ibd|capital\s+markets|m&a)\b/i, titleOnly: true },
+  '投资银行': { pg: '\\m(investment\\s+banking|ibd|capital\\s+markets|m&a)\\M', js: /\b(?:investment\s+banking|ibd|capital\s+markets|m&a)\b/i, titleOnly: true },
+  '私募': { pg: '\\mprivate\\s+equity\\M', js: /\bprivate\s+equity\b/i, titleOnly: true },
+  '行研': { pg: '\\m(equity\\s+research|investment\\s+research)\\M', js: /\b(?:equity\s+research|investment\s+research)\b/i, titleOnly: true },
+  '金融': { pg: '\\m(finance|financial\\s+analyst|fp&a|treasury)\\M', js: /\b(?:finance|financial\s+analyst|fp&a|treasury)\b/i, titleOnly: true },
+  '财务': { pg: '\\m(finance|financial\\s+analyst|fp&a|accounting|accountant)\\M', js: /\b(?:finance|financial\s+analyst|fp&a|accounting|accountant)\b/i, titleOnly: true },
+  '审计': { pg: '\\m(audit(or|ing)?|assurance)\\M', js: /\b(?:audit(?:or|ing)?|assurance)\b/i, titleOnly: true },
+  '精算': { pg: '\\mactuar(y|ial)\\M', js: /\bactuar(?:y|ial)\b/i, titleOnly: true },
+  '风控': { pg: '\\m(risk|credit\\s+risk|market\\s+risk|fraud)\\M', js: /\b(?:risk|credit\s+risk|market\s+risk|fraud)\b/i, titleOnly: true },
+  '合规': { pg: '\\m(compliance|regulatory)\\M', js: /\b(?:compliance|regulatory)\b/i, titleOnly: true },
+  '咨询': { pg: '\\m(consult(ant|ing)|strategy)\\M', js: /\b(?:consult(?:ant|ing)|strategy)\b/i, titleOnly: true },
+  '顾问': { pg: '\\mconsult(ant|ing)\\M', js: /\bconsult(?:ant|ing)\b/i, titleOnly: true },
+  '市场': { pg: '\\m(marketing|brand|growth|communications)\\M', js: /\b(?:marketing|brand|growth|communications)\b/i, titleOnly: true },
+  '营销': { pg: '\\m(marketing|brand|growth|demand\\s+generation)\\M', js: /\b(?:marketing|brand|growth|demand\s+generation)\b/i, titleOnly: true },
+  '法务': { pg: '\\m(legal|counsel|attorney|lawyer|paralegal)\\M', js: /\b(?:legal|counsel|attorney|lawyer|paralegal)\b/i, titleOnly: true },
+  '律师': { pg: '\\m(attorney|lawyer|counsel)\\M', js: /\b(?:attorney|lawyer|counsel)\b/i, titleOnly: true },
+  '芯片': { pg: '\\m(hardware|asic|rtl|fpga|silicon|semiconductor|vlsi)\\M', js: /\b(?:hardware|asic|rtl|fpga|silicon|semiconductor|vlsi)\b/i, titleOnly: true },
+  '硬件': { pg: '\\m(hardware|asic|rtl|fpga|silicon|electrical\\s+engineer)\\M', js: /\b(?:hardware|asic|rtl|fpga|silicon|electrical\s+engineer)\b/i, titleOnly: true },
+  '半导体': { pg: '\\m(semiconductor|silicon|asic|rtl|vlsi|foundry)\\M', js: /\b(?:semiconductor|silicon|asic|rtl|vlsi|foundry)\b/i, titleOnly: true },
+  '嵌入式': { pg: '\\m(embedded|firmware)\\M', js: /\b(?:embedded|firmware)\b/i, titleOnly: true },
+  '网络安全': { pg: '\\m(security\\s+engineer|cybersecurity|infosec|appsec)\\M', js: /\b(?:security\s+engineer|cybersecurity|infosec|appsec)\b/i, titleOnly: true },
+  '安全': { pg: '\\m(security\\s+engineer|cybersecurity|infosec|appsec)\\M', js: /\b(?:security\s+engineer|cybersecurity|infosec|appsec)\b/i, titleOnly: true },
+  '运维': { pg: '\\m(devops|sre|site\\s+reliability|infrastructure)\\M', js: /\b(?:devops|sre|site\s+reliability|infrastructure)\b/i, titleOnly: true },
+  '测试': { pg: '\\m(qa|sdet|quality\\s+assurance|test\\s+engineer)\\M', js: /\b(?:qa|sdet|quality\s+assurance|test\s+engineer)\b/i, titleOnly: true },
+  '测开': { pg: '\\m(sdet|qa|test\\s+engineer|quality\\s+assurance)\\M', js: /\b(?:sdet|qa|test\s+engineer|quality\s+assurance)\b/i, titleOnly: true },
+  '设计': { pg: '\\m(product\\s+design(er)?|ux|ui/ux|interaction\\s+design)\\M', js: /\b(?:product\s+design(?:er)?|ux|ui\/ux|interaction\s+design)\b/i, titleOnly: true },
+  '供应链': { pg: '\\m(supply\\s+chain|procurement|logistics)\\M', js: /\b(?:supply\s+chain|procurement|logistics)\b/i, titleOnly: true },
+  '运营': { pg: '\\m(operations|program\\s+manager|business\\s+operations)\\M', js: /\b(?:operations|program\s+manager|business\s+operations)\b/i, titleOnly: true },
+  '实习': { pg: '\\m(intern(ship)?|co-?op|werkstudent|stage)\\M', js: /\b(?:intern(?:ship)?|co-?op|werkstudent|stage)\b/i, titleOnly: true },
+  '实习生': { pg: '\\m(intern(ship)?|co-?op|werkstudent|stage)\\M', js: /\b(?:intern(?:ship)?|co-?op|werkstudent|stage)\b/i, titleOnly: true },
+  '暑期实习': { pg: '\\m(summer\\s+intern(ship)?|summer\\s+analyst|summer\\s+associate)\\M', js: /\b(?:summer\s+intern(?:ship)?|summer\s+analyst|summer\s+associate)\b/i, titleOnly: true },
+  '校招': { pg: '\\m(new\\s+grad(uate)?|graduate|campus|early\\s+career)\\M', js: /\b(?:new\s+grad(?:uate)?|graduate|campus|early\s+career)\b/i, titleOnly: true },
+  '应届': { pg: '\\m(new\\s+grad(uate)?|graduate|campus|early\\s+career)\\M', js: /\b(?:new\s+grad(?:uate)?|graduate|campus|early\s+career)\b/i, titleOnly: true },
+  '管培': { pg: '\\m(leadership\\s+development|rotational|management\\s+trainee|graduate\\s+program)\\M', js: /\b(?:leadership\s+development|rotational|management\s+trainee|graduate\s+program)\b/i, titleOnly: true },
+  '生物医药': { pg: '\\m(clinical|biotech|biopharma|bioinformatics|pharmacovigilance)\\M', js: /\b(?:clinical|biotech|biopharma|bioinformatics|pharmacovigilance)\b/i, titleOnly: true },
+  '临床': { pg: '\\m(clinical|pharmacovigilance|biostatistics)\\M', js: /\b(?:clinical|pharmacovigilance|biostatistics)\b/i, titleOnly: true },
 };
 
 function escapeRegexLiteral(value: string): string {
@@ -77,9 +198,57 @@ export function isShortAsciiToken(token: string): boolean {
  */
 export function buildPostgresWordRegex(token: string): string | null {
   const lower = token.toLowerCase();
-  if (SPECIAL_TOKEN_REGEX[lower]) return SPECIAL_TOKEN_REGEX[lower];
+  if (ROLE_SYNONYM_SPECS[lower]) return ROLE_SYNONYM_SPECS[lower].pg;
   if (/^[a-z0-9]{1,4}$/i.test(lower)) {
     return `\\m${escapeRegexLiteral(lower)}\\M`;
+  }
+  return null;
+}
+
+export function isTitleOnlySynonym(token: string): boolean {
+  const spec = ROLE_SYNONYM_SPECS[token.toLowerCase()];
+  return Boolean(spec?.titleOnly);
+}
+
+/**
+ * Splits unspaced CJK compound queries such as `谷歌后端`, `高盛量化`, `伦敦数据分析`,
+ * `纽约投行实习` into `[entity, roleTokens...]` when the prefix matches a known
+ * Chinese company/city alias and the suffix matches one or more role synonyms.
+ */
+function splitUnspacedCjkQuery(
+  raw: string,
+  directory: JobSearchDirectory,
+): { companyNames: string[]; cityMatch: CityEntry | null; keywords: string[] } | null {
+  if (!/[\u4e00-\u9fff]/.test(raw) || /\s/.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 4 || ROLE_SYNONYM_SPECS[trimmed]) return null;
+
+  const parseRoleSuffix = (suffix: string): string[] | null => {
+    if (!suffix) return null;
+    if (ROLE_SYNONYM_SPECS[suffix]) return [suffix];
+    // Try two-part Chinese role suffix (e.g. `投行实习`, `算法校招`, `量化暑期实习`)
+    for (let split = suffix.length - 2; split >= 2; split -= 1) {
+      const a = suffix.slice(0, split);
+      const b = suffix.slice(split);
+      if (ROLE_SYNONYM_SPECS[a] && ROLE_SYNONYM_SPECS[b]) return [a, b];
+    }
+    return null;
+  };
+
+  for (let len = Math.min(6, trimmed.length - 2); len >= 2; len -= 1) {
+    const head = trimmed.slice(0, len);
+    const tail = trimmed.slice(len);
+    const roleTokens = parseRoleSuffix(tail);
+    if (!roleTokens) continue;
+
+    const companies = lookupExactCompany(head, directory, false);
+    if (companies.length > 0) {
+      return { companyNames: companies.map((c) => c.name), cityMatch: null, keywords: roleTokens };
+    }
+    const city = directory.citiesByAlias.get(normalizeLookupKey(head));
+    if (city) {
+      return { companyNames: [], cityMatch: city, keywords: roleTokens };
+    }
   }
   return null;
 }
@@ -293,6 +462,23 @@ export function parseJobSearchQuery(
     };
   }
 
+  // 3b. Unspaced CJK compound query (e.g. "谷歌后端", "高盛量化", "伦敦数据分析", "纽约投行实习")
+  if (tokens.length === 1) {
+    const cjkSplit = splitUnspacedCjkQuery(raw, directory);
+    if (cjkSplit) {
+      return {
+        raw,
+        normalized,
+        intent: 'compound',
+        companyNames: cjkSplit.companyNames,
+        boostCompanyNames: cjkSplit.companyNames,
+        cityMatch: cjkSplit.cityMatch,
+        keywords: cjkSplit.keywords,
+        allowBroadFallback: false,
+      };
+    }
+  }
+
   // 4. Single-token general keyword / ambiguous word / partial company prefix
   const token = tokens[0] || raw;
   const boostCompanies = lookupPrefixCompanies(normalized, directory, 8);
@@ -342,6 +528,9 @@ function buildTokenTitleOrCompanyClause(token: string, broadFallback: boolean): 
   const wordRegex = !broadFallback ? buildPostgresWordRegex(token) : null;
   if (wordRegex) {
     const quotedRegex = quotePostgrestValue(wordRegex);
+    if (isTitleOnlySynonym(token)) {
+      return `title.imatch.${quotedRegex}`;
+    }
     return `title.imatch.${quotedRegex},company.imatch.${quotedRegex}`;
   }
   const quotedPattern = quotePostgrestValue(`%${escapeIlikePattern(token)}%`);
@@ -423,15 +612,8 @@ export interface SearchRankableRow {
 
 function hasJsWordBoundaryMatch(text: string, token: string): boolean {
   const lower = token.toLowerCase();
-  if (lower === 'quant') {
-    return /(?:^|[^a-z0-9])quant(?:itative|s)?(?:$|[^a-z0-9])/i.test(text);
-  }
-  if (lower === 'go') {
-    return /(?:^|[^a-z0-9])(?:go|golang)(?:$|[^a-z0-9])/i.test(text);
-  }
-  if (lower === 'sde' || lower === 'swe') {
-    return /(?:^|[^a-z0-9])(?:sde|swe)(?:$|[^a-z0-9])/i.test(text);
-  }
+  const syn = ROLE_SYNONYM_SPECS[lower];
+  if (syn) return syn.js.test(text);
   if (/^[a-z0-9+#.-]+$/i.test(lower)) {
     const escaped = escapeRegexLiteral(lower);
     const left = /^[a-z0-9]/i.test(lower) ? '(?:^|[^a-z0-9])' : '';

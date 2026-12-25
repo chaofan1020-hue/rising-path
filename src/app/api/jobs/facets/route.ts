@@ -4,6 +4,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { requireJobAccess } from '@/lib/job-access';
 import { enforceGuestJobRateLimit, isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { BAND_VALUES, FUNCTION_VALUES, KIND_VALUES, MODE_VALUES, SPONSOR_VALUES } from '@/lib/job-filter-params';
+import { DIRECTION_CODES } from '@/lib/job-direction';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -39,6 +40,7 @@ const ORDER: Record<string, readonly string[]> = {
   experience_band: BAND_VALUES,
   sponsorship: SPONSOR_VALUES,
   job_function: FUNCTION_VALUES,
+  direction_code: DIRECTION_CODES,
 };
 
 function sortValues(dimension: string, rows: FacetRow[]): FacetDimension[] {
