@@ -28,6 +28,11 @@ import {
   extractJdAboutFallback,
 } from '@/lib/company-showcase';
 import {
+  buildJobDetailIntelligence,
+  classifyHiringPace,
+  type CompanyHiringMomentum,
+} from '@/lib/job-detail-intelligence';
+import {
   detailLinkCheckMaxAgeHours,
   isJobDetailVerifyOnGetEnabled,
   readJobLinkCheckSummary,
@@ -89,8 +94,8 @@ async function getStoredCompanyLogo(company: string): Promise<string | null> {
 // 而 PostgREST 遇到不存在的列会整条 select 报错（42703/PGRST204）；不降级的话
 // 详情页的公司档案会整体变成 null。所以失败时用 0183 之前的列重试一次，
 // 新字段缺省为 null，其余档案（描述/行业/规模/总部）照常返回。
-const COMPANY_PROFILE_COLUMNS = 'name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url';
-const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},listed_status,ticker,exchange,employees,website,profile_fields,enrichment_source,enriched_at,wikidata_qid,sec_cik`;
+const COMPANY_PROFILE_COLUMNS = 'id,name,domain,logo_url,description,industry,size_band,hq_country,profile_status,profile_source_url';
+const COMPANY_PROFILE_COLUMNS_0183 = `${COMPANY_PROFILE_COLUMNS},quality_tier,listed_status,ticker,exchange,employees,website,profile_fields,enrichment_source,enriched_at,wikidata_qid,sec_cik`;
 
 async function getCompanyProfile(company: string): Promise<Record<string, unknown> | null> {
   const client = getSupabaseClient();
@@ -141,6 +146,88 @@ async function getCompanyActiveJobsCount(company: string): Promise<number | null
       setTimeout(() => resolve(null), 1500);
     });
     return await Promise.race([query, timeout]);
+  } catch {
+    return null;
+  }
+}
+
+const MOMENTUM_CACHE_TTL_MS = 15 * 60 * 1000;
+const MOMENTUM_CACHE_MAX = 400;
+const companyMomentumCache = new Map<string, { value: CompanyHiringMomentum | null; expiresAt: number }>();
+
+async function getCompanyHiringMomentum(
+  company: string,
+  knownActiveJobs: number | null,
+): Promise<CompanyHiringMomentum | null> {
+  const key = company.trim().toLowerCase();
+  if (!key) return null;
+  const cached = companyMomentumCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const client = getSupabaseClient();
+  const iso14d = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const iso30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
+
+  const run = async (): Promise<CompanyHiringMomentum | null> => {
+    const countQuery = async (
+      fn: (q: ReturnType<typeof client.from>) => PromiseLike<{ count: number | null; error: unknown }>,
+    ): Promise<number | null> => {
+      try {
+        const res = await fn(client.from('jobs_search_v1'));
+        return !res.error && typeof res.count === 'number' ? res.count : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const [activeCnt, new14dCnt, new30dCnt, earlyCnt, ccRes] = await Promise.all([
+      knownActiveJobs && knownActiveJobs > 0
+        ? Promise.resolve(knownActiveJobs)
+        : countQuery((q) => q.select('id', { count: 'exact', head: true }).eq('is_active', true).eq('company', company)),
+      countQuery((q) => q.select('id', { count: 'exact', head: true }).eq('is_active', true).eq('company', company).gte('effective_posted_at', iso14d)),
+      countQuery((q) => q.select('id', { count: 'exact', head: true }).eq('is_active', true).eq('company', company).gte('effective_posted_at', iso30d)),
+      countQuery((q) => q.select('id', { count: 'exact', head: true }).eq('is_active', true).eq('company', company).in('employment_kind', ['实习', '校招'])),
+      client
+        .from('jobs_search_v1')
+        .select('country_code')
+        .eq('is_active', true)
+        .eq('company', company)
+        .not('country_code', 'is', null)
+        .limit(600)
+        .then((r) => (!r.error && Array.isArray(r.data) ? (r.data as Array<{ country_code?: string | null }>) : []), () => []),
+    ]);
+
+    const activeJobs = activeCnt ?? knownActiveJobs ?? 0;
+    if (activeJobs <= 0) return null;
+    const new14d = new14dCnt ?? 0;
+    const new30d = Math.max(new14d, new30dCnt ?? 0);
+    const internNewgradJobs = earlyCnt ?? 0;
+    const countries = new Set<string>();
+    for (const row of ccRes) {
+      const cc = typeof row.country_code === 'string' ? row.country_code.trim().toUpperCase() : '';
+      if (cc.length === 2) countries.add(cc);
+    }
+    return {
+      activeJobs,
+      new14d,
+      new30d,
+      internNewgradJobs,
+      countriesCount: countries.size,
+      pace: classifyHiringPace(activeJobs, new14d, new30d),
+    };
+  };
+
+  try {
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200));
+    const value = await Promise.race([run(), timeout]);
+    if (companyMomentumCache.size >= MOMENTUM_CACHE_MAX && !companyMomentumCache.has(key)) {
+      const first = companyMomentumCache.keys().next().value;
+      if (first !== undefined) companyMomentumCache.delete(first);
+    }
+    if (value) {
+      companyMomentumCache.set(key, { value, expiresAt: Date.now() + MOMENTUM_CACHE_TTL_MS });
+    }
+    return value;
   } catch {
     return null;
   }
@@ -236,21 +323,20 @@ export async function GET(
     const company = typeof job.company === 'string' ? job.company : '';
     const configuredLogo = typeof companyInfo?.logo_url === 'string' ? companyInfo.logo_url : null;
 
-    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资 / 官方签证索引并行。
-    const [storedLogo, companyRow, activeJobs, salaryBenchmark, sponsorIndex] = await Promise.all([
+    // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资 / 官方签证索引 / 扩招景气度并行。
+    const [storedLogo, companyRow, activeJobs, salaryBenchmark, sponsorIndex, companyMomentum] = await Promise.all([
       configuredLogo || !company ? Promise.resolve(null) : getStoredCompanyLogo(company),
       company ? getCompanyProfile(company) : Promise.resolve(null),
       company ? getCompanyActiveJobsCount(company) : Promise.resolve(null),
-      job.salary_range
-        ? Promise.resolve(null)
-        : loadSalaryBenchmark(client, {
-          company,
-          direction: textOrNull(job.direction),
-          job_function: textOrNull(job.job_function),
-          country_code: textOrNull(job.country_code),
-          experience_min_years: job.experience_min_years,
-        }),
+      loadSalaryBenchmark(client, {
+        company,
+        direction: textOrNull(job.direction),
+        job_function: textOrNull(job.job_function),
+        country_code: textOrNull(job.country_code),
+        experience_min_years: job.experience_min_years,
+      }),
       loadCompanySponsorshipIndex(),
+      company ? getCompanyHiringMomentum(company, null) : Promise.resolve(null),
     ]);
 
     const countryCode = textOrNull(job.country_code);
@@ -277,9 +363,13 @@ export async function GET(
         };
       }
     }
+    const resolvedCompanyId =
+      typeof jobRow.company_id === 'number'
+        ? jobRow.company_id
+        : (typeof companyRow?.id === 'number' ? companyRow.id : null);
     const companySponsorRecord = lookupCompanySponsorship(
       sponsorIndex,
-      typeof jobRow.company_id === 'number' ? jobRow.company_id : null,
+      resolvedCompanyId,
       company,
       countryCode,
     );
@@ -290,11 +380,22 @@ export async function GET(
       countryCode,
     );
 
+    const effectiveActiveJobs = activeJobs ?? companyMomentum?.activeJobs ?? null;
     const companyProfile = buildCompanyShowcaseProfile({
       companyRow,
       companyInfo,
-      activeJobs,
+      activeJobs: effectiveActiveJobs,
       jdAbout: extractJdAboutFallback(job.requirements_structured),
+    });
+
+    const intelligence = buildJobDetailIntelligence({
+      job,
+      companyRow,
+      salaryBenchmark,
+      linkCheck,
+      companyMomentum: companyMomentum
+        ? { ...companyMomentum, activeJobs: effectiveActiveJobs ?? companyMomentum.activeJobs }
+        : null,
     });
 
     const { logo_url, logo_fallback_url } = company
@@ -315,6 +416,7 @@ export async function GET(
         salary_benchmark: salaryBenchmark,
         company_profile: companyProfile,
         sponsorship_signal: sponsorshipSignal,
+        intelligence,
       },
       linkCheck,
     }, {
