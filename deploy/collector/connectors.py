@@ -125,6 +125,8 @@ def _normalize_iso_date(value: Any, *, now: datetime | None = None) -> str | Non
         "%B %d, %Y",
         "%d %b %Y",
         "%d %B %Y",
+        "%d-%b-%Y",
+        "%d-%B-%Y",
         "%b %d %Y",
         "%B %d %Y",
         "%Y/%m/%d",
@@ -2028,12 +2030,20 @@ class AvatureConnector(Connector):
             external_id = job["url"].rstrip("/").rsplit("/", 1)[-1]
             parts = [part.strip() for part in job.get("subtitle", "").split("|") if part.strip()]
             location = job.get("location") or (parts[-1] if parts else None)
-            # Avature portals such as TSMC render "Posted: Mar 17, 2026" in the
-            # subtitle slot where other tenants render location; never emit a
-            # posted-date or req-id string as a job location, and capture the
+            # Avature portals such as TSMC render "Posted: Mar 17, 2026" and
+            # MetLife renders bare dates like "22-Dec-2025" / "31-Oct-2026" in
+            # the subtitle slot where other tenants render location; never emit
+            # a date or req-id string as a job location, and capture the
             # official posted date when present.
             posted_iso: str | None = None
-            if location and re.match(r"^\s*(?:posted|date\s*posted|updated|req(?:uisition)?|job\s*id)\s*[:#]", location, re.IGNORECASE):
+            if location and (
+                re.match(r"^\s*(?:posted|date\s*posted|updated|req(?:uisition)?|job\s*id)\s*[:#]", location, re.IGNORECASE)
+                or re.match(
+                    r"^\s*(?:\d{1,2}[-/\s](?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[-/\s]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4})\s*$",
+                    location,
+                    re.IGNORECASE,
+                )
+            ):
                 posted_iso = _normalize_iso_date(location)
                 location = None
             if not posted_iso:

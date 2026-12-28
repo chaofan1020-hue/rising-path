@@ -9,7 +9,7 @@ import {
 } from '@/lib/job-link-health';
 import { isDisplayableJobDescription } from '@/lib/job-content';
 import { detectPollutedDescription } from '@/lib/job-description-quality';
-import { isMissingLocationText } from '@/lib/job-location';
+import { isDeadJobRedirectUrl, isMissingLocationText } from '@/lib/job-location';
 import { extractOfficialJobDetails, isJobContentShell, officialEvercoreDetailUrl } from '@/lib/job-official-detail';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
@@ -246,6 +246,9 @@ export async function verifyJobLink(
 
   try {
     const page = await fetcher(targetUrl);
+    if (isDeadJobRedirectUrl(page.url)) {
+      throw new ExternalFetchError('目标页面已跳转至失效岗位提示', 422, 410);
+    }
     if (looksLikeClosedJobPage(page.title, page.content)
       && !isRegisteredPhenomJobUrl(job.company || '', job.job_url)
       && !hasMatchingPhenomDetailPayload(job.job_url, page.content)) {

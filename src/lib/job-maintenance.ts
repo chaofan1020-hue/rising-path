@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-fetch';
 import { JOBS_FEED_SOURCE, fetchJobForSyncRetry, isClosedItem } from '@/lib/jobs-feed';
 import { isJobDeadlineExpired, resolveJobDeadline } from '@/lib/job-deadline';
-import { isMissingLocationText } from '@/lib/job-location';
+import { isDeadJobRedirectUrl, isMissingLocationText } from '@/lib/job-location';
 import { parseExperience } from '@/lib/job-connectors/utils';
 import { allowsLinkClose, isAshbyJobUrl, nextLinkFailureCount, shouldCloseAfterLinkFailure, type JobAvailabilityStatus, type JobLinkHealth, type UpstreamCloseVerdict } from '@/lib/job-link-health';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
@@ -89,12 +89,16 @@ function classifyFetchFailure(error: unknown): {
 }
 
 function shouldPersistRedirect(fromUrl: string, toUrl: string): boolean {
+  if (isDeadJobRedirectUrl(toUrl)) return false;
   try {
     const from = new URL(fromUrl);
     const to = new URL(toUrl);
     if (from.origin !== to.origin || from.pathname === to.pathname) return false;
-    // Do not replace a job URL with a generic careers/home page.
+    // Do not replace a job URL with a generic careers/home page or a stripped
+    // Greenhouse/Ashby/Lever board root (e.g. `/anthropic/jobs/123` -> `/anthropic`).
+    const fromPath = from.pathname.replace(/\/+$/, '').toLowerCase();
     const path = to.pathname.replace(/\/+$/, '').toLowerCase();
+    if (/\/jobs?\/[^/]+/.test(fromPath) && /^\/[^/]+$/.test(path)) return false;
     return path.length > 1 && !/^\/(careers?|jobs?|opportunities?)$/.test(path);
   } catch {
     return false;
@@ -314,6 +318,9 @@ export async function maintainJobLifecycle(options: {
       result.links_checked += 1;
       try {
         const page = await fetchSafeExternalPage(officialEvercoreDetailUrl(job.job_url) || job.job_url);
+        if (isDeadJobRedirectUrl(page.url)) {
+          throw new ExplicitClosedPageError();
+        }
         const officialDetails = extractOfficialJobDetails(page);
         if (looksLikeClosedJobPage(page.title, page.content)
           && !isRegisteredPhenomJobUrl(job.company, job.job_url)

@@ -40,6 +40,8 @@ import {
   extractDescriptionHeaderLocation,
   extractWorkdayUrlLocation,
   isBulkOrPlaceholderLocation,
+  isDeadJobRedirectUrl,
+  isTalentPoolPlaceholderTitle,
 } from '@/lib/job-location';
 
 const DEFAULT_FEED_URL = 'https://hfscareer.com/collector-api/integrations/v1/jobs';
@@ -600,6 +602,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
   const sourceUrl = text(item.source_url);
   if (!title || !company || !sourceUrl) return null;
   if (atsOnlyFeed() && !sourceKey) return null;
+  if (isDeadJobRedirectUrl(sourceUrl) || isTalentPoolPlaceholderTitle(title)) return null;
   if (
     blockAggregatorsEnabled()
     && isBlockedAggregatorSource({
@@ -632,11 +635,20 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     item.offices,
   ]);
   const rawCountry = normalizeFeedLocation(item.country);
+  const effectiveUrl = text(item.apply_url) || sourceUrl;
   const rescuedLocation = isBulkOrPlaceholderLocation(rawLocationJoined) && !rawCountry
-    ? (extractWorkdayUrlLocation(text(item.apply_url) || sourceUrl)
+    ? (extractWorkdayUrlLocation(effectiveUrl)
       || extractDescriptionHeaderLocation(description))
     : null;
-  const rawLocation = rescuedLocation || rawLocationJoined;
+  let rawLocation = rescuedLocation || rawLocationJoined;
+  if (
+    rawLocation
+    && !rawCountry
+    && /myworkday(?:jobs|site)\.com\/[^?#]*\/(?:lateral|campus)-us\//i.test(effectiveUrl)
+    && !/\b(?:united states|usa|us)\b/i.test(rawLocation)
+  ) {
+    rawLocation = `${rawLocation}, United States`;
+  }
   const location = cleanPlainJobText(joinLocationParts([rawLocation, rawCountry])) || 'unknown';
   if (regionFilterMode() === 'market') {
     if (!isTargetMarketAllowed({ location, country: rawCountry, jobUrl: text(item.apply_url) || sourceUrl, description, title })) {
@@ -892,6 +904,8 @@ export function normalizeSkipReason(item: JobsFeedItem): string | null {
   if (!text(item.title)) return 'missing_title';
   if (!text(item.company_name)) return 'missing_company';
   if (!text(item.source_url)) return 'missing_source_url';
+  if (isDeadJobRedirectUrl(text(item.source_url))) return 'dead_redirect_url';
+  if (isTalentPoolPlaceholderTitle(text(item.title))) return 'talent_pool_placeholder';
   // Rows without a source_key belong to the legacy lane. The ATS-only client
   // drops them so a full pass never spends its cursor on another lane's
   // records; `JOBS_FEED_ALLOW_LEGACY=true` opts that lane back in.
@@ -977,6 +991,7 @@ export function isClosedItem(item: JobsFeedItem, now = Date.now()): boolean {
   // event must remove the matching catalog record even when the ATS has a
   // stale or generic page cached behind the old application URL.
   if (hasFeedCloseSignal(item)) return true;
+  if (isDeadJobRedirectUrl(text(item.source_url))) return true;
   // A 404 remains inconclusive until the local health worker observes it
   // twice. An explicit 410 is definitive immediately.
   if (health.httpStatus === 410) return true;

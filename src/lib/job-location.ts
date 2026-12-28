@@ -17,10 +17,11 @@ export type JobLocationLocale = 'zh-CN' | 'zh-TW' | 'en';
 
 const LOCATION_HTML_TAG_RE = /<\/?(?:span|div|p|br|a|b|strong|em|i|small|font|label|li|ul|ol|sup|sub)\b[^>]*>/gi;
 const BOGUS_LOCATION_PREFIX_RE = /^\s*(?:posted|date\s*posted|updated|requisition|req(?:\s*id)?|job\s*id|apply\s*by)\s*[:#]/i;
+const BARE_DATE_LOCATION_RE = /^\s*(?:\d{1,2}[-/\s](?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[-/\s]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4})\s*$/i;
 
 /**
  * Strip leaked HTML tags (e.g. `Resende</span> - <span class="region">RJ, BR, Brazil`),
- * reject bogus date/metadata strings (e.g. Avature `Posted: Mar 17, 2026`),
+ * reject bogus date/metadata strings (e.g. Avature `Posted: Mar 17, 2026` or MetLife `31-Oct-2026`),
  * and decode HTML entities (`&amp;`, `&#x27;`, `&nbsp;`) from a raw location string.
  */
 export function stripLocationHtml(value: string | null | undefined): string {
@@ -33,7 +34,7 @@ export function stripLocationHtml(value: string | null | undefined): string {
     .replace(/\s+/g, ' ')
     .replace(/\s+([,;:])/g, '$1')
     .trim();
-  if (BOGUS_LOCATION_PREFIX_RE.test(cleaned)) return '';
+  if (BOGUS_LOCATION_PREFIX_RE.test(cleaned) || BARE_DATE_LOCATION_RE.test(cleaned)) return '';
   return cleaned;
 }
 
@@ -315,12 +316,16 @@ export function cleanWorkdaySiteCodeLocation(chunk: string): string {
       .join(', ');
   }
 
-  // Pattern D: strip explicit plant/fab/building suffixes from comma segments
+  // Pattern D: strip explicit plant/fab/building suffixes and Workday _EXC tags
   // Pattern E: expand standalone ISO-3 country tokens ("Singapore,SGP", "Guangzhou,CHN, China")
   const segments = normalized
     .split(',')
     .map((seg) => {
-      const stripped = seg.trim().replace(PLANT_SUFFIX_RE, '').trim();
+      const stripped = seg
+        .trim()
+        .replace(PLANT_SUFFIX_RE, '')
+        .replace(/_(?:EXC|EXT|INT|SITE|LOC)$/i, '')
+        .trim();
       const upper = stripped.toUpperCase();
       if (/^[A-Z]{3}$/.test(upper) && ISO3_COUNTRY_NAMES[upper]) {
         return ISO3_COUNTRY_NAMES[upper];
@@ -561,7 +566,7 @@ export function extractCityFromLocation(raw: string | null | undefined): string 
   return null;
 }
 
-const PLACEHOLDER_BULK_RE = /^(?:\d+\s*locations?|multiple\s+(?:locations?|cities|offices)|various\s+locations?|location\s+tbd|tbd|unknown|not\s+specified|unspecified)$/i;
+const PLACEHOLDER_BULK_RE = /^(?:\d+\s*locations?|multiple\s+(?:locations?|cities|offices)|various\s+locations?|location\s+tbd|tbd|unknown|not\s+specified|unspecified|job|jobs)$/i;
 
 export function isBulkOrPlaceholderLocation(raw: string | null | undefined): boolean {
   const text = stripLocationHtml(raw);
@@ -634,7 +639,7 @@ function titleCaseIfAllCaps(text: string): string {
  */
 export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): string | null {
   const raw = String(jobUrl ?? '').trim();
-  if (!raw || !/myworkdayjobs\.com/i.test(raw)) return null;
+  if (!raw || !/myworkday(?:jobs|site)\.com/i.test(raw)) return null;
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -642,7 +647,19 @@ export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): st
     return null;
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
-  const jobIdx = segments.findIndex((seg) => seg.toLowerCase() === 'job' || seg.toLowerCase() === 'jobs');
+  // Prefer the exact `/job/<location-slug>/<title-slug>` segment so tenants
+  // whose site name is `/Jobs/` or `/jobs/` (e.g. DuPont, Amadeus, Carrier,
+  // Red Hat) do not capture the literal token `'job'` as the location.
+  let jobIdx = -1;
+  for (let i = segments.length - 3; i >= 0; i -= 1) {
+    if (segments[i].toLowerCase() === 'job') {
+      jobIdx = i;
+      break;
+    }
+  }
+  if (jobIdx < 0) {
+    jobIdx = segments.findIndex((seg) => seg.toLowerCase() === 'jobs');
+  }
   if (jobIdx < 0 || jobIdx + 2 >= segments.length) return null;
 
   let slug = '';
@@ -652,7 +669,7 @@ export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): st
     slug = segments[jobIdx + 1].trim();
   }
   if (!slug || slug.length < 2 || slug.length > 90) return null;
-  if (WORKDAY_SKIP_SLUG_RE.test(slug)) return null;
+  if (/^(?:job|jobs)$/i.test(slug) || WORKDAY_SKIP_SLUG_RE.test(slug)) return null;
 
   // Handle coded site prefixes like `AU-NSW-MACQUARIE-PARK-12--1` or `US-CT-EAST-HARTFORD-...`
   const codedPrefix = slug.match(/^([A-Z]{2})-([A-Z0-9]{2,3})-(.+)$/);
@@ -693,6 +710,7 @@ export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): st
   for (const [re, repl] of WORKDAY_MULTI_WORD_PLACES) {
     normalized = normalized.replace(re, repl);
   }
+  normalized = normalized.replace(/\s+,/g, ',');
 
   // Insert comma before trailing single-word country (`Bengaluru India` -> `Bengaluru, India`,
   // `Aachen, North Rhine-Westphalia Germany` -> `Aachen, North Rhine-Westphalia, Germany`)
@@ -720,26 +738,71 @@ export function extractWorkdayUrlLocation(jobUrl: string | null | undefined): st
     }
   }
 
-  const finalCleaned = cleanJobLocation(normalized.replace(/^,\s*/, '').replace(/,\s*,+/g, ', ').replace(/,\s*$/, ''));
+  let finalCleaned = cleanJobLocation(normalized.replace(/^,\s*/, '').replace(/,\s*,+/g, ', ').replace(/,\s*$/, ''));
   if (!finalCleaned || finalCleaned.length < 2 || isBulkOrPlaceholderLocation(finalCleaned)) return null;
+  // Bank of America's dedicated US Workday career portals (`/lateral-us/`, `/campus-us/`)
+  // only list US offices; append United States when the URL slug is city-only.
+  if (
+    /\/(?:lateral|campus)-us\//i.test(parsed.pathname)
+    && !/\b(?:united states|usa|us)\b/i.test(finalCleaned)
+  ) {
+    finalCleaned = `${finalCleaned}, United States`;
+  }
   return finalCleaned;
 }
 
 const DESC_HEADER_LOC_RE = /(?:^|\n)\s*(?:primary\s+)?location\s*[:：]\s*([^\n|]{3,90})/i;
 const DESC_HEADER_STOP_RE = /\s+(?:job\s+id|requisition|req\s+id|date\s+posted|company\s+name|profession|job\s+schedule|department|work\s+model|remote\s*:)\b.*$/i;
+// Official Avature banner emitted by MetLife: "<Title> - <City, Country> - <ReqId> - MetLife"
+const METLIFE_BANNER_LOC_RE = /^\s*[^\n]{2,140}?\s+-\s+([A-Za-zÀ-ÿ][^-\n]{2,65})\s+-\s+\d{4,7}\s+-\s+MetLife\b/;
 
 /**
- * Conservatively extract an explicit labelled `Location: ...` header near the
- * top of a job description when the structured location is `"N Locations"` or unknown.
+ * Conservatively extract an explicit labelled `Location: ...` header (or
+ * MetLife's structured Avature banner) near the top of a job description when
+ * the structured location is `"N Locations"`, a bare date, or unknown.
  */
 export function extractDescriptionHeaderLocation(description: string | null | undefined): string | null {
   const head = stripLocationHtml(String(description ?? '').slice(0, 900));
   if (!head) return null;
-  const match = head.match(DESC_HEADER_LOC_RE);
+  const match = head.match(DESC_HEADER_LOC_RE) || head.match(METLIFE_BANNER_LOC_RE);
   if (!match) return null;
   const candidate = match[1].replace(DESC_HEADER_STOP_RE, '').trim().replace(/[.;,:\s]+$/, '');
   if (!candidate || candidate.length < 3 || candidate.length > 80) return null;
   if (isBulkOrPlaceholderLocation(candidate)) return null;
   if (/\b(?:we are|you will|responsibilities|experience|apply|salary|benefits)\b/i.test(candidate)) return null;
   return cleanJobLocation(candidate) || null;
+}
+
+/**
+ * Detect known closed-job ATS redirect URLs that return HTTP 200 instead of 404/410
+ * (e.g. Greenhouse `https://job-boards.greenhouse.io/<board>?error=true` or custom
+ * Greenhouse wrappers redirecting to `?unavailable=true&gh_jid=...`).
+ */
+export function isDeadJobRedirectUrl(rawUrl: string | null | undefined): boolean {
+  const value = String(rawUrl ?? '').trim();
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    const errParam = (parsed.searchParams.get('error') || '').trim().toLowerCase();
+    const unavailParam = (parsed.searchParams.get('unavailable') || '').trim().toLowerCase();
+    if (errParam === 'true' || errParam === '1' || unavailParam === 'true' || unavailParam === '1') {
+      return true;
+    }
+    return false;
+  } catch {
+    return /[?&](?:error|unavailable)=(?:true|1)(?:&|$)/i.test(value);
+  }
+}
+
+const TALENT_POOL_EXACT_RE = /^(?:general\s+application|open\s+application|unsolicited\s+application|speculative\s+application|spontanbewerbung|candidature\s+spontan[ée]e|join\s+our\s+talent\s+(?:community|network|pool)|talent\s+(?:community|pool|network)|future\s+opportunities|expression\s+of\s+interest|candidate\s+pool)(?:\s*[!！.。]*)$/i;
+const TALENT_POOL_PHRASE_RE = /\b(?:join\s+our\s+talent\s+(?:community|network|pool)|general\s+application|open\s+application|unsolicited\s+application|speculative\s+application|spontanbewerbung|candidature\s+spontan[ée]e|don['’]t\s+see\s+(?:your|the\s+right)\s+(?:role|job|position)|future\s+opportunities\s*$)|(?:^|\s)[-–—(]\s*(?:future\s+opportunities|expression\s+of\s+interest|talent\s+pool|talent\s+community)\s*[)]?\s*$/i;
+
+/**
+ * Identify evergreen non-job "Talent Pool / General Application" placeholders
+ * that are not real open requisitions.
+ */
+export function isTalentPoolPlaceholderTitle(title: string | null | undefined): boolean {
+  const clean = String(title ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  return TALENT_POOL_EXACT_RE.test(clean) || TALENT_POOL_PHRASE_RE.test(clean);
 }
