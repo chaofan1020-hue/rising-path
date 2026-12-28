@@ -147,6 +147,18 @@ export function normalizeReferrerHost(rawReferrer: unknown, selfHost?: string | 
   }
 }
 
+export type VisitEventType = 'pageview' | 'heartbeat';
+
+export function normalizeVisitEventType(raw: unknown): VisitEventType {
+  return raw === 'heartbeat' ? 'heartbeat' : 'pageview';
+}
+
+export function normalizeActiveSeconds(raw: unknown): number {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.max(0, Math.min(300, Math.round(num)));
+}
+
 export function normalizeUtmValue(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.trim().replace(/[^\w.\-\u4e00-\u9fff]/g, '').slice(0, 64);
@@ -209,12 +221,17 @@ export function peekCachedGeo(ip: string): SiteGeoInfo | null {
  *   1. In-memory LRU cache (instant)
  *   2. Postgres `site_ip_geo_cache` (90-day TTL)
  *   3. Privacy-safe prefix-only lookup via ip-api.com (sends a.b.c.0, never exact IP)
- * Backfills the just-inserted `site_visit_events` row(s) asynchronously so
- * `POST /api/site/visit` never blocks on external network latency.
+ * Backfills the just-inserted `site_visit_events` row and/or `student_presence`
+ * asynchronously so `POST /api/site/visit` never blocks on external network latency.
  */
-export function scheduleGeoEnrichment(ip: string, visitEventId: number): void {
+export function scheduleGeoEnrichment(
+  ip: string,
+  visitEventId?: number | null,
+  userId?: string | null,
+): void {
   const prefix = ipGeoPrefix(ip);
   if (!prefix) return;
+  if (!visitEventId && !userId) return;
 
   const resolvePrefix = async (): Promise<SiteGeoInfo | null> => {
     const memHit = peekCachedGeo(ip);
@@ -287,16 +304,38 @@ export function scheduleGeoEnrichment(ip: string, visitEventId: number): void {
   void resolvePrefix()
     .then(async (info) => {
       if (!info || (!info.countryCode && !info.countryName)) return;
-      await getSupabaseClient()
-        .from('site_visit_events')
-        .update({
-          country_code: info.countryCode,
-          country_name: info.countryName,
-          region_name: info.regionName,
-          city_name: info.cityName,
-        })
-        .eq('id', visitEventId)
-        .is('country_code', null);
+      const client = getSupabaseClient();
+      const tasks: PromiseLike<unknown>[] = [];
+      if (visitEventId) {
+        tasks.push(
+          client
+            .from('site_visit_events')
+            .update({
+              country_code: info.countryCode,
+              country_name: info.countryName,
+              region_name: info.regionName,
+              city_name: info.cityName,
+            })
+            .eq('id', visitEventId)
+            .is('country_code', null),
+        );
+      }
+      if (userId) {
+        tasks.push(
+          client
+            .from('student_presence')
+            .update({
+              last_country_code: info.countryCode,
+              last_country_name: info.countryName,
+              last_region_name: info.regionName,
+              last_city_name: info.cityName,
+            })
+            .eq('user_id', userId)
+            .eq('last_ip', ip)
+            .is('last_country_code', null),
+        );
+      }
+      await Promise.allSettled(tasks);
     })
     .catch(() => {});
 }

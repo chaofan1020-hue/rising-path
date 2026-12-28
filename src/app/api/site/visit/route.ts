@@ -8,13 +8,16 @@ import {
   getShanghaiDateString,
   isBotUserAgent,
   maskIpAddress,
+  normalizeActiveSeconds,
   normalizeReferrerHost,
   normalizeUtmValue,
+  normalizeVisitEventType,
   normalizeVisitPath,
   parseUserAgentFamily,
   peekCachedGeo,
   scheduleGeoEnrichment,
 } from '@/lib/site-traffic';
+import { recordStudentActivity } from '@/lib/student-activity';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 export const runtime = 'nodejs';
@@ -25,6 +28,8 @@ const NO_CONTENT_HEADERS = {
 };
 
 interface VisitPayload {
+  eventType?: unknown;
+  activeSeconds?: unknown;
   path?: unknown;
   referrer?: unknown;
   visitorId?: unknown;
@@ -55,38 +60,19 @@ export async function POST(request: NextRequest) {
     }
 
     const ip = extractAuthoritativeVisitorIp(request);
-    const rateKey = `site-visit:ip:${ip}`;
-    const rateLimit = await consumeAuthRateLimit(rateKey, 60, 300, 300);
-    if (!rateLimit.allowed) {
-      return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });
-    }
-
     const body = await parseVisitPayload(request);
+    const eventType = normalizeVisitEventType(body.eventType);
+    const activeSeconds = normalizeActiveSeconds(body.activeSeconds);
     const path = normalizeVisitPath(body.path);
+
     // Do not count internal admin console pages as public site traffic
     if (path === '/admin' || path.startsWith('/admin/')) {
       return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });
     }
 
-    const visitDate = getShanghaiDateString();
-    const rawVisitorId =
-      typeof body.visitorId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.visitorId.trim())
-        ? body.visitorId.trim()
-        : `${ip}|${userAgent.slice(0, 120)}`;
-    const visitorHash = dailySaltedHash(visitDate, `vid:${rawVisitorId}`);
-    const ipHash = dailySaltedHash(visitDate, `ip:${ip}`);
-    const ipMasked = maskIpAddress(ip);
-    const screenWidth = typeof body.screenWidth === 'number' && Number.isFinite(body.screenWidth)
-      ? Math.round(body.screenWidth)
-      : undefined;
-    const deviceType = classifyDeviceType(userAgent, screenWidth);
-    const userAgentFamily = parseUserAgentFamily(userAgent);
-    const referrerHost = normalizeReferrerHost(body.referrer, request.headers.get('host'));
-    const utmSource = normalizeUtmValue(body.utmSource);
-    const utmMedium = normalizeUtmValue(body.utmMedium);
-    const utmCampaign = normalizeUtmValue(body.utmCampaign);
-
-    // Optional authenticated attribution (only when Bearer token is present)
+    // Optional authenticated attribution (only when Bearer token is present).
+    // Resolve before rate-limiting so students behind shared dorm/campus NAT
+    // IPs get their own per-user bucket instead of competing on one IP bucket.
     let userId: string | null = null;
     if (request.headers.get('authorization')?.toLowerCase().startsWith('bearer ')) {
       try {
@@ -97,7 +83,51 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const rateKey = userId ? `site-visit:uid:${userId}` : `site-visit:ip:${ip}`;
+    const rateLimit = await consumeAuthRateLimit(rateKey, 120, 300, 300);
+    if (!rateLimit.allowed) {
+      return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });
+    }
+
+    const ipMasked = maskIpAddress(ip);
+    const screenWidth = typeof body.screenWidth === 'number' && Number.isFinite(body.screenWidth)
+      ? Math.round(body.screenWidth)
+      : undefined;
+    const deviceType = classifyDeviceType(userAgent, screenWidth);
+    const userAgentFamily = parseUserAgentFamily(userAgent);
     const cachedGeo = peekCachedGeo(ip);
+
+    // Authenticated foreground heartbeat: records real active duration &
+    // presence without polluting PV/UV counts or flooding recentVisits.
+    if (eventType === 'heartbeat') {
+      if (userId) {
+        await recordStudentActivity({
+          userId,
+          eventType: 'heartbeat',
+          activeSeconds,
+          path,
+          ip,
+          ipMasked,
+          geo: cachedGeo,
+          deviceType,
+          userAgentFamily,
+        });
+      }
+      return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });
+    }
+
+    const visitDate = getShanghaiDateString();
+    const rawVisitorId =
+      typeof body.visitorId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.visitorId.trim())
+        ? body.visitorId.trim()
+        : `${ip}|${userAgent.slice(0, 120)}`;
+    const visitorHash = dailySaltedHash(visitDate, `vid:${rawVisitorId}`);
+    const ipHash = dailySaltedHash(visitDate, `ip:${ip}`);
+    const referrerHost = normalizeReferrerHost(body.referrer, request.headers.get('host'));
+    const utmSource = normalizeUtmValue(body.utmSource);
+    const utmMedium = normalizeUtmValue(body.utmMedium);
+    const utmCampaign = normalizeUtmValue(body.utmCampaign);
+
     const { data: inserted, error } = await getSupabaseClient()
       .from('site_visit_events')
       .insert({
@@ -123,15 +153,27 @@ export async function POST(request: NextRequest) {
       .select('id')
       .single();
 
-    if (error) {
-      if (!error.message.includes('does not exist') && !error.message.includes('Could not find the table')) {
-        console.warn('[SiteVisit] insert failed:', error.message);
-      }
-      return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });
+    if (error && !error.message.includes('does not exist') && !error.message.includes('Could not find the table')) {
+      console.warn('[SiteVisit] insert failed:', error.message);
     }
 
-    if (!cachedGeo && inserted?.id) {
-      scheduleGeoEnrichment(ip, Number(inserted.id));
+    if (userId) {
+      await recordStudentActivity({
+        userId,
+        eventType: 'pageview',
+        activeSeconds,
+        path,
+        ip,
+        ipMasked,
+        geo: cachedGeo,
+        deviceType,
+        userAgentFamily,
+        skipGeoEnrich: true,
+      });
+    }
+
+    if (!cachedGeo && (inserted?.id || userId)) {
+      scheduleGeoEnrichment(ip, inserted?.id ? Number(inserted.id) : null, userId);
     }
 
     return new NextResponse(null, { status: 204, headers: NO_CONTENT_HEADERS });

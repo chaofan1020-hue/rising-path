@@ -11,6 +11,7 @@ import {
 } from '@/lib/auth-security';
 import { grantSignupWelcomeCredits } from '@/lib/credits';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
+import { recordStudentActivityFromRequest } from '@/lib/student-activity';
 
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request);
@@ -70,6 +71,12 @@ export async function POST(request: NextRequest) {
     }
 
     await grantSignupWelcomeCredits(data.user?.id);
+    if (data.user?.id) {
+      void recordStudentActivityFromRequest(request, data.user.id, {
+        eventType: 'login',
+        loginMethod: 'signup',
+      });
+    }
     return NextResponse.json({ session: data.session, user: data.user });
   } catch (error) {
     console.error('[Auth] Sign-up verification failed:', error);

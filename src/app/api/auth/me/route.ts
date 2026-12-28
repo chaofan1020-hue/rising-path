@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBearerToken, validateAccessTokenUser } from '@/lib/auth-server';
+import { recordStudentSessionCheckThrottled } from '@/lib/student-activity';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 export const dynamic = 'force-dynamic';
@@ -54,6 +55,7 @@ export async function GET(request: NextRequest) {
 
     const client = getSupabaseClient(token);
     const user = validated.user;
+    void recordStudentSessionCheckThrottled(request, user.id);
     const [profileRes, resumeRes] = await Promise.all([
       client
         .from('profiles')

@@ -10,9 +10,11 @@ import {
   isBotUserAgent,
   isPrivateOrLoopbackIp,
   maskIpAddress,
+  normalizeActiveSeconds,
   normalizeClientIp,
   normalizeReferrerHost,
   normalizeUtmValue,
+  normalizeVisitEventType,
   normalizeVisitPath,
   parseUserAgentFamily,
   peekCachedGeo,
@@ -95,6 +97,15 @@ runTest('masks IPv4/IPv6 addresses and derives privacy-safe /24 and /48 GeoIP pr
 });
 
 runTest('normalizes visit paths, referrers, UTM values, devices, and UA families', () => {
+  assert.equal(normalizeVisitEventType('heartbeat'), 'heartbeat');
+  assert.equal(normalizeVisitEventType('pageview'), 'pageview');
+  assert.equal(normalizeVisitEventType('invalid'), 'pageview');
+  assert.equal(normalizeActiveSeconds(60), 60);
+  assert.equal(normalizeActiveSeconds(99999), 300);
+  assert.equal(normalizeActiveSeconds(-5), 0);
+  assert.equal(normalizeActiveSeconds('42.6'), 43);
+  assert.equal(normalizeActiveSeconds(null), 0);
+
   assert.equal(normalizeVisitPath('/'), '/');
   assert.equal(normalizeVisitPath('/about/?utm_source=xhs'), '/about');
   assert.equal(normalizeVisitPath('/app#ats?job=123'), '/app#ats');
@@ -166,6 +177,34 @@ runTest('migration 0205 enforces RLS, service_role grants, rollup-before-prune, 
   );
   assert.match(rollbackSql, /drop table if exists public\.site_visit_events/i);
   assert.match(rollbackSql, /drop function if exists public\.get_admin_site_traffic/i);
+});
+
+runTest('migration 0211 enforces RLS, multi-tab lock, backfill, directory v4, and rollback', () => {
+  const sql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/0211_student_activity_presence_and_duration.sql'),
+    'utf8',
+  );
+  assert.match(sql, /create index if not exists site_visit_events_user_time_idx/i);
+  assert.match(sql, /create table if not exists public\.student_presence/i);
+  assert.match(sql, /alter table public\.student_presence enable row level security/i);
+  assert.match(sql, /revoke all on public\.student_presence from public, anon, authenticated/i);
+  assert.match(sql, /create table if not exists public\.student_activity_daily/i);
+  assert.match(sql, /alter table public\.student_activity_daily enable row level security/i);
+  assert.match(sql, /revoke all on public\.student_activity_daily from public, anon, authenticated/i);
+  assert.match(sql, /pg_advisory_xact_lock/i);
+  assert.match(sql, /create or replace function public\.record_student_activity/i);
+  assert.match(sql, /create function public\.get_admin_student_directory_v4/i);
+  assert.match(sql, /create or replace function public\.get_admin_site_traffic/i);
+  assert.match(sql, /'studentCode'/);
+  assert.match(sql, /'studentName'/);
+
+  const rollbackSql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/rollback_0211_student_activity_presence_and_duration.sql'),
+    'utf8',
+  );
+  assert.match(rollbackSql, /drop table if exists public\.student_activity_daily/i);
+  assert.match(rollbackSql, /drop table if exists public\.student_presence/i);
+  assert.match(rollbackSql, /drop function if exists public\.get_admin_student_directory_v4/i);
 });
 
 console.log('ALL SITE TRAFFIC TESTS PASSED');

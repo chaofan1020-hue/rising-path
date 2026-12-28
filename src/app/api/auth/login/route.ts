@@ -5,6 +5,7 @@ import { isValidEmail } from '@/lib/auth-shared';
 import { authErrorMessage, consumeAuthRateLimit, normalizeEmail } from '@/lib/auth-security';
 import { grantSignupWelcomeCredits } from '@/lib/credits';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
+import { recordStudentActivityFromRequest } from '@/lib/student-activity';
 
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request);
@@ -69,6 +70,13 @@ export async function POST(request: NextRequest) {
     }
 
     await grantSignupWelcomeCredits(data.user?.id);
+    if (data.user?.id) {
+      void recordStudentActivityFromRequest(request, data.user.id, {
+        eventType: 'login',
+        path: '/login',
+        loginMethod: 'password',
+      });
+    }
     return NextResponse.json({
       user: data.user,
       session: data.session,
