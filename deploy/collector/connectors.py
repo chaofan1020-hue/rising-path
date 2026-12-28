@@ -296,6 +296,11 @@ class _TalentBrewParser(HTMLParser):
             return
         if not self.in_job:
             return
+        if tag == "br" and self.tag_stack and self.tag_stack[-1][2] == "location":
+            existing_loc = self.current.get("location", "").strip()
+            if existing_loc and not existing_loc.endswith(";"):
+                self.current["location"] = f"{existing_loc};"
+            return
         if tag not in self.void_tags:
             self.job_depth += 1
         parent_context = self.tag_stack[-1][1] if self.tag_stack else None
@@ -323,10 +328,20 @@ class _TalentBrewParser(HTMLParser):
                 target = "anchor_text"
             elif tag in {"h2", "h3"} and parent_context == "anchor":
                 target = "title"
-            elif tag == "span" and ({"job-location", "location"} & classes):
+            elif tag == "span" and (
+                ({"job-location", "location"} & classes)
+                or any(cls.endswith(("__result-location", "-location")) for cls in classes)
+            ):
+                context = "location"
                 target = "location"
-            elif tag == "span" and ({"job-category", "category"} & classes):
+            elif tag == "span" and (
+                ({"job-category", "category"} & classes)
+                or any(cls.endswith(("__result-category", "-category")) for cls in classes)
+            ):
+                context = "department"
                 target = "department"
+            elif tag == "span" and parent_context in {"location", "department"}:
+                target = parent_context
         if tag not in self.void_tags:
             self.tag_stack.append((tag, context, target))
 
@@ -339,12 +354,12 @@ class _TalentBrewParser(HTMLParser):
             self.current[target] = f"{self.current.get(target, '')} {text}".strip()
 
     def handle_endtag(self, tag: str) -> None:
-        if not self.in_job:
+        if not self.in_job or tag in self.void_tags:
             return
         if tag != "li" and self.tag_stack:
             self.tag_stack.pop()
         self.job_depth -= 1
-        if tag == "li" and self.job_depth == 0:
+        if tag == "li" and self.job_depth <= 0:
             if self.job_mode == "generic":
                 title = (self.current.get("title") or self.current.get("data_title") or self.current.get("anchor_text") or "").strip()
                 if title:

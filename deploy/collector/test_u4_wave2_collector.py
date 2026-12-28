@@ -273,6 +273,46 @@ def test_talentbrew_parser_supports_legacy_and_modern_radancy() -> None:
     assert p2.jobs[0]["location"] == "New York, NY"
     assert p2.jobs[0]["department"] == "Finance"
 
+    # Section29 (Palo Alto Networks) cards include self-closing `<br />` inside
+    # multi-location spans; void end-tags must not corrupt `job_depth` and drop
+    # subsequent cards on the page.
+    section29_html = """
+    <section id="search-results" data-total-pages="2" data-total-results="2">
+      <ul>
+        <li class="section29__search-results-li">
+          <a class="section29__search-results-link" href="/en/job/tel-aviv/security-researcher/47263/105127792736" data-job-id="105127792736">
+            <h2 class="section29__search-results-job-title">Principal Security Researcher</h2>
+            <div class="section29__result-info-container">
+              <span class="section29__result-location newLoc">Tel Aviv-Yafo, Israel<br /> Santa Clara, CA, USA</span>
+              <span class="section29__result-category"><span>Product Engineering</span></span>
+            </div>
+          </a>
+          <button type="button" data-job-id="105127792736"><span>Save for Later</span></button>
+        </li>
+        <li class="section29__search-results-li">
+          <a class="section29__search-results-link" href="/en/job/santa-clara/staff-swe/47263/105127792737" data-job-id="105127792737">
+            <h2 class="section29__search-results-job-title">Staff Software Engineer</h2>
+            <div class="section29__result-info-container">
+              <span class="section29__result-location newLoc">Santa Clara, California, United States</span>
+              <span class="section29__result-category"><span>Engineering</span></span>
+            </div>
+          </a>
+        </li>
+      </ul>
+    </section>
+    """
+    p3 = connectors._TalentBrewParser()
+    p3.feed(section29_html)
+    assert len(p3.jobs) == 2
+    assert p3.jobs[0]["id"] == "105127792736"
+    assert p3.jobs[0]["title"] == "Principal Security Researcher"
+    assert p3.jobs[0]["location"] == "Tel Aviv-Yafo, Israel; Santa Clara, CA, USA"
+    assert p3.jobs[0]["department"] == "Product Engineering"
+    assert p3.jobs[1]["id"] == "105127792737"
+    assert p3.jobs[1]["title"] == "Staff Software Engineer"
+    assert p3.jobs[1]["location"] == "Santa Clara, California, United States"
+    assert p3.jobs[1]["department"] == "Engineering"
+
 
 def test_eightfold_detail_v2_path_template() -> None:
     fake_client = MagicMock()
