@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
-import { getSupabaseClient } from '@/storage/database/supabase-client';
+import { listAdminInterviews } from '@/lib/admin-interviews';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_PAGE_SIZE = 50;
@@ -23,18 +23,16 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const pageSize = Math.min(positiveInteger(request.nextUrl.searchParams.get('pageSize'), 20), MAX_PAGE_SIZE);
 
   try {
-    const { data, error, count } = await getSupabaseClient()
-      .from('interview_sessions')
-      .select('id, interview_type, target_company, mode, total_rounds, current_round, status, report_grade, overall_score, created_at, updated_at', { count: 'exact' })
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .range((page - 1) * pageSize, page * pageSize - 1);
-
-    if (error) throw new Error(error.message);
+    const result = await listAdminInterviews({
+      page,
+      pageSize,
+      userId,
+    });
 
     return NextResponse.json({
-      data: data || [],
-      meta: { page, pageSize, total: count || 0 },
+      data: result.items,
+      summary: result.summary,
+      meta: { page, pageSize, total: result.meta.total },
       error: null,
     });
   } catch (error) {
