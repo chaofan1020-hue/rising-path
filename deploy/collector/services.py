@@ -350,7 +350,7 @@ _ISO2_COUNTRY: dict[str, str] = {
     "IS": "Iceland", "IT": "Italy", "JO": "Jordan", "JP": "Japan",
     "KE": "Kenya", "KR": "South Korea", "KW": "Kuwait", "KZ": "Kazakhstan",
     "LB": "Lebanon", "LK": "Sri Lanka", "LT": "Lithuania", "LU": "Luxembourg",
-    "LV": "Latvia", "MA": "Morocco", "MT": "Malta", "MX": "Mexico",
+    "LV": "Latvia", "MA": "Morocco", "ME": "Montenegro", "MT": "Malta", "MX": "Mexico",
     "MY": "Malaysia", "NG": "Nigeria", "NL": "Netherlands", "NO": "Norway",
     "NP": "Nepal", "NZ": "New Zealand", "OM": "Oman", "PA": "Panama",
     "PE": "Peru", "PH": "Philippines", "PK": "Pakistan", "PL": "Poland",
@@ -967,6 +967,27 @@ _CITY_COUNTRY: tuple[tuple[str, str], ...] = (
     ("zwolle", "Netherlands"),
     ("zürich", "Switzerland"),
     ("東京都中央区", "Japan"),
+    # U8-5 Bucket 4 unambiguous DE/NL/CA/GB/FR cities
+    ("oberhausen", "Germany"), ("heppenheim", "Germany"), ("paderborn", "Germany"),
+    ("grafenau", "Germany"), ("wolkenstein", "Germany"), ("heilbronn", "Germany"),
+    ("burscheid", "Germany"), ("schwabach", "Germany"), ("andernach", "Germany"),
+    ("schwerin", "Germany"), ("hanau", "Germany"), ("ehningen", "Germany"),
+    ("heidenheim an der brenz", "Germany"), ("luedinghausen", "Germany"),
+    ("lüdinghausen", "Germany"), ("poppendorf", "Germany"),
+    ("freiburg im breisgau", "Germany"), ("altenkirchen", "Germany"),
+    ("lübeck", "Germany"), ("lubeck", "Germany"), ("erding", "Germany"),
+    ("vianen", "Netherlands"), ("rijswijk", "Netherlands"), ("amstelveen", "Netherlands"),
+    ("nunspeet", "Netherlands"), ("geleen", "Netherlands"), ("apeldoorn", "Netherlands"),
+    ("rosmalen", "Netherlands"), ("terneuzen", "Netherlands"),
+    ("capelle aan den ijssel", "Netherlands"),
+    ("ste julie", "Canada"), ("sainte julie", "Canada"), ("boucherville", "Canada"),
+    ("chateauguay", "Canada"), ("cowansville", "Canada"), ("brockville", "Canada"),
+    ("red deer", "Canada"), ("hagersville", "Canada"), ("carseland", "Canada"),
+    ("moberly lake", "Canada"), ("capitale nationale", "Canada"),
+    ("monteregie", "Canada"), ("estrie", "Canada"),
+    ("thetford", "United Kingdom"), ("fawley", "United Kingdom"),
+    ("tutbury", "United Kingdom"), ("dalston", "United Kingdom"),
+    ("la seyne sur mer", "France"),
 )
 
 
@@ -1073,18 +1094,26 @@ def infer_country(location: str | None) -> str | None:
         if tail_country:
             return tail_country if city_country in (None, tail_country) else city_country
 
-    for token in re.findall(r"(?<![A-Za-z])[A-Z]{2,3}(?![A-Za-z])", raw):
+    # Require non-alphanumeric boundaries on both sides so UK postcodes like
+    # ``DE13 9LY``, ``CA3 0HA``, ``CO10 2XD`` never emit bogus US state codes
+    # ``DE`` / ``CA`` / ``CO``.
+    for token in re.findall(r"(?<![A-Za-z0-9])[A-Z]{2,3}(?![A-Za-z0-9])", raw):
         code = token.upper()
         if code in _US_STATE_CODES or code in _CA_PROVINCE_CODES:
             codes.add(code)
-        elif code in _AU_STATE_CODES or code in _ISO2_COUNTRY or code in {"UK", "UAE"}:
+        elif code in _AU_STATE_CODES or code in _ISO2_COUNTRY or code in {"UK", "GBR", "UAE"}:
             codes.add(code)
 
-    has_ca_province = bool(codes & _CA_PROVINCE_CODES)
+    has_ca_province = bool(codes & _CA_PROVINCE_CODES) or any(has(name) for name in _CA_PROVINCE_NAMES)
     has_de_state = any(has(name.replace("-", " ")) for name in _DE_STATE_NAMES)
-    raw_upper_tokens = set(re.findall(r"(?<![A-Za-z])[A-Z]{2}(?![A-Za-z])", raw))
+    raw_upper_tokens = set(re.findall(r"(?<![A-Za-z0-9])[A-Z]{2}(?![A-Za-z0-9])", raw))
     has_de_subdivision_code = bool(raw_upper_tokens & _DE_STATE_CODES)
     has_india_pin = bool(re.search(r",\s*IN,\s*\d{6}\b", raw))
+
+    # Explicit non-colliding UK markers (`GB`, `GBR`, `UK`) win over colliding
+    # 2-letter tokens (`CA`, `DE`, `ME`) in UK addresses like `Tutbury, GB, DE13 9LY`.
+    if codes & {"GB", "GBR", "UK"} and not any(has(name) for name in _US_STATE_NAMES):
+        return "United Kingdom"
 
     def resolve_code(code: str) -> str | None:
         # Codes that collide with a country code or another country's
@@ -1144,7 +1173,7 @@ def infer_country(location: str | None) -> str | None:
             if code == "WA" and city_country == "Australia":
                 return "Australia"
             return "Australia"
-        if code == "UK":
+        if code in {"UK", "GBR"}:
             return "United Kingdom"
         if code == "UAE":
             return "United Arab Emirates"
@@ -1937,8 +1966,15 @@ def _plausible_application_deadline(value: Any) -> bool:
     return bool(_APPLICATION_DEADLINE_DATE_RE.search(text) or _APPLICATION_DEADLINE_STATUS_RE.search(text))
 
 
-def _merge_structured_fields(title: str, description: str | None, payload: dict,
-                             *, replace_longer: bool = False) -> tuple[dict, dict]:
+def _merge_structured_fields(
+    title: str,
+    description: str | None,
+    payload: dict,
+    *,
+    replace_longer: bool = False,
+    location: str | None = None,
+    country: str | None = None,
+) -> tuple[dict, dict]:
     """Merge deterministic fields without overwriting better explicit values."""
 
     before = dict(payload)
@@ -1956,7 +1992,9 @@ def _merge_structured_fields(title: str, description: str | None, payload: dict,
                 payload.pop(salary_key, None)
             else:
                 payload[salary_key] = normalized_salary
-    extracted = extract_structured_fields(title, description, payload)
+    extracted = extract_structured_fields(
+        title, description, payload, location=location, country=country,
+    )
     inferred_fields = set(extracted.get("_structured_inferred_fields") or [])
     field_sources = dict(payload.get("structured_field_sources") or {})
     def normalized(value: Any) -> str:
@@ -2154,7 +2192,13 @@ def upsert_job(
             if key not in DETAIL_METADATA_KEYS
         }
     job.external_job_id, job.source_url, job.source_type, job.title = external_job_id, source_url, effective_source_type, title
-    job.location, job.country, job.department, job.description = effective_location, infer_country(effective_location), effective_department, effective_description
+    explicit_official_country = incoming_payload.get("official_country")
+    resolved_country = (
+        str(explicit_official_country).strip()
+        if isinstance(explicit_official_country, str) and explicit_official_country.strip()
+        else infer_country(effective_location)
+    )
+    job.location, job.country, job.department, job.description = effective_location, resolved_country, effective_department, effective_description
     job.city, job.city_source = infer_city(effective_location)
     payload = {**existing_payload, **incoming_payload}
     if incoming_detail:
@@ -2165,7 +2209,12 @@ def upsert_job(
     payload["department_source"] = department_source
     payload["department_extraction_version"] = DEPARTMENT_EXTRACTION_VERSION
     payload, extracted = _merge_structured_fields(
-        title, effective_description, payload, replace_longer=bool(description_grew and incoming_detail)
+        title,
+        effective_description,
+        payload,
+        replace_longer=bool(description_grew and incoming_detail),
+        location=effective_location,
+        country=resolved_country,
     )
     if description_from_payload and effective_description == raw_description:
         payload["description_source"] = "official_payload"
@@ -3159,8 +3208,12 @@ def repair_job_details(session: Session, batch_size: int = 250, source_type: str
         if detail_department and not job.department:
             job.department = _limit_text(str(detail_department), 255)
         job.raw_payload, extracted = _merge_structured_fields(
-            job.title, value if value not in {"detail_error", "detail_unavailable"} else job.description,
-            dict(job.raw_payload or {}), replace_longer=True,
+            job.title,
+            value if value not in {"detail_error", "detail_unavailable"} else job.description,
+            dict(job.raw_payload or {}),
+            replace_longer=True,
+            location=job.location,
+            country=job.country,
         )
         if not job.required_skills and extracted.get("required_skills"):
             job.required_skills = extracted["required_skills"]
@@ -3195,7 +3248,8 @@ def enrich_job(job: Job) -> None:
     """Populate structured and enrichment fields while preserving evidence sources."""
     previous_feed_signature = (job.raw_payload or {}).get("feed_content_signature")
     job.raw_payload, structured = _merge_structured_fields(
-        job.title, job.description, dict(job.raw_payload or {}), replace_longer=True
+        job.title, job.description, dict(job.raw_payload or {}), replace_longer=True,
+        location=job.location, country=job.country,
     )
     payload = dict(job.raw_payload or {})
     field_sources = dict(payload.get("enrichment_field_sources") or {})
@@ -3288,7 +3342,8 @@ def backfill_structured_fields(session: Session, batch_size: int = 1000,
             if payload_description and len(payload_description.strip()) > len((job.description or "").strip()):
                 job.description = payload_description
             payload, extracted = _merge_structured_fields(
-                job.title, job.description, dict(before), replace_longer=False
+                job.title, job.description, dict(before), replace_longer=False,
+                location=job.location, country=job.country,
             )
             if job.description != description_before:
                 payload["description_source"] = "official_payload"
@@ -3382,7 +3437,8 @@ def promote_listing_teasers(session: Session, batch_size: int = 500) -> dict[str
         payload["description_status"] = "listing_teaser_only"
         payload["description_checked_at"] = now.isoformat()
         payload, extracted = _merge_structured_fields(
-            job.title, job.description, payload, replace_longer=True
+            job.title, job.description, payload, replace_longer=True,
+            location=job.location, country=job.country,
         )
         if not job.required_skills and extracted.get("required_skills"):
             job.required_skills = extracted["required_skills"]

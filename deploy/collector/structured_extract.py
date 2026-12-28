@@ -197,15 +197,14 @@ def _normalize_compensation(value: Any, limit: int = 1000, *, allow_bare_numeric
         return None
 
     # Hourly/monthly strings use both prose and ATS-serialized spellings
-    # (``per hour``, ``per-hour-wage``, ``/hr``).  The marker is also needed
-    # to distinguish a truncated ``$7`` from a genuine short pay value.
+    # (``per hour``, ``per-hour-wage``, ``/ hour``, ``/ month``, ``/ year``).
     period_marker = re.search(
         r"(?i)(?:"
-        r"per[\s_-]*(?:hour|hr)|/\s*hr|hourly|"
-        r"per[\s_-]*(?:year|yr)|/\s*yr|annually|"
-        r"per[\s_-]*(?:month|mo)|/\s*mo|monthly|"
-        r"per[\s_-]*(?:week|wk)|/\s*wk|weekly|"
-        r"per[\s_-]*day|/\s*day|daily"
+        r"per[\s_-]*(?:hour|hr)|/\s*(?:hour|hr)\b|hourly|"
+        r"per[\s_-]*(?:year|yr|annum)|/\s*(?:year|yr|annum)\b|annually|yearly|"
+        r"per[\s_-]*(?:month|mo)|/\s*(?:month|mo)\b|monthly|"
+        r"per[\s_-]*(?:week|wk)|/\s*(?:week|wk)\b|weekly|"
+        r"per[\s_-]*day|/\s*day\b|daily"
         r")",
         text,
     )
@@ -276,6 +275,26 @@ def _normalize_compensation(value: Any, limit: int = 1000, *, allow_bare_numeric
     numeric_values = [float(item.replace(",", "")) for item in numbers]
     if len(numbers) >= 3 and not period_marker:
         return None
+
+    # U8-5: Reject truncated/corrupt asymmetric ranges where max >= 10x min
+    # (e.g. ``0.70 to $28.00 per hour``, ``1.20 to $59.16``, ``9 to $115,680``,
+    # ``$1 to $250,000``). Also reject explicit yearly stipends (``€1,000 annually``,
+    # ``USD 2,000 per year``, ``min: 20; max: 30; interval: per-year-salary``) and
+    # sub-legal truncated hourly rates (``$3.95 per hour``).
+    positive_vals = [v for v in numeric_values if v > 0]
+    if len(positive_vals) == 2:
+        lo_val, hi_val = min(positive_vals), max(positive_vals)
+        if lo_val > 0 and (hi_val / lo_val) >= 10.0 and not re.search(r"(?i)\b\d+(?:\.\d+)?\s*[kK]\b", text):
+            return None
+    if positive_vals:
+        cur_code = _detect_salary_currency_code(text)
+        is_explicit_year = bool(re.search(r"(?i)(?:per[\s_-]*(?:year|yr|annum)|/\s*(?:year|yr|annum)\b|annually|yearly)", text))
+        is_explicit_hour = bool(re.search(r"(?i)(?:per[\s_-]*(?:hour|hr)|/\s*(?:hour|hr)\b|hourly)", text))
+        if is_explicit_hour and min(positive_vals) < _CURRENCY_MIN_HOURLY.get(cur_code or "", 5.0):
+            return None
+        if is_explicit_year and max(positive_vals) < _CURRENCY_MIN_EXPLICIT_ANNUAL.get(cur_code or "", 10_000.0):
+            if not re.search(r"(?i)\d\s*[kK]\b", text):
+                return None
 
     # A bare dollar amount below 1,000 with no period is unusable as a salary
     # (``$7``, ``$85``, ``$500``).  Keep explicitly labeled ranges intact:
@@ -691,37 +710,375 @@ def _education_level(text: str | None) -> str | None:
     return "; ".join(levels) if levels else None
 
 
-def _salary(text: str, payload: Mapping[str, Any]) -> str | None:
+_COUNTRY_NAME_TO_ISO2: dict[str, str] = {
+    "united states": "US", "united states of america": "US", "usa": "US", "us": "US", "u.s.": "US",
+    "canada": "CA", "ca": "CA",
+    "united kingdom": "GB", "uk": "GB", "gb": "GB", "great britain": "GB", "england": "GB", "scotland": "GB",
+    "ireland": "IE", "ie": "IE",
+    "germany": "DE", "deutschland": "DE", "de": "DE",
+    "france": "FR", "fr": "FR",
+    "netherlands": "NL", "nl": "NL",
+    "spain": "ES", "es": "ES",
+    "italy": "IT", "it": "IT",
+    "belgium": "BE", "be": "BE",
+    "austria": "AT", "at": "AT",
+    "portugal": "PT", "pt": "PT",
+    "finland": "FI", "fi": "FI",
+    "luxembourg": "LU", "lu": "LU",
+    "switzerland": "CH", "ch": "CH",
+    "sweden": "SE", "se": "SE",
+    "norway": "NO", "no": "NO",
+    "denmark": "DK", "dk": "DK",
+    "poland": "PL", "pl": "PL",
+    "czechia": "CZ", "czech republic": "CZ", "cz": "CZ",
+    "hungary": "HU", "hu": "HU",
+    "romania": "RO", "ro": "RO",
+    "australia": "AU", "au": "AU",
+    "new zealand": "NZ", "nz": "NZ",
+    "singapore": "SG", "sg": "SG",
+    "hong kong": "HK", "hk": "HK",
+    "taiwan": "TW", "tw": "TW",
+    "japan": "JP", "jp": "JP",
+    "south korea": "KR", "korea": "KR", "kr": "KR",
+}
+
+_COUNTRY_EXPECTED_CURRENCIES: dict[str, tuple[str, ...]] = {
+    "US": ("USD",),
+    "CA": ("CAD",),
+    "GB": ("GBP",),
+    "AU": ("AUD",),
+    "NZ": ("NZD",),
+    "SG": ("SGD",),
+    "HK": ("HKD",),
+    "TW": ("TWD",),
+    "JP": ("JPY",),
+    "KR": ("KRW",),
+    "CH": ("CHF",),
+    "SE": ("SEK",),
+    "NO": ("NOK",),
+    "DK": ("DKK",),
+    "PL": ("PLN", "EUR"),
+    "CZ": ("CZK", "EUR"),
+    "HU": ("HUF", "EUR"),
+    "RO": ("RON", "EUR"),
+    "DE": ("EUR",), "FR": ("EUR",), "NL": ("EUR",), "IE": ("EUR",),
+    "ES": ("EUR",), "IT": ("EUR",), "BE": ("EUR",), "AT": ("EUR",),
+    "PT": ("EUR",), "FI": ("EUR",), "LU": ("EUR",), "GR": ("EUR",),
+    "SK": ("EUR",), "EE": ("EUR",), "LV": ("EUR",), "LT": ("EUR",),
+    "SI": ("EUR",), "MT": ("EUR",), "CY": ("EUR",), "HR": ("EUR",),
+    "ME": ("EUR",),
+}
+
+_BARE_DOLLAR_CURRENCY: dict[str, str] = {
+    "US": "USD", "CA": "CAD", "AU": "AUD", "NZ": "NZD",
+    "SG": "SGD", "HK": "HKD", "TW": "TWD",
+}
+
+_CURRENCY_MIN_EXPLICIT_ANNUAL: dict[str, float] = {
+    "USD": 12000.0, "EUR": 10000.0, "GBP": 10000.0,
+    "CAD": 15000.0, "AUD": 18000.0, "NZD": 18000.0,
+    "CHF": 18000.0, "SGD": 14000.0, "HKD": 75000.0,
+    "TWD": 220000.0, "JPY": 1500000.0, "KRW": 16000000.0,
+    "SEK": 120000.0, "NOK": 120000.0, "DKK": 90000.0, "PLN": 36000.0,
+}
+
+_CURRENCY_MIN_HOURLY: dict[str, float] = {
+    "USD": 5.0, "EUR": 5.0, "GBP": 5.0, "CAD": 6.0, "AUD": 8.0,
+    "NZD": 8.0, "CHF": 8.0, "SGD": 5.0, "HKD": 30.0, "TWD": 120.0,
+    "JPY": 800.0, "KRW": 7500.0, "SEK": 60.0, "NOK": 60.0, "DKK": 50.0,
+}
+
+_EUROZONE_CODES: frozenset[str] = frozenset({
+    "DE", "FR", "NL", "IE", "ES", "IT", "BE", "AT", "PT", "FI", "LU",
+    "GR", "SK", "EE", "LV", "LT", "SI", "MT", "CY", "HR", "ME",
+})
+
+_NON_SALARY_SNIPPET_RE = re.compile(
+    r"(?i)\b(?:revenue|funding|raised|valuation|arr|gmv|series\s+[a-f]|aum|"
+    r"assets\s+under\s+management|market\s+cap|stipend|relocation|sign-?on\s+bonus|"
+    r"signing\s+bonus|reimbursement|401k|401\(k\)|deductible|copay|match\s+up\s+to|"
+    r"tuition|wellness|learning\s+budget|education\s+budget)\b"
+)
+
+_JURISDICTION_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("US", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:U\.S\.A?\.?|USA|United\s+States|US\s*(?:based|remote|only|roles?|positions?|locations?|candidates?|employees?|base|pay|salary|range|:|-)|San\s+Francisco|\bSF\b|New\s+York|\bNYC\b|California|Seattle|Austin|Boston|Chicago|Washington\s*,?\s*D\.?C\.?|Colorado|Connecticut|Maryland|Massachusetts|New\s+Jersey|Texas|Virginia)(?=$|[\s:)\],.;/\-])")),
+    ("CA", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Canada|Canadian|Ontario|British\s+Columbia|\bBC\b|Qu[eé]bec|Toronto|Vancouver|Montr[eé]al|Ottawa|Calgary|Edmonton|Charlottetown|Halifax)(?=$|[\s:)\],.;/\-])")),
+    ("GB", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:United\s+Kingdom|U\.K\.|UK\s*(?:based|remote|only|roles?|positions?|locations?|salary|range|:|-)|London|England|Scotland|Manchester|Edinburgh)(?=$|[\s:)\],.;/\-])")),
+    ("IE", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Ireland|Irish|Dublin|Cork|Galway)(?=$|[\s:)\],.;/\-])")),
+    ("DE", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Germany|Deutschland|Berlin|Munich|M[uü]nchen|Hamburg|Frankfurt|Freiburg|Stuttgart)(?=$|[\s:)\],.;/\-])")),
+    ("FR", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:France|French|Paris|Lyon|Toulouse)(?=$|[\s:)\],.;/\-])")),
+    ("NL", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Netherlands|Dutch|Amsterdam|Rotterdam|Utrecht)(?=$|[\s:)\],.;/\-])")),
+    ("EU", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:EU|Europe|European|EMEA|Eurozone)(?=$|[\s:)\],.;/\-])")),
+    ("CH", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Switzerland|Swiss|Z[uü]rich|Geneva|Basel)(?=$|[\s:)\],.;/\-])")),
+    ("AU", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Australia|Australian|Sydney|Melbourne|Brisbane|Perth)(?=$|[\s:)\],.;/\-])")),
+    ("NZ", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:New\s+Zealand|Auckland|Wellington)(?=$|[\s:)\],.;/\-])")),
+    ("SG", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])Singapore(?=$|[\s:)\],.;/\-])")),
+    ("JP", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Japan|Tokyo|Osaka)(?=$|[\s:)\],.;/\-])")),
+    ("HK", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])Hong\s+Kong(?=$|[\s:)\],.;/\-])")),
+    ("TW", re.compile(r"(?i)(?:^|[\s(\[•\-|,;])(?:Taiwan|Taipei|Hsinchu)(?=$|[\s:)\],.;/\-])")),
+)
+
+
+def _detect_salary_currency_code(raw: str, country_code: str | None = None) -> str | None:
+    if not raw:
+        return None
+    checks: tuple[tuple[str, str], ...] = (
+        (r"(?i)\b(?:HKD|HK)\$", "HKD"),
+        (r"(?i)\b(?:SGD|S)\$", "SGD"),
+        (r"(?i)\b(?:CAD|CA|C)\$", "CAD"),
+        (r"(?i)\b(?:AUD|AU|A)\$", "AUD"),
+        (r"(?i)\b(?:NZD|NZ)\$", "NZD"),
+        (r"(?i)\b(?:NTD|NT)\$|\bTWD\b", "TWD"),
+        (r"(?i)\bUS\$|\bUSD\$?", "USD"),
+        (r"(?i)\b(USD|EUR|GBP|CAD|AUD|NZD|SGD|HKD|TWD|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|CNY|RMB|JPY|KRW|INR)\b", ""),
+        (r"€", "EUR"),
+        (r"£", "GBP"),
+    )
+    for pat, code in checks:
+        m = re.search(pat, raw)
+        if m:
+            return code or m.group(1).upper()
+    if "¥" in raw:
+        return "JPY" if country_code == "JP" else "CNY"
+    if "$" in raw:
+        if country_code and country_code in _BARE_DOLLAR_CURRENCY:
+            return _BARE_DOLLAR_CURRENCY[country_code]
+        return "USD"
+    return None
+
+
+def _resolve_target_country_code(country: str | None, location: str | None) -> str | None:
+    # Prefer the primary office segment of `location` before `;` (multi-office rows
+    # like "New York, NY, USA; Dublin, Ireland" have primary country US).
+    primary_loc = (location or "").split(";")[0].strip()
+    for probe in (primary_loc, country or ""):
+        clean = probe.strip().lower()
+        if not clean:
+            continue
+        if clean in _COUNTRY_NAME_TO_ISO2:
+            return _COUNTRY_NAME_TO_ISO2[clean]
+        for name, iso2 in _COUNTRY_NAME_TO_ISO2.items():
+            if len(name) >= 4 and re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", clean):
+                return iso2
+        if re.search(r"(?:^|[\s,])(?:USA|U\.S\.A\.?|U\.S\.)(?:$|[\s,])", probe, re.IGNORECASE):
+            return "US"
+        if re.search(r"(?:^|[\s,])(?:GB|UK|GBR)(?:$|[\s,])", probe):
+            return "GB"
+        parts = [p.strip() for p in probe.split(",") if p.strip()]
+        if parts:
+            tail = parts[-1]
+            if tail == "CA" and any(p.upper() in {"ON", "QC", "BC", "AB", "MB", "NS", "NB", "SK", "NL"} or "canada" in p.lower() for p in parts[:-1]):
+                return "CA"
+            if tail in {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC"}:
+                return "US"
+    return None
+
+
+def _is_currency_compatible(currency: str | None, country_code: str | None) -> bool:
+    if not currency or not country_code:
+        return True
+    expected = _COUNTRY_EXPECTED_CURRENCIES.get(country_code.upper())
+    if not expected:
+        return True
+    return currency.upper() in expected
+
+
+def _detect_local_cue(before_text: str, after_text: str) -> str | None:
+    best_before: tuple[int, str] | None = None
+    for code, pat in _JURISDICTION_CUE_PATTERNS:
+        for m in pat.finditer(before_text):
+            end = m.end()
+            if best_before is None or end > best_before[0]:
+                best_before = (end, code)
+    if best_before is not None:
+        return best_before[1]
+    best_after: tuple[int, str] | None = None
+    for code, pat in _JURISDICTION_CUE_PATTERNS:
+        m = pat.search(after_text)
+        if m and (best_after is None or m.start() < best_after[0]):
+            best_after = (m.start(), code)
+    return best_after[1] if best_after is not None else None
+
+
+def _cue_matches_country(cue: str, target_cc: str) -> bool:
+    if cue == target_cc:
+        return True
+    if cue == "EU" and target_cc in _EUROZONE_CODES:
+        return True
+    return False
+
+
+_MIXED_CURRENCY_SPLIT_RE = re.compile(
+    r"(?i)^([^\n–—-]+?\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b)\s*(?:-|–|—|to)\s*(.+\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b.*)$"
+)
+
+
+def _extract_salary_from_text_candidates(
+    text: str,
+    target_cc: str | None,
+) -> list[tuple[int, int, str, str | None]]:
+    """Return scored `(score, position, normalized_text, currency)` salary candidates."""
+
+    if not text:
+        return []
+    cur_tok = r"(?:(?:USD|CAD|AUD|NZD|HKD|SGD|NTD|US|CA|AU|NZ|HK|NT|S|C|A)\$|[$£€¥]|\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b)"
+    suf_cur = r"(?:\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b|€|£)"
+    amt_tok = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?!\d)|\d{4,8}(?:\.\d{1,2})?|\d{1,3}(?:\.\d{1,2})?\s*[kK]|\d{2,3}(?:\.\d{1,2})?)(?!\d)"
+    sep = r"\s*(?:-|–|—|~|to)\s*"
+    period_sfx = r"(?:\s*(?:per\s*(?:year|yr|annum|month|mo|week|wk|day|hour|hr)|/\s*(?:yr|year|mo|month|wk|week|day|hr|hour)|annually|yearly|hourly|monthly|base\s+salary))?"
+    range_core = (
+        rf"(?:{cur_tok}\s*{amt_tok}(?:\s*\(?{suf_cur}\)?)?"
+        rf"(?:(?:{sep}(?:{cur_tok})?|\s+and\s+{cur_tok})\s*{amt_tok})?(?:\s*\(?{suf_cur}\)?)?"
+        rf"|{amt_tok}(?:\s*{suf_cur})?{sep}{amt_tok}\s*{suf_cur})"
+        rf"{period_sfx}"
+    )
+
+    label_re = re.compile(
+        r"(?i)\b(?:salary(?:\s+range|\s+band)?|compensation(?:\s+range)?|base\s+(?:salary|pay|annual\s+salary)|"
+        r"annual\s+(?:base\s+)?salary|pay\s+(?:range|band|scale)|hourly\s+(?:rate|pay|range)|"
+        r"individual\s+pay\s+is\s+determined|starting\s+(?:salary|pay))\b"
+    )
+    range_re = re.compile(rf"(?i)({range_core})")
+    country_line_re = re.compile(
+        rf"(?im)(?:^|\r?\n)\s*(?:US|U\.S\.|USA|United\s+States|SF|San\s+Francisco|NYC|New\s+York|California|"
+        rf"Canada|Ontario|UK|U\.K\.|United\s+Kingdom|London|Ireland|Dublin|EU|Europe|Germany|Berlin|France|Paris|"
+        rf"Netherlands|Amsterdam|Switzerland|Zurich|Australia|Sydney|Singapore|Japan|Tokyo)\s*(?::|-|–)?\s*({range_core})"
+    )
+
+    scored: list[tuple[int, int, str, str | None]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def collect(raw_match: str, pos: int, boost: int, guard_min: int) -> None:
+        pieces: list[tuple[str, int]] = []
+        mixed = _MIXED_CURRENCY_SPLIT_RE.match(raw_match.strip())
+        if mixed:
+            c1 = _detect_salary_currency_code(mixed.group(1))
+            c2 = _detect_salary_currency_code(mixed.group(2))
+            if c1 and c2 and c1 != c2:
+                pieces.append((mixed.group(1).strip(), 0))
+                pieces.append((mixed.group(2).strip(), max(0, raw_match.find(mixed.group(2).strip()))))
+        if not pieces:
+            pieces.append((raw_match.strip(), 0))
+
+        for piece, rel_off in pieces:
+            p = pos + rel_off
+            guard_ctx = text[max(guard_min, p - 45): p + len(piece) + 35]
+            if _NON_SALARY_SNIPPET_RE.search(guard_ctx):
+                continue
+            normalized = _normalize_compensation(piece, allow_bare_numeric=False)
+            if not normalized:
+                continue
+
+            raw_before = text[max(0, p - 140): p]
+            nl = max(raw_before.rfind("\n"), raw_before.rfind("\r"))
+            same_line = raw_before[nl + 1:] if nl >= 0 else raw_before
+            before_cue = same_line if same_line.strip() else raw_before[-80:]
+            clause_parts = re.split(r"(?i)(?:[.;]\s+|\band\s+between\b|\bor\s+between\b)", before_cue)
+            if len(clause_parts) > 1:
+                before_cue = clause_parts[-1]
+            raw_after = text[p + len(piece): p + len(piece) + 90]
+            after_cut = re.search(r"[\r\n.;]", raw_after)
+            after_cue = raw_after[:after_cut.start()] if after_cut else raw_after
+
+            cue = _detect_local_cue(before_cue, after_cue)
+            disambig_cc = cue if (cue and cue != "EU") else target_cc
+            cur = _detect_salary_currency_code(normalized, disambig_cc)
+            if not cur:
+                continue
+            key = (p // 8, f"{cur}|{normalized}")
+            if key in seen:
+                continue
+            seen.add(key)
+
+            score = boost
+            nums = re.findall(r"\d[\d,]*(?:\.\d+)?", normalized)
+            if len(nums) >= 2:
+                score += 60
+            if target_cc:
+                if _is_currency_compatible(cur, target_cc):
+                    score += 1000
+                else:
+                    score -= 400
+                if cue:
+                    score += 500 if _cue_matches_country(cue, target_cc) else -600
+            scored.append((score, p, normalized, cur))
+
+    for lm in label_re.finditer(text):
+        w_start = lm.end()
+        window = "\n".join(text[w_start: w_start + 800].splitlines()[:12])
+        for rm in range_re.finditer(window):
+            collect(rm.group(1), w_start + rm.start(1), 120, lm.start())
+
+    for cm in country_line_re.finditer(text):
+        collect(cm.group(1), cm.start(1), 110, cm.start())
+
+    for rm in range_re.finditer(text):
+        # Free-body fallback requires explicit pay period or range to stay noise-free.
+        candidate_str = rm.group(1)
+        if re.search(r"(?i)(?:per\s*(?:year|yr|annum|month|hour|hr)|/\s*(?:yr|year|mo|month|hr|hour)|annually|hourly|monthly)", candidate_str):
+            collect(candidate_str, rm.start(1), 80, max(0, rm.start(1) - 60))
+
+    return scored
+
+
+def _salary(
+    text: str,
+    payload: Mapping[str, Any],
+    *,
+    location: str | None = None,
+    country: str | None = None,
+) -> str | None:
+    target_cc = _resolve_target_country_code(country, location)
     explicit = _payload_value(
         payload,
         "compensation", "salary", "salaryRange", "salary_range", "baseSalary",
         "basePay", "payRange", "primaryLocationFullTimeSalaryRange",
     )
-    if explicit not in (None, "", []):
-        return _normalize_compensation(explicit, allow_bare_numeric=True)
-    number = r"(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)?\s*[$£€¥]?\s*[\d,]+(?:\.\d+)?"
-    value = rf"{number}(?:\s*(?:-|–|to)\s*{number})?(?:\s*(?:per\s+year|annually|per\s+hour|hourly|base\s+salary))?"
-    context_pattern = re.compile(
-        rf"(?i)\b(?:salary|compensation|base\s+(?:salary|pay)|pay\s+range|salary\s+range)\b[^.\n:]{{0,80}}[:\-]?\s*({value})"
+    normalized_explicit = (
+        _normalize_compensation(explicit, allow_bare_numeric=True)
+        if explicit not in (None, "", [])
+        else None
     )
-    for match in context_pattern.finditer(text):
-        normalized = _normalize_compensation(match.group(1).strip(), allow_bare_numeric=True)
-        if normalized:
-            return normalized
-    currency_pattern = re.compile(
-        rf"(?i)(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)\s*[$£€¥]?|[$£€¥])\s*[\d,]+(?:\.\d+)?"
-        rf"(?:\s*(?:-|–|to)\s*(?:(?:USD|US\$|HKD|SGD|GBP|EUR|AUD|CAD)\s*[$£€¥]?|[$£€¥])?\s*[\d,]+(?:\.\d+)?)?"
-        rf"(?:\s*(?:per\s+year|annually|per\s+hour|hourly))?"
-    )
-    for match in currency_pattern.finditer(text):
-        normalized = _normalize_compensation(match.group(0).strip())
-        if normalized:
-            return normalized
-    return None
+
+    if normalized_explicit:
+        if not target_cc:
+            return normalized_explicit
+        explicit_cur = _detect_salary_currency_code(normalized_explicit, target_cc)
+        if _is_currency_compatible(explicit_cur, target_cc):
+            return normalized_explicit
+        # Multi-country rescue: payload carries a foreign currency (e.g. UK GBP on
+        # a US posting or previously extracted Ireland EUR on a US Google posting).
+        # Prefer a local-country band from the JD if present.
+        candidates = _extract_salary_from_text_candidates(text, target_cc)
+        if candidates:
+            candidates.sort(key=lambda item: (-item[0], item[1]))
+            best_score, _, best_text, best_cur = candidates[0]
+            if best_cur and _is_currency_compatible(best_cur, target_cc) and best_score >= 800:
+                return best_text
+        return normalized_explicit
+
+    candidates = _extract_salary_from_text_candidates(text, target_cc)
+    if not candidates:
+        return None
+    if not target_cc:
+        labeled = [c for c in candidates if c[0] >= 120]
+        if labeled:
+            labeled.sort(key=lambda item: item[1])
+            return labeled[0][2]
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        return candidates[0][2]
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    return candidates[0][2]
 
 
-def extract_structured_fields(title: str, description: str | None,
-                              payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def extract_structured_fields(
+    title: str,
+    description: str | None,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    location: str | None = None,
+    country: str | None = None,
+) -> dict[str, Any]:
     """Return only explicit, reproducible structured fields from a job record."""
 
     raw_payload = payload or {}
@@ -953,9 +1310,13 @@ def extract_structured_fields(title: str, description: str | None,
             result["qualification"] = qualification
             result["qualifications"] = qualification
 
-    compensation = _salary(text, raw_payload)
+    compensation = _salary(text, raw_payload, location=location, country=country)
     if compensation:
         result["compensation"] = compensation
+        # If `_salary` rescued a country-compatible salary over a foreign-currency
+        # payload value, keep `salary_range` aligned with the rescued value.
+        if salary_range and compensation != salary_range:
+            result["salary_range"] = compensation
 
     # These pairs describe one public fact under different ATS/API names. Fill
     # the missing alias so downstream consumers do not mistake a schema alias

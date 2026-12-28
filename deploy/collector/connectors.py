@@ -5795,6 +5795,43 @@ class TeamtailorConnector(Connector):
         "OTHER": None,
     }
 
+    _ISO2_COUNTRY_NAMES = {
+        "AT": "Austria", "AU": "Australia", "BE": "Belgium", "BG": "Bulgaria",
+        "CA": "Canada", "CH": "Switzerland", "CY": "Cyprus", "CZ": "Czechia",
+        "DE": "Germany", "DK": "Denmark", "EE": "Estonia", "ES": "Spain",
+        "FI": "Finland", "FR": "France", "GB": "United Kingdom", "GR": "Greece",
+        "HK": "Hong Kong", "HR": "Croatia", "HU": "Hungary", "IE": "Ireland",
+        "IS": "Iceland", "IT": "Italy", "JP": "Japan", "KR": "South Korea",
+        "LT": "Lithuania", "LU": "Luxembourg", "LV": "Latvia", "ME": "Montenegro",
+        "MT": "Malta", "NL": "Netherlands", "NO": "Norway", "NZ": "New Zealand",
+        "PL": "Poland", "PT": "Portugal", "RO": "Romania", "SE": "Sweden",
+        "SG": "Singapore", "SI": "Slovenia", "SK": "Slovakia", "TW": "Taiwan",
+        "UK": "United Kingdom", "US": "United States",
+    }
+
+    @classmethod
+    def _extract_primary_country(cls, job_location: Any) -> str | None:
+        if not job_location:
+            return None
+        entries = job_location if isinstance(job_location, list) else [job_location]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            addr = entry.get("address") if isinstance(entry.get("address"), dict) else entry
+            if not isinstance(addr, dict):
+                continue
+            val = addr.get("addressCountry")
+            if isinstance(val, dict):
+                val = val.get("name") or val.get("value")
+            clean = str(val or "").strip()
+            if not clean:
+                continue
+            upper = clean.upper()
+            if upper in cls._ISO2_COUNTRY_NAMES:
+                return cls._ISO2_COUNTRY_NAMES[upper]
+            return clean
+        return None
+
     @staticmethod
     def _parse_locations(job_location: Any) -> tuple[str | None, list[str]]:
         if not job_location:
@@ -5849,6 +5886,7 @@ class TeamtailorConnector(Connector):
         url = str(item.get("url") or source_url).strip()
         description = _decode_official_html_text(jp.get("description") or item.get("content_html"))
         primary_loc, extra_locs = cls._parse_locations(jp.get("jobLocation"))
+        primary_country = cls._extract_primary_country(jp.get("jobLocation"))
         dept = None
         for cand in (jp.get("occupationalCategory"), item.get("department")):
             if isinstance(cand, str) and cand.strip():
@@ -5887,6 +5925,9 @@ class TeamtailorConnector(Connector):
             sources["salary_range"] = "official_payload"
         if primary_loc:
             sources["location"] = "official_payload"
+        if primary_country:
+            payload["official_country"] = primary_country
+            sources["country"] = "official_payload"
         if extra_locs:
             payload["additional_locations"] = extra_locs
             sources["additional_locations"] = "official_payload"
