@@ -255,3 +255,63 @@ export function inferEarlyCareerKindFromTitle(
   }
   return null;
 }
+
+// ------------------------------------------------------------------ U8-3 deterministic employment-kind recovery from title + JD
+
+const TITLE_PART_TIME_RE =
+  /\b(?:part[- ]?time|teilzeit|temps\s+partiel|deeltijd|deltid|tiempo\s+parcial|minijob|aushilfe|per\s+diem|prn)\b|パート|アルバイト/i;
+
+const TITLE_CONTRACT_RE =
+  /\b(?:contract(?:or)?|freelance(?:r)?|fixed[- ]?term|temporary|temp\b|cdd\b|befristet|interim|locum|seasonal|maternity\s+cover|parental\s+leave\s+cover|\d+[- ]?(?:month|mo)\s+(?:contract|ftc|fixed[- ]term))\b|契約社員|業務委託|派遣社員/i;
+
+const TITLE_FULL_TIME_RE =
+  /\b(?:full[- ]?time|vollzeit|temps\s+plein|cdi\b|unbefristet|permanent|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat)\b|正社員|정규직/i;
+
+const JD_BOTH_FT_PT_RE =
+  /\b(?:full[- ]?time\s*(?:\/|or|and|&)\s*part[- ]?time|part[- ]?time\s*(?:\/|or|and|&)\s*full[- ]?time|voll-?\s*(?:oder|und|\/)\s*teilzeit|teil-?\s*(?:oder|und|\/)\s*vollzeit)\b/i;
+
+const JD_EXPLICIT_INTERN_RE =
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:internship|intern\b|werkstudent\w*|praktikum|stage|alternance|apprentissage|co-?op|インターン)/i;
+
+const JD_EXPLICIT_CONTRACT_RE =
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:contract(?:or)?|fixed[- ]?term|temporary|cdd\b|befristet|freelance|contingent|契約社員|業務委託)|\b(?:this\s+is\s+a\s+(?:\d+[- ]?(?:month|year)\s+)?(?:fixed[- ]?term|contract|temporary|interim)\s+(?:position|role|contract|opportunity)|fixed[- ]?term\s+contract\b|contrat\s+[àa]\s+dur[ée]e\s+d[ée]termin[ée]e|\bcdd\b\s+de\s+\d+|befristeter\s+arbeitsvertrag)\b|雇用形態[：:\s]+(?:契約社員|業務委託|派遣)/i;
+
+const JD_EXPLICIT_PART_TIME_RE =
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:part[- ]?time|teilzeit|temps\s+partiel|deeltijd|deltid|パート|アルバイト)|\b(?:this\s+is\s+a\s+part[- ]?time\s+(?:position|role|opportunity)|in\s+teilzeit\b|poste\s+[àa]\s+temps\s+partiel)\b/i;
+
+const JD_EXPLICIT_FULL_TIME_RE =
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:full[- ]?time|permanent|regular|cdi\b|vollzeit|unbefristet|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat|正社員|정규직)|\b(?:this\s+is\s+a\s+(?:regular\s+)?full[- ]?time(?:\s+permanent)?\s+(?:position|role|opportunity|employment)|full[- ]?time,?\s+permanent\s+(?:position|role|contract)|permanent,?\s+full[- ]?time|in\s+vollzeit\b|unbefristet(?:er|e|es)?\s+(?:arbeitsvertrag|festanstellung|anstellung|stelle)|contrat\s+[àa]\s+dur[ée]e\s+ind[ée]termin[ée]e|\bposte\s+en\s+cdi\b|\ben\s+cdi\b|\bcontract\s*:\s*permanent\b|regular\s+full[- ]?time\s+employee|full[- ]?time\s+(?:position|role|employment|opportunity|basis|hours|schedule)|40\s+hours\s+per\s+week|38\.?5?\s+hours\s+per\s+week|37\.?5?\s+hours\s+per\s+week|35\s+hours\s+per\s+week|38\s+stunden\/woche|40\s+stunden\/woche)\b|雇用形態[：:\s]*正社員|【雇用形態】\s*正社員|正社員(?:（期間の定めなし）|\(無期\))?|정규직\s*채용/i;
+
+/**
+ * Deterministic zero-AI employment-kind inference for postings whose ATS feed
+ * reported `unknown` / `未知` (Stage U8-3).
+ *
+ * Inspects title first, then explicit employment-type declarations in the official JD.
+ * Never guesses when text mentions both full-time and part-time ambiguously.
+ */
+export function inferEmploymentKindFromText(
+  title: string | null | undefined,
+  description?: string | null,
+): Exclude<EmploymentKindCode, 'unknown'> | null {
+  const t = (title ?? '').trim();
+  if (t) {
+    const early = inferEarlyCareerKindFromTitle(t);
+    if (early) return early;
+    if (TITLE_PART_TIME_RE.test(t)) return '兼职';
+    if (TITLE_CONTRACT_RE.test(t)) return '合同';
+    if (TITLE_FULL_TIME_RE.test(t)) return '社招';
+  }
+
+  const desc = (description ?? '').trim();
+  if (!desc) return null;
+  const sample = desc.length > 5000 ? `${desc.slice(0, 3500)}\n${desc.slice(-1500)}` : desc;
+
+  if (JD_EXPLICIT_INTERN_RE.test(sample)) return '实习';
+  if (JD_EXPLICIT_CONTRACT_RE.test(sample)) return '合同';
+
+  const bothFtPt = JD_BOTH_FT_PT_RE.test(sample);
+  if (!bothFtPt && JD_EXPLICIT_PART_TIME_RE.test(sample)) return '兼职';
+  if (!bothFtPt && JD_EXPLICIT_FULL_TIME_RE.test(sample)) return '社招';
+
+  return null;
+}

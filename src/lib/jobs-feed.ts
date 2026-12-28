@@ -33,6 +33,7 @@ import {
   extractWorkplaceFromDescription,
 } from '@/lib/job-text-extractor';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { inferEmploymentKindFromText } from '@/lib/job-employment-kind';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
 import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 import {
@@ -735,7 +736,11 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       employmentSource = 'official_description';
     }
   }
-  const employmentCategory = inferJobType(item);
+  const rawEmploymentCategory = inferJobType(item);
+  const employmentCategory =
+    rawEmploymentCategory !== '未知'
+      ? rawEmploymentCategory
+      : (inferEmploymentKindFromText(title, description) ?? '未知');
   const experience = extractExperience(item);
   const rawLocationSource = sourceForField(item, 'official_location')
     || sourceForField(item, 'location')
@@ -857,7 +862,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     ).substring(0, 20) || null,
     direction: resolvedDirection.direction,
     audience: '留学生',
-    job_type: inferJobType(item).substring(0, 50),
+    job_type: employmentCategory.substring(0, 50),
     employment_category: employmentCategory.substring(0, 20),
     experience_min_years: experience.min,
     experience_max_years: experience.max,

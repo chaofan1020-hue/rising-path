@@ -17,6 +17,7 @@ import type { SalaryBenchmark } from '@/lib/salary-benchmark';
 import type { JobLinkCheckSummary } from '@/lib/job-link-verify';
 import type { UsVisaFourPieceProfile } from '@/lib/company-sponsorship-service';
 import type { DolWageIntelligence } from '@/lib/dol-wage-service';
+import type { IntlGovWageIntelligence } from '@/lib/intl-gov-wage-service';
 
 export type PostingFreshness = 'fresh_req' | 'active' | 'aging' | 'evergreen' | 'unknown';
 
@@ -73,11 +74,11 @@ export interface SalaryComparisonSignal {
   bandPosition: 'below_p25' | 'p25_p50' | 'p50_p75' | 'above_p75';
 }
 
-export type VisaThresholdProgram = 'uk_skilled_worker' | 'de_blue_card' | 'nl_hsm' | 'sg_ep';
+export type VisaThresholdProgram = 'uk_skilled_worker' | 'de_blue_card' | 'nl_hsm' | 'sg_ep' | 'fr_blue_card';
 export type VisaThresholdStatus = 'meets_standard' | 'meets_graduate' | 'below_standard';
 
 export interface VisaSalaryCheck {
-  countryCode: 'GB' | 'DE' | 'NL' | 'SG';
+  countryCode: 'GB' | 'DE' | 'NL' | 'SG' | 'FR';
   programKey: VisaThresholdProgram;
   policyYear: 2026;
   status: VisaThresholdStatus;
@@ -86,6 +87,33 @@ export interface VisaSalaryCheck {
   currency: string;
   period: 'year' | 'month';
   comparedAmount: number;
+  shortageOccupationEligible?: boolean;
+  sourceUrl: string;
+}
+
+export type JpEnglishStatus = 'english_ok_no_jp' | 'english_jd_no_jp_req' | 'jp_required';
+
+export interface JpEnglishSignal {
+  status: JpEnglishStatus;
+  jlptLevel: 'N1' | 'N2' | 'N3' | null;
+  evidenceQuote: string | null;
+}
+
+export type IntlVisaPathwayKey = 'de_blue_card' | 'fr_passeport_talent' | 'sg_ep_compass' | 'hk_iang_ttps_gep';
+export type HkLangSignal = 'cantonese_req' | 'mandarin_ok' | 'english_only';
+
+export interface IntlVisaPathwaySignal {
+  countryCode: 'DE' | 'FR' | 'SG' | 'HK';
+  pathwayKey: IntlVisaPathwayKey;
+  policyYear: 2026;
+  standardThreshold: number | null;
+  reducedThreshold: number | null;
+  currency: 'EUR' | 'SGD' | 'HKD' | null;
+  period: 'year' | 'month' | null;
+  shortageTrack: boolean;
+  finservTrack: boolean;
+  govMedianStatus: 'meets_standard' | 'meets_reduced' | 'below_standard' | null;
+  hkLangSignal: HkLangSignal | null;
   sourceUrl: string;
 }
 
@@ -146,6 +174,9 @@ export interface JobDetailIntelligence {
   hiringIntel: HiringIntelBrief;
   usVisaProfile?: UsVisaFourPieceProfile | null;
   dolWage?: DolWageIntelligence | null;
+  intlGovWage?: IntlGovWageIntelligence | null;
+  jpEnglishSignal?: JpEnglishSignal | null;
+  intlVisaPathway?: IntlVisaPathwaySignal | null;
 }
 
 /* ----------------------------------------------------- 1. Posting Freshness */
@@ -479,6 +510,7 @@ export function evaluateVisaSalaryThreshold(input: {
   if (cc === 'DE' && pub.currency === 'EUR') {
     const std = 50_700;
     const grad = 45_934;
+    const shortage = isDeShortageOccupation(input.direction, input.jobFunction);
     const status: VisaThresholdStatus =
       annualRef >= std ? 'meets_standard' : annualRef >= grad ? 'meets_graduate' : 'below_standard';
     return {
@@ -491,7 +523,27 @@ export function evaluateVisaSalaryThreshold(input: {
       currency: 'EUR',
       period: 'year',
       comparedAmount: annualRef,
+      shortageOccupationEligible: shortage,
       sourceUrl: 'https://www.make-it-in-germany.com/en/visa-residence/types/eu-blue-card',
+    };
+  }
+
+  if (cc === 'FR' && pub.currency === 'EUR') {
+    const std = 59_373;
+    const grad = 39_582;
+    const status: VisaThresholdStatus =
+      annualRef >= std ? 'meets_standard' : annualRef >= grad ? 'meets_graduate' : 'below_standard';
+    return {
+      countryCode: 'FR',
+      programKey: 'fr_blue_card',
+      policyYear: 2026,
+      status,
+      standardThreshold: std,
+      graduateThreshold: grad,
+      currency: 'EUR',
+      period: 'year',
+      comparedAmount: annualRef,
+      sourceUrl: 'https://www.service-public.fr/particuliers/vosdroits/F16922',
     };
   }
 
@@ -687,6 +739,232 @@ export function buildHiringIntelBrief(input: {
   };
 }
 
+/* ----------------------------------------------------- 7. JP English-Friendly & DE/FR/SG/HK Visa Pathways (U8-3) */
+
+function isDeShortageOccupation(direction?: string | null, jobFunction?: string | null): boolean {
+  const hay = `${direction ?? ''} ${jobFunction ?? ''}`.toLowerCase();
+  return /\b(?:sde|ml_ai|ml\/ai|data|engineering|healthcare|software|quant)\b/.test(hay);
+}
+
+function isSgFinservRole(direction?: string | null, jobFunction?: string | null): boolean {
+  const hay = `${direction ?? ''} ${jobFunction ?? ''}`.toLowerCase();
+  return /\b(?:finance|ibd|ibd_st|quant|risk|banking)\b/.test(hay);
+}
+
+function snippetAround(source: string, idx: number, len: number): string {
+  const start = Math.max(0, idx - 32);
+  const end = Math.min(source.length, idx + len + 48);
+  let raw = source.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (raw.length > 110) raw = raw.slice(0, 107).trimEnd() + '…';
+  return raw;
+}
+
+const JP_NO_JP_REQUIRED_RE =
+  /\b(?:no\s+japanese(?:\s+(?:language|skills?|proficiency|fluency))?\s+(?:is\s+|are\s+)?(?:required|needed|necessary)|japanese(?:\s+(?:language|skills?|proficiency|fluency))?\s+(?:is|are)\s+not\s+(?:required|needed|necessary|mandatory)|japanese(?:\s+(?:language|skills?|proficiency))?\s+(?:is\s+a\s+|is\s+)?(?:plus|bonus|preferred|nice\s+to\s+have|optional|advantage|not\s+a\s+must)|(?:working|company|office|team|official|internal|corporate)\s+language\s+(?:is|:)\s+english|english[- ]speaking\s+(?:team|workplace|environment|office|company)|business[- ]level\s+english\s*(?:\(|,|\band\b|;)\s*(?:no\s+japanese|japanese\s+(?:is\s+)?(?:not\s+required|a\s+plus|optional|preferred)))\b|日本語(?:力|スキル|能力)?(?:は)?(?:不要|不問|なくても可|求めません)|英語のみ(?:で可|でOK|の環境)|英語(?:が)?公用語/i;
+
+const JP_MANDATORY_RE =
+  /\b(?:(?:fluent|fluency|native(?:[- ]level)?|business[- ]level|professional\s+working\s+proficiency|strong|excellent|full\s+professional)\s+(?:in\s+)?(?:written\s+and\s+(?:spoken|verbal)\s+)?japanese|japanese\s+(?:fluency|proficiency|language)\s+(?:is\s+)?(?:required|mandatory|essential|a\s+must)|(?:required|mandatory|must\s+have)\s*[:\-]?\s*(?:business[- ]level|fluent|native)\s+japanese|jlpt\s*n[12]\b(?:\s*(?:or\s+(?:equivalent|above|higher)|required|certified|level))?|bilingual\s+in\s+(?:english\s+and\s+japanese|japanese\s+and\s+english))\b|日本語(?:力|スキル|能力)?(?:[：:\s]+)?(?:ビジネスレベル(?:以上)?|ネイティブ(?:レベル)?|必須|堪能|N1|N2)|(?:ビジネスレベル|ネイティブレベル|流暢な)(?:以上)?(?:の)?日本語|JLPT\s*N[12]|日本語での(?:業務|コミュニケーション)(?:が|に)(?:必須|支障がない)/i;
+
+const JP_JLPT_RE = /\bJLPT\s*(N[1-3])\b|日本語能力試験\s*(N[1-3])/i;
+
+/**
+ * Deterministic zero-AI Japan English-friendly hiring signal (Stage U8-3).
+ * Distinguishes:
+ *  - `english_ok_no_jp`: Employer explicitly states Japanese is not required / English workplace / JP is only a plus
+ *  - `english_jd_no_jp_req`: Full English JD (<5% Kana/Kanji) with zero Japanese fluency requirement stated
+ *  - `jp_required`: Explicitly requires JLPT N1/N2 / Business or Native Japanese, or predominantly Japanese JD
+ */
+export function extractJpEnglishSignal(
+  countryCode: string | null | undefined,
+  title: string | null | undefined,
+  description: string | null | undefined,
+): JpEnglishSignal | null {
+  if (String(countryCode ?? '').trim().toUpperCase() !== 'JP') return null;
+  const desc = String(description ?? '').trim();
+  const ttl = String(title ?? '').trim();
+  const combined = `${ttl}\n${desc}`.trim();
+  if (!combined) return null;
+
+  const jlptMatch = JP_JLPT_RE.exec(combined);
+  const jlptLevel = jlptMatch ? ((jlptMatch[1] || jlptMatch[2]).toUpperCase() as 'N1' | 'N2' | 'N3') : null;
+
+  const noJpMatch = JP_NO_JP_REQUIRED_RE.exec(combined);
+  const mandMatch = JP_MANDATORY_RE.exec(combined);
+
+  // Explicit "no Japanese required / English working environment / Japanese is a plus"
+  // wins unless there is a direct explicit N1/N2 or mandatory Japanese clause.
+  if (noJpMatch && !mandMatch) {
+    return {
+      status: 'english_ok_no_jp',
+      jlptLevel: null,
+      evidenceQuote: snippetAround(combined, noJpMatch.index, noJpMatch[0].length),
+    };
+  }
+
+  if (mandMatch) {
+    return {
+      status: 'jp_required',
+      jlptLevel: jlptLevel === 'N1' || jlptLevel === 'N2' ? jlptLevel : null,
+      evidenceQuote: snippetAround(combined, mandMatch.index, mandMatch[0].length),
+    };
+  }
+
+  // Script-composition check on the official JD body (zero guessing)
+  if (desc.length >= 160) {
+    const compact = desc.replace(/\s+/g, '');
+    const jpChars = (compact.match(/[\u3040-\u30ff\u4e00-\u9faf]/g) || []).length;
+    const latinChars = (compact.match(/[A-Za-z]/g) || []).length;
+    const jpRatio = compact.length > 0 ? jpChars / compact.length : 0;
+    const latinRatio = compact.length > 0 ? latinChars / compact.length : 0;
+
+    if (jpRatio < 0.05 && latinRatio >= 0.55) {
+      return {
+        status: 'english_jd_no_jp_req',
+        jlptLevel: null,
+        evidenceQuote: null,
+      };
+    }
+    if (jpRatio >= 0.2) {
+      return {
+        status: 'jp_required',
+        jlptLevel,
+        evidenceQuote: null,
+      };
+    }
+  }
+
+  return null;
+}
+
+const HK_CANTONESE_REQ_RE =
+  /\b(?:(?:fluent|proficiency|proficient|native|strong|excellent|good\s+command\s+of)\s+(?:in\s+)?(?:written\s+and\s+(?:spoken|verbal)\s+)?(?:english\s+and\s+)?cantonese|cantonese\s+(?:is\s+)?(?:required|essential|mandatory|a\s+must)|spoken\s+cantonese(?:\s+and\s+english)?\s+(?:is\s+)?(?:required|essential))\b|流利廣東話|流利粵語|粵語(?:必須|流利)/i;
+
+const HK_CANTONESE_PLUS_RE =
+  /\b(?:cantonese\s+(?:is\s+)?(?:a\s+)?(?:plus|advantage|preferred|bonus|nice\s+to\s+have|not\s+required)|no\s+cantonese\s+required)\b/i;
+
+const HK_MANDARIN_OK_RE =
+  /\b(?:mandarin|putonghua|chinese)\b|普通話|普通话|中文/i;
+
+function detectHkLangSignal(description: string | null | undefined): HkLangSignal | null {
+  const d = String(description ?? '').trim();
+  if (d.length < 100) return null;
+  if (HK_CANTONESE_REQ_RE.test(d) && !HK_CANTONESE_PLUS_RE.test(d)) {
+    return 'cantonese_req';
+  }
+  if (HK_MANDARIN_OK_RE.test(d)) {
+    return 'mandarin_ok';
+  }
+  if (/\benglish\b/i.test(d)) {
+    return 'english_only';
+  }
+  return null;
+}
+
+/**
+ * Deterministic 2026 international work-visa pathway brief for DE / FR / SG / HK
+ * (Stage U8-3). Surfaces statutory eligibility thresholds and compares against
+ * official government occupation medians when available in the same currency.
+ */
+export function buildIntlVisaPathway(input: {
+  countryCode?: string | null;
+  direction?: string | null;
+  jobFunction?: string | null;
+  description?: string | null;
+  intlGovWage?: IntlGovWageIntelligence | null;
+}): IntlVisaPathwaySignal | null {
+  const cc = String(input.countryCode ?? '').trim().toUpperCase();
+  const gov = input.intlGovWage;
+
+  if (cc === 'DE') {
+    const std = 50_700;
+    const red = 45_934;
+    const shortage = isDeShortageOccupation(input.direction, input.jobFunction);
+    let govMedianStatus: IntlVisaPathwaySignal['govMedianStatus'] = null;
+    if (gov && gov.currency === 'EUR' && gov.annualP50 > 0) {
+      govMedianStatus =
+        gov.annualP50 >= std
+          ? 'meets_standard'
+          : gov.annualP50 >= red
+            ? 'meets_reduced'
+            : 'below_standard';
+    }
+    return {
+      countryCode: 'DE',
+      pathwayKey: 'de_blue_card',
+      policyYear: 2026,
+      standardThreshold: std,
+      reducedThreshold: red,
+      currency: 'EUR',
+      period: 'year',
+      shortageTrack: shortage,
+      finservTrack: false,
+      govMedianStatus,
+      hkLangSignal: null,
+      sourceUrl: 'https://www.make-it-in-germany.com/en/visa-residence/types/eu-blue-card',
+    };
+  }
+
+  if (cc === 'FR') {
+    return {
+      countryCode: 'FR',
+      pathwayKey: 'fr_passeport_talent',
+      policyYear: 2026,
+      standardThreshold: 59_373,
+      reducedThreshold: 39_582,
+      currency: 'EUR',
+      period: 'year',
+      shortageTrack: false,
+      finservTrack: false,
+      govMedianStatus: null,
+      hkLangSignal: null,
+      sourceUrl: 'https://www.service-public.fr/particuliers/vosdroits/F16922',
+    };
+  }
+
+  if (cc === 'SG') {
+    const finserv = isSgFinservRole(input.direction, input.jobFunction);
+    const stdMonthly = finserv ? 6_200 : 5_600;
+    let govMedianStatus: IntlVisaPathwaySignal['govMedianStatus'] = null;
+    if (gov && gov.currency === 'SGD' && gov.annualP50 > 0) {
+      const govMonthly = Math.round(gov.annualP50 / 12);
+      govMedianStatus = govMonthly >= stdMonthly ? 'meets_standard' : 'below_standard';
+    }
+    return {
+      countryCode: 'SG',
+      pathwayKey: 'sg_ep_compass',
+      policyYear: 2026,
+      standardThreshold: stdMonthly,
+      reducedThreshold: null,
+      currency: 'SGD',
+      period: 'month',
+      shortageTrack: false,
+      finservTrack: finserv,
+      govMedianStatus,
+      hkLangSignal: null,
+      sourceUrl: 'https://www.mom.gov.sg/passes-and-permits/employment-pass/eligibility',
+    };
+  }
+
+  if (cc === 'HK') {
+    return {
+      countryCode: 'HK',
+      pathwayKey: 'hk_iang_ttps_gep',
+      policyYear: 2026,
+      standardThreshold: null,
+      reducedThreshold: null,
+      currency: 'HKD',
+      period: null,
+      shortageTrack: false,
+      finservTrack: false,
+      govMedianStatus: null,
+      hkLangSignal: detectHkLangSignal(input.description),
+      sourceUrl: 'https://www.immd.gov.hk/eng/services/visas/TTPS.html',
+    };
+  }
+
+  return null;
+}
+
 export function buildJobDetailIntelligence(params: {
   job: Record<string, unknown>;
   companyRow: Record<string, unknown> | null;
@@ -695,10 +973,11 @@ export function buildJobDetailIntelligence(params: {
   companyMomentum: CompanyHiringMomentum | null;
   usVisaProfile?: UsVisaFourPieceProfile | null;
   dolWage?: DolWageIntelligence | null;
+  intlGovWage?: IntlGovWageIntelligence | null;
   nowMs?: number;
 }): JobDetailIntelligence {
   const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
-  const { job, companyRow, salaryBenchmark, linkCheck, companyMomentum, usVisaProfile, dolWage, nowMs } = params;
+  const { job, companyRow, salaryBenchmark, linkCheck, companyMomentum, usVisaProfile, dolWage, intlGovWage, nowMs } = params;
 
   const posting = computePostingIntelligence(
     {
@@ -734,6 +1013,20 @@ export function buildJobDetailIntelligence(params: {
     countryCode: str(job.country_code),
   });
 
+  const jpEnglishSignal = extractJpEnglishSignal(
+    str(job.country_code),
+    str(job.title),
+    str(job.description),
+  );
+
+  const intlVisaPathway = buildIntlVisaPathway({
+    countryCode: str(job.country_code),
+    direction: str(job.direction),
+    jobFunction: str(job.job_function),
+    description: str(job.description),
+    intlGovWage: intlGovWage ?? null,
+  });
+
   return {
     posting,
     ats,
@@ -743,5 +1036,8 @@ export function buildJobDetailIntelligence(params: {
     hiringIntel,
     ...(usVisaProfile ? { usVisaProfile } : {}),
     ...(dolWage ? { dolWage } : {}),
+    ...(intlGovWage ? { intlGovWage } : {}),
+    ...(jpEnglishSignal ? { jpEnglishSignal } : {}),
+    ...(intlVisaPathway ? { intlVisaPathway } : {}),
   };
 }

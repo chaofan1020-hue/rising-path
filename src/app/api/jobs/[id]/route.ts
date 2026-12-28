@@ -29,6 +29,11 @@ import {
   loadDolWageIntelligence,
 } from '@/lib/dol-wage-service';
 import {
+  INTL_GOV_WAGE_COUNTRIES,
+  computePublishedVsGovP50Delta,
+  loadIntlGovWageIntelligence,
+} from '@/lib/intl-gov-wage-service';
+import {
   buildCompanyShowcaseProfile,
   extractJdAboutFallback,
 } from '@/lib/company-showcase';
@@ -372,14 +377,26 @@ export async function GET(
       typeof jobRow.company_id === 'number'
         ? jobRow.company_id
         : (typeof companyRow?.id === 'number' ? companyRow.id : null);
-    const isUsJob = (countryCode ?? '').trim().toUpperCase() === 'US';
-    const [companySponsorRecord, usVisaProfile, dolWageRaw] = await Promise.all([
+    const upperCc = (countryCode ?? '').trim().toUpperCase();
+    const isUsJob = upperCc === 'US';
+    const isIntlGovWageJob = INTL_GOV_WAGE_COUNTRIES.has(upperCc);
+    const [companySponsorRecord, usVisaProfile, dolWageRaw, intlGovWageRaw] = await Promise.all([
       Promise.resolve(lookupCompanySponsorship(sponsorIndex, resolvedCompanyId, company, countryCode)),
       Promise.resolve(isUsJob ? lookupCompanyUsVisaProfile(sponsorIndex, resolvedCompanyId, company) : null),
       isUsJob
         ? loadDolWageIntelligence(client, {
           country_code: countryCode,
           company_id: resolvedCompanyId,
+          direction_code: textOrNull(jobRow.direction_code),
+          direction: textOrNull(job.direction),
+          job_function: textOrNull(job.job_function),
+          region: textOrNull(job.region),
+          city: textOrNull(job.city),
+        })
+        : Promise.resolve(null),
+      isIntlGovWageJob
+        ? loadIntlGovWageIntelligence(client, {
+          country_code: countryCode,
           direction_code: textOrNull(jobRow.direction_code),
           direction: textOrNull(job.direction),
           job_function: textOrNull(job.job_function),
@@ -413,6 +430,7 @@ export async function GET(
         : null,
       usVisaProfile,
       dolWage: dolWageRaw,
+      intlGovWage: intlGovWageRaw,
     });
     if (intelligence.dolWage && intelligence.compensation.published?.currency === 'USD') {
       intelligence.dolWage = {
@@ -420,6 +438,19 @@ export async function GET(
         publishedVsDolLevel: evaluatePublishedSalaryVsDolLevels(
           intelligence.compensation.published.annualMid,
           intelligence.dolWage,
+        ),
+      };
+    }
+    if (intelligence.intlGovWage && intelligence.compensation.published) {
+      intelligence.intlGovWage = {
+        ...intelligence.intlGovWage,
+        publishedDeltaPctVsP50: computePublishedVsGovP50Delta(
+          intelligence.compensation.published.annualMid,
+          intelligence.compensation.published.currency,
+          {
+            annual_p50: intelligence.intlGovWage.annualP50,
+            currency: intelligence.intlGovWage.currency,
+          },
         ),
       };
     }
