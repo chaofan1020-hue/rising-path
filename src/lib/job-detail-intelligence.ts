@@ -12,6 +12,10 @@
  */
 
 import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
+import {
+  isCurrencyCompatibleWithCountry,
+  primaryCurrencyForCountry,
+} from '@/lib/salary-currency';
 import { isMarqueeSTierBrand } from '@/lib/company-quality-tier';
 import type { SalaryBenchmark } from '@/lib/salary-benchmark';
 import type { JobLinkCheckSummary } from '@/lib/job-link-verify';
@@ -67,6 +71,10 @@ export interface PublishedSalarySnapshot {
   annualMin: number;
   annualMax: number;
   annualMid: number;
+  /** True when the published currency belongs to another country in a multi-region JD. */
+  isNonLocalCurrency?: boolean;
+  /** Expected primary currency of the job's country when `isNonLocalCurrency` is true. */
+  expectedLocalCurrency?: string | null;
 }
 
 export interface SalaryComparisonSignal {
@@ -603,7 +611,10 @@ export function buildCompensationIntelligence(input: {
 }): CompensationIntelligence {
   let published: PublishedSalarySnapshot | null = null;
   if (input.salary_range && input.salary_range.trim()) {
-    const { parsed } = parseSalaryRangeDetailed(input.salary_range, { inferHourly: true });
+    const { parsed } = parseSalaryRangeDetailed(input.salary_range, {
+      inferHourly: true,
+      countryCode: input.country_code,
+    });
     if (parsed && parsed.currency && (parsed.annualMin != null || parsed.annualMax != null)) {
       const min = parsed.min ?? parsed.max ?? 0;
       const max = parsed.max ?? parsed.min ?? min;
@@ -612,15 +623,21 @@ export function buildCompensationIntelligence(input: {
       if (annualMin > 0 && annualMax >= annualMin) {
         const interval =
           parsed.period === 'hour' ? 'hour' : parsed.period === 'month' ? 'month' : 'year';
+        const currency = parsed.currency.toUpperCase();
+        const isNonLocalCurrency = !isCurrencyCompatibleWithCountry(currency, input.country_code);
+        const expectedLocalCurrency = isNonLocalCurrency
+          ? primaryCurrencyForCountry(input.country_code)
+          : null;
         published = {
           min,
           max,
           mid: Math.round((min + max) / 2),
-          currency: parsed.currency.toUpperCase(),
+          currency,
           interval,
           annualMin,
           annualMax,
           annualMid: Math.round((annualMin + annualMax) / 2),
+          ...(isNonLocalCurrency ? { isNonLocalCurrency: true, expectedLocalCurrency } : {}),
         };
       }
     }
@@ -630,6 +647,7 @@ export function buildCompensationIntelligence(input: {
   const bench = input.salaryBenchmark;
   if (
     published
+    && !published.isNonLocalCurrency
     && bench
     && bench.p50 > 0
     && published.currency === String(bench.currency || '').toUpperCase()
@@ -643,12 +661,14 @@ export function buildCompensationIntelligence(input: {
     comparison = { deltaPctVsP50, bandPosition };
   }
 
-  const visaSalaryCheck = evaluateVisaSalaryThreshold({
-    countryCode: input.country_code,
-    published,
-    direction: input.direction,
-    jobFunction: input.job_function,
-  });
+  const visaSalaryCheck = published?.isNonLocalCurrency
+    ? null
+    : evaluateVisaSalaryThreshold({
+      countryCode: input.country_code,
+      published,
+      direction: input.direction,
+      jobFunction: input.job_function,
+    });
 
   return {
     published,

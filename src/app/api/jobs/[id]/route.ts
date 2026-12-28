@@ -432,7 +432,11 @@ export async function GET(
       dolWage: dolWageRaw,
       intlGovWage: intlGovWageRaw,
     });
-    if (intelligence.dolWage && intelligence.compensation.published?.currency === 'USD') {
+    if (
+      intelligence.dolWage
+      && intelligence.compensation.published?.currency === 'USD'
+      && !intelligence.compensation.published?.isNonLocalCurrency
+    ) {
       intelligence.dolWage = {
         ...intelligence.dolWage,
         publishedVsDolLevel: evaluatePublishedSalaryVsDolLevels(
@@ -441,7 +445,11 @@ export async function GET(
         ),
       };
     }
-    if (intelligence.intlGovWage && intelligence.compensation.published) {
+    if (
+      intelligence.intlGovWage
+      && intelligence.compensation.published
+      && !intelligence.compensation.published.isNonLocalCurrency
+    ) {
       intelligence.intlGovWage = {
         ...intelligence.intlGovWage,
         publishedDeltaPctVsP50: computePublishedVsGovP50Delta(

@@ -21,10 +21,11 @@
  */
 
 import {
-  parseSalaryRange,
   titleCaseSkill,
   type CardJobInput,
 } from './job-card';
+import { parseSalaryRangeDetailed } from './salary-parse';
+import { isCurrencyCompatibleWithCountry } from './salary-currency';
 import {
   resolveEmploymentKindForDisplay,
   type EmploymentKindCode,
@@ -272,13 +273,56 @@ export function readSeniority(
 
 /* ------------------------------------------------------------------ salary */
 
-export function readSalaryView(raw: string | null | undefined): SalaryView | null {
-  const parsed = parseSalaryRange(raw);
-  return parsed ?? null;
+export interface ReadSalaryViewOptions {
+  countryCode?: string | null;
+  /** When true, returns null if the resolved currency does not belong to `countryCode`. */
+  hideNonLocalCurrency?: boolean;
+}
+
+export function readSalaryView(
+  raw: string | null | undefined,
+  options: ReadSalaryViewOptions = {},
+): SalaryView | null {
+  const { parsed } = parseSalaryRangeDetailed(raw, {
+    inferHourly: true,
+    countryCode: options.countryCode,
+  });
+  if (!parsed || parsed.min == null) return null;
+  const currency = (parsed.currency ?? 'USD').toUpperCase();
+  if (
+    options.hideNonLocalCurrency
+    && options.countryCode
+    && !isCurrencyCompatibleWithCountry(currency, options.countryCode)
+  ) {
+    return null;
+  }
+  const interval: SalaryInterval =
+    parsed.period === 'hour' ? 'hour' : parsed.period === 'month' ? 'month' : 'year';
+  const lo = parsed.min;
+  const hi = parsed.max != null && parsed.max > lo ? parsed.max : null;
+  return {
+    min: lo,
+    max: hi,
+    currency,
+    interval,
+  };
 }
 
 const CURRENCY_SYMBOL: Record<string, string> = {
-  USD: '$', EUR: '€', GBP: '£', SGD: 'S$', HKD: 'HK$', AUD: 'A$', CAD: 'C$', CNY: '¥', RMB: '¥', JPY: '¥',
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  SGD: 'S$',
+  HKD: 'HK$',
+  AUD: 'A$',
+  CAD: 'CA$',
+  NZD: 'NZ$',
+  TWD: 'NT$',
+  CHF: 'CHF ',
+  CNY: '¥',
+  RMB: '¥',
+  JPY: '¥',
+  KRW: '₩',
 };
 
 function compactAmount(value: number, interval: SalaryInterval): string {
@@ -702,7 +746,10 @@ export function buildJobCardV2(job: JobCardV2Input): JobCardV2Model {
     job.employment_type,
     job.employment_category,
   );
-  const salary = readSalaryView(job.salary_range);
+  const salary = readSalaryView(job.salary_range, {
+    countryCode: job.country_code,
+    hideNonLocalCurrency: true,
+  });
   const id = job.id === null || job.id === undefined ? '' : String(job.id);
 
   return {

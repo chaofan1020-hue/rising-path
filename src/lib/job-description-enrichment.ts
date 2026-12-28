@@ -188,6 +188,8 @@ export function mergeDescriptionEvidence(
 export interface ExistingJobFieldsForPatch {
   title?: string | null;
   company?: string | null;
+  region?: string | null;
+  country_code?: string | null;
   salary_range?: string | null;
   experience_min_years?: number | null;
   experience_max_years?: number | null;
@@ -230,7 +232,12 @@ export function descriptionPatch(input: {
   };
 
   if (input.existingRow) {
-    const extracted = extractFieldsFromDescription(input.text, input.existingRow.title);
+    const extracted = extractFieldsFromDescription(
+      input.text,
+      input.existingRow.title,
+      input.existingRow.region,
+      input.existingRow.country_code,
+    );
     const fields = evidence.fields as Record<string, unknown>;
     const descEvidenceEntry = {
       status: 'verified',
@@ -252,6 +259,7 @@ export function descriptionPatch(input: {
       patch.salary_annual_max = parsed.annualMax;
       patch.salary_period_guessed = parsed.periodGuessed;
       patch.salary_period_inferred = parsed.periodInferred;
+      patch.salary_currency_inferred = Boolean(parsed.currencyInferred);
       fields.salary = descEvidenceEntry;
     }
 

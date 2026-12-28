@@ -38,6 +38,14 @@ import {
   type AmountEntry,
   type SalaryPeriod,
 } from './salary-parse-bands';
+import {
+  isCurrencyCompatibleWithCountry,
+  minExplicitAnnualForCurrency,
+  minGuessedAnnualForCurrency,
+  minHourlyForCurrency,
+  normalizeCountryCode,
+  resolveCurrencyForCountry,
+} from './salary-currency';
 
 export type { SalaryPeriod };
 
@@ -64,12 +72,21 @@ export interface SalaryParseOptions {
    * default: guessing wrong multiplies the figure by 2080.
    */
   inferHourly?: boolean;
+  /**
+   * Optional ISO-2 country code (e.g. `US`, `CA`, `GB`, `JP`). When supplied:
+   *  - Multi-band `;` strings prefer the band matching this country's local currency.
+   *  - Bare `$` and bare `¥` disambiguate to the country's local currency (`CA->CAD`,
+   *    `AU->AUD`, `SG->SGD`, `NZ->NZD`, `HK->HKD`, `TW->TWD`, `JP->JPY`).
+   */
+  countryCode?: string | null;
 }
 
 export interface ParsedSalary {
   min: number | null;
   max: number | null;
   currency: string | null;
+  /** True when bare `$`/`¥` was resolved to a non-default local currency via `countryCode`. */
+  currencyInferred?: boolean;
   period: SalaryPeriod | null;
   /** True when the period was not stated and `year` was assumed. */
   periodGuessed: boolean;
@@ -78,11 +95,11 @@ export interface ParsedSalary {
   /** Numbers normalised to per-year; null when the period is unknown. */
   annualMin: number | null;
   annualMax: number | null;
-  /** Source listed several `;`-separated bands; only the first one is used. */
+  /** Source listed several `;`-separated bands; only the chosen one is used. */
   multiBand?: boolean;
   /** How many bands the source listed (>= 2 whenever `multiBand` is true). */
   bandCount?: number;
-  /** The first band failed to parse and a later band was used instead. */
+  /** A later band was used instead of band 1 (fallback or country-currency match). */
   fallbackBand?: boolean;
 }
 
@@ -121,6 +138,9 @@ const CURRENCY_MAX_ANNUAL: Record<string, number> = {
   NOK: 15_000_000,
   DKK: 15_000_000,
   PLN: 10_000_000,
+  CZK: 50_000_000,
+  HUF: 500_000_000,
+  RON: 10_000_000,
 };
 
 function maxAnnualForCurrency(currency: string | null): number {
@@ -144,7 +164,12 @@ function looksTruncated(text: string, entries: AmountEntry[]): boolean {
   if (/^0{2,}/.test(entries[0].literal)) return true;
   if (entries.length !== 2) return false;
   if (!/\d\s*(?:-|~|to)\s*[$€£¥]?\s*\d/i.test(text)) return false;
-  return entries[0].value > entries[1].value;
+  if (entries[0].value > entries[1].value) return true;
+  // Asymmetric leading-digit truncation ("0.70 to $28.00", "1.20 to $59.16",
+  // "5.13 - $53.69", "9 to $115,680", "$1 to $250,000", "$100.00 to $117.000"):
+  // no genuine pay range has max >= 10x min.
+  if (entries[0].value > 0 && entries[1].value / entries[0].value >= 10) return true;
+  return false;
 }
 
 /** R4: `$90-120M` is a company's revenue, not a salary. */
@@ -163,14 +188,32 @@ function parseSingleRange(
 ): SalaryParseResult {
   const entries = extractEntries(text);
   if (entries.length === 0) return { parsed: null, refusal: 'no_amount' };
-  if (looksTruncated(text, entries)) return { parsed: null, refusal: 'truncated' };
   if (looksLikeBudget(entries)) return { parsed: null, refusal: 'budget' };
+  if (looksTruncated(text, entries)) return { parsed: null, refusal: 'truncated' };
 
   const periods = detectPeriods(text);
   if (periods.length >= 2) return { parsed: null, refusal: 'ambiguous_period' };
 
-  const currency = detectCurrency(text) ?? detectCurrency(context);
+  const detectedCurrency = detectCurrency(text) ?? detectCurrency(context);
+  const currencySourceText = detectCurrency(text) ? text : context;
+  const resolvedCurrency = resolveCurrencyForCountry(
+    detectedCurrency,
+    currencySourceText,
+    options.countryCode,
+  );
+  const currency = resolvedCurrency.currency;
+  const currencyInferred = resolvedCurrency.inferred;
   const period = periods[0] ?? (context === text ? null : detectPeriod(context));
+
+  // Bare calendar years in non-salary prose ("Competitive salary, reviewed in 2026")
+  // have no currency and no pay period — reject them explicitly.
+  if (
+    !currency
+    && period === null
+    && entries.every((entry) => !entry.suffixed && Number.isInteger(entry.value) && entry.value >= 1900 && entry.value <= 2100)
+  ) {
+    return { parsed: null, refusal: 'no_amount' };
+  }
 
   const assumed: SalaryPeriod = period ?? 'year';
   const maxAnnual = maxAnnualForCurrency(currency);
@@ -185,6 +228,11 @@ function parseSingleRange(
   const min = Math.min(...plausible);
   const max = Math.max(...plausible);
 
+  // Guard extreme placeholder / truncated ranges on structured `min: 1; max: 250000` forms too.
+  if (min > 0 && max / min >= 10) {
+    return { parsed: null, refusal: 'truncated' };
+  }
+
   // "Level 4", "Grade 12", "Shift 2": a bare small number with no stated period
   // is an identifier, not pay. Rejecting it here keeps junk out of the index.
   //
@@ -193,7 +241,8 @@ function parseSingleRange(
   if (period === null && max < 1_000) {
     const explicitCurrency = EXPLICIT_CURRENCY.test(text) || EXPLICIT_CURRENCY.test(context);
     const hasDecimal = entries.some((entry) => !Number.isInteger(entry.value));
-    const hourlyShaped = max <= HOURLY_CEILING && max >= HOURLY_FLOOR;
+    const hourlyFloor = Math.max(HOURLY_FLOOR, minHourlyForCurrency(currency));
+    const hourlyShaped = max <= HOURLY_CEILING && min >= hourlyFloor;
     const allowed =
       explicitCurrency && hasDecimal ? hourlyShaped : options.inferHourly === true && hourlyShaped;
     if (!allowed) return { parsed: null, refusal: 'unstated_period' };
@@ -202,6 +251,7 @@ function parseSingleRange(
         min,
         max,
         currency,
+        ...(currencyInferred ? { currencyInferred: true } : {}),
         period: 'hour',
         periodGuessed: false,
         periodInferred: true,
@@ -212,15 +262,30 @@ function parseSingleRange(
     };
   }
 
+  // Guard truncated / sub-legal hourly rates ("0.70 to $28.00 per hour", "$3.95/hr").
+  if (period === 'hour' && min < minHourlyForCurrency(currency)) {
+    return { parsed: null, refusal: 'out_of_range' };
+  }
+
   const annualMin = Math.round(min * PERIOD_TO_ANNUAL[assumed]);
   const annualMax = Math.round(max * PERIOD_TO_ANNUAL[assumed]);
   if (annualMax > maxAnnual) return { parsed: null, refusal: 'out_of_range' };
+
+  // Guard annual stipends/allowances ("€1,000 annually", "USD 2,000 per year") and
+  // corrupt ATS entries ("min: 20; max: 30; interval: per-year-salary").
+  if (period === 'year' && annualMax < minExplicitAnnualForCurrency(currency)) {
+    return { parsed: null, refusal: 'out_of_range' };
+  }
+  if (period === null && annualMax < minGuessedAnnualForCurrency(currency)) {
+    return { parsed: null, refusal: 'out_of_range' };
+  }
 
   return {
     parsed: {
       min,
       max,
       currency,
+      ...(currencyInferred ? { currencyInferred: true } : {}),
       period,
       periodGuessed: period === null,
       periodInferred: false,
@@ -243,23 +308,46 @@ export function parseSalaryRangeDetailed(
   const bands = splitBands(text);
   if (!bands) return parseSingleRange(text, options, text);
 
-  // R2: the first band is the primary answer. Falling through to a later band is
-  // allowed but recorded, so "we used band 2" is never silent.
+  // R2 + U8-5: when a job lists multiple currency bands (`€135,260 - €163,904; $193,150 - $234,057`)
+  // and `countryCode` is known, prefer the first valid band whose currency matches the job's country.
+  // Otherwise fall back to the first valid band (preserving existing R2 semantics).
+  const cc = normalizeCountryCode(options.countryCode);
   let firstRefusal: SalaryRefusal | null = null;
+  let firstValid: { parsed: ParsedSalary; index: number } | null = null;
+
   for (let index = 0; index < bands.length; index += 1) {
-    const result = parseSingleRange(bands[index], options, text);
+    // Parse each band using its own currency first (never inheriting band 0's EUR onto band 1's USD).
+    const bandContext = detectCurrency(bands[index]) ? bands[index] : text;
+    const result = parseSingleRange(bands[index], options, bandContext);
     if (result.parsed) {
-      return {
-        parsed: {
-          ...result.parsed,
-          multiBand: true,
-          bandCount: bands.length,
-          ...(index > 0 ? { fallbackBand: true } : {}),
-        },
-        refusal: null,
-      };
+      if (!firstValid) firstValid = { parsed: result.parsed, index };
+      if (cc && isCurrencyCompatibleWithCountry(result.parsed.currency, cc)) {
+        return {
+          parsed: {
+            ...result.parsed,
+            multiBand: true,
+            bandCount: bands.length,
+            ...(index > 0 ? { fallbackBand: true } : {}),
+          },
+          refusal: null,
+        };
+      }
+      if (!cc) break;
+    } else {
+      firstRefusal = firstRefusal ?? result.refusal;
     }
-    firstRefusal = firstRefusal ?? result.refusal;
+  }
+
+  if (firstValid) {
+    return {
+      parsed: {
+        ...firstValid.parsed,
+        multiBand: true,
+        bandCount: bands.length,
+        ...(firstValid.index > 0 ? { fallbackBand: true } : {}),
+      },
+      refusal: null,
+    };
   }
   return { parsed: null, refusal: firstRefusal ?? 'no_amount' };
 }

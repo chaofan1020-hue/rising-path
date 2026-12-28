@@ -14,13 +14,13 @@ export type SalaryPeriod = 'year' | 'month' | 'biweek' | 'week' | 'day' | 'hour'
  * either hourly or a short yearly range, while "USD 27 - USD 48.8" is the usual
  * hourly-with-decimals writing.
  */
-export const EXPLICIT_CURRENCY = /\b(?:USD|EUR|GBP|CAD|AUD|SGD|HKD|NZD|CHF|SEK|NOK|DKK|PLN|TWD|CNY|RMB|JPY|KRW|INR)\b/i;
+export const EXPLICIT_CURRENCY = /\b(?:USD|EUR|GBP|CAD|AUD|SGD|HKD|NZD|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|CNY|RMB|JPY|KRW|INR)\b/i;
 
 const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
   [/\bHKD?\$|\bHK\$|港币|港元/i, 'HKD'],
   [/\bSGD?\$|\bS\$|新币|新加坡元/i, 'SGD'],
-  [/\bCAD?\$|\bC\$|加币|加元/i, 'CAD'],
-  [/\bAUD?\$|\bA\$|澳币|澳元/i, 'AUD'],
+  [/\bCAD?\$|\bCA\$|\bC\$|加币|加元/i, 'CAD'],
+  [/\bAUD?\$|\bAU\$|\bA\$|澳币|澳元/i, 'AUD'],
   [/\bNZD?\$|\bNZ\$/i, 'NZD'],
   [/\bNTD?\$|\bNT\$|\bTWD\b|新台幣|新台币/i, 'TWD'],
   [/\bCHF\b/i, 'CHF'],
@@ -28,12 +28,15 @@ const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
   [/\bNOK\b/i, 'NOK'],
   [/\bDKK\b/i, 'DKK'],
   [/\bPLN\b|zł/i, 'PLN'],
+  [/\bCZK\b/i, 'CZK'],
+  [/\bHUF\b/i, 'HUF'],
+  [/\bRON\b/i, 'RON'],
   [/\bSGD\b/i, 'SGD'],
   [/\bHKD\b/i, 'HKD'],
   [/\bCAD\b/i, 'CAD'],
   [/\bAUD\b/i, 'AUD'],
   [/\bNZD\b/i, 'NZD'],
-  [/\bUSD?\b|美元|美金/i, 'USD'],
+  [/\bUSD?\b|US\$|美元|美金/i, 'USD'],
   [/\bEUR?\b|欧元/i, 'EUR'],
   [/\bGBP?\b|英镑|英鎊/i, 'GBP'],
   [/円|日元|日圓/i, 'JPY'],
@@ -49,13 +52,16 @@ const CURRENCY_SYMBOLS: Array<[RegExp, string]> = [
   [/\$/, 'USD'],
 ];
 
+// NOTE: `/` is non-word (`\W`), so putting `\b` before `/` fails whenever a space
+// precedes the slash (e.g. "EUR 2,500 - 2,568 / month", "CAD 21 - 23 / hour").
+// Always separate `\/\s*` from `\b(?:per|an|a)\s+`.
 const PERIOD_PATTERNS: Array<[RegExp, SalaryPeriod]> = [
-  [/\b(?:per|an|a|\/)\s*(?:hour|hr|h)\b|hourly|\/hr\b|时薪|時薪|小时|小時/i, 'hour'],
-  [/\b(?:per|a|\/)\s*(?:month|mo)\b|monthly|\/mo\b|月薪|每月/i, 'month'],
+  [/(?:\b(?:per|an|a)\s+|\/\s*)(?:hour|hr|h)\b|hourly|时薪|時薪|小时|小時/i, 'hour'],
+  [/(?:\b(?:per|a)\s+|\/\s*)(?:month|mo)\b|monthly|月薪|每月/i, 'month'],
   [/\bbi\s*week|biweekly|fortnight/i, 'biweek'],
-  [/\b(?:per|a|\/)\s*week\b|weekly|周薪/i, 'week'],
-  [/\b(?:per|a|\/)\s*day\b|daily|日薪/i, 'day'],
-  [/\b(?:per|an|a|\/)\s*(?:year|yr|annum)\b|annual|yearly|年薪|每年|年/i, 'year'],
+  [/(?:\b(?:per|a)\s+|\/\s*)(?:week|wk)\b|weekly|周薪/i, 'week'],
+  [/(?:\b(?:per|a)\s+|\/\s*)day\b|daily|日薪/i, 'day'],
+  [/(?:\b(?:per|an|a)\s+|\/\s*)(?:year|yr|annum)\b|p\.?a\.?\b|annual(?:ly)?|yearly|年薪|每年|年/i, 'year'],
 ];
 
 export interface AmountEntry {

@@ -111,21 +111,14 @@ interface Row {
 }
 
 function toPayload(row: Row, options: { inferHourly: boolean; inferCurrency: boolean }) {
-  const parsed = parseSalaryRange(row.salary_range, { inferHourly: options.inferHourly });
+  const parsed = parseSalaryRange(row.salary_range, {
+    inferHourly: options.inferHourly,
+    countryCode: options.inferCurrency ? row.country_code : undefined,
+  });
   if (!parsed) return null;
 
-  let currency = parsed.currency;
-  let currencyInferred = false;
-  if (options.inferCurrency && currency === 'USD') {
-    // "USD" here may be the default for a bare "$"; only override when the string
-    // carried no currency code and the country disagrees with the assumption.
-    const stated = /\b(?:USD|CAD|SGD|AUD|HKD|NZD)\b/i.test(row.salary_range ?? '');
-    const byCountry = row.country_code ? COUNTRY_CURRENCY[row.country_code] : undefined;
-    if (!stated && byCountry && byCountry !== 'USD') {
-      currency = byCountry;
-      currencyInferred = true;
-    }
-  }
+  const currency = parsed.currency;
+  const currencyInferred = Boolean(parsed.currencyInferred);
 
   return {
     id: row.id,

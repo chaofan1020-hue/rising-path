@@ -1,6 +1,19 @@
 import { parseExperience, type ParsedExperience } from '@/lib/job-connectors/utils';
 import { hasConflictingWorkplaceModes, isGenericNoiseSkill } from '@/lib/job-jd-cleaner';
 import { parseSalaryRangeDetailed, type ParsedSalary } from '@/lib/salary-parse';
+import {
+  detectLocalJurisdictionCue,
+  doesCueMatchCountry,
+  hasExplicitCurrencyMarker,
+  inferCountryCodeFromLocation,
+  isCurrencyCompatibleWithCountry,
+  normalizeCountryCode,
+} from '@/lib/salary-currency';
+
+export interface SalaryExtractionOptions {
+  countryCode?: string | null;
+  region?: string | null;
+}
 
 export interface ExtractedSalary {
   rawText: string;
@@ -15,22 +28,22 @@ export interface ExtractedJobFields {
   skills: string[];
 }
 
-const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+(?:base\s+)?salary|annual\s+base|pay\s+range|pay\s+band|salary\s+band|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay|starting\s+(?:salary|pay)|us\s+remote\s+range|salary\s+for\s+this\s+(?:role|position)|pay\s+for\s+this\s+(?:role|position)|salary\s+is|salary\s+of)\b|\b(?:salary|compensation)\s*[:：]/gi;
+const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+(?:base\s+)?salary|base\s+annual\s+salary|annual\s+base|pay\s+range|pay\s+band|salary\s+band|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay|starting\s+(?:salary|pay)|us\s+remote\s+range|individual\s+pay\s+is\s+determined|salary\s+for\s+this\s+(?:role|position)|pay\s+for\s+this\s+(?:role|position)|salary\s+is|salary\s+of)\b|\b(?:salary|compensation)\s*[:：]/gi;
 
-const CURRENCY_TOKEN = '(?:US\\$|CA\\$|AU\\$|NZ\\$|HK\\$|NT\\$|S\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b)';
-const SUFFIX_CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b|€|£)';
+const CURRENCY_TOKEN = '(?:(?:USD|CAD|AUD|NZD|HKD|SGD|NTD|US|CA|AU|NZ|HK|NT|S|C|A)\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b)';
+const SUFFIX_CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b|€|£)';
 const AMOUNT_TOKEN = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{3})+(?!\\d)|\\d{4,8}(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{1,2})?\\s*[kK]|\\d{2,3}(?:\\.\\d{1,2})?)(?!\\d)';
 const RANGE_SEP = '\\s*(?:-|–|—|~|to)\\s*';
 const PERIOD_SUFFIX = '(?:(?:\\s*(?:per\\s*(?:year|yr|annum|month|mo|week|wk|day|hour|hr)|\\/\\s*(?:yr|year|mo|month|wk|week|day|hr|hour)|a\\s+year|an\\s+hour))|(?:(?:\\s*[-–—]\\s*|\\s+)(?:hourly|annually|yearly|monthly|weekly|daily)))?';
 const EXPLICIT_PERIOD_ONLY = '(?:\\s*(?:per\\s*(?:year|annum|month|hour)|\\/\\s*(?:yr|year|mo|month|hr|hour)|annually|per\\s+annum|an\\s+hour))';
 
-const PREFIX_SALARY_CORE = `${CURRENCY_TOKEN}\\s*(?:${AMOUNT_TOKEN})(?:(?:${RANGE_SEP}(?:${CURRENCY_TOKEN})?|\\s+and\\s+${CURRENCY_TOKEN})\\s*(?:${AMOUNT_TOKEN}))?(?:\\s*${SUFFIX_CURRENCY_TOKEN})?`;
+const PREFIX_SALARY_CORE = `${CURRENCY_TOKEN}\\s*(?:${AMOUNT_TOKEN})(?:\\s*\\(?${SUFFIX_CURRENCY_TOKEN}\\)?)?(?:(?:${RANGE_SEP}(?:${CURRENCY_TOKEN})?|\\s+and\\s+${CURRENCY_TOKEN})\\s*(?:${AMOUNT_TOKEN}))?(?:\\s*\\(?${SUFFIX_CURRENCY_TOKEN}\\)?)?`;
 const SUFFIX_SALARY_RANGE_CORE = `(?:${AMOUNT_TOKEN})(?:\\s*${SUFFIX_CURRENCY_TOKEN})?${RANGE_SEP}(?:${AMOUNT_TOKEN})\\s*${SUFFIX_CURRENCY_TOKEN}`;
 const SUFFIX_SALARY_SINGLE_CORE = `(?:${AMOUNT_TOKEN})\\s*${SUFFIX_CURRENCY_TOKEN}`;
 
 const LABELED_SALARY_RE = new RegExp(
   `((?:${PREFIX_SALARY_CORE}|${SUFFIX_SALARY_RANGE_CORE}|${SUFFIX_SALARY_SINGLE_CORE})${PERIOD_SUFFIX})`,
-  'i',
+  'gi',
 );
 
 const EXPLICIT_PERIOD_SALARY_RE = new RegExp(
@@ -38,25 +51,48 @@ const EXPLICIT_PERIOD_SALARY_RE = new RegExp(
   'gi',
 );
 
+// Matches jurisdiction-prefixed pay lines in multi-country JDs even without an
+// explicit "Salary:" header immediately above (e.g. Google `US: $124000 - $177000 (USD)`
+// or Black Forest Labs `SF $275,000–$345,000`).
+const COUNTRY_LINE_SALARY_RE = new RegExp(
+  `(?:^|\\r?\\n)\\s*(?:US|U\\.S\\.|USA|United\\s+States|SF|San\\s+Francisco|NYC|New\\s+York|California|Canada|Ontario|UK|U\\.K\\.|United\\s+Kingdom|London|Ireland|Dublin|EU|Europe|Germany|Berlin|France|Paris|Netherlands|Amsterdam|Switzerland|Zurich|Australia|Sydney|Singapore|Japan|Tokyo)\\s*(?::|-|–)?\\s*((?:${PREFIX_SALARY_CORE}|${SUFFIX_SALARY_RANGE_CORE})${PERIOD_SUFFIX})`,
+  'gim',
+);
+
 const NON_SALARY_CONTEXT_RE = /\b(?:revenue|funding|raised|valuation|arr|gmv|series\s+[a-f]|aum|assets\s+under\s+management|market\s+cap|stipend|relocation|sign-?on\s+bonus|signing\s+bonus|reimbursement|401k|401\(k\)|deductible|copay|match\s+up\s+to|tuition|wellness)\b/i;
 
 const CURRENCY_MIN_ANNUAL: Record<string, number> = {
   JPY: 1_500_000,
   KRW: 18_000_000,
-  TWD: 300_000,
+  TWD: 250_000,
   HKD: 80_000,
   SEK: 120_000,
   NOK: 120_000,
   DKK: 100_000,
-  PLN: 60_000,
+  PLN: 40_000,
+  CZK: 220_000,
+  HUF: 2_500_000,
+  RON: 30_000,
 };
 
-function validateSalaryCandidate(rawCandidate: string, surroundingContext: string): ExtractedSalary | null {
+// Detect mixed-currency range typos like "$240,000 CAD - $300,000 USD" (Brex):
+// split into two separate candidates so each currency is scored honestly.
+const MIXED_CURRENCY_RANGE_RE =
+  /^([^\n–—-]+?\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b)\s*(?:-|–|—|to)\s*(.+\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b.*)$/i;
+
+function validateSalaryCandidate(
+  rawCandidate: string,
+  surroundingContext: string,
+  effectiveCountryCode: string | null,
+): ExtractedSalary | null {
   if (NON_SALARY_CONTEXT_RE.test(surroundingContext)) return null;
   const cleaned = rawCandidate.replace(/\s+/g, ' ').trim();
   if (!cleaned || cleaned.length > 120) return null;
 
-  const { parsed } = parseSalaryRangeDetailed(cleaned, { inferHourly: true });
+  const { parsed } = parseSalaryRangeDetailed(cleaned, {
+    inferHourly: true,
+    countryCode: effectiveCountryCode,
+  });
   if (!parsed || !parsed.currency) return null;
   if (parsed.min == null && parsed.max == null) return null;
   // Reject bare single small numbers inferred as hourly (e.g., "USD 124") without a range or explicit /hr unit.
@@ -67,40 +103,195 @@ function validateSalaryCandidate(rawCandidate: string, surroundingContext: strin
   return { rawText: cleaned, parsed };
 }
 
+interface ScoredCandidate {
+  extracted: ExtractedSalary;
+  score: number;
+  position: number;
+}
+
+function scoreAndCollectCandidate(
+  candidates: ScoredCandidate[],
+  seenKeys: Set<string>,
+  rawMatch: string,
+  matchPos: number,
+  matchLen: number,
+  source: string,
+  targetCountryCode: string | null,
+  sourceBoost: number,
+  guardMinPos: number,
+): void {
+  const pieces: Array<{ text: string; offset: number }> = [];
+  const mixed = MIXED_CURRENCY_RANGE_RE.exec(rawMatch.trim());
+  if (mixed) {
+    const leftCur = /\b(USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b/i.exec(mixed[1])?.[1]?.toUpperCase();
+    const rightCur = /\b(USD|CAD|AUD|NZD|GBP|EUR|CHF|SGD|HKD|TWD|JPY|KRW)\b/i.exec(mixed[2])?.[1]?.toUpperCase();
+    if (leftCur && rightCur && leftCur !== rightCur) {
+      pieces.push({ text: mixed[1].trim(), offset: 0 });
+      pieces.push({ text: mixed[2].trim(), offset: Math.max(0, rawMatch.indexOf(mixed[2].trim())) });
+    }
+  }
+  if (pieces.length === 0) {
+    pieces.push({ text: rawMatch, offset: 0 });
+  }
+
+  for (const piece of pieces) {
+    const pos = matchPos + piece.offset;
+    const len = piece.text.length;
+    const guardContext = source.slice(Math.max(guardMinPos, pos - 45), pos + len + 35);
+    // Keep beforeSnippet tight to the same clause so an earlier range's suffix
+    // ("CAD$125K for Canadian locations and between USD$140K for U.S. locations")
+    // or prior line ("Ireland: €94000\nUS: $124000") never bleeds onto this range.
+    const rawBefore = source.slice(Math.max(0, pos - 140), pos);
+    const lastLineBreak = Math.max(rawBefore.lastIndexOf('\n'), rawBefore.lastIndexOf('\r'));
+    const sameLineBefore = lastLineBreak >= 0 ? rawBefore.slice(lastLineBreak + 1) : rawBefore;
+    let beforeCueSnippet = sameLineBefore.trim().length > 0 ? sameLineBefore : rawBefore.slice(-80);
+    const clauseSplit = beforeCueSnippet.split(/(?:[.;]\s+|\band\s+between\b|\bor\s+between\b)/i);
+    if (clauseSplit.length > 1) {
+      beforeCueSnippet = clauseSplit[clauseSplit.length - 1];
+    }
+    const rawAfter = source.slice(pos + len, pos + len + 90);
+    const afterLineBreak = rawAfter.search(/[\r\n.;]/);
+    const afterCueSnippet = afterLineBreak >= 0 ? rawAfter.slice(0, afterLineBreak) : rawAfter;
+
+    const cue = detectLocalJurisdictionCue(beforeCueSnippet, afterCueSnippet);
+    // When the raw text uses bare `$` or `¥`, use the local cue's country if present
+    // (e.g. `SF $275,000` -> US/USD, `Ontario: $120,000` -> CA/CAD) before targetCountryCode.
+    const disambigCountry =
+      !hasExplicitCurrencyMarker(piece.text) && cue && cue.countryCode !== 'EU'
+        ? cue.countryCode
+        : targetCountryCode;
+
+    const validated = validateSalaryCandidate(piece.text, guardContext, disambigCountry);
+    if (!validated) continue;
+
+    const dedupeKey = `${Math.floor(pos / 8)}|${validated.parsed.currency}|${validated.parsed.min}|${validated.parsed.max}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    let score = sourceBoost;
+    const hasRange = validated.parsed.min != null && validated.parsed.max != null && validated.parsed.min !== validated.parsed.max;
+    if (hasRange) score += 60;
+    if (validated.parsed.period !== null) score += 20;
+
+    if (targetCountryCode) {
+      const curCompatible = isCurrencyCompatibleWithCountry(validated.parsed.currency, targetCountryCode);
+      if (curCompatible) score += 1_000;
+      else score -= 400;
+
+      if (cue) {
+        if (doesCueMatchCountry(cue, targetCountryCode)) {
+          score += 500;
+        } else {
+          score -= 600;
+        }
+      }
+    }
+
+    candidates.push({ extracted: validated, score, position: pos });
+  }
+}
+
 /**
  * Extract an explicit salary/pay range from official JD text using strict context
  * gating and the shared `salary-parse` validator (never guesses revenue or budgets).
+ *
+ * When `options.countryCode` (or `options.region`) is supplied, all valid salary
+ * candidates in the JD are collected and scored against the job's country so
+ * multi-country postings (e.g. Google `Ireland: €94K` + `US: $124K-$177K`) pick
+ * the matching local-country band instead of blindly returning the first line.
  */
-export function extractSalaryFromDescription(text: string): ExtractedSalary | null {
+export function extractSalaryFromDescription(
+  text: string,
+  options?: SalaryExtractionOptions,
+): ExtractedSalary | null {
   const source = String(text || '').trim();
   if (!source) return null;
 
+  const targetCountryCode =
+    normalizeCountryCode(options?.countryCode)
+    ?? inferCountryCodeFromLocation(options?.region, null);
+
+  const candidates: ScoredCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  // Pass 1: all salary ranges inside windows following explicit salary/pay labels.
   SALARY_LABEL_RE.lastIndex = 0;
   let labelMatch: RegExpExecArray | null;
   while ((labelMatch = SALARY_LABEL_RE.exec(source)) !== null) {
-    const start = labelMatch.index;
-    const windowText = source.slice(start + labelMatch[0].length, start + labelMatch[0].length + 300);
-    // Allow up to 7 short lines for multi-state pay transparency blocks (Okta, Accenture, EY).
-    const bounded = windowText.split(/\r?\n/).slice(0, 7).join(' ');
-    const amountMatch = LABELED_SALARY_RE.exec(bounded);
-    if (!amountMatch) continue;
-    const matchPos = start + labelMatch[0].length + (amountMatch.index || 0);
-    // Keep non-salary context guard focused right around the amount itself (avoid tripping on a Stipend line 200 chars earlier).
-    const context = source.slice(Math.max(start, matchPos - 45), matchPos + amountMatch[0].length + 35);
-    const validated = validateSalaryCandidate(amountMatch[1], context);
-    if (validated) return validated;
+    const start = labelMatch.index + labelMatch[0].length;
+    const rawWindow = source.slice(start, start + 800);
+    // Allow up to 12 lines for multi-country / multi-state pay transparency blocks
+    // (Google, Black Forest Labs, Okta, Accenture, EY, Salesforce).
+    const lines = rawWindow.split(/\r?\n/).slice(0, 12);
+    const bounded = lines.join('\n');
+    LABELED_SALARY_RE.lastIndex = 0;
+    let amountMatch: RegExpExecArray | null;
+    while ((amountMatch = LABELED_SALARY_RE.exec(bounded)) !== null) {
+      const matchPos = start + (amountMatch.index || 0);
+      scoreAndCollectCandidate(
+        candidates,
+        seenKeys,
+        amountMatch[1],
+        matchPos,
+        amountMatch[0].length,
+        source,
+        targetCountryCode,
+        120,
+        labelMatch.index,
+      );
+    }
   }
 
+  // Pass 2: jurisdiction-prefixed pay lines (`US: $124000 - $177000 (USD)`).
+  COUNTRY_LINE_SALARY_RE.lastIndex = 0;
+  let countryLineMatch: RegExpExecArray | null;
+  while ((countryLineMatch = COUNTRY_LINE_SALARY_RE.exec(source)) !== null) {
+    const captured = countryLineMatch[1];
+    const rel = countryLineMatch[0].indexOf(captured);
+    const matchPos = countryLineMatch.index + (rel >= 0 ? rel : 0);
+    scoreAndCollectCandidate(
+      candidates,
+      seenKeys,
+      captured,
+      matchPos,
+      captured.length,
+      source,
+      targetCountryCode,
+      110,
+      countryLineMatch.index,
+    );
+  }
+
+  // Pass 3: explicit-period salary expressions anywhere in the JD.
   EXPLICIT_PERIOD_SALARY_RE.lastIndex = 0;
   let explicitMatch: RegExpExecArray | null;
   while ((explicitMatch = EXPLICIT_PERIOD_SALARY_RE.exec(source)) !== null) {
-    const start = explicitMatch.index;
-    const context = source.slice(Math.max(0, start - 80), start + explicitMatch[0].length + 60);
-    const validated = validateSalaryCandidate(explicitMatch[1], context);
-    if (validated) return validated;
+    scoreAndCollectCandidate(
+      candidates,
+      seenKeys,
+      explicitMatch[1],
+      explicitMatch.index,
+      explicitMatch[0].length,
+      source,
+      targetCountryCode,
+      80,
+      Math.max(0, explicitMatch.index - 80),
+    );
   }
 
-  return null;
+  if (candidates.length === 0) return null;
+  if (!targetCountryCode) {
+    // Preserve original document-order preference for pass 1 > pass 2 > pass 3 when country is unknown.
+    candidates.sort((a, b) => (b.score - a.score) || (a.position - b.position));
+    // Actually when country is unknown, keep first pass-1 match before pass-3 match (exact backwards-compat).
+    const firstLabeled = candidates
+      .filter((c) => c.score >= 120)
+      .sort((a, b) => a.position - b.position)[0];
+    return (firstLabeled ?? candidates[0]).extracted;
+  }
+
+  candidates.sort((a, b) => (b.score - a.score) || (a.position - b.position));
+  return candidates[0].extracted;
 }
 
 /**
@@ -427,9 +618,10 @@ export function extractFieldsFromDescription(
   text: string,
   title?: string | null,
   region?: string | null,
+  countryCode?: string | null,
 ): ExtractedJobFields {
   return {
-    salary: extractSalaryFromDescription(text),
+    salary: extractSalaryFromDescription(text, { countryCode, region }),
     experience: extractExperienceFromDescription(text),
     workplaceType: extractWorkplaceFromDescription(text, title, region),
     employmentType: extractEmploymentTypeFromText(text, title),

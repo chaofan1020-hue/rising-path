@@ -16,6 +16,7 @@
 
 import { classifyJobFunction } from './job-function';
 import { parseSalaryRange } from './salary-parse';
+import { inferCountryCodeFromLocation, normalizeCountryCode } from './salary-currency';
 
 export const DERIVE_FIELDS_FLAG = 'JOBS_DERIVE_FIELDS';
 
@@ -28,6 +29,8 @@ export interface DerivableJob {
   title?: string | null;
   department?: string | null;
   salary_range?: string | null;
+  country_code?: string | null;
+  region?: string | null;
 }
 
 export type DerivedJobFields = {
@@ -61,7 +64,14 @@ export function deriveJobFields(
   out.job_function_confidence = classified.confidence;
   out.job_function_reason = classified.reason;
 
-  const parsed = parseSalaryRange(job.salary_range, { inferHourly: options.inferHourly !== false });
+  const countryCode =
+    normalizeCountryCode(job.country_code)
+    ?? inferCountryCodeFromLocation(job.region);
+
+  const parsed = parseSalaryRange(job.salary_range, {
+    inferHourly: options.inferHourly !== false,
+    countryCode,
+  });
   if (parsed) {
     out.salary_min = parsed.min;
     out.salary_max = parsed.max;
@@ -71,6 +81,9 @@ export function deriveJobFields(
     out.salary_annual_max = parsed.annualMax;
     out.salary_period_guessed = parsed.periodGuessed;
     out.salary_period_inferred = parsed.periodInferred;
+    if (countryCode) {
+      out.salary_currency_inferred = Boolean(parsed.currencyInferred);
+    }
   }
 
   return out;

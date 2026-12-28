@@ -23,6 +23,7 @@ import pg from 'pg';
 
 import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
 import { annualBoundsForCurrency } from '@/lib/salary-benchmark';
+import { isCurrencyCompatibleWithCountry } from '@/lib/salary-currency';
 
 const PAGE_SIZE = 10_000;
 const MIN_COUNTRY_BAND_BUCKET = 15;
@@ -169,13 +170,16 @@ async function main(): Promise<void> {
         continue;
       }
 
+      const rawCountry = (row.country_code || '').trim().toUpperCase();
+      const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : null;
+
       if (preCur && (preMin != null || preMax != null) && (period === 'year' || row.salary_period_guessed === true)) {
         const lo = preMin ?? preMax!;
         const hi = preMax ?? preMin!;
         currency = preCur;
         mid = (lo + hi) / 2;
       } else if (row.salary_range) {
-        const { parsed } = parseSalaryRangeDetailed(row.salary_range);
+        const { parsed } = parseSalaryRangeDetailed(row.salary_range, { countryCode: country });
         if (!parsed || !parsed.currency) {
           unparsed += 1;
           continue;
@@ -201,6 +205,11 @@ async function main(): Promise<void> {
         unparsed += 1;
         continue;
       }
+      // U8-5: Never let foreign-currency pay bands from cross-regional JDs
+      // pollute a country-specific salary benchmark bucket.
+      if (country && !isCurrencyCompatibleWithCountry(currency, country)) {
+        continue;
+      }
 
       const dirCode = (row.direction_code || '').trim().toLowerCase();
       const direction = dirCode && dirCode !== 'unknown' ? (row.direction || '').trim() : '';
@@ -208,8 +217,6 @@ async function main(): Promise<void> {
       const validFn = fn && fn !== 'unknown' ? `fn:${fn}` : '';
       if (!direction && !validFn) continue;
 
-      const rawCountry = (row.country_code || '').trim().toUpperCase();
-      const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : null;
       const band = bandOf(row.experience_min_years);
 
       usable += 1;

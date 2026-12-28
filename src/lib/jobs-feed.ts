@@ -32,6 +32,11 @@ import {
   extractSalaryFromDescription,
   extractWorkplaceFromDescription,
 } from '@/lib/job-text-extractor';
+import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
+import {
+  inferCountryCodeFromLocation,
+  isCurrencyCompatibleWithCountry,
+} from '@/lib/salary-currency';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
 import { inferEmploymentKindFromText } from '@/lib/job-employment-kind';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
@@ -402,18 +407,27 @@ function sourceForField(item: JobsFeedItem, field: string): string | null {
   return typeof source === 'string' ? source.trim() || null : null;
 }
 
-function normalizeSalary(item: JobsFeedItem, company: string, sourceUrl: string): { value: string | null; source: string | null } {
+function normalizeSalary(
+  item: JobsFeedItem,
+  company: string,
+  sourceUrl: string,
+  countryCode?: string | null,
+): { value: string | null; source: string | null } {
   const source = sourceForField(item, 'salary_range') || sourceForField(item, 'compensation');
   const value = text(item.salary_range) || text(item.compensation);
   if (!value || !isCompanyFieldEvidenceTrusted(company, sourceUrl, source)) return { value: null, source: null };
   const normalized = jobHtmlToPlainText(value).replace(/\s+/g, ' ').trim();
-  const hasCurrency = /(?:US\$|CA\$|AU\$|HK\$|S\$|\$|€|£|¥|\b(?:USD|CAD|AUD|GBP|EUR|HKD|SGD|CNY|RMB)\b)/i.test(normalized);
-  const hasPayAmount = /\d{2,3}(?:[,.]\d{3})*(?:\.\d{1,2})?\s*(?:k|m)?\b/i.test(normalized);
-  const hasPayPeriod = /(?:per\s*(?:hour|year|annum|month)|\/\s*(?:hr|hour|year|yr|month)|hourly|annual(?:ly)?|base\s*pay|salary)/i.test(normalized);
+  const hasCurrency = /(?:US\$|CA\$|AU\$|NZ\$|HK\$|NT\$|S\$|C\$|A\$|\$|€|£|¥|\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b)/i.test(normalized);
+  const hasPayAmount = /\d{1,3}(?:[,.]\d{3})*(?:\.\d{1,2})?\s*(?:k|m)?\b/i.test(normalized);
+  const hasPayPeriod = /(?:per\s*(?:hour|year|annum|month|week|day)|\/\s*(?:hr|hour|year|yr|month|mo|week|wk|day)|hourly|monthly|annual(?:ly)?|yearly|base\s*pay|salary)/i.test(normalized);
   if (!normalized || normalized.length > 160 || /^(?:0|0\.0+|n\/?a|none|not disclosed)$/i.test(normalized)
     || !hasCurrency || !hasPayAmount || (!hasPayPeriod && !/\s(?:-|to|–|—)\s/i.test(normalized))) {
     return { value: null, source: null };
   }
+  // Reject stipends/allowances ("€1,000 annually", "USD 2,000 per year") and
+  // truncated ranges ("0.70 to $28.00 per hour", "9 to $115,680") at ingest.
+  const { parsed } = parseSalaryRangeDetailed(normalized, { inferHourly: true, countryCode });
+  if (!parsed || !parsed.currency) return { value: null, source: null };
   return { value: normalized, source };
 }
 
@@ -714,14 +728,48 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     ? resolvedDeadline
     : null;
   const feedSourceType = text(item.source_evidence?.source_type || item.source_type).toLowerCase();
-  const officialFeedPayload = /(?:official[_ -]?ats|oracle[_ -]?hcm|greenhouse|lever|ashby|teamtailor|recruitee|breezy|personio|workable|pinpoint|rippling|herp|workday|smartrecruiters|icims|taleo|successfactors|avature|talentbrew|tiktok|mckinsey|amazon|apple|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
-  const officialDescriptionTrusted = Boolean(description) && (officialFeedPayload || hasOfficialCompanyHost(company, sourceUrl));
+  const officialFeedPayload = /(?:official[_ -]?(?:ats|careers)|oracle[_ -]?hcm|greenhouse|lever|ashby|teamtailor|recruitee|breezy|personio|workable|pinpoint|rippling|herp|workday|smartrecruiters|icims|taleo|successfactors|avature|talentbrew|tiktok|mckinsey|amazon|apple|google|shopify|eightfold|phenom|jibe)/i.test(feedSourceType);
+  const descSource = sourceForField(item, 'description');
+  const officialDescriptionTrusted = Boolean(description) && (
+    officialFeedPayload
+    || hasOfficialCompanyHost(company, sourceUrl)
+    || isCompanyFieldEvidenceTrusted(company, sourceUrl, descSource)
+  );
 
-  let salary = normalizeSalary(item, company, sourceUrl);
-  if (!salary.value && officialDescriptionTrusted) {
-    const extractedSalary = extractSalaryFromDescription(description);
-    if (extractedSalary) {
-      salary = { value: extractedSalary.rawText, source: 'official_description' };
+  const inferredCountryCode = inferCountryCodeFromLocation(location, rawCountry);
+  let salary = normalizeSalary(item, company, sourceUrl, inferredCountryCode);
+  const canUseDescriptionForSalary = officialDescriptionTrusted
+    || (Boolean(description) && salary.source === 'official_description');
+  if (canUseDescriptionForSalary) {
+    if (!salary.value) {
+      const extractedSalary = extractSalaryFromDescription(description, {
+        countryCode: inferredCountryCode,
+        region: location,
+      });
+      if (extractedSalary) {
+        salary = { value: extractedSalary.rawText, source: 'official_description' };
+      }
+    } else if (inferredCountryCode) {
+      // Multi-country rescue: when an upstream payload/description picked a
+      // foreign office's pay band (e.g. Google Ireland EUR on a US posting or
+      // Flatiron UK GBP on a San Francisco posting), check if the official JD
+      // explicitly states a band in the job's own local currency.
+      const currentParsed = parseSalaryRangeDetailed(salary.value, {
+        inferHourly: true,
+        countryCode: inferredCountryCode,
+      }).parsed;
+      if (currentParsed?.currency && !isCurrencyCompatibleWithCountry(currentParsed.currency, inferredCountryCode)) {
+        const extractedSalary = extractSalaryFromDescription(description, {
+          countryCode: inferredCountryCode,
+          region: location,
+        });
+        if (
+          extractedSalary?.parsed.currency
+          && isCurrencyCompatibleWithCountry(extractedSalary.parsed.currency, inferredCountryCode)
+        ) {
+          salary = { value: extractedSalary.rawText, source: 'official_description' };
+        }
+      }
     }
   }
   let employmentSource = sourceForField(item, 'employment_type');

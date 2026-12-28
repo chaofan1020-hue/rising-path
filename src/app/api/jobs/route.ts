@@ -1611,6 +1611,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           logo_fallback_url: logos.logo_fallback_url,
         },
       });
+      // U8-5: when the list card hides a salary (e.g. non-local foreign currency
+      // reference from a multi-region JD, or rejected stipend/truncation), omit
+      // `salary_range` on the list projection too so the frontend never falls back
+      // to displaying raw foreign-currency text on the list card. Detail endpoint
+      // (`/api/jobs/[id]`) retains `salary_range` with an explicit reference badge.
+      const listSalaryRange = visibleSalary && cardV2.salary ? sanitizedJob.salary_range : null;
       return {
         ...jobForResponse,
         // The legacy card model is superseded by card_v2 (the workspace reads
@@ -1623,7 +1629,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         // `job_type`. `unknown` is kept here because it is a real `?kind=`
         // filter value; the card chip hides it since it has nothing to say.
         employment_kind: cardV2.employment ?? 'unknown',
-        salary_range: visibleSalary ? sanitizedJob.salary_range : null,
+        salary_range: listSalaryRange,
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? cleanedRegion : null,
         region_verified: visibleLocation,

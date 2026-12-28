@@ -14,6 +14,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
+import { isCurrencyCompatibleWithCountry } from '@/lib/salary-currency';
 
 export type ExperienceBand = 'entry' | 'mid' | 'senior' | 'lead' | 'any';
 
@@ -141,7 +142,10 @@ export function computeSalaryPercentiles(
       lo = preMin ?? preMax;
       hi = preMax ?? preMin;
     } else if (row.salary_range) {
-      const { parsed } = parseSalaryRangeDetailed(row.salary_range, { inferHourly: true });
+      const { parsed } = parseSalaryRangeDetailed(row.salary_range, {
+        inferHourly: true,
+        countryCode,
+      });
       if (!parsed || !parsed.currency) continue;
       if (parsed.period && parsed.period !== 'year') continue;
       currency = parsed.currency.toUpperCase();
@@ -150,6 +154,9 @@ export function computeSalaryPercentiles(
     }
 
     if (!currency || lo == null || hi == null || hi <= 0) continue;
+    // Never let foreign-currency pay bands from cross-regional JDs pollute a
+    // country-specific market benchmark.
+    if (countryCode && !isCurrencyCompatibleWithCountry(currency, countryCode)) continue;
     const mid = (lo + hi) / 2;
     const [minFloor, maxCeil] = annualBoundsForCurrency(currency);
     if (mid < minFloor || mid > maxCeil) continue;
