@@ -501,6 +501,39 @@ def test_bulk_poll_wiring_for_u8_2_vendors() -> None:
         assert enabled is False
 
 
+def test_phenom_deduplicates_duplicate_urls_across_distinct_ids() -> None:
+    # Regression for Kuehne+Nagel & NTT Data ix_jobs_url_hash UniqueViolation
+    fake_ddo = {
+        "eagerLoadRefineSearch": {
+            "totalHits": 2,
+            "data": {
+                "jobs": [
+                    {"jobId": "ID-1", "jobSeqNo": "SEQ-1", "title": "Role A", "applyUrl": "https://careers.example.com/job/same"},
+                    {"jobId": "ID-2", "jobSeqNo": "SEQ-2", "title": "Role A Clone", "applyUrl": "https://careers.example.com/job/same"},
+                ]
+            },
+        }
+    }
+    html = f"<script>phApp.ddo = {json.dumps(fake_ddo)};</script>"
+
+    class _FakeResp:
+        status_code = 200
+        text = html
+        def raise_for_status(self): pass
+
+    class _FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, params=None): return _FakeResp()
+
+    conn = connectors.PhenomConnector()
+    with patch.object(connectors.httpx, "AsyncClient", _FakeClient):
+        jobs = asyncio.run(conn.fetch("https://careers.example.com/global/en/search-results", {"page_size": 10, "max_pages": 5}))
+    assert len(jobs) == 1
+    assert jobs[0].external_job_id == "SEQ-1"
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

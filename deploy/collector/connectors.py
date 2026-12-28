@@ -958,13 +958,19 @@ class PhenomConnector(Connector):
         if reported_total is not None and len(raw_rows) < reported_total:
             raise ValueError(f"Phenom pagination ended early: fetched={len(raw_rows)}, reported={reported_total}")
         jobs_by_id: dict[str, RawJob] = {}
+        seen_urls: set[str] = set()
         invalid = 0
         for row in raw_rows:
             job = self._raw_job(source_url, row, config, reported_total)
             if not job.external_job_id:
                 invalid += 1
                 continue
-            jobs_by_id.setdefault(job.external_job_id, job)
+            norm_url = str(job.url or "").strip().lower()
+            if job.external_job_id in jobs_by_id or (norm_url and norm_url in seen_urls):
+                continue
+            jobs_by_id[job.external_job_id] = job
+            if norm_url:
+                seen_urls.add(norm_url)
         jobs = list(jobs_by_id.values())
         if not jobs:
             raise ValueError("Phenom returned an empty job snapshot")
