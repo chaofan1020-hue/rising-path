@@ -10,7 +10,7 @@ Group=root
 WorkingDirectory=/opt/liorvix
 EnvironmentFile=/opt/liorvix/.env.local
 Environment=NODE_OPTIONS=--max-old-space-size=1024
-ExecStart=/opt/liorvix/node_modules/.bin/tsx /opt/liorvix/scripts/daily-takedown-reconcile.ts --apply --stale-days=3 --max-jobs=250000
+ExecStart=/opt/liorvix/node_modules/.bin/tsx /opt/liorvix/scripts/daily-takedown-reconcile.ts --apply --stale-days=3 --max-jobs=60000
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=liorvix-jobs-reconcile
