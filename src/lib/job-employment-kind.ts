@@ -279,15 +279,21 @@ const JD_EXPLICIT_CONTRACT_RE =
 const JD_EXPLICIT_PART_TIME_RE =
   /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:part[- ]?time|teilzeit|temps\s+partiel|deeltijd|deltid|パート|アルバイト)|\b(?:this\s+is\s+a\s+part[- ]?time\s+(?:position|role|opportunity)|in\s+teilzeit\b|poste\s+[àa]\s+temps\s+partiel)\b/i;
 
+const TITLE_EXPERIENCED_FT_RE =
+  /\b(?:senior|sr\.?|staff|principal|distinguished|fellow|lead|head\s+of|manager|director|vp|vice\s+president|svp|evp|managing\s+director|chief\s+\w+\s+officer|architect|partner|counsel|attorney|lawyer|engineer\s+(?:ii|iii|iv|v|[2-6])|analyst\s+(?:ii|iii|iv|v|[2-6])|scientist\s+(?:ii|iii|iv|v|[2-6])|(?:l|e|ic|p)[4-8]\b)\b/i;
+
 const JD_EXPLICIT_FULL_TIME_RE =
-  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:full[- ]?time|permanent|regular|cdi\b|vollzeit|unbefristet|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat|正社員|정규직)|\b(?:this\s+is\s+a\s+(?:regular\s+)?full[- ]?time(?:\s+permanent)?\s+(?:position|role|opportunity|employment)|full[- ]?time,?\s+permanent\s+(?:position|role|contract)|permanent,?\s+full[- ]?time|in\s+vollzeit\b|unbefristet(?:er|e|es)?\s+(?:arbeitsvertrag|festanstellung|anstellung|stelle)|contrat\s+[àa]\s+dur[ée]e\s+ind[ée]termin[ée]e|\bposte\s+en\s+cdi\b|\ben\s+cdi\b|\bcontract\s*:\s*permanent\b|regular\s+full[- ]?time\s+employee|full[- ]?time\s+(?:position|role|employment|opportunity|basis|hours|schedule)|40\s+hours\s+per\s+week|38\.?5?\s+hours\s+per\s+week|37\.?5?\s+hours\s+per\s+week|35\s+hours\s+per\s+week|38\s+stunden\/woche|40\s+stunden\/woche)\b|雇用形態[：:\s]*正社員|【雇用形態】\s*正社員|正社員(?:（期間の定めなし）|\(無期\))?|정규직\s*채용/i;
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:full[- ]?time|permanent|regular|cdi\b|vollzeit|unbefristet|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat|正社員|정규직)|\b(?:full[- ]?time|permanent\s+(?:position|role|contract|employment)|regular\s+full[- ]?time|vollzeit|unbefristet\w*|contrat\s+[àa]\s+dur[ée]e\s+ind[ée]termin[ée]e|\bcdi\b|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat|40\s+hours\s+per\s+week|38\.?5?\s+hours\s+per\s+week|37\.?5?\s+hours\s+per\s+week|35\s+hours\s+per\s+week|annual\s+base\s+salary|base\s+salary\s+range|401\s*\(?k\)?|restricted\s+stock\s+units?|equity\s+(?:grant|package|compensation))\b|正社員|フルタイム|정규직/i;
 
 /**
  * Deterministic zero-AI employment-kind inference for postings whose ATS feed
  * reported `unknown` / `未知` (Stage U8-3).
  *
- * Inspects title first, then explicit employment-type declarations in the official JD.
- * Never guesses when text mentions both full-time and part-time ambiguously.
+ * Priority:
+ *  1. Title early-career (intern / new-grad) -> part-time -> contract -> explicit full-time
+ *  2. Official JD explicit intern / contract / part-time (guarded against "full-time or part-time")
+ *  3. Title unambiguous experienced-role seniority (Staff/Senior/Principal/Manager/Director/VP/II–V)
+ *     or official JD permanent full-time / salaried-benefits declaration
  */
 export function inferEmploymentKindFromText(
   title: string | null | undefined,
@@ -303,15 +309,22 @@ export function inferEmploymentKindFromText(
   }
 
   const desc = (description ?? '').trim();
-  if (!desc) return null;
   const sample = desc.length > 5000 ? `${desc.slice(0, 3500)}\n${desc.slice(-1500)}` : desc;
+  const bothFtPt = sample ? JD_BOTH_FT_PT_RE.test(sample) : false;
 
-  if (JD_EXPLICIT_INTERN_RE.test(sample)) return '实习';
-  if (JD_EXPLICIT_CONTRACT_RE.test(sample)) return '合同';
+  if (sample) {
+    if (JD_EXPLICIT_INTERN_RE.test(sample)) return '实习';
+    if (JD_EXPLICIT_CONTRACT_RE.test(sample)) return '合同';
+    if (!bothFtPt && JD_EXPLICIT_PART_TIME_RE.test(sample)) return '兼职';
+  }
 
-  const bothFtPt = JD_BOTH_FT_PT_RE.test(sample);
-  if (!bothFtPt && JD_EXPLICIT_PART_TIME_RE.test(sample)) return '兼职';
-  if (!bothFtPt && JD_EXPLICIT_FULL_TIME_RE.test(sample)) return '社招';
+  if (t && !bothFtPt && TITLE_EXPERIENCED_FT_RE.test(t)) {
+    return '社招';
+  }
+
+  if (sample && !bothFtPt && JD_EXPLICIT_FULL_TIME_RE.test(sample)) {
+    return '社招';
+  }
 
   return null;
 }
