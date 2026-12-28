@@ -13,6 +13,7 @@ import {
   TrafficRecentTable,
   TrafficTrendChart,
 } from '@/components/admin/ops-traffic-widgets';
+import { useOpsRouter } from '@/components/admin-shell';
 import { useAdminQuery } from '@/lib/admin-client-cache';
 import type { AdminSiteTrafficData } from '@/app/api/admin/traffic/route';
 
@@ -34,6 +35,7 @@ export function OpsTrafficPanel({
   range: RangeKey;
   refreshSignal: number;
 }) {
+  const { openStudent } = useOpsRouter();
   const days = range === '7d' ? 7 : range === '30d' ? 30 : 90;
   const [geoMode, setGeoMode] = useState<'cities' | 'countries'>('cities');
   const [maskIps, setMaskIps] = useState(false);
@@ -218,7 +220,11 @@ export function OpsTrafficPanel({
           </div>
         </div>
 
-        <TrafficRecentTable visits={data.recentVisits} maskIps={maskIps} />
+        <TrafficRecentTable
+          visits={data.recentVisits}
+          maskIps={maskIps}
+          onOpenStudent={(userId) => openStudent(userId, 'overview')}
+        />
       </div>
     </AdminSectionCard>
   );

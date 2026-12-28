@@ -25,9 +25,13 @@ const PATH_LABELS: Record<string, string> = {
   '/app#diag': '诊断工作台 (/app#diag)',
   '/app#ats': 'ATS 优化 (/app#ats)',
   '/app#mock': 'AI 面试 (/app#mock)',
+  '/app#pts': '积分流水 (/app#pts)',
   '/app#credits': '积分流水 (/app#credits)',
+  '/app#resume': '简历管理 (/app#resume)',
   '/app#resumes': '简历管理 (/app#resumes)',
+  '/app#me': '个人中心 (/app#me)',
   '/app#profile': '个人信息 (/app#profile)',
+  '/app#company': '公司主页 (/app#company)',
 };
 
 export function formatPathLabel(path: string): string {
@@ -210,9 +214,11 @@ export function TrafficTrendChart({
 export function TrafficRecentTable({
   visits,
   maskIps,
+  onOpenStudent,
 }: {
   visits: AdminSiteTrafficData['recentVisits'];
   maskIps: boolean;
+  onOpenStudent?: (userId: string) => void;
 }) {
   const [onlyAuthed, setOnlyAuthed] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -234,6 +240,8 @@ export function TrafficRecentTable({
         item.referrerHost,
         item.utmSource,
         item.userAgentFamily,
+        item.studentName,
+        item.studentCode,
       ]
         .filter(Boolean)
         .join(' ')
@@ -348,10 +356,24 @@ export function TrafficRecentTable({
                         </span>
                       </td>
                       <td className="text-right whitespace-nowrap">
-                        <AdminStatusPill
-                          label={v.isAuthenticated ? '已登录' : '访客'}
-                          tone={v.isAuthenticated ? 'emerald' : 'slate'}
-                        />
+                        {v.isAuthenticated && v.userId && onOpenStudent ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenStudent(v.userId!)}
+                            className="inline-flex items-center gap-1 rounded-full transition-opacity hover:opacity-80"
+                            title={`查看学员 ${v.studentName || v.studentCode || ''} 的 360° 档案`}
+                          >
+                            <AdminStatusPill
+                              label={v.studentName ? `已登录 · ${v.studentName}` : v.studentCode ? `已登录 · ${v.studentCode}` : '已登录'}
+                              tone="emerald"
+                            />
+                          </button>
+                        ) : (
+                          <AdminStatusPill
+                            label={v.isAuthenticated ? '已登录' : '访客'}
+                            tone={v.isAuthenticated ? 'emerald' : 'slate'}
+                          />
+                        )}
                       </td>
                     </tr>
                   );

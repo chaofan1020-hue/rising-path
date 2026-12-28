@@ -44,6 +44,7 @@ interface StudentDetailPayload {
       schoolName?: string | null;
       preferredRegion?: string | null;
       lastSignInAt?: string | null;
+      lastActivityAt?: string | null;
     };
     business: { resumes: number; applications: number; interviews: number; aiMatches: number };
     telemetry?: StudentTelemetry | null;
@@ -224,6 +225,7 @@ export function OpsStudentDrawer({
             <StudentTelemetryPanel
               telemetry={detailQ.data.data.telemetry}
               lastSignInAt={detailQ.data.data.student.lastSignInAt}
+              lastActivityAt={detailQ.data.data.student.lastActivityAt}
             />
 
             {canGrant ? (

@@ -50,18 +50,30 @@ export function OpsUpgradeInsights({ refreshSignal }: { refreshSignal: number })
       title="产品升级决策洞察 · 学员行为与时长分析"
       description="聚合全站真实操作时长、功能渗透、转化漏斗流失节点与高频目标公司，辅助确定下阶段产品迭代优先级"
       actions={
-        steepestDrop ? (
+        <div className="flex flex-wrap items-center gap-2">
           <span
-            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums"
             style={{
-              borderColor: 'rgba(217, 119, 6, 0.35)',
-              backgroundColor: 'var(--ops-warn-soft)',
-              color: 'var(--ops-warn)',
+              borderColor: 'var(--ops-border)',
+              backgroundColor: 'var(--ops-subtle)',
+              color: 'var(--ops-ink)',
             }}
           >
-            最大流失节点：{steepestDrop.label}（-{steepestDrop.dropOffFromPrev}%）
+            当前在线 {fmt(data.onlineNowCount)} · 今日活跃 {fmt(data.todayActiveStudents)} 人
           </span>
-        ) : null
+          {steepestDrop ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold"
+              style={{
+                borderColor: 'rgba(217, 119, 6, 0.35)',
+                backgroundColor: 'var(--ops-warn-soft)',
+                color: 'var(--ops-warn)',
+              }}
+            >
+              最大流失节点：{steepestDrop.label}（-{steepestDrop.dropOffFromPrev}%）
+            </span>
+          ) : null}
+        </div>
       }
     >
       <div className="space-y-6">
