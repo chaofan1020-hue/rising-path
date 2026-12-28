@@ -422,7 +422,7 @@ interface CompanyFullRow {
 
 function hasOwnBucketLogo(logoUrl: string | null | undefined): boolean {
   const s = String(logoUrl || '');
-  return s.includes('/storage/v1/object/public/') && s.includes('/company-logos/');
+  return s.includes('/storage/v1/object/public/') && (s.includes('/company-logos/') || s.includes('/logos/'));
 }
 
 export async function runWeeklyCompanySelfHeal(
@@ -444,6 +444,7 @@ export async function runWeeklyCompanySelfHeal(
 
   let companiesBootstrapped = 0;
   let jobsCompanyIdBound = 0;
+  const boundCompanyIds = new Set<number>();
   let logoCandidates = 0;
   let logosHealed = 0;
   let profileCandidates = 0;
@@ -526,6 +527,7 @@ export async function runWeeklyCompanySelfHeal(
     }
 
     if (companyId) {
+      boundCompanyIds.add(companyId);
       if (apply) {
         for (let i = 0; i < jobIds.length; i += 500) {
           const { error: updErr } = await client
@@ -574,6 +576,21 @@ export async function runWeeklyCompanySelfHeal(
       if (seenCompanyIds.has(row.id)) continue;
       seenCompanyIds.add(row.id);
       allActiveCompanies.push(row);
+    }
+  }
+
+  if (boundCompanyIds.size > 0) {
+    const missingIds = [...boundCompanyIds].filter((id) => !seenCompanyIds.has(id));
+    if (missingIds.length > 0) {
+      const { data: boundRows } = await client
+        .from('companies')
+        .select('id,name,domain,website,description,industry,hq_country,employees,listed_status,logo_status,logo_url,wikidata_qid,quality_tier,quality_score')
+        .in('id', missingIds);
+      for (const row of (boundRows ?? []) as CompanyFullRow[]) {
+        if (seenCompanyIds.has(row.id)) continue;
+        seenCompanyIds.add(row.id);
+        allActiveCompanies.push(row);
+      }
     }
   }
 
