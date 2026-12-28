@@ -10,6 +10,7 @@ import {
   Receipt,
   Shield,
   Users,
+  Video,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -19,6 +20,7 @@ export type OpsViewId =
   | 'jobs'
   | 'sync'
   | 'reports'
+  | 'interviews'
   | 'dna'
   | 'voices'
   | 'credits'
@@ -29,6 +31,7 @@ export interface OpsRouteState {
   view: OpsViewId;
   sub?: string;
   studentId?: string;
+  sessionId?: number;
 }
 
 export interface OpsNavItem {
@@ -122,6 +125,19 @@ export const OPS_NAV_SECTIONS: OpsNavSection[] = [
     id: 'ai_interview',
     label: 'AI 面试与语音',
     items: [
+      {
+        id: 'interviews',
+        label: '模拟面试观测',
+        shortDesc: '全量学员模拟面试记录、流失诊断、语音报错与逐句对话复盘',
+        href: '/admin/interviews',
+        icon: Video,
+        permissions: [ADMIN_PERMISSIONS.usersRead],
+        shortcut: '',
+        prefetchUrls: [
+          '/api/admin/interviews?page=1&pageSize=25&outcome=all&days=all&language=all&mode=all',
+        ],
+        keywords: ['模拟面试', '面试观测', '面试记录', '对话', '复盘', '流失', 'asr', 'mock', 'interview', 'transcript'],
+      },
       {
         id: 'dna',
         label: '面试基因台',
@@ -227,6 +243,12 @@ export function parseOpsLocation(pathname: string, search: string): OpsRouteStat
     return { view: 'jobs' };
   }
 
+  if (cleanPath === '/admin/interviews') {
+    const rawSid = params.get('session');
+    const sid = rawSid && /^\d+$/.test(rawSid) ? Number(rawSid) : undefined;
+    return { view: 'interviews', sessionId: sid };
+  }
+
   if (cleanPath === '/admin/dna' || cleanPath === '/admin/dna-review') {
     return { view: 'dna', sub: tab || 'pending_review' };
   }
@@ -268,6 +290,8 @@ export function buildOpsUrl(route: OpsRouteState): string {
       return route.sub === 'submissions' ? '/admin/jobs?tab=review' : '/admin/jobs?tab=sync';
     case 'reports':
       return '/admin/reports';
+    case 'interviews':
+      return route.sessionId ? `/admin/interviews?session=${route.sessionId}` : '/admin/interviews';
     case 'dna':
       return '/admin/dna';
     case 'voices':

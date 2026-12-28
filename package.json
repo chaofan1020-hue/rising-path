@@ -86,6 +86,7 @@
     "test:admin-permissions": "tsx scripts/test-admin-permissions.ts",
     "test:admin-session-token": "tsx scripts/test-admin-session-token.ts",
     "test:admin-origin": "tsx scripts/test-admin-origin.ts",
+    "test:admin-interviews": "tsx scripts/test-admin-interviews.ts",
     "test:auth-email-otp": "tsx scripts/test-auth-email-otp.ts",
     "test:auth-return-to": "tsx scripts/test-auth-return-to.ts",
     "test:auth-session-migration": "tsx scripts/test-auth-session-migration.ts",

@@ -18,7 +18,7 @@ import {
 } from '@/components/admin/ops-student-subtables';
 import { StudentTelemetryPanel } from '@/components/admin/ops-student-telemetry-card';
 import { formatAiFeature } from '@/components/admin/format';
-import { useAdminPermissions } from '@/components/admin-shell';
+import { useAdminPermissions, useOpsRouter } from '@/components/admin-shell';
 import { invalidateAdminCache, useAdminQuery } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
 import { studentPublicCode } from '@/lib/admin-student-identity';
@@ -86,6 +86,7 @@ export function OpsStudentDrawer({
   onDeleted?: (userId: string) => void;
 }) {
   const { hasPermission } = useAdminPermissions();
+  const { openInterview } = useOpsRouter();
   const canGrant = hasPermission(ADMIN_PERMISSIONS.configWrite);
   const canDelete = hasPermission(ADMIN_PERMISSIONS.usersWrite);
 
@@ -347,7 +348,11 @@ export function OpsStudentDrawer({
         ) : tab === 'resumes' ? (
           <StudentResumesTable rows={resumesQ.data?.data} loading={resumesQ.initialLoading} />
         ) : tab === 'interviews' ? (
-          <StudentInterviewsTable rows={interviewsQ.data?.data} loading={interviewsQ.initialLoading} />
+          <StudentInterviewsTable
+            rows={interviewsQ.data?.data}
+            loading={interviewsQ.initialLoading}
+            onSelectInterview={openInterview}
+          />
         ) : (
           <StudentApplicationsTable rows={appsQ.data?.data} loading={appsQ.initialLoading} />
         )}

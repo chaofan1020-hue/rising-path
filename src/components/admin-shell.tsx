@@ -21,6 +21,8 @@ import { OpsStudentDrawer } from '@/components/admin/ops-student-drawer';
 import { OpsJobsView } from '@/components/admin/ops-jobs-view';
 import { OpsSyncView } from '@/components/admin/ops-sync-view';
 import { OpsReportsView } from '@/components/admin/ops-reports-view';
+import { OpsInterviewsView } from '@/components/admin/ops-interviews-view';
+import { OpsInterviewDetailDrawer } from '@/components/admin/ops-interview-detail-drawer';
 import { OpsDnaView } from '@/components/admin/ops-dna-view';
 import { OpsVoicesView } from '@/components/admin/ops-voices-view';
 import { OpsCreditsView } from '@/components/admin/ops-credits-view';
@@ -59,12 +61,14 @@ interface OpsRouterContextValue {
   route: OpsRouteState;
   navigate: (next: OpsRouteState, replace?: boolean) => void;
   openStudent: (userId: string, sub?: string) => void;
+  openInterview: (sessionId: number) => void;
 }
 
 const OpsRouterContext = createContext<OpsRouterContextValue>({
   route: { view: 'overview' },
   navigate: () => {},
   openStudent: () => {},
+  openInterview: () => {},
 });
 
 export function useOpsRouter() {
@@ -117,6 +121,9 @@ function AdminShellInner({
   const [drawerStudent, setDrawerStudent] = useState<{ id: string; tab: string } | null>(() =>
     initialRoute.studentId ? { id: initialRoute.studentId, tab: initialRoute.sub || 'overview' } : null,
   );
+  const [drawerInterviewId, setDrawerInterviewId] = useState<number | null>(() =>
+    initialRoute.sessionId ?? null,
+  );
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -137,6 +144,7 @@ function AdminShellInner({
       setRoute(next);
       setVisited((prev) => (prev.has(next.view) ? prev : new Set(prev).add(next.view)));
       setDrawerStudent(next.studentId ? { id: next.studentId, tab: next.sub || 'overview' } : null);
+      setDrawerInterviewId(next.sessionId ?? null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -146,6 +154,7 @@ function AdminShellInner({
     setRoute(next);
     setVisited((prev) => (prev.has(next.view) ? prev : new Set(prev).add(next.view)));
     setDrawerStudent(next.studentId ? { id: next.studentId, tab: next.sub || 'overview' } : null);
+    setDrawerInterviewId(next.sessionId ?? null);
     setMobileOpen(false);
     if (typeof window !== 'undefined') {
       const url = buildOpsUrl(next);
@@ -161,14 +170,18 @@ function AdminShellInner({
     setDrawerStudent({ id: userId, tab: sub });
   }, []);
 
+  const openInterview = useCallback((sessionId: number) => {
+    setDrawerInterviewId(sessionId);
+  }, []);
+
   const permissions = useMemo(() => new Set(permissionKeys), [permissionKeys]);
   const permissionContext = useMemo<AdminPermissionContextValue>(
     () => ({ role, permissions, loading: false, hasPermission: (p) => permissions.has(p) }),
     [permissions, role],
   );
   const routerContext = useMemo<OpsRouterContextValue>(
-    () => ({ route, navigate, openStudent }),
-    [navigate, openStudent, route],
+    () => ({ route, navigate, openStudent, openInterview }),
+    [navigate, openInterview, openStudent, route],
   );
 
   const visibleSections = useMemo(
@@ -300,56 +313,17 @@ function AdminShellInner({
           ) : null}
 
           <main className={collapsed ? 'md:pl-[72px]' : 'md:pl-64'}>
-            {visited.has('overview') && (
-              <div className={route.view === 'overview' ? 'block' : 'hidden'}>
-                <AdminOverviewPanel initialAnalytics={initialAnalytics} />
-              </div>
-            )}
-            {visited.has('students') && (
-              <div className={route.view === 'students' ? 'block' : 'hidden'}>
-                <OpsStudentsView />
-              </div>
-            )}
-            {visited.has('jobs') && (
-              <div className={route.view === 'jobs' ? 'block' : 'hidden'}>
-                <OpsJobsView />
-              </div>
-            )}
-            {visited.has('sync') && (
-              <div className={route.view === 'sync' ? 'block' : 'hidden'}>
-                <OpsSyncView />
-              </div>
-            )}
-            {visited.has('reports') && (
-              <div className={route.view === 'reports' ? 'block' : 'hidden'}>
-                <OpsReportsView />
-              </div>
-            )}
-            {visited.has('dna') && (
-              <div className={route.view === 'dna' ? 'block' : 'hidden'}>
-                <OpsDnaView />
-              </div>
-            )}
-            {visited.has('voices') && (
-              <div className={route.view === 'voices' ? 'block' : 'hidden'}>
-                <OpsVoicesView isActive={route.view === 'voices'} />
-              </div>
-            )}
-            {visited.has('credits') && (
-              <div className={route.view === 'credits' ? 'block' : 'hidden'}>
-                <OpsCreditsView />
-              </div>
-            )}
-            {visited.has('billing') && (
-              <div className={route.view === 'billing' ? 'block' : 'hidden'}>
-                <OpsBillingView />
-              </div>
-            )}
-            {visited.has('system') && (
-              <div className={route.view === 'system' ? 'block' : 'hidden'}>
-                <OpsSystemView />
-              </div>
-            )}
+            {visited.has('overview') && <div className={route.view === 'overview' ? 'block' : 'hidden'}><AdminOverviewPanel initialAnalytics={initialAnalytics} /></div>}
+            {visited.has('students') && <div className={route.view === 'students' ? 'block' : 'hidden'}><OpsStudentsView /></div>}
+            {visited.has('jobs') && <div className={route.view === 'jobs' ? 'block' : 'hidden'}><OpsJobsView /></div>}
+            {visited.has('sync') && <div className={route.view === 'sync' ? 'block' : 'hidden'}><OpsSyncView /></div>}
+            {visited.has('reports') && <div className={route.view === 'reports' ? 'block' : 'hidden'}><OpsReportsView /></div>}
+            {visited.has('interviews') && <div className={route.view === 'interviews' ? 'block' : 'hidden'}><OpsInterviewsView /></div>}
+            {visited.has('dna') && <div className={route.view === 'dna' ? 'block' : 'hidden'}><OpsDnaView /></div>}
+            {visited.has('voices') && <div className={route.view === 'voices' ? 'block' : 'hidden'}><OpsVoicesView isActive={route.view === 'voices'} /></div>}
+            {visited.has('credits') && <div className={route.view === 'credits' ? 'block' : 'hidden'}><OpsCreditsView /></div>}
+            {visited.has('billing') && <div className={route.view === 'billing' ? 'block' : 'hidden'}><OpsBillingView /></div>}
+            {visited.has('system') && <div className={route.view === 'system' ? 'block' : 'hidden'}><OpsSystemView /></div>}
           </main>
 
           <OpsStudentDrawer
@@ -359,6 +333,19 @@ function AdminShellInner({
               setDrawerStudent(null);
               if (route.studentId) navigate({ view: 'students' }, true);
             }}
+          />
+
+          <OpsInterviewDetailDrawer
+            sessionId={drawerInterviewId}
+            onClose={() => {
+              setDrawerInterviewId(null);
+              if (route.sessionId) navigate({ view: 'interviews' }, true);
+            }}
+            onOpenStudent={(uid) => {
+              setDrawerInterviewId(null);
+              openStudent(uid, 'interviews');
+            }}
+            onOpenDna={() => navigate({ view: 'dna' })}
           />
 
           <AdminCommandPalette
