@@ -53,7 +53,13 @@ const REGION_FIX_RULES: RegionFixRule[] = [
   {
     reason: 'uk_postcode_or_gbr_bogus_us_suffix',
     match: ({ region }) => {
-      if (/(?:,\s*GB,\s*[A-Z0-9 ]+,\s*United\s+States$|^GBR\s+.+,\s*United\s+States$|,\s*gb,\s*United\s+States$|^Thetford,\s*Norfolk,\s*United\s+States$|^Postcodes\s*-\s*CM,\s*SS,\s*CO,\s*RM,\s*IG,\s*United\s+States$)/i.test(region)) {
+      if (/^GBR\s+.+,\s*United\s+States$/i.test(region)) {
+        return region.replace(/,\s*United\s+States$/i, ', United Kingdom').trim();
+      }
+      if (/^Postcodes\s*-\s*CM,\s*SS,\s*CO,\s*RM,\s*IG,\s*United\s+States$/i.test(region)) {
+        return region.replace(/,\s*United\s+States$/i, ', United Kingdom').trim();
+      }
+      if (/(?:,\s*GB,\s*[A-Z0-9 ]+,\s*United\s+States$|,\s*gb,\s*United\s+States$|^Thetford,\s*Norfolk,\s*United\s+States$)/i.test(region)) {
         return region.replace(/,\s*United\s+States$/i, '').trim();
       }
       return null;
@@ -65,13 +71,16 @@ const REGION_FIX_RULES: RegionFixRule[] = [
       if (!/,\s*DE,\s*United\s+States$/i.test(region) && !/\(DE\),\s*United\s+States$/i.test(region)) {
         return null;
       }
-      if (REAL_DELAWARE_CITIES_RE.test(region)) return null;
+      if (REAL_DELAWARE_CITIES_RE.test(region) || /,\s*US\s*,/i.test(region)) return null;
       if (
         GERMAN_CITY_OR_SIGNAL_RE.test(region)
         || /\(m\/[wf]\/d\)|\(m\/w\/x\)|germany|deutschland/i.test(title)
         || salary_currency === 'EUR'
       ) {
-        return region.replace(/,\s*United\s+States$/i, '').trim();
+        return region
+          .replace(/,\s*DE,\s*United\s+States$/i, ', Germany')
+          .replace(/\s*\(DE\),\s*United\s+States$/i, ', Germany')
+          .trim();
       }
       return null;
     },
@@ -82,7 +91,10 @@ const REGION_FIX_RULES: RegionFixRule[] = [
       if (/,\s*NL,\s*Canada$/i.test(region) || /^NL\s*-\s*.+,\s*Canada$/i.test(region)) {
         if (REAL_NL_CANADA_CITIES_RE.test(region)) return null;
         if (DUTCH_CITY_OR_SIGNAL_RE.test(region) || salary_currency === 'EUR') {
-          return region.replace(/,\s*Canada$/i, '').trim();
+          return region
+            .replace(/,\s*NL,\s*Canada$/i, ', Netherlands')
+            .replace(/,\s*Canada$/i, ', Netherlands')
+            .trim();
         }
       }
       if (/Capelle\s+aan\s+den\s+IJssel,\s*United\s+States$/i.test(region)) {

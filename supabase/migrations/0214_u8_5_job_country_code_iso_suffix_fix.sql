@@ -74,7 +74,8 @@ values
   ('monteregie', 'city', 'CA', 'canada', 'north_america', 3),
   ('montérégie', 'city', 'CA', 'canada', 'north_america', 3),
   ('estrie', 'city', 'CA', 'canada', 'north_america', 3),
-  -- UK (unambiguous towns from Bucket 4 audit)
+  -- UK (unambiguous towns & ISO-3 prefix from Bucket 4 audit)
+  ('gbr', 'alias', 'GB', 'united kingdom', 'europe', 2),
   ('thetford', 'city', 'GB', 'united kingdom', 'europe', 3),
   ('fawley', 'city', 'GB', 'united kingdom', 'europe', 3),
   ('tutbury', 'city', 'GB', 'united kingdom', 'europe', 3),
@@ -125,6 +126,21 @@ begin
   -- Reject bogus Avature/ATS metadata strings such as "Posted: Mar 17, 2026".
   if region ~* '^\s*(posted|date\s*posted|updated|requisition|req(\s*id)?|job\s*id)\s*[:#]' then
     return null;
+  end if;
+
+  -- Multi-location semicolon lists (e.g. "New York, NY, USA; Dublin, Ireland; ... India; London, U"):
+  -- resolve the primary (first) location before falling back to later locations so trailing
+  -- secondary offices never override the primary posting country.
+  if position(';' in region) > 0 then
+    foreach piece in array regexp_split_to_array(region, '\s*;\s*') loop
+      piece := btrim(piece);
+      if piece <> '' then
+        found := public.job_country_code(piece);
+        if found is not null then
+          return found;
+        end if;
+      end if;
+    end loop;
   end if;
 
   if region ~ '^[a-zA-Z]{2,3}\.[a-zA-Z]{2}\.' then
@@ -254,7 +270,7 @@ begin
     if leadcc is null or leadcc = tailcc then
       return tailcc;
     end if;
-    if leadcc in ('AL', 'ME', 'GE') and tailcc in ('CO', 'BR', 'US', 'MX', 'AR', 'PE', 'CL') then
+    if leadcc in ('AL', 'ME', 'GE', 'JM') and tailcc in ('CO', 'BR', 'US', 'MX', 'AR', 'PE', 'CL') then
       return tailcc;
     end if;
     if exists (

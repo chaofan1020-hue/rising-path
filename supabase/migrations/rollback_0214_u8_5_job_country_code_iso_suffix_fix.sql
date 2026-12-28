@@ -6,6 +6,9 @@ update public.job_country_taxonomy
  where token = 'wa,us' and kind = 'state' and country_code = 'US';
 
 delete from public.job_country_taxonomy
+ where kind = 'alias' and token = 'gbr' and country_code = 'GB';
+
+delete from public.job_country_taxonomy
  where kind = 'city'
    and token in (
      'oberhausen', 'heppenheim', 'heppenheim (bergstraße)', 'paderborn',
