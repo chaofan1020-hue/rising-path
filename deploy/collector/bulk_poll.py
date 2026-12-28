@@ -616,9 +616,14 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             board.next_poll_at = now + timedelta(
                 seconds=effective_interval * _interval_jitter())
             session.commit()
-            if conditional.get("etag") and board.vendor in ETAG_VENDORS:
+            if board.vendor in ETAG_VENDORS:
                 try:
-                    _etag_redis().set(etag_key, conditional["etag"], ex=ETAG_TTL_SECONDS)
+                    if delta_remaining > 0:
+                        # Do not cache ETag while delta detail hydration still has backlog,
+                        # otherwise a 304 on the next tick stalls draining remaining postings.
+                        _etag_redis().delete(etag_key)
+                    elif conditional.get("etag"):
+                        _etag_redis().set(etag_key, conditional["etag"], ex=ETAG_TTL_SECONDS)
                 except Exception:  # noqa: BLE001 - cache trouble must not fail a poll
                     pass
             if not skip_upsert and not not_modified and BULK_BOARD_WRITE and delta_remaining == 0:
