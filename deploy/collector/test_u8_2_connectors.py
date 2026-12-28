@@ -408,7 +408,7 @@ def test_herp_listing_filters_casual_chat_and_hydrates_jsonld() -> None:
       "@context": "https://schema.org/",
       "@type": "JobPosting",
       "title": "SREエンジニア",
-      "description": "<h2>仕事概要</h2><p>Build reliable Japanese FinTech systems. """ + ("j" * 320) + """</p>",
+      "description": "<h2>仕事概要</h2><p>Build reliable\\u0000 Japanese FinTech systems. """ + ("j" * 320) + """</p>",
       "datePosted": "2026-12-15T06:00:00.000Z",
       "employmentType": "FULL_TIME",
       "jobLocationType": "TELECOMMUTE",
@@ -446,6 +446,7 @@ def test_herp_listing_filters_casual_chat_and_hydrates_jsonld() -> None:
     assert h.payload["employment_type"] == "Full-time"
     assert h.payload["workplace_type"] == "Remote"
     assert h.payload["detail_status"] == "fetched_json"
+    assert "\x00" not in (h.description or "")
 
 
 def test_smartrecruiters_batch_fetch_job_details() -> None:

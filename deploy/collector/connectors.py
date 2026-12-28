@@ -54,9 +54,9 @@ def _official_listing_payload(payload: dict[str, Any], description: Any) -> dict
 def _decode_official_html_text(value: Any) -> str | None:
     if value in (None, "", [], {}):
         return None
-    text = unescape(str(value)).strip()
+    text = unescape(str(value)).replace("\x00", "").strip()
     if "&lt;" in text[:500] or "&#60;" in text[:500]:
-        text = unescape(text).strip()
+        text = unescape(text).replace("\x00", "").strip()
     return text or None
 
 
