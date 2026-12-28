@@ -1,5 +1,9 @@
 import { maintainJobLifecycle } from '@/lib/job-maintenance';
-import { getIncrementalSyncPolicy, runJobFeedSync } from '@/lib/job-feed-orchestrator';
+import {
+  getIncrementalSyncPolicy,
+  releaseActiveJobFeedLeases,
+  runJobFeedSync,
+} from '@/lib/job-feed-orchestrator';
 import { runOfficialDetailsCycle } from '@/lib/official-details-worker';
 import { runJobSyncFailureCycle } from '@/lib/job-sync-failure-worker';
 import { refreshUpstreamCompanySnapshots } from '@/lib/job-source-telemetry';
@@ -19,6 +23,7 @@ const DEFAULT_COMPANY_ENRICH_INTERVAL_HOURS = 24;
 const MAX_INCREMENTAL_CATCHUP_CYCLES = 8;
 
 let started = false;
+let shuttingDown = false;
 let running = false;
 let officialRunning = false;
 let timer: NodeJS.Timeout | null = null;
@@ -29,6 +34,7 @@ let ttlRunning = false;
 let ttlTimer: NodeJS.Timeout | null = null;
 let companyEnrichRunning = false;
 let companyEnrichTimer: NodeJS.Timeout | null = null;
+const startupTimers: NodeJS.Timeout[] = [];
 
 function positiveNumber(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -40,7 +46,7 @@ function feedConfigured(): boolean {
 }
 
 async function runCycle(): Promise<void> {
-  if (running) return;
+  if (running || shuttingDown) return;
   running = true;
 
   let feedUpserted = 0;
@@ -67,6 +73,7 @@ async function runCycle(): Promise<void> {
       // for the next 10-minute interval while a large Amazon/Apple dump is still
       // sitting on the feed cursor.
       for (let catchUpCycle = 0; catchUpCycle <= MAX_INCREMENTAL_CATCHUP_CYCLES; catchUpCycle += 1) {
+        if (shuttingDown) break;
         const incremental = await runJobFeedSync({
           mode: 'incremental',
           maxPages: getIncrementalSyncPolicy().maxPages,
@@ -283,6 +290,7 @@ export function startJobBackgroundWorker(): void {
   ) * 60 * 60_000;
 
   const schedule = () => {
+    if (shuttingDown) return;
     timer = setInterval(() => {
       void runCycle();
     }, intervalMs);
@@ -290,6 +298,7 @@ export function startJobBackgroundWorker(): void {
   };
 
   const scheduleOfficialDetails = () => {
+    if (shuttingDown) return;
     officialTimer = setInterval(() => {
       void runOfficialDetailsCycleInBackground();
     }, officialIntervalMs);
@@ -297,6 +306,7 @@ export function startJobBackgroundWorker(): void {
   };
 
   const scheduleHistoricalReview = () => {
+    if (shuttingDown) return;
     historicalTimer = setInterval(() => {
       void runHistoricalFieldReviewCycleInBackground();
     }, historicalIntervalMs);
@@ -304,6 +314,7 @@ export function startJobBackgroundWorker(): void {
   };
 
   const scheduleTtl = () => {
+    if (shuttingDown) return;
     ttlTimer = setInterval(() => {
       void runTtlCycleInBackground();
     }, ttlIntervalMs);
@@ -311,25 +322,61 @@ export function startJobBackgroundWorker(): void {
   };
 
   const scheduleCompanyEnrich = () => {
+    if (shuttingDown) return;
     companyEnrichTimer = setInterval(() => {
       void runCompanyEnrichmentCycleInBackground();
     }, companyEnrichIntervalMs);
     companyEnrichTimer.unref?.();
   };
 
-  setTimeout(() => {
+  const enqueueStart = (fn: () => void, waitMs: number) => {
+    const handle = setTimeout(fn, waitMs);
+    handle.unref?.();
+    startupTimers.push(handle);
+  };
+
+  enqueueStart(() => {
     void runCycle().finally(schedule);
-  }, delayMs).unref?.();
-  setTimeout(() => {
+  }, delayMs);
+  enqueueStart(() => {
     void runOfficialDetailsCycleInBackground().finally(scheduleOfficialDetails);
-  }, delayMs + 5_000).unref?.();
-  setTimeout(() => {
+  }, delayMs + 5_000);
+  enqueueStart(() => {
     void runHistoricalFieldReviewCycleInBackground().finally(scheduleHistoricalReview);
-  }, delayMs + 10_000).unref?.();
-  setTimeout(() => {
+  }, delayMs + 10_000);
+  enqueueStart(() => {
     void runTtlCycleInBackground().finally(scheduleTtl);
-  }, delayMs + 15_000).unref?.();
-  setTimeout(() => {
+  }, delayMs + 15_000);
+  enqueueStart(() => {
     void runCompanyEnrichmentCycleInBackground().finally(scheduleCompanyEnrich);
-  }, delayMs + 120_000).unref?.();
+  }, delayMs + 120_000);
+}
+
+/**
+ * Stops scheduling new background sync cycles and immediately releases any
+ * in-flight feed lease so deploys/restarts never strand a 15-minute lock.
+ */
+export async function stopJobBackgroundWorker(timeoutMs = 4_000): Promise<void> {
+  shuttingDown = true;
+  while (startupTimers.length > 0) {
+    const handle = startupTimers.pop();
+    if (handle) clearTimeout(handle);
+  }
+  for (const interval of [timer, officialTimer, historicalTimer, ttlTimer, companyEnrichTimer]) {
+    if (interval) clearInterval(interval);
+  }
+  timer = null;
+  officialTimer = null;
+  historicalTimer = null;
+  ttlTimer = null;
+  companyEnrichTimer = null;
+  await Promise.race([
+    releaseActiveJobFeedLeases().catch((error) => {
+      console.error('[Job Worker] failed to release active leases on shutdown:', error instanceof Error ? error.message : error);
+    }),
+    new Promise<void>((resolve) => {
+      const guard = setTimeout(resolve, timeoutMs);
+      guard.unref?.();
+    }),
+  ]);
 }

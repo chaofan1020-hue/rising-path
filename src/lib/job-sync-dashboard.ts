@@ -28,6 +28,7 @@ export type DashboardState = {
   last_attempted_at?: string | null;
   last_success_at?: string | null;
   last_incremental_success_at?: string | null;
+  last_page_at?: string | null;
   next_retry_at?: string | null;
   consecutive_failures?: number | null;
   lease_expires_at?: string | null;
@@ -69,6 +70,31 @@ export function isStale(value: string | null | undefined, thresholdMs: number, n
   return at === null ? false : now - at > thresholdMs;
 }
 
+/**
+ * Returns the freshest progress timestamp for a feed pipeline. Multi-page
+ * catch-up runs only update `last_page_at` until `has_more` clears, so
+ * staleness checks must consider `last_page_at` alongside completion times.
+ */
+export function latestFeedProgressAt(state?: DashboardState | null): string | null {
+  if (!state) return null;
+  const candidates = [state.last_page_at, state.last_incremental_success_at, state.last_success_at];
+  let latest: string | null = null;
+  let latestMs = -Infinity;
+  for (const candidate of candidates) {
+    const ms = timestampMs(candidate);
+    if (ms !== null && ms > latestMs) {
+      latestMs = ms;
+      latest = candidate || null;
+    }
+  }
+  return latest;
+}
+
+export function isWafBlockedError(error?: string | null): boolean {
+  if (!error) return false;
+  return /\b403\b|403\s+forbidden|cloudflare|access denied/i.test(error);
+}
+
 export function derivePipelineStatus(options: {
   sourceStatus?: string | null;
   state?: DashboardState | null;
@@ -84,7 +110,7 @@ export function derivePipelineStatus(options: {
   // cursor that has already gone stale, and it is not itself a company outage.
   if (options.stale) return 'stalled';
   if (options.isDue || isRetryDue(state)) return 'retrying';
-  if (!state.last_success_at && !state.last_incremental_success_at) return 'unknown';
+  if (!latestFeedProgressAt(state)) return 'unknown';
   return 'healthy';
 }
 
@@ -142,6 +168,13 @@ export type CompanySyncReason = { code: string; label: string };
 export type CompanySyncReportInput = {
   sourceStatus?: string | null;
   feedStatus: DashboardStatus;
+  /**
+   * True when this company inherits the shared global `collector_feed` cursor
+   * rather than an isolated company cursor. Global feed health is surfaced once
+   * in the top-level banner instead of turning all 500+ company rows red or
+   * masking individual upstream failures as `running`.
+   */
+  globalFeedShared?: boolean;
   officialStatus: DashboardStatus;
   pendingFields: number;
   rejectedFields: number;
@@ -185,19 +218,23 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
   const latestRun = (input.latestRunStatus || '').trim().toLowerCase();
   const upstreamRunFailed = FAILED_RUN_STATUSES.has(latestRun);
   const countsKnown = input.countReconciliationFresh && input.officialCount !== null && input.discoveredCount !== null;
+  const effectiveFeedStatus: DashboardStatus = input.globalFeedShared ? 'healthy' : input.feedStatus;
 
   if (input.sourceStatus === 'discovery_required' && verdict !== 'complete') {
     reasons.push({ code: 'discovery_required', label: '来源还没探测，不能判断是否抓全' });
   }
-  if (input.feedStatus === 'failed') reasons.push({ code: 'feed_failed', label: '主 Feed 同步失败' });
+  if (effectiveFeedStatus === 'failed') reasons.push({ code: 'feed_failed', label: '主 Feed 同步失败' });
   if (input.officialStatus === 'failed') reasons.push({ code: 'official_failed', label: '官方字段同步失败' });
-  if (input.feedStatus === 'stalled') reasons.push({ code: 'feed_stalled', label: '主 Feed 游标停滞' });
+  if (effectiveFeedStatus === 'stalled') reasons.push({ code: 'feed_stalled', label: '主 Feed 游标停滞' });
   if (input.officialStatus === 'stalled') reasons.push({ code: 'official_stalled', label: '官方字段游标停滞' });
   if (upstreamRunFailed) {
     const error = cleanReportNote(input.snapshotError);
+    const prefix = isWafBlockedError(input.snapshotError)
+      ? '官网 WAF 403 拦截（按规范不绕过）'
+      : '最近一轮采集失败';
     reasons.push({
       code: 'upstream_run_failed',
-      label: error ? `最近一轮采集失败：${error}` : '最近一轮采集失败',
+      label: error ? `${prefix}：${error}` : prefix,
     });
   }
 
@@ -281,7 +318,7 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
 
   const status = deriveCompanyStatus({
     sourceStatus: input.sourceStatus,
-    feedStatus: input.feedStatus,
+    feedStatus: effectiveFeedStatus,
     officialStatus: input.officialStatus,
     coverageAttention: reasons.some((reason) => reason.code === 'coverage_incomplete' || reason.code === 'count_shortfall'),
     coverageVerified: verdict === 'complete',
@@ -437,15 +474,15 @@ export async function recordJobSyncRunFinish(
 
 /**
  * Mark run rows abandoned by a crashed/restarted worker. A live worker emits
- * heartbeats every 15 seconds, so a 20-minute gap is conservative while
- * preventing stale rows from being presented as active work on the dashboard.
+ * heartbeats every 15 seconds, so a 5-minute gap (20 missed heartbeats) cleanly
+ * reconciles orphaned rows without flagging active pages.
  * This only changes observability metadata; cursors, jobs and queue rows are
  * intentionally left untouched.
  */
 export async function recoverStaleJobSyncRuns(
   client: SupabaseClient,
   now = new Date(),
-  staleAfterMs = 20 * 60_000,
+  staleAfterMs = 5 * 60_000,
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - staleAfterMs).toISOString();
   const completedAt = now.toISOString();

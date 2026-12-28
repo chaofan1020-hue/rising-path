@@ -7,6 +7,7 @@ import {
   derivePipelineStatus,
   isLeaseActive,
   isStale,
+  latestFeedProgressAt,
   timestampMs,
   normalizeCoverage,
   sanitizeError,
@@ -82,6 +83,7 @@ type SyncState = {
   source_system: string;
   cursor: string | null;
   last_incremental_success_at: string | null;
+  last_page_at: string | null;
   last_attempted_at: string | null;
   last_success_at: string | null;
   next_retry_at: string | null;
@@ -161,11 +163,20 @@ function emptyFailures(): DashboardFailureCounts {
 }
 
 async function loadCounts(client: SupabaseClient): Promise<Map<string, number>> {
-  const { data, error } = await client.rpc('get_admin_job_sync_company_counts');
-  if (error) throw new Error(`读取岗位公司数量失败: ${error.message}`);
-  return new Map((data || []).map((row: { company?: unknown; active_jobs?: unknown }) => [
-    String(row.company || '未注明公司'), Number(row.active_jobs) || 0,
-  ]));
+  const counts = new Map<string, number>();
+  const pageSize = 1000;
+  for (let from = 0; from < 20_000; from += pageSize) {
+    const { data, error } = await client
+      .rpc('get_admin_job_sync_company_counts')
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`读取岗位公司数量失败: ${error.message}`);
+    const rows = (data || []) as Array<{ company?: unknown; active_jobs?: unknown }>;
+    for (const row of rows) {
+      counts.set(String(row.company || '未注明公司'), Number(row.active_jobs) || 0);
+    }
+    if (rows.length < pageSize) break;
+  }
+  return counts;
 }
 
 async function loadFailureCounts(client: SupabaseClient): Promise<{ byCompany: Map<string, DashboardFailureCounts>; total: DashboardFailureCounts }> {
@@ -251,7 +262,7 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
   const feedUsesCompanyCursor = Boolean(feedState && companyFeedState && feedState.source_system === companyFeedState.source_system);
   const feedStatusBase = derivePipelineStatus({
     state: feedState,
-    stale: Boolean(feedState && isStale(feedState.last_incremental_success_at || feedState.last_success_at, FEED_STALE_MS)),
+    stale: Boolean(feedState && isStale(latestFeedProgressAt(feedState), FEED_STALE_MS)),
   });
   const feedStatus = staleRunSources.has(feedState?.source_system || '') ? 'stalled' as const : feedStatusBase;
   const officialKey = officialStateKey(source);
@@ -298,6 +309,7 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
   const report = buildCompanySyncReport({
     sourceStatus: source.status,
     feedStatus,
+    globalFeedShared: !feedUsesCompanyCursor,
     officialStatus,
     pendingFields: fieldCounts.pending,
     rejectedFields: fieldCounts.rejected,
@@ -367,7 +379,8 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
       hasMore: Boolean(stateForCard?.cursor),
       lastSeenAt: source.collector_last_seen_at,
       lastAttemptedAt: stateForCard?.last_attempted_at || source.collector_last_attempted_at,
-      lastSuccessAt: stateForCard?.last_success_at || source.collector_last_success_at,
+      lastSuccessAt: stateForCard?.last_incremental_success_at || stateForCard?.last_success_at || source.collector_last_success_at,
+      lastPageAt: stateForCard?.last_page_at || null,
       nextRetryAt: stateForCard?.next_retry_at || null,
       consecutiveFailures: Number(stateForCard?.consecutive_failures || source.consecutive_failures || 0),
       leaseExpiresAt: stateForCard?.lease_expires_at || null,
@@ -474,7 +487,7 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
 export async function loadJobSyncDashboard(client = getSupabaseClient()) {
   const [sourceQuery, stateQuery, counts, failureData, logos, liveRunQuery, historicalQuery, bulkBoards] = await Promise.all([
     client.from('job_company_sources').select('*').eq('is_active', true).order('active_jobs', { ascending: false }).order('company_name').limit(2000),
-    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at').limit(1000),
+    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_page_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at').limit(1000),
     loadCounts(client),
     loadFailureCounts(client),
     loadLogos(client),
@@ -512,6 +525,14 @@ export async function loadJobSyncDashboard(client = getSupabaseClient()) {
   }
   const companies = sources.map((source) => buildCard(source, counts, states, failureData.byCompany, logos, liveRuns, staleRunSources, historicalReviews));
   const globalState = states.get('collector_feed') || null;
+  const globalFeedStatus: DashboardStatus | null = globalState
+    ? (staleRunSources.has('collector_feed')
+      ? 'stalled'
+      : derivePipelineStatus({
+        state: globalState,
+        stale: isStale(latestFeedProgressAt(globalState), FEED_STALE_MS),
+      }))
+    : null;
   const statuses = companies.reduce((result, company) => {
     result[company.status] += 1;
     return result;
@@ -563,16 +584,18 @@ export async function loadJobSyncDashboard(client = getSupabaseClient()) {
       attentionCompanies: companies.filter((company) => company.actionable).length,
       qualityOnlyCompanies: companies.filter((company) => !company.actionable && company.qualityNotes.length > 0).length,
       failedCompanies: statuses.failed,
+      stalledCompanies: statuses.stalled,
       runningCompanies: statuses.running,
       localActiveJobs,
       officialActiveJobs: reconciliationKnown.length > 0 ? officialActiveJobs : null,
       upstreamDiscoveredJobs: reconciliationKnown.length > 0 ? upstreamDiscoveredJobs : null,
       countDelta: reconciliationKnown.length > 0 ? upstreamDiscoveredJobs - officialActiveJobs : null,
-      feed: globalState ? {
-        status: derivePipelineStatus({ state: globalState, stale: isStale(globalState.last_incremental_success_at || globalState.last_success_at, FEED_STALE_MS) }),
+      feed: globalState && globalFeedStatus ? {
+        status: globalFeedStatus,
         cursor: globalState.cursor,
         cursorPreview: cursorPreview(globalState.cursor),
         lastSuccessAt: globalState.last_incremental_success_at || globalState.last_success_at,
+        lastPageAt: globalState.last_page_at,
         lastAttemptedAt: globalState.last_attempted_at,
         leaseExpiresAt: globalState.lease_expires_at,
         consecutiveFailures: globalState.consecutive_failures,

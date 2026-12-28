@@ -4,6 +4,8 @@ import {
   deriveCompanyStatus,
   derivePipelineStatus,
   isStale,
+  isWafBlockedError,
+  latestFeedProgressAt,
   normalizeCoverage,
   type CompanySyncReportInput,
 } from '@/lib/job-sync-dashboard';
@@ -180,5 +182,60 @@ const capped = report({
 });
 assert.equal(capped.actionable, true);
 assert.match(capped.reasons.map((reason) => reason.label).join(' '), /上限/);
+
+// Stage A1-3: `last_page_at` counts as fresh progress during multi-page catch-up.
+const staleCompletion = new Date(Date.now() - 25 * 60_000).toISOString();
+const recentPage = new Date(Date.now() - 30_000).toISOString();
+assert.equal(
+  latestFeedProgressAt({ last_incremental_success_at: staleCompletion, last_page_at: recentPage }),
+  recentPage,
+);
+assert.equal(
+  isStale(latestFeedProgressAt({ last_incremental_success_at: staleCompletion, last_page_at: recentPage }), 15 * 60_000),
+  false,
+);
+assert.equal(
+  derivePipelineStatus({ state: { last_page_at: recentPage }, stale: false }),
+  'healthy',
+);
+
+// Stage A1-3: Shared global feed stall/running must NOT pollute per-company cards
+// or mask genuine per-company upstream failures.
+const sharedFeedStalledHealthyCompany = report({
+  feedStatus: 'stalled',
+  globalFeedShared: true,
+});
+assert.equal(sharedFeedStalledHealthyCompany.status, 'healthy');
+assert.equal(sharedFeedStalledHealthyCompany.actionable, false);
+assert.deepEqual(codes(sharedFeedStalledHealthyCompany.reasons), []);
+
+const sharedFeedRunningFailedCompany = report({
+  feedStatus: 'running',
+  globalFeedShared: true,
+  latestRunStatus: 'failed',
+  snapshotError: 'jibe: ConnectTimeout',
+});
+assert.equal(sharedFeedRunningFailedCompany.status, 'failed');
+assert.equal(sharedFeedRunningFailedCompany.actionable, true);
+assert.deepEqual(codes(sharedFeedRunningFailedCompany.reasons), ['upstream_run_failed']);
+
+// Isolated company cursor (globalFeedShared: false) still reports its own stall.
+const isolatedFeedStalled = report({
+  feedStatus: 'stalled',
+  globalFeedShared: false,
+});
+assert.equal(isolatedFeedStalled.status, 'stalled');
+assert.equal(isolatedFeedStalled.actionable, true);
+assert.deepEqual(codes(isolatedFeedStalled.reasons), ['feed_stalled']);
+
+// Stage A1-3: WAF 403 errors receive clear policy-aligned reason labels.
+assert.equal(isWafBlockedError("HTTPStatusError: Client error '403 Forbidden'"), true);
+assert.equal(isWafBlockedError('jibe: ConnectTimeout'), false);
+const wafBlocked = report({
+  latestRunStatus: 'failed',
+  snapshotError: "HTTPStatusError: Client error '403 Forbidden' for url 'https://careers.eon.com/search/'",
+});
+assert.equal(wafBlocked.status, 'failed');
+assert.match(wafBlocked.reasons[0].label, /WAF 403/);
 
 console.log('job sync dashboard tests passed');

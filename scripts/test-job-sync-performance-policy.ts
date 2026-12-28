@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { getIncrementalSyncPolicy } from '../src/lib/job-feed-orchestrator';
+import { getIncrementalSyncPolicy, getJobFeedLeaseTtlSeconds } from '../src/lib/job-feed-orchestrator';
 import { getJobSyncWritePolicy } from '../src/lib/job-sync';
 
 assert.deepEqual(getIncrementalSyncPolicy({}), {
@@ -51,5 +51,11 @@ assert.deepEqual(getIncrementalSyncPolicy({
   maxPages: 30,
   maxDurationMs: 240_000,
 });
+
+assert.equal(getJobFeedLeaseTtlSeconds({}), 180);
+assert.equal(getJobFeedLeaseTtlSeconds({ JOBS_FEED_LEASE_TTL_SECONDS: '300' }), 300);
+assert.equal(getJobFeedLeaseTtlSeconds({ JOBS_FEED_LEASE_TTL_SECONDS: '15' }), 60);
+assert.equal(getJobFeedLeaseTtlSeconds({ JOBS_FEED_LEASE_TTL_SECONDS: '3600' }), 900);
+assert.equal(getJobFeedLeaseTtlSeconds({ JOBS_FEED_LEASE_TTL_SECONDS: 'invalid' }), 180);
 
 console.log('job sync performance policy tests passed');

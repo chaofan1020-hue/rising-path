@@ -58,6 +58,27 @@ const DEFAULT_INCREMENTAL_MAX_PAGES = 30;
 const MAX_INCREMENTAL_PAGES = 100;
 const DEFAULT_INCREMENTAL_MAX_DURATION_MS = 4 * 60 * 1_000;
 const MAX_INCREMENTAL_MAX_DURATION_MS = 10 * 60 * 1_000;
+const DEFAULT_JOB_FEED_LEASE_TTL_SECONDS = 180;
+const MIN_JOB_FEED_LEASE_TTL_SECONDS = 60;
+const MAX_JOB_FEED_LEASE_TTL_SECONDS = 900;
+
+interface ActiveFeedLease {
+  client: SupabaseClient;
+  owner: string;
+  sourceSystem: string;
+  runId: number | null;
+  released: boolean;
+}
+
+const activeFeedLeases = new Map<string, ActiveFeedLease>();
+
+export function getJobFeedLeaseTtlSeconds(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const parsed = Number.parseInt(env.JOBS_FEED_LEASE_TTL_SECONDS || '', 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) return DEFAULT_JOB_FEED_LEASE_TTL_SECONDS;
+  return Math.min(Math.max(parsed, MIN_JOB_FEED_LEASE_TTL_SECONDS), MAX_JOB_FEED_LEASE_TTL_SECONDS);
+}
 
 function boundedPositiveInteger(value: string | undefined, fallback: number, max: number): number {
   const parsed = Number.parseInt(value || '', 10);
@@ -187,7 +208,7 @@ async function claimLease(client: SupabaseClient, owner: string, sourceSystem = 
   const { data, error } = await client.rpc('claim_job_sync', {
     p_source_system: sourceSystem,
     p_owner: owner,
-    p_ttl_seconds: 900,
+    p_ttl_seconds: getJobFeedLeaseTtlSeconds(),
   });
   if (error) throw new Error(`申请岗位同步租约失败: ${error.message}`);
   if (data !== true) throw new Error('另一个岗位同步任务正在运行，请稍后再试');
@@ -203,6 +224,26 @@ async function releaseLease(client: SupabaseClient, owner: string, sourceSystem 
     p_owner: owner,
   });
   if (error) console.error(`释放岗位同步租约失败: ${error.message}`);
+}
+
+export async function releaseActiveJobFeedLeases(
+  reason = '服务重启优雅中止；游标和岗位数据未修改',
+): Promise<number> {
+  const entries = [...activeFeedLeases.entries()];
+  activeFeedLeases.clear();
+  if (entries.length === 0) return 0;
+  await Promise.allSettled(entries.map(async ([, entry]) => {
+    entry.released = true;
+    if (entry.runId) {
+      await recordJobSyncRunFinish(entry.client, entry.runId, {
+        status: 'failed',
+        error_message: reason,
+        stop_reason: 'server_shutdown',
+      });
+    }
+    await releaseLease(entry.client, entry.owner, entry.sourceSystem);
+  }));
+  return entries.length;
 }
 
 function topCounts(counts: Record<string, number>, limit: number): Record<string, number> {
@@ -281,6 +322,15 @@ export async function runJobFeedSync(options: {
     mode === 'reconcile' ? 1000 : MAX_INCREMENTAL_PAGES,
   );
   await claimLease(client, owner, stateSourceSystem);
+  const leaseKey = `${stateSourceSystem}:${owner}`;
+  const activeLease: ActiveFeedLease = {
+    client,
+    owner,
+    sourceSystem: stateSourceSystem,
+    runId: null,
+    released: false,
+  };
+  activeFeedLeases.set(leaseKey, activeLease);
   const runId = await recordJobSyncRunStart(client, {
     source_system: stateSourceSystem,
     company_id: options.companyId || null,
@@ -288,6 +338,7 @@ export async function runJobFeedSync(options: {
     cursor_before: state.cursor,
     current_stage: 'fetching',
   });
+  activeLease.runId = runId;
   const aggregate = emptyResult(mode);
   const startedAt = Date.now();
   let stoppedByTimeBudget = false;
@@ -296,6 +347,7 @@ export async function runJobFeedSync(options: {
   // while that page is being fetched/written so stale-run recovery cannot
   // start a second feed worker against the same cursor.
   const heartbeat = setInterval(() => {
+    if (activeLease.released) return;
     void claimLease(client, owner, stateSourceSystem).catch((error) => {
       console.error('[Job Feed] heartbeat lease renewal failed:', error instanceof Error ? error.message : error);
     });
@@ -353,6 +405,7 @@ export async function runJobFeedSync(options: {
     }
 
     for (let pageIndex = 0; pageIndex < maxPages && !reconcileNeedsFinalize; pageIndex += 1) {
+      if (activeLease.released) break;
       if (mode === 'incremental' && pageIndex > 0 && Date.now() - startedAt >= incrementalPolicy.maxDurationMs) {
         stoppedByTimeBudget = true;
         break;
@@ -609,6 +662,9 @@ export async function runJobFeedSync(options: {
     throw error;
   } finally {
     clearInterval(heartbeat);
-    await releaseLease(client, owner, stateSourceSystem);
+    activeFeedLeases.delete(leaseKey);
+    if (!activeLease.released) {
+      await releaseLease(client, owner, stateSourceSystem);
+    }
   }
 }

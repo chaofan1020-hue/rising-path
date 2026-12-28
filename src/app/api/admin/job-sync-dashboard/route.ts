@@ -52,7 +52,12 @@ export async function GET(request: NextRequest) {
         const value = company.official.fields[field];
         if (value.pending_recheck === 0 && value.rejected_legacy === 0) return false;
       } else if (field) return false;
-      if (search && !company.companyName.toLowerCase().includes(search)) return false;
+      if (search) {
+        const nameMatch = company.companyName.toLowerCase().includes(search);
+        const typeMatch = (company.source.type || '').toLowerCase().includes(search);
+        const connectorMatch = (company.source.connector || '').toLowerCase().includes(search);
+        if (!nameMatch && !typeMatch && !connectorMatch) return false;
+      }
       return true;
     });
     companies = [...companies].sort((left, right) => {

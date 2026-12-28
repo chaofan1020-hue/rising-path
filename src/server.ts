@@ -4,7 +4,7 @@ import next from 'next';
 import { attachInterviewASRWebSocket } from './lib/interview-asr-ws-server';
 import { attachInterviewTTSWebSocket } from './lib/interview-tts-ws-server';
 import { startResumeProcessingWorker } from './lib/resume-processing-worker';
-import { startJobBackgroundWorker } from './lib/job-background-worker';
+import { startJobBackgroundWorker, stopJobBackgroundWorker } from './lib/job-background-worker';
 import { startApplicationProfileWorker } from './lib/application-profile-worker';
 import { startCreditMaintenanceWorker } from './lib/credit-maintenance-worker';
 import { startDailyJobReportWorker } from './lib/daily-job-report-worker';
@@ -25,6 +25,25 @@ const port = parseInt(process.env.PORT || '5000', 10);
  */
 const workerOnly = process.env.WORKER_ONLY === 'true';
 
+function installGracefulShutdown(cleanup?: () => void): void {
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`> Received ${signal}, releasing job sync leases and shutting down...`);
+    try {
+      cleanup?.();
+    } catch {
+      // Ignore server close errors during exit
+    }
+    void stopJobBackgroundWorker(4_000).finally(() => {
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
 if (workerOnly) {
   const httpWorkerDisabled = process.env.JOBS_AUTO_WORKER === 'false';
   console.log('> Worker-only mode: HTTP serving disabled');
@@ -42,14 +61,7 @@ if (workerOnly) {
   // The workers schedule themselves with unref'd timers, so without an HTTP
   // server nothing would keep the process alive.
   const keepAlive = setInterval(() => undefined, 60_000);
-  process.on('SIGTERM', () => {
-    clearInterval(keepAlive);
-    process.exit(0);
-  });
-  process.on('SIGINT', () => {
-    clearInterval(keepAlive);
-    process.exit(0);
-  });
+  installGracefulShutdown(() => clearInterval(keepAlive));
 } else {
   // Create Next.js app
   const app = next({ dev, hostname, port });
@@ -94,6 +106,9 @@ if (workerOnly) {
       process.exit(1);
     });
     server.listen(port, hostname, () => {
+      installGracefulShutdown(() => {
+        server.close();
+      });
       startResumeProcessingWorker();
       startJobBackgroundWorker();
       startApplicationProfileWorker();
