@@ -30,7 +30,7 @@ export interface ExtractedJobFields {
 
 const SALARY_LABEL_RE = /\b(?:base\s+salary(?:\s+range)?|salary\s+range|annual\s+(?:base\s+)?salary|base\s+annual\s+salary|annual\s+base|pay\s+range|pay\s+band|salary\s+band|compensation(?:\s+range)?|hourly\s+(?:rate|pay|range)|pay\s+scale|estimated\s+pay|target\s+base|total\s+cash|remuneration|base\s+pay|starting\s+(?:salary|pay)|us\s+remote\s+range|individual\s+pay\s+is\s+determined|salary\s+for\s+this\s+(?:role|position)|pay\s+for\s+this\s+(?:role|position)|salary\s+is|salary\s+of)\b|\b(?:salary|compensation)\s*[:：]/gi;
 
-const CURRENCY_TOKEN = '(?:(?:USD|CAD|AUD|NZD|HKD|SGD|NTD|US|CA|AU|NZ|HK|NT|S|C|A)\\s*\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b)';
+const CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|HKD|SGD|NTD)\\s*\\$|\\b(?:US|CA|AU|NZ|HK|NT|S|C|A)\\$|\\$|€|£|¥|\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b)';
 const SUFFIX_CURRENCY_TOKEN = '(?:\\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\\b|€|£)';
 const AMOUNT_TOKEN = '(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{3})+(?!\\d)|\\d{4,8}(?:\\.\\d{1,2})?|\\d{1,3}(?:\\.\\d{1,2})?\\s*[kK]|\\d{2,3}(?:\\.\\d{1,2})?)(?!\\d)';
 const RANGE_SEP = '\\s*(?:-|–|—|~|to)\\s*';

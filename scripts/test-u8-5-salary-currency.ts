@@ -88,6 +88,7 @@ In California and New York, the base pay range for this role in those locations 
   const us = extractSalaryFromDescription(sfJd, { countryCode: 'US', region: 'California - San Francisco, United States' });
   assert.ok(us);
   assert.equal(us.parsed.currency, 'USD');
+  assert.ok(!us.rawText.startsWith('s '), `must not eat trailing "s " from "is $...": ${us.rawText}`);
   assert.ok(us.parsed.min === 62250 || us.parsed.min === 68150);
 });
 

@@ -920,7 +920,7 @@ def _extract_salary_from_text_candidates(
 
     if not text:
         return []
-    cur_tok = r"(?:(?:USD|CAD|AUD|NZD|HKD|SGD|NTD|US|CA|AU|NZ|HK|NT|S|C|A)\s*\$|[$£€¥]|\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b)"
+    cur_tok = r"(?:\b(?:USD|CAD|AUD|NZD|HKD|SGD|NTD)\s*\$|\b(?:US|CA|AU|NZ|HK|NT|S|C|A)\$|[$£€¥]|\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b)"
     suf_cur = r"(?:\b(?:USD|CAD|AUD|NZD|GBP|EUR|CHF|SEK|NOK|DKK|PLN|CZK|HUF|RON|TWD|HKD|SGD|CNY|RMB|JPY|KRW)\b|€|£)"
     amt_tok = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+(?!\d)|\d{4,8}(?:\.\d{1,2})?|\d{1,3}(?:\.\d{1,2})?\s*[kK]|\d{2,3}(?:\.\d{1,2})?)(?!\d)"
     sep = r"\s*(?:-|–|—|~|to)\s*"
