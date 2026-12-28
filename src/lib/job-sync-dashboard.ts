@@ -122,12 +122,14 @@ export function deriveCompanyStatus(options: {
   coverageAttention?: boolean;
   /** The collector's latest run failed. Ignored while a pipeline is actively running. */
   upstreamRunFailed?: boolean;
+  /** The collector has not crawled this active enterprise source within the staleness SLA. */
+  upstreamCrawlStalled?: boolean;
   /** Official list is already verified complete, so a discovery ledger flag is not an outage. */
   coverageVerified?: boolean;
 }): DashboardStatus {
   if (options.feedStatus === 'running' || options.officialStatus === 'running') return 'running';
   if (options.feedStatus === 'failed' || options.officialStatus === 'failed' || options.upstreamRunFailed) return 'failed';
-  if (options.feedStatus === 'stalled' || options.officialStatus === 'stalled') return 'stalled';
+  if (options.feedStatus === 'stalled' || options.officialStatus === 'stalled' || options.upstreamCrawlStalled) return 'stalled';
   if (options.coverageAttention) return 'attention';
   // Due rechecks stay on the pipeline status. They are not company outages.
   // A discovery ledger flag is only an outage when coverage itself is unverified.
@@ -185,7 +187,13 @@ export type CompanySyncReportInput = {
   officialCountStatus?: string | null;
   latestRunStatus?: string | null;
   snapshotError?: string | null;
+  upstreamLastCrawlAt?: string | null;
+  localActiveJobs?: number;
+  upstreamCrawlStaleMs?: number;
+  nowMs?: number;
 };
+
+export const DEFAULT_UPSTREAM_CRAWL_STALE_MS = 48 * 60 * 60 * 1_000;
 
 export type CompanySyncReport = {
   status: DashboardStatus;
@@ -217,6 +225,16 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
   const verdict = officialCoverageVerdict(input.officialCountStatus);
   const latestRun = (input.latestRunStatus || '').trim().toLowerCase();
   const upstreamRunFailed = FAILED_RUN_STATUSES.has(latestRun);
+  const nowMs = input.nowMs ?? Date.now();
+  const crawlStaleMs = input.upstreamCrawlStaleMs ?? DEFAULT_UPSTREAM_CRAWL_STALE_MS;
+  const hasActiveFootprint = (input.localActiveJobs ?? 0) > 0 || (input.upstreamActiveJobs ?? 0) > 0;
+  const crawlMs = timestampMs(input.upstreamLastCrawlAt);
+  const upstreamCrawlStalled = Boolean(
+    hasActiveFootprint
+    && !upstreamRunFailed
+    && crawlMs !== null
+    && nowMs - crawlMs > crawlStaleMs,
+  );
   const countsKnown = input.countReconciliationFresh && input.officialCount !== null && input.discoveredCount !== null;
   const effectiveFeedStatus: DashboardStatus = input.globalFeedShared ? 'healthy' : input.feedStatus;
 
@@ -235,6 +253,12 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
     reasons.push({
       code: 'upstream_run_failed',
       label: error ? `${prefix}：${error}` : prefix,
+    });
+  } else if (upstreamCrawlStalled && crawlMs !== null) {
+    const staleHours = Math.max(1, Math.round((nowMs - crawlMs) / 3_600_000));
+    reasons.push({
+      code: 'upstream_crawl_stalled',
+      label: `上游已 ${staleHours} 小时未抓取更新（超过 ${Math.round(crawlStaleMs / 3_600_000)}h 断更阈值）`,
     });
   }
 
@@ -323,8 +347,93 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
     coverageAttention: reasons.some((reason) => reason.code === 'coverage_incomplete' || reason.code === 'count_shortfall'),
     coverageVerified: verdict === 'complete',
     upstreamRunFailed,
+    upstreamCrawlStalled,
   });
   return { status, actionable: reasons.length > 0, reasons, qualityNotes };
+}
+
+export interface UpstreamOutageItem {
+  companyName: string;
+  sourceType: string;
+  status: DashboardStatus;
+  localActiveJobs: number;
+  lastCrawlAt: string | null;
+  staleHours: number | null;
+  error: string | null;
+  wafBlocked: boolean;
+}
+
+export interface UpstreamOutageSummary {
+  trueOutageCount: number;
+  wafBlockedCount: number;
+  stale48hCount: number;
+  affectedActiveJobs: number;
+  topOutages: UpstreamOutageItem[];
+}
+
+export function summarizeUpstreamOutages(
+  rows: ReadonlyArray<{
+    companyName: string;
+    sourceType: string;
+    status: DashboardStatus;
+    localActiveJobs: number;
+    upstreamLastCrawlAt: string | null;
+    upstreamLatestRunStatus: string | null;
+    upstreamSnapshotError: string | null;
+  }>,
+  options: { staleMs?: number; nowMs?: number; limit?: number } = {},
+): UpstreamOutageSummary {
+  const nowMs = options.nowMs ?? Date.now();
+  const staleMs = options.staleMs ?? DEFAULT_UPSTREAM_CRAWL_STALE_MS;
+  const limit = options.limit ?? 12;
+
+  let trueOutageCount = 0;
+  let wafBlockedCount = 0;
+  let stale48hCount = 0;
+  let affectedActiveJobs = 0;
+  const outages: UpstreamOutageItem[] = [];
+
+  for (const row of rows) {
+    const runStatus = (row.upstreamLatestRunStatus || '').trim().toLowerCase();
+    const isFailed = FAILED_RUN_STATUSES.has(runStatus);
+    const crawlMs = timestampMs(row.upstreamLastCrawlAt);
+    const staleHours = crawlMs !== null ? Math.max(0, Math.round((nowMs - crawlMs) / 3_600_000)) : null;
+    const isCrawlStale = crawlMs !== null && nowMs - crawlMs > staleMs && row.localActiveJobs > 0;
+    if (!isFailed && !isCrawlStale) continue;
+
+    const wafBlocked = isFailed && isWafBlockedError(row.upstreamSnapshotError);
+    if (isCrawlStale) stale48hCount += 1;
+    if (wafBlocked) {
+      wafBlockedCount += 1;
+    } else {
+      trueOutageCount += 1;
+      affectedActiveJobs += row.localActiveJobs;
+    }
+
+    outages.push({
+      companyName: row.companyName,
+      sourceType: row.sourceType,
+      status: isFailed ? 'failed' : 'stalled',
+      localActiveJobs: row.localActiveJobs,
+      lastCrawlAt: row.upstreamLastCrawlAt,
+      staleHours,
+      error: cleanReportNote(row.upstreamSnapshotError, 180),
+      wafBlocked,
+    });
+  }
+
+  outages.sort((a, b) => {
+    if (a.wafBlocked !== b.wafBlocked) return Number(a.wafBlocked) - Number(b.wafBlocked);
+    return b.localActiveJobs - a.localActiveJobs || (b.staleHours ?? 0) - (a.staleHours ?? 0);
+  });
+
+  return {
+    trueOutageCount,
+    wafBlockedCount,
+    stale48hCount,
+    affectedActiveJobs,
+    topOutages: outages.slice(0, limit),
+  };
 }
 
 export function normalizeCoverage(value: unknown, total: number): FieldCoverage {

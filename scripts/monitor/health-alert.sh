@@ -331,6 +331,49 @@ else
   note "没有 failed 状态的 systemd 单元"
 fi
 
+section "[11] 岗位自愈闭环与上游大厂断更预警（U8-4）"
+OPS_STATE_DIR="${OPS_STATE_DIR:-/var/lib/liorvix-ops}"
+RECONCILE_WARN_H="${RECONCILE_WARN_H:-36}"
+RECONCILE_FAIL_H="${RECONCILE_FAIL_H:-72}"
+SELF_HEAL_WARN_D="${SELF_HEAL_WARN_D:-9}"
+SELF_HEAL_FAIL_D="${SELF_HEAL_FAIL_D:-15}"
+OUTAGE_FAIL_SOURCES="${OUTAGE_FAIL_SOURCES:-10}"
+OUTAGE_FAIL_JOBS="${OUTAGE_FAIL_JOBS:-15000}"
+
+RECONCILE_AGE_H=$(num_or_minus_one "$(dbq "select coalesce(round(extract(epoch from (now() - max(coalesce(last_reconcile_success_at, last_success_at)))) / 3600)::int, -1) from public.job_sync_state where source_system in ('daily_takedown_reconcile','collector_feed') and coalesce(last_reconcile_success_at, last_success_at) is not null")")
+if [ "$RECONCILE_AGE_H" -lt 0 ]; then
+  warn "每日下架对账尚无成功记录（检查 liorvix-jobs-reconcile.timer）"
+elif [ "$RECONCILE_AGE_H" -gt "$RECONCILE_FAIL_H" ]; then
+  fail "每日下架对账已 ${RECONCILE_AGE_H} 小时未成功（阈值 ${RECONCILE_FAIL_H}h）"
+elif [ "$RECONCILE_AGE_H" -gt "$RECONCILE_WARN_H" ]; then
+  warn "每日下架对账 ${RECONCILE_AGE_H} 小时未成功（阈值 ${RECONCILE_WARN_H}h）"
+else
+  note "每日下架对账 ${RECONCILE_AGE_H} 小时前成功"
+fi
+
+SELF_HEAL_AGE_D=$(num_or_minus_one "$(dbq "select coalesce(round(extract(epoch from (now() - max(last_success_at))) / 86400)::int, -1) from public.job_sync_state where source_system = 'weekly_company_self_heal' and last_success_at is not null")")
+if [ "$SELF_HEAL_AGE_D" -lt 0 ]; then
+  warn "每周新企自愈闭环尚无成功记录（检查 liorvix-company-self-heal.timer）"
+elif [ "$SELF_HEAL_AGE_D" -gt "$SELF_HEAL_FAIL_D" ]; then
+  fail "每周新企自愈闭环已 ${SELF_HEAL_AGE_D} 天未成功（阈值 ${SELF_HEAL_FAIL_D} 天）"
+elif [ "$SELF_HEAL_AGE_D" -gt "$SELF_HEAL_WARN_D" ]; then
+  warn "每周新企自愈闭环 ${SELF_HEAL_AGE_D} 天未成功（阈值 ${SELF_HEAL_WARN_D} 天）"
+else
+  note "每周新企自愈闭环 ${SELF_HEAL_AGE_D} 天前成功"
+fi
+
+OUTAGE_ROW=$(dbq "select count(*)::text || '|' || coalesce(sum(active_jobs),0)::text || '|' || coalesce(string_agg(company_name || '(' || active_jobs || ')', ', ' order by active_jobs desc), '') from (select company_name, active_jobs from public.job_company_sources where is_active = true and active_jobs >= 20 and (upstream_latest_run_status in ('failed','error') or (upstream_last_crawl_at is not null and upstream_last_crawl_at < now() - interval '72 hours')) and coalesce(upstream_snapshot_error, '') !~* '(403|forbidden|cloudflare|access denied)' order by active_jobs desc limit 50) t")
+OUTAGE_SOURCES=$(num_or_minus_one "$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f1)")
+OUTAGE_JOBS=$(num_or_minus_one "$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f2)")
+OUTAGE_TOP=$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f3- | cut -c1-160)
+if [ "$OUTAGE_SOURCES" -ge "$OUTAGE_FAIL_SOURCES" ] || [ "$OUTAGE_JOBS" -ge "$OUTAGE_FAIL_JOBS" ]; then
+  fail "上游大厂源大面积断更/报错：${OUTAGE_SOURCES} 家（受影响 ${OUTAGE_JOBS} 岗）：${OUTAGE_TOP}"
+elif [ "$OUTAGE_SOURCES" -gt 0 ]; then
+  warn "上游大厂源断更/报错（非 WAF 403）：${OUTAGE_SOURCES} 家（受影响 ${OUTAGE_JOBS} 岗）：${OUTAGE_TOP}"
+else
+  note "上游大厂源无非 WAF 断更/报错"
+fi
+
 # ---- 状态机与发信 ----
 STATUS="ok"
 [ "${#FAILS[@]}" -gt 0 ] && STATUS="fail"
@@ -363,7 +406,7 @@ elif [ "$STATUS" = "ok" ] && [ "$PREV_STATUS" = "fail" ]; then
 fi
 
 
-section "[11] 结论"
+section "[12] 结论"
 if [ "$STATUS" = "ok" ]; then
   printf '  OK：0 项失败，%d 项提醒\n' "${#WARNS[@]}"
 else
@@ -393,6 +436,7 @@ if [ -n "$MAIL_KIND" ]; then
     printf '  - 近 10 分钟 5xx：应用 %s/%s，Supabase 网关 %s/%s\n' "$APP_ERR" "$APP_TOTAL" "$SUPA_ERR" "$SUPA_TOTAL"
     printf '  - 外部拨测（cron-job.org）：%s\n' "$([ "${PROBE_AGE:-0}" -lt 0 ] && printf '日志中无记录' || printf '%s 分钟前' "$PROBE_AGE")"
     printf '  - 异地备份（COS）：数据库冷备 %s，简历/图片同步 %s\n' "$(age_display "${STORAGE_STATE_DIR}/cos-offload-status.json" 3600 '小时')" "$(age_display "${STORAGE_STATE_DIR}/storage-files-sync-status.json" 60 '分钟')"
+    printf '  - 岗位自愈闭环：每日下架对账 %sh 前成功，每周新企自愈 %sd 前成功，上游断更源 %s 家（%s 岗）\n' "${RECONCILE_AGE_H:--1}" "${SELF_HEAL_AGE_D:--1}" "${OUTAGE_SOURCES:-0}" "${OUTAGE_JOBS:-0}"
     printf '\n【排查入口】\n'
     printf '  - 人读巡检：bash %s\n' "$0"
     printf '  - 应用状态：systemctl status liorvix；日志：journalctl -u liorvix -n 200\n'
@@ -444,11 +488,17 @@ jq -n \
   --argjson app_5xx "$APP_ERR" \
   --argjson supa_5xx "$SUPA_ERR" \
   --argjson probe_age "$PROBE_AGE" \
+  --argjson reconcile_age_h "${RECONCILE_AGE_H:--1}" \
+  --argjson self_heal_age_d "${SELF_HEAL_AGE_D:--1}" \
+  --argjson outage_sources "${OUTAGE_SOURCES:-0}" \
+  --argjson outage_jobs "${OUTAGE_JOBS:-0}" \
   --arg checked_at "$(date -Iseconds)" \
   '{status:$status, failing:$fails, warning:$warns, first_fail_epoch:$first_fail,
     last_alert_epoch:$last_alert, metrics:{worker_age_min:$run_age, write_age_min:$write_age,
     failed_runs_1h:$failed_1h, app_5xx_10m:$app_5xx, supabase_5xx_10m:$supa_5xx,
-    external_probe_age_min:$probe_age},
+    external_probe_age_min:$probe_age, reconcile_age_h:$reconcile_age_h,
+    self_heal_age_d:$self_heal_age_d, upstream_outage_sources:$outage_sources,
+    upstream_outage_jobs:$outage_jobs},
     checked_at:$checked_at}' > "${STATE_FILE}.tmp" 2>/dev/null \
   && mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
 

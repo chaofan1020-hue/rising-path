@@ -8,6 +8,7 @@ import {
   isLeaseActive,
   isStale,
   latestFeedProgressAt,
+  summarizeUpstreamOutages,
   timestampMs,
   normalizeCoverage,
   sanitizeError,
@@ -15,6 +16,8 @@ import {
   type DashboardStatus,
   type FieldCoverage,
 } from '@/lib/job-sync-dashboard';
+import { DAILY_RECONCILE_SOURCE_SYSTEM } from '@/lib/job-takedown-reconciler';
+import { WEEKLY_SELF_HEAL_SOURCE_SYSTEM } from '@/lib/company-self-heal';
 import { fetchUpstreamBulkBoardSummary } from '@/lib/job-source-telemetry';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
@@ -83,6 +86,7 @@ type SyncState = {
   source_system: string;
   cursor: string | null;
   last_incremental_success_at: string | null;
+  last_reconcile_success_at?: string | null;
   last_page_at: string | null;
   last_attempted_at: string | null;
   last_success_at: string | null;
@@ -320,6 +324,8 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
     officialCountStatus: source.official_count_status || (officialCount !== null ? 'legacy' : 'unavailable'),
     latestRunStatus: source.upstream_latest_run_status,
     snapshotError: sanitizeError(source.upstream_snapshot_error),
+    upstreamLastCrawlAt: source.upstream_last_crawl_at,
+    localActiveJobs,
   });
   attachPipelineDetail(report.reasons, 'feed_failed', feedState?.last_error);
   attachPipelineDetail(report.reasons, 'feed_stalled', feedState?.last_error);
@@ -485,15 +491,18 @@ function buildCard(source: SourceRow, counts: Map<string, number>, states: Map<s
 }
 
 export async function loadJobSyncDashboard(client = getSupabaseClient()) {
-  const [sourceQuery, stateQuery, counts, failureData, logos, liveRunQuery, historicalQuery, bulkBoards] = await Promise.all([
+  const [sourceQuery, stateQuery, counts, failureData, logos, liveRunQuery, historicalQuery, bulkBoards, autoRunsQuery, missingCompanyIdQuery, missingOwnLogoQuery] = await Promise.all([
     client.from('job_company_sources').select('*').eq('is_active', true).order('active_jobs', { ascending: false }).order('company_name').limit(2000),
-    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_page_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at').limit(1000),
+    client.from('job_sync_state').select('source_system,cursor,last_incremental_success_at,last_reconcile_success_at,last_page_at,last_attempted_at,last_success_at,next_retry_at,consecutive_failures,lease_expires_at,last_error,updated_at').limit(1000),
     loadCounts(client),
     loadFailureCounts(client),
     loadLogos(client),
     client.from('job_sync_runs').select('id,source_system,company_name,company_id,mode,status,cursor_before,cursor_after,current_stage,current_company_name,current_page,current_cursor,has_more,total_candidates,processed_candidates,remaining_candidates,last_heartbeat_at,stop_reason,pages,received,upserted,closed,skipped,row_failures,fatal_failures,started_at').eq('status', 'running').order('started_at', { ascending: false }).limit(30),
     client.from('job_historical_field_reviews').select('company_name,source_system,status,cursor_job_id,total_candidates,processed_candidates,remaining_candidates,updated_jobs,unavailable_fields,skipped_jobs,failed_jobs,last_error,last_heartbeat_at,next_run_at,lease_expires_at').order('updated_at', { ascending: false }),
     fetchUpstreamBulkBoardSummary(),
+    client.from('job_sync_runs').select('id,source_system,status,received,upserted,closed,skipped,row_failures,error_message,started_at,completed_at').in('source_system', [DAILY_RECONCILE_SOURCE_SYSTEM, WEEKLY_SELF_HEAL_SOURCE_SYSTEM]).order('id', { ascending: false }).limit(6),
+    client.from('jobs_v3').select('id', { count: 'exact', head: true }).eq('is_active', true).is('company_id', null),
+    client.from('companies').select('name,logo_url,logo_status').or('logo_url.is.null,logo_status.neq.ok').limit(5000),
   ]);
   if (sourceQuery.error) throw new Error(`读取公司来源台账失败: ${sourceQuery.error.message}`);
   if (stateQuery.error) throw new Error(`读取岗位同步状态失败: ${stateQuery.error.message}`);
@@ -650,6 +659,105 @@ export async function loadJobSyncDashboard(client = getSupabaseClient()) {
     })),
     companies,
     bulkBoards,
+    automation: (() => {
+      const autoRuns = (autoRunsQuery.data ?? []) as Array<{
+        source_system: string;
+        status: string;
+        received: number | null;
+        upserted: number | null;
+        closed: number | null;
+        skipped: number | null;
+        row_failures: number | null;
+        completed_at: string | null;
+      }>;
+      const latestRecRun = autoRuns.find((r) => r.source_system === DAILY_RECONCILE_SOURCE_SYSTEM) || null;
+      const latestHealRun = autoRuns.find((r) => r.source_system === WEEKLY_SELF_HEAL_SOURCE_SYSTEM) || null;
+      const recState = states.get(DAILY_RECONCILE_SOURCE_SYSTEM) || null;
+      const healState = states.get(WEEKLY_SELF_HEAL_SOURCE_SYSTEM) || null;
+      const recSuccessAt = recState?.last_reconcile_success_at
+        || recState?.last_success_at
+        || globalState?.last_reconcile_success_at
+        || latestRecRun?.completed_at
+        || null;
+      const recStatus = (recState?.consecutive_failures ?? 0) > 0
+        ? 'failed' as const
+        : !recSuccessAt
+          ? 'never' as const
+          : isStale(recSuccessAt, 36 * 60 * 60_000)
+            ? 'stale' as const
+            : 'healthy' as const;
+
+      const healSuccessAt = healState?.last_success_at || latestHealRun?.completed_at || null;
+      const healStatus = (healState?.consecutive_failures ?? 0) > 0
+        ? 'failed' as const
+        : !healSuccessAt
+          ? 'never' as const
+          : isStale(healSuccessAt, 9 * 24 * 60 * 60_000)
+            ? 'stale' as const
+            : 'healthy' as const;
+
+      const outageSummary = summarizeUpstreamOutages(
+        sources.map((src, idx) => ({
+          companyName: src.company_name,
+          sourceType: src.source_type,
+          status: companies[idx]?.status ?? 'unknown',
+          localActiveJobs: companies[idx]?.counts.localActiveJobs ?? (Number(src.active_jobs) || 0),
+          upstreamLastCrawlAt: src.upstream_last_crawl_at,
+          upstreamLatestRunStatus: src.upstream_latest_run_status,
+          upstreamSnapshotError: src.upstream_snapshot_error,
+        })),
+      );
+
+      return {
+        dailyReconcile: {
+          status: recStatus,
+          lastSuccessAt: recSuccessAt,
+          lastAttemptedAt: recState?.last_attempted_at || null,
+          consecutiveFailures: recState?.consecutive_failures ?? 0,
+          lastError: sanitizeError(recState?.last_error),
+          lastRun: latestRecRun ? {
+            scanned: Number(latestRecRun.received) || 0,
+            closed: Number(latestRecRun.closed) || 0,
+            refreshed: Number(latestRecRun.upserted) || 0,
+            skipped: Number(latestRecRun.skipped) || 0,
+            completedAt: latestRecRun.completed_at,
+          } : null,
+        },
+        weeklyCompanySelfHeal: {
+          status: healStatus,
+          lastSuccessAt: healSuccessAt,
+          lastAttemptedAt: healState?.last_attempted_at || null,
+          consecutiveFailures: healState?.consecutive_failures ?? 0,
+          lastError: sanitizeError(healState?.last_error),
+          lastRun: latestHealRun ? {
+            processed: Number(latestHealRun.received) || 0,
+            changes: Number(latestHealRun.upserted) || 0,
+            errors: Number(latestHealRun.row_failures) || 0,
+            completedAt: latestHealRun.completed_at,
+          } : null,
+          liveGaps: (() => {
+            const activeNameSet = new Set<string>();
+            for (const [name, cnt] of counts.entries()) {
+              if (cnt > 0) activeNameSet.add(name.trim().toLowerCase());
+            }
+            const missingOwnLogoCompanies = missingOwnLogoQuery.error
+              ? -1
+              : ((missingOwnLogoQuery.data ?? []) as Array<{ name: string | null }>)
+                .filter((row) => row.name && activeNameSet.has(row.name.trim().toLowerCase()))
+                .length;
+            return {
+              missingCompanyIdJobs: missingCompanyIdQuery.error ? -1 : (missingCompanyIdQuery.count ?? 0),
+              missingOwnLogoCompanies,
+            };
+          })(),
+        },
+        upstreamOutages: {
+          ...outageSummary,
+          bulkBoardFailing: bulkBoards?.totals.failing ?? 0,
+          bulkBoardOverdue: bulkBoards?.totals.overdue_10m ?? 0,
+        },
+      };
+    })(),
   };
 }
 

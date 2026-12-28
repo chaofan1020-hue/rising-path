@@ -2,16 +2,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { abortStaleJobFeedReconcile, runJobFeedSync } from '@/lib/job-feed-orchestrator';
+import { refreshUpstreamCompanySnapshots } from '@/lib/job-source-telemetry';
 import { runOfficialDetailsForCompany } from '@/lib/official-details-worker';
 import { pauseHistoricalFieldReview, queueHistoricalFieldReview, runHistoricalFieldReviewCycle } from '@/lib/job-historical-field-review-worker';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 export const maxDuration = 300;
 
-type Action = 'run_incremental' | 'run_company' | 'run_official_company' | 'retry_failures' | 'release_expired_lease' | 'abort_stale_reconcile' | 'start_historical_review' | 'pause_historical_review';
+type Action = 'run_incremental' | 'run_company' | 'run_official_company' | 'retry_failures' | 'release_expired_lease' | 'abort_stale_reconcile' | 'start_historical_review' | 'pause_historical_review' | 'refresh_upstream_snapshots';
 
 function isAction(value: unknown): value is Action {
-  return ['run_incremental', 'run_company', 'run_official_company', 'retry_failures', 'release_expired_lease', 'abort_stale_reconcile', 'start_historical_review', 'pause_historical_review'].includes(String(value));
+  return ['run_incremental', 'run_company', 'run_official_company', 'retry_failures', 'release_expired_lease', 'abort_stale_reconcile', 'start_historical_review', 'pause_historical_review', 'refresh_upstream_snapshots'].includes(String(value));
 }
 
 function safeCompany(value: unknown): string | null {
@@ -112,6 +113,12 @@ export async function POST(request: NextRequest) {
       if (updateError) throw new Error(updateError.message);
       await recordAdminAuditEvent({ request, action: 'job_sync_dashboard.release_expired_lease', resourceType: 'job_sync_state', resourceId: sourceSystem, metadata: { source_system: sourceSystem, previous_lease_expires_at: state.lease_expires_at } });
       return NextResponse.json({ data: { action, sourceSystem, released: true }, error: null });
+    }
+
+    if (action === 'refresh_upstream_snapshots') {
+      const result = await refreshUpstreamCompanySnapshots(client);
+      await recordAdminAuditEvent({ request, action: 'job_sync_dashboard.refresh_upstream_snapshots', resourceType: 'job_company_source', metadata: result });
+      return NextResponse.json({ data: { action, result }, error: null });
     }
 
     const aborted = await abortStaleJobFeedReconcile(client);

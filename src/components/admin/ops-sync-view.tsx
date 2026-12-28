@@ -25,6 +25,7 @@ import {
   type GlobalFeedSummary,
   type SyncStatus,
 } from '@/components/admin/ops-sync-banners';
+import { OpsAutomationCard, type AutomationHealthPayload } from '@/components/admin/ops-automation-card';
 import { useAdminPermissions, useOpsRouter } from '@/components/admin-shell';
 import { invalidateAdminCache, useAdminQuery } from '@/lib/admin-client-cache';
 import { ADMIN_PERMISSIONS } from '@/lib/admin-permission-constants';
@@ -88,6 +89,7 @@ export function OpsSyncView() {
   const [syncSearch, setSyncSearch] = useState('');
   const [syncPage, setSyncPage] = useState(1);
   const [actingCompany, setActingCompany] = useState<string | null>(null);
+  const [refreshingSnapshots, setRefreshingSnapshots] = useState(false);
   const [inspectCompany, setInspectCompany] = useState<SyncCompany | null>(null);
 
   const [subStatus, setSubStatus] = useState('pending');
@@ -104,6 +106,7 @@ export function OpsSyncView() {
     companies?: SyncCompany[];
     summary?: SyncSummaryPayload;
     bulkBoards?: BulkBoardsPayload | null;
+    automation?: AutomationHealthPayload | null;
     meta?: { pagination?: { total?: number } };
   }>(subView === 'channels' ? `/api/admin/job-sync-dashboard?${syncParams.toString()}` : null);
 
@@ -122,10 +125,34 @@ export function OpsSyncView() {
 
   const rawSum = syncQ.data?.summary || {};
   const bulkBoards = syncQ.data?.bulkBoards ?? null;
+  const automation = syncQ.data?.automation ?? null;
   const companies = syncQ.data?.companies || [];
   const syncTotal = Number(syncQ.data?.meta?.pagination?.total ?? companies.length);
   const submissions = subQ.data?.data || [];
   const subTotal = Number(subQ.data?.meta?.total || 0);
+
+  const refreshUpstreamSnapshots = async () => {
+    setRefreshingSnapshots(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await fetch('/api/admin/job-sync-dashboard/actions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'refresh_upstream_snapshots' }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || json.error || '刷新上游快照失败');
+      const r = json.data?.result || {};
+      setNotice(`已刷新上游企业源快照（更新 ${r.updated ?? 0} 家，新登记 ${r.inserted ?? 0} 家）`);
+      invalidateAdminCache('/api/admin/job-sync-dashboard');
+      await syncQ.reload(true);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '刷新上游快照失败');
+    } finally {
+      setRefreshingSnapshots(false);
+    }
+  };
 
   const triggerSync = async (companyName: string) => {
     setActingCompany(companyName);
@@ -209,6 +236,15 @@ export function OpsSyncView() {
                 onClick={() => { setSyncStatus('failed'); setSyncPage(1); }}
               />
             </div>
+
+            {automation ? (
+              <OpsAutomationCard
+                automation={automation}
+                canWrite={canWrite}
+                refreshingSnapshots={refreshingSnapshots}
+                onRefreshSnapshots={() => void refreshUpstreamSnapshots()}
+              />
+            ) : null}
 
             {bulkBoards ? <OpsBulkBoardsCard bulkBoards={bulkBoards} /> : null}
 
