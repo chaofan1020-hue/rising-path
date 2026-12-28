@@ -1,0 +1,23 @@
+[Unit]
+Description=Liorvix weekly direct-employer self-healing (company_id, own logo, zero-AI profile, tier, facets)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/liorvix
+EnvironmentFile=/opt/liorvix/.env.local
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/opt/liorvix/node_modules/.bin/tsx /opt/liorvix/scripts/weekly-company-self-heal.ts --apply --logo-limit=120 --profile-limit=150
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=liorvix-company-self-heal
+TimeoutStartSec=45min
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target

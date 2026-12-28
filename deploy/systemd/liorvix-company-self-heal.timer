@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Liorvix weekly direct-employer self-healing every Sunday 04:40 CST
+
+[Timer]
+OnCalendar=Sun *-*-* 04:40:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=liorvix-company-self-heal.service
+
+[Install]
+WantedBy=timers.target

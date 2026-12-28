@@ -1,10 +1,11 @@
 [Unit]
-Description=Run Liorvix full job reconciliation daily
+Description=Run Liorvix daily takedown reconciliation at 03:35 CST
 
 [Timer]
-OnCalendar=*-*-* 03:25:00
+OnCalendar=*-*-* 03:35:00
 RandomizedDelaySec=10min
 Persistent=true
+Unit=liorvix-jobs-reconcile.service
 
 [Install]
 WantedBy=timers.target
