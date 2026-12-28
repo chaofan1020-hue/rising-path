@@ -204,6 +204,18 @@ check('Bare $ and bare ¥ disambiguate cleanly via countryCode', () => {
   assert.equal(tw?.currency, 'TWD');
   assert.equal(tw?.currencyInferred, undefined);
 
+  // Explicit CAD with space before $ (`CAD $90,000.00 - $115,000.00`) must stay CAD, not bare $ -> USD!
+  const medme = extractSalaryFromDescription(
+    'Compensation\nThe salary range for this role is CAD $90,000.00 - $115,000.00 annually.',
+    { countryCode: 'US', region: 'Remote, Delaware, United States' },
+  );
+  assert.equal(medme?.parsed.currency, 'CAD');
+
+  // HK bare $ must NOT be coerced to HKD (Point72 HK $120K-$180K is USD, not HKD $15K USD!)
+  const hkBare = parseSalaryRange('$120,000-$180,000', { countryCode: 'HK' });
+  assert.equal(hkBare?.currency, 'USD');
+  assert.equal(hkBare?.currencyInferred, undefined);
+
   // Explicit USD on a CA row is NOT silently overridden to CAD!
   const explicitUsdInCa = resolveCurrencyForCountry('USD', '$101,250.00 USD', 'CA');
   assert.equal(explicitUsdInCa.currency, 'USD');

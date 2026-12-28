@@ -60,7 +60,10 @@ export const COUNTRY_EXPECTED_CURRENCIES: Readonly<Record<string, readonly strin
   ME: ['EUR'],
 };
 
-/** Countries whose local currency uses the `$` symbol without a prefix. */
+/** Countries whose local currency uses a bare `$` symbol at ~0.6–1.0x USD scale.
+ * HK/TW are intentionally excluded from bare-`$` inference because multinational
+ * firms posting `$120,000-$180,000` in Hong Kong/Taiwan write USD figures while
+ * local HKD/TWD postings use explicit `HK$`/`NT$`/`TWD` prefixes. */
 export const BARE_DOLLAR_COUNTRY_CURRENCY: Readonly<Record<string, string>> = {
   US: 'USD',
   PR: 'USD',
@@ -68,8 +71,6 @@ export const BARE_DOLLAR_COUNTRY_CURRENCY: Readonly<Record<string, string>> = {
   AU: 'AUD',
   NZ: 'NZD',
   SG: 'SGD',
-  HK: 'HKD',
-  TW: 'TWD',
 };
 
 /** Countries whose local currency uses the `¥` symbol without a prefix. */

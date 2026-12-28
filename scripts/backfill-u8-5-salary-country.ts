@@ -206,10 +206,13 @@ async function main(): Promise<void> {
       title: string;
       region: string;
       country_code: string | null;
+      computed_cc: string | null;
       continent: string | null;
       salary_currency: string | null;
     }>(`
-      select id, title, region, trim(country_code) as country_code, continent, salary_currency
+      select id, title, region, trim(country_code) as country_code,
+             trim(public.job_country_code(region)) as computed_cc,
+             continent, salary_currency
         from public.jobs_v3
        where is_active = true
          and region is not null
@@ -260,7 +263,7 @@ async function main(): Promise<void> {
           reason,
         });
         regionCounts[reason] = (regionCounts[reason] || 0) + 1;
-      } else {
+      } else if ((row.country_code ?? '') !== (row.computed_cc ?? '')) {
         // Pure job_country_code() drift (after migration 0214)
         regionFixes.push({
           id: row.id,
@@ -361,6 +364,7 @@ async function main(): Promise<void> {
     let rescuedCount = 0;
     const rescuedSamples: string[] = [];
 
+    const watchedIds = new Set([1045227, 706524, 1047213, 139318, 986401, 599305, 770200, 21887, 885775]);
     for (const row of mismatchedRows.rows) {
       const cc = normalizeCountryCode(row.country_code);
       if (!cc || !row.description) continue;
@@ -374,12 +378,15 @@ async function main(): Promise<void> {
         region: row.region,
       });
       if (!extracted?.parsed.currency || !isCurrencyCompatibleWithCountry(extracted.parsed.currency, cc)) {
+        if (watchedIds.has(row.id)) {
+          console.log(`  [P2-WATCH-SKIP] #${row.id} ${row.company} [${cc}]: "${row.salary_range}" -> extracted=${extracted ? `${extracted.rawText} (${extracted.parsed.currency})` : 'null'}`);
+        }
         continue;
       }
 
       rescuedCount += 1;
       rescuedIds.add(row.id);
-      if (rescuedSamples.length < 15) {
+      if (rescuedSamples.length < 15 || watchedIds.has(row.id)) {
         rescuedSamples.push(
           `  [P2] #${row.id} ${row.company} [${cc}]: "${row.salary_range}" (${row.salary_currency}) -> "${extracted.rawText}" (${extracted.parsed.currency})`,
         );
@@ -437,6 +444,7 @@ async function main(): Promise<void> {
     const reasonCounts: Record<string, number> = {};
     const p3Samples: string[] = [];
 
+    const clearSamples: Record<string, string[]> = {};
     for (;;) {
       const { rows } = await client.query<{
         id: number;
@@ -486,8 +494,9 @@ async function main(): Promise<void> {
           const reason = `clear_invalid_${refusal || 'unparseable'}`;
           clearedInvalid += 1;
           reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
-          if (p3Samples.length < 25) {
-            p3Samples.push(`  [P3-${reason}] #${row.id} ${row.company} [${cc || '-'}]: "${row.salary_range}" (was ${row.salary_currency} ${row.salary_min}-${row.salary_max})`);
+          const bucketSamples = clearSamples[reason] || (clearSamples[reason] = []);
+          if (bucketSamples.length < 15) {
+            bucketSamples.push(`  [${reason}] #${row.id} ${row.company} [${cc || '-'}]: "${row.salary_range}" (was ${row.salary_currency}/${row.salary_period || 'null'} ${row.salary_min}-${row.salary_max})`);
           }
           if (apply) {
             await client.query(
@@ -595,6 +604,10 @@ async function main(): Promise<void> {
     console.log(`Phase 3 summary: scanned=${scanned}, updatedValid=${updatedValid}, clearedInvalid=${clearedInvalid}`);
     const topReasons = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1]).slice(0, 25);
     console.log('Top Phase 3 reasons:', JSON.stringify(Object.fromEntries(topReasons), null, 2));
+    for (const [k, lines] of Object.entries(clearSamples)) {
+      console.log(`--- Samples for ${k} ---`);
+      for (const line of lines) console.log(line);
+    }
     for (const line of p3Samples) console.log(line);
 
     if (!apply) {
