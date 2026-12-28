@@ -339,6 +339,16 @@ begin
      limit 1;
   end if;
   if statecc is not null then
+    -- U8-5: When Step 2 resolved an unambiguous city (`Perth` -> AU, `Seattle` -> US)
+    -- and `lasttok` is a valid state/province of that same country (`wa,au` / `wa,us`),
+    -- honor `citycc` instead of letting state-priority tie-break pick the wrong country.
+    if citycc is not null and citycc <> statecc and exists (
+      select 1 from public.job_country_taxonomy s3
+       where s3.kind = 'state'
+         and s3.token = lasttok || ',' || lower(citycc::text)
+    ) then
+      return citycc;
+    end if;
     if citycc is not null and exists (
       select 1 from public.job_country_taxonomy c
        where c.kind in ('country', 'alias') and c.token = lasttok
