@@ -125,7 +125,7 @@ external_probe_age_min() {
   months="Jan:01 Feb:02 Mar:03 Apr:04 May:05 Jun:06 Jul:07 Aug:08 Sep:09 Oct:10 Nov:11 Dec:12"
   for file in "$APP_ACCESS_LOG" "$SUPABASE_ACCESS_LOG"; do
     [ -r "$file" ] || continue
-    ts=$(tail -n 4000 "$file" 2>/dev/null | grep -F "$EXTERNAL_PROBE_UA" | tail -n 1 | awk '{print $4}')
+    ts=$(tail -n 25000 "$file" 2>/dev/null | grep -F "$EXTERNAL_PROBE_UA" | tail -n 1 | awk '{print $4}')
     [ -n "$ts" ] || continue
     ts=${ts#\[}
     ts=${ts%% *}                       # 24/Nov/2026:14:09:46

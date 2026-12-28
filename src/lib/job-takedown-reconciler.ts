@@ -195,7 +195,7 @@ async function closeJobBatchWithEvidence(
       ? '每日对账发现死链重定向 URL'
       : '每日对账确认上游岗位已 CLOSED';
 
-    for (const batchIds of chunkArray(ids, 500)) {
+    for (const batchIds of chunkArray(ids, 200)) {
       const { error } = await client
         .from(table)
         .update({
@@ -375,8 +375,9 @@ export async function runDailyTakedownReconcile(
       );
     }
 
-    // Refresh last_seen_at for confirmed-OPEN jobs so tomorrow's run stays lean & fast
-    for (const batchIds of chunkArray(openRefreshIds, 1000)) {
+    // Refresh last_seen_at for confirmed-OPEN jobs in 250-row chunks so each PostgREST
+    // PATCH finishes well below PostgREST's statement timeout (zero 5xx bursts).
+    for (const batchIds of chunkArray(openRefreshIds, 250)) {
       const { error } = await client
         .from(table)
         .update({ last_seen_at: nowIso })
