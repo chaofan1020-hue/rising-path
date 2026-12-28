@@ -27,7 +27,7 @@ const DEFAULT_ASSETS_BUCKET = 'risingpath-assets';
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 
 const ATS_HOST_RE =
-  /(?:greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|myworkdaysite\.com|workday\.com|smartrecruiters\.com|icims\.com|taleo\.net|oraclecloud\.com|bamboohr\.com|workable\.com|recruitee\.com|breezy\.hr|teamtailor\.com|avature\.net|eightfold\.ai|jobs2web\.com|brassring\.com|linkedin\.com)$/i;
+  /(?:greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|myworkdaysite\.com|workday\.com|smartrecruiters\.com|icims\.com|taleo\.net|oraclecloud\.com|bamboohr\.com|workable\.com|recruitee\.com|breezy\.hr|teamtailor\.com|jobs\.personio\.de|jobs\.personio\.com|pinpointhq\.com|ats\.rippling\.com|herp\.careers|avature\.net|eightfold\.ai|jobs2web\.com|brassring\.com|linkedin\.com)$/i;
 
 export function companyEnrichmentWorkerEnabled(
   env: Record<string, string | undefined> = process.env,

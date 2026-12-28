@@ -490,6 +490,28 @@ class Connector(ABC):
                     state["etag"] = etag
             return response.json()
 
+    async def get_text(self, url: str, accept: str = "application/xml, text/xml, text/html, */*") -> str:
+        headers = {
+            "User-Agent": get_settings().crawler_user_agent,
+            "Accept": accept,
+        }
+        state = _CONDITIONAL.get()
+        if state and state.get("if_none_match"):
+            headers["If-None-Match"] = state["if_none_match"]
+        timeout = float(state.get("timeout") or 30) if state else 30
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(url)
+            if response.status_code == 304:
+                if state is not None:
+                    state["not_modified"] = True
+                raise NotModified(url)
+            response.raise_for_status()
+            if state is not None:
+                etag = response.headers.get("etag")
+                if etag:
+                    state["etag"] = etag
+            return response.text
+
 
 class _VisibleTextParser(HTMLParser):
     """Extract readable text from a public detail page without script chrome."""
@@ -1603,6 +1625,56 @@ class SmartRecruitersConnector(Connector):
             description,
             payload,
         )
+
+    async def fetch_job_details(
+        self,
+        raw_jobs: list[RawJob],
+        concurrency: int = 5,
+        timeout: float = 25.0,
+    ) -> dict[str, RawJob]:
+        """U8-2: Batch-hydrate SmartRecruiters posting bodies via official JSON detail API."""
+        if not raw_jobs:
+            return {}
+        sem = asyncio.Semaphore(max(1, int(concurrency or 5)))
+        results: dict[str, RawJob] = {}
+        headers = {
+            "User-Agent": get_settings().crawler_user_agent,
+            "Accept": "application/json, text/plain, */*",
+        }
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
+            async def _fetch_one(raw: RawJob) -> None:
+                ext_id = str(raw.external_job_id or "").strip()
+                if not ext_id:
+                    return
+                async with sem:
+                    try:
+                        hydrated = await self.fetch_detail(client, raw, {})
+                        if hydrated.payload.get("detail_status") == "detail_unavailable":
+                            return
+                        desc = str(hydrated.description or "").strip()
+                        if not desc:
+                            return
+                        merged = _official_listing_payload(hydrated.payload, desc)
+                        sources = dict(merged.get("structured_field_sources") or {})
+                        sources["description"] = "official_description"
+                        for field in ("posted_date", "employment_type", "experience_level", "workplace_type"):
+                            if merged.get(field):
+                                sources.setdefault(field, "official_payload")
+                        merged["structured_field_sources"] = sources
+                        results[ext_id] = RawJob(
+                            hydrated.external_job_id,
+                            hydrated.title,
+                            hydrated.url,
+                            hydrated.location,
+                            hydrated.department,
+                            desc,
+                            merged,
+                        )
+                    except Exception:  # noqa: BLE001 - single disappeared posting must not fail board
+                        return
+
+            await asyncio.gather(*(_fetch_one(raw) for raw in raw_jobs))
+        return results
 
 
 class SymphonyTalentConnector(Connector):
@@ -6870,9 +6942,966 @@ class SuccessFactorsConnector(Connector):
         return jobs
 
 
+class PersonioConnector(Connector):
+    """U8-2: Public Personio official XML feed adapter (DACH DE/AT/CH & EU direct employers)."""
+
+    _EMPLOYMENT_MAP = {
+        "intern": "Internship",
+        "internship": "Internship",
+        "trainee": "Internship",
+        "working_student": "Part-time",
+        "working-student": "Part-time",
+        "apprentice": "Apprenticeship",
+        "freelance": "Contract",
+        "contract": "Contract",
+        "temporary": "Temporary",
+    }
+
+    _SCHEDULE_MAP = {
+        "full-time": "Full-time",
+        "full_time": "Full-time",
+        "fulltime": "Full-time",
+        "part-time": "Part-time",
+        "part_time": "Part-time",
+        "parttime": "Part-time",
+        "full-or-part-time": "Full-time",
+    }
+
+    _SENIORITY_MAP = {
+        "student": "Entry-level",
+        "entry-level": "Entry-level",
+        "entry_level": "Entry-level",
+        "junior": "Entry-level",
+        "experienced": "Mid-level",
+        "mid-level": "Mid-level",
+        "senior": "Senior",
+        "lead": "Senior",
+        "executive": "Executive",
+    }
+
+    @staticmethod
+    def _child_text(elem: ET.Element, tag: str) -> str:
+        child = elem.find(tag)
+        if child is None or child.text is None:
+            return ""
+        return child.text.strip()
+
+    @classmethod
+    def _extract_description(cls, pos: ET.Element) -> str | None:
+        sections: list[str] = []
+        jds = pos.find("jobDescriptions")
+        if jds is not None:
+            for jd in jds.findall("jobDescription"):
+                heading = _decode_official_html_text(cls._child_text(jd, "name")) or ""
+                body = _decode_official_html_text(cls._child_text(jd, "value")) or ""
+                if body:
+                    sections.append(f"{heading}\n{body}" if heading else body)
+        return "\n\n".join(sections).strip() or None
+
+    @classmethod
+    def _extract_locations(cls, pos: ET.Element) -> tuple[str | None, list[str]]:
+        primary = _decode_official_html_text(cls._child_text(pos, "office"))
+        extra: list[str] = []
+        add_el = pos.find("additionalOffices")
+        if add_el is not None:
+            for off in add_el.findall("office"):
+                label = _decode_official_html_text(off.text)
+                if label and (not primary or label.casefold() != primary.casefold()):
+                    extra.append(label)
+        return primary, list(dict.fromkeys(extra))
+
+    @classmethod
+    def _resolve_employment(cls, emp_raw: str, sched_raw: str) -> str | None:
+        emp_key = emp_raw.strip().lower()
+        if emp_key in cls._EMPLOYMENT_MAP:
+            return cls._EMPLOYMENT_MAP[emp_key]
+        sched_key = sched_raw.strip().lower()
+        if sched_key in cls._SCHEDULE_MAP:
+            return cls._SCHEDULE_MAP[sched_key]
+        if emp_key in ("permanent", "fixed_term", "fixed-term"):
+            return "Full-time"
+        return None
+
+    @classmethod
+    def _parse_positions(cls, xml_text: str) -> list[ET.Element]:
+        cleaned = xml_text.lstrip("\ufeff \t\r\n")
+        if not cleaned or "<position" not in cleaned:
+            return []
+        root = ET.fromstring(cleaned)
+        return root.findall(".//position")
+
+    @classmethod
+    def _build_raw_job(
+        cls,
+        slug: str,
+        host_base: str,
+        pos: ET.Element,
+        fallback_desc: str | None = None,
+    ) -> RawJob | None:
+        ext_id = cls._child_text(pos, "id")
+        title = _decode_official_html_text(cls._child_text(pos, "name")) or ""
+        if not ext_id or not title:
+            return None
+        url = cls._child_text(pos, "applyUrl") or f"{host_base}/job/{ext_id}"
+        desc = cls._extract_description(pos)
+        if fallback_desc and (not desc or len(fallback_desc) > len(desc)):
+            desc = fallback_desc
+        primary_loc, extra_locs = cls._extract_locations(pos)
+        dept = (
+            _decode_official_html_text(cls._child_text(pos, "department"))
+            or _decode_official_html_text(cls._child_text(pos, "recruitingCategory"))
+            or None
+        )
+        emp = cls._resolve_employment(cls._child_text(pos, "employmentType"), cls._child_text(pos, "schedule"))
+        sen_key = cls._child_text(pos, "seniority").lower()
+        exp = cls._SENIORITY_MAP.get(sen_key)
+        posted = _normalize_iso_date(cls._child_text(pos, "createdAt"))
+
+        payload = _official_listing_payload(
+            {
+                "personio_slug": slug,
+                "personio_id": ext_id,
+                "subcompany": _decode_official_html_text(cls._child_text(pos, "subcompany")),
+                "occupation": cls._child_text(pos, "occupation") or None,
+                "occupation_category": cls._child_text(pos, "occupationCategory") or None,
+                "title": title,
+                "url": url,
+            },
+            desc,
+        )
+        sources = dict(payload.get("structured_field_sources") or {})
+        if posted:
+            payload["date_posted"] = posted
+            sources["date_posted"] = "official_payload"
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        if exp:
+            payload["experience_level"] = exp
+            sources["experience_level"] = "official_payload"
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if desc:
+            sources["description"] = "official_description"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, desc, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        parsed = urlparse(source_url or "")
+        host = (parsed.hostname or "").lower()
+        tld = "com" if host.endswith(".jobs.personio.com") else "de"
+        if not slug:
+            for suffix in (".jobs.personio.de", ".jobs.personio.com"):
+                if host.endswith(suffix):
+                    slug = host[: -len(suffix)]
+                    break
+        if not slug:
+            raise ValueError("Personio requires slug")
+        host_base = f"https://{slug}.jobs.personio.{tld}"
+        xml_url = str(config.get("api_url") or f"{host_base}/xml")
+        xml_text = await self.get_text(xml_url, accept="application/xml, text/xml, */*")
+        positions = self._parse_positions(xml_text)
+        if not positions:
+            if "<workzag-jobs" in xml_text:
+                return []
+            raise ValueError(f"Personio board {slug} did not return a valid workzag-jobs XML feed")
+
+        # Personio boards configured in English return empty <jobDescriptions /> on bare /xml
+        # and only populate descriptions on /xml?language=en (and vice-versa for German-only boards).
+        # Auto-fetch ?language=en when <50% of positions have descriptions, merging by position id
+        # without clobbering the board's primary ETag state.
+        with_desc = sum(1 for p in positions if self._extract_description(p))
+        en_desc_by_id: dict[str, str] = {}
+        if with_desc < max(1, int(len(positions) * 0.5)) and "language=" not in xml_url:
+            prev_state = _CONDITIONAL.get()
+            page_timeout = float(prev_state.get("timeout") or 30) if prev_state else 30.0
+            token = set_conditional_get({"timeout": page_timeout})
+            try:
+                en_xml = await self.get_text(f"{xml_url}?language=en", accept="application/xml, text/xml, */*")
+                for en_pos in self._parse_positions(en_xml):
+                    pid = self._child_text(en_pos, "id")
+                    pdesc = self._extract_description(en_pos)
+                    if pid and pdesc:
+                        en_desc_by_id[pid] = pdesc
+            except Exception:  # noqa: BLE001 - optional English fallback must not break primary XML
+                pass
+            finally:
+                reset_conditional_get(token)
+
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        for pos in positions:
+            pid = self._child_text(pos, "id")
+            raw = self._build_raw_job(slug, host_base, pos, fallback_desc=en_desc_by_id.get(pid))
+            if not raw or not raw.external_job_id:
+                invalid += 1
+                continue
+            jobs_by_id.setdefault(raw.external_job_id, raw)
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            raise ValueError(f"Personio board {slug} returned an empty job snapshot")
+        official_count = len(jobs)
+        duplicate = max(len(positions) - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
+class WorkableConnector(Connector):
+    """U8-2: Public Workable official Widget JSON API adapter (full descriptions in 1 GET)."""
+
+    @staticmethod
+    def _format_loc_dict(loc: Any) -> str | None:
+        if not isinstance(loc, dict):
+            return None
+        parts: list[str] = []
+        for key in ("city", "region", "state", "country"):
+            val = str(loc.get(key) or "").strip(" ,;|")
+            if val and val.casefold() not in {p.casefold() for p in parts}:
+                parts.append(val)
+        return ", ".join(parts) if parts else None
+
+    @classmethod
+    def _extract_locations(cls, item: dict[str, Any]) -> tuple[str | None, list[str]]:
+        primary = cls._format_loc_dict(item)
+        extra: list[str] = []
+        raw_locs = item.get("locations")
+        if isinstance(raw_locs, list):
+            for loc in raw_locs:
+                label = cls._format_loc_dict(loc)
+                if not label:
+                    continue
+                if not primary:
+                    primary = label
+                elif label.casefold() != primary.casefold():
+                    extra.append(label)
+        return primary, list(dict.fromkeys(extra))
+
+    @classmethod
+    def _build_raw_job(cls, slug: str, source_url: str, item: dict[str, Any]) -> RawJob | None:
+        ext_id = str(item.get("shortcode") or item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not ext_id or not title:
+            return None
+        url = str(item.get("url") or item.get("shortlink") or f"https://apply.workable.com/{slug}/j/{ext_id}/").strip()
+        desc = _decode_official_html_text(item.get("description"))
+        primary_loc, extra_locs = cls._extract_locations(item)
+        dept_raw = item.get("department")
+        if isinstance(dept_raw, list):
+            dept = next((str(x).strip() for x in dept_raw if str(x or "").strip()), None)
+        else:
+            dept = str(dept_raw or "").strip() or None
+
+        payload = _official_listing_payload(
+            {
+                "workable_slug": slug,
+                "workable_shortcode": ext_id,
+                "apply_url": str(item.get("application_url") or "").strip() or None,
+                "title": title,
+                "url": url,
+                "city": str(item.get("city") or "").strip() or None,
+                "country": str(item.get("country") or "").strip() or None,
+                "function": str(item.get("function") or "").strip() or None,
+                "industry": str(item.get("industry") or "").strip() or None,
+                "education": str(item.get("education") or "").strip() or None,
+            },
+            desc,
+        )
+        sources = dict(payload.get("structured_field_sources") or {})
+        posted = _normalize_iso_date(item.get("published_on") or item.get("created_at"))
+        if posted:
+            payload["date_posted"] = posted
+            sources["date_posted"] = "official_payload"
+        emp = str(item.get("employment_type") or "").strip()
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        # Zero fabrication: only emit Remote when telecommuting is explicitly True.
+        if item.get("telecommuting") is True:
+            payload["workplace_type"] = "Remote"
+            sources["workplace_type"] = "official_payload"
+        exp = str(item.get("experience") or "").strip()
+        if exp:
+            payload["experience_level"] = exp
+            sources["experience_level"] = "official_payload"
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if desc:
+            sources["description"] = "official_description"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, desc, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            path_parts = [p for p in (urlparse(source_url or "").path or "").split("/") if p]
+            if path_parts:
+                slug = path_parts[0]
+        if not slug:
+            raise ValueError("Workable requires slug")
+        api_url = str(config.get("api_url") or f"https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true")
+        data = await self.get_json(api_url)
+        raw_jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(raw_jobs, list):
+            raise ValueError(f"Workable board {slug} did not return a jobs list")
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        for item in raw_jobs:
+            if not isinstance(item, dict):
+                invalid += 1
+                continue
+            raw = self._build_raw_job(slug, source_url, item)
+            if not raw or not raw.external_job_id:
+                invalid += 1
+                continue
+            jobs_by_id.setdefault(raw.external_job_id, raw)
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if len(raw_jobs) == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Workable board {slug} returned an empty job snapshot")
+        official_count = len(jobs)
+        duplicate = max(len(raw_jobs) - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
+class PinpointConnector(Connector):
+    """U8-2: Public Pinpoint HQ /postings.json adapter with ETag 304 and sandbox guard."""
+
+    _WORKPLACE_MAP = {
+        "remote": "Remote",
+        "hybrid": "Hybrid",
+        "onsite": "On-site",
+        "on_site": "On-site",
+        "on-site": "On-site",
+    }
+
+    _EMPLOYMENT_MAP = {
+        "full_time": "Full-time",
+        "part_time": "Part-time",
+        "contract": "Contract",
+        "temporary": "Temporary",
+        "internship": "Internship",
+        "apprenticeship": "Apprenticeship",
+        "volunteer": "Volunteer",
+    }
+
+    _DEMO_FINGERPRINT_RE = re.compile(
+        r"(?:wayfarers\s+lumbersexual|vape\s+tattooed\s+gentrify|lorem\s+ipsum\s+dolor\s+sit\s+amet)",
+        re.I,
+    )
+
+    @staticmethod
+    def _format_salary(item: dict[str, Any]) -> str | None:
+        if item.get("compensation_visible") is False:
+            return None
+        currency = str(item.get("compensation_currency") or "").strip().upper()
+        if not currency:
+            return None
+
+        def _num(x: Any) -> str | None:
+            if x in (None, ""):
+                return None
+            try:
+                f = float(str(x).replace(",", "").strip())
+                if not math.isfinite(f) or f <= 0:
+                    return None
+                return f"{int(round(f)):,}" if abs(f - round(f)) < 1e-6 else f"{f:,.2f}"
+            except (TypeError, ValueError):
+                return None
+
+        lo = _num(item.get("compensation_minimum"))
+        hi = _num(item.get("compensation_maximum"))
+        amount = f"{lo} - {hi}" if (lo and hi) else (lo or hi)
+        if not amount:
+            return None
+        freq = str(item.get("compensation_frequency") or "").strip().lower().replace("_", " ")
+        return f"{currency} {amount}" + (f" / {freq}" if freq else "")
+
+    @staticmethod
+    def _format_location(loc: Any) -> str | None:
+        if not isinstance(loc, dict):
+            return None
+        parts: list[str] = []
+        for key in ("city", "province"):
+            val = str(loc.get(key) or "").strip(" ,;|")
+            if val and val.casefold() not in {p.casefold() for p in parts}:
+                parts.append(val)
+        name = str(loc.get("name") or "").strip(" ,;|")
+        if not parts and name:
+            return name
+        if name and all(name.casefold() not in p.casefold() for p in parts) and not any(p.casefold() in name.casefold() for p in parts):
+            parts.append(name)
+        return ", ".join(parts) if parts else None
+
+    @classmethod
+    def _build_raw_job(cls, slug: str, source_url: str, item: dict[str, Any]) -> RawJob | None:
+        ext_id = str(item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not ext_id or not title:
+            return None
+        job_meta = item.get("job") if isinstance(item.get("job"), dict) else {}
+        division = job_meta.get("division") if isinstance(job_meta.get("division"), dict) else {}
+        if str(division.get("name") or "").strip().lower() == "hooli":
+            return None
+
+        sections: list[str] = []
+        desc_main = _decode_official_html_text(item.get("description"))
+        if desc_main:
+            sections.append(desc_main)
+        for body_key, header_key, default_header in (
+            ("key_responsibilities", "key_responsibilities_header", "Key Responsibilities"),
+            ("skills_knowledge_expertise", "skills_knowledge_expertise_header", "Skills, Knowledge and Expertise"),
+            ("benefits", "benefits_header", "Benefits"),
+        ):
+            body = _decode_official_html_text(item.get(body_key))
+            if body:
+                hdr = str(item.get(header_key) or default_header).strip()
+                sections.append(f"{hdr}\n{body}" if hdr else body)
+        description = "\n\n".join(sections).strip() or None
+        if description and cls._DEMO_FINGERPRINT_RE.search(description):
+            return None
+
+        path = str(item.get("path") or "").strip()
+        url = str(item.get("url") or (f"https://{slug}.pinpointhq.com{path}" if path else source_url)).strip()
+        location = cls._format_location(item.get("location"))
+        dept_obj = job_meta.get("department") if isinstance(job_meta.get("department"), dict) else {}
+        dept = str(dept_obj.get("name") or "").strip() or None
+
+        payload = _official_listing_payload(
+            {
+                "pinpoint_slug": slug,
+                "pinpoint_id": ext_id,
+                "requisition_id": job_meta.get("requisition_id"),
+                "title": title,
+                "url": url,
+            },
+            description,
+        )
+        sources = dict(payload.get("structured_field_sources") or {})
+        valid_through = _normalize_iso_date(item.get("deadline_at"))
+        if valid_through:
+            payload["valid_through"] = valid_through
+            sources["valid_through"] = "official_payload"
+        emp_code = str(item.get("employment_type") or "").strip().lower()
+        emp = cls._EMPLOYMENT_MAP.get(emp_code) or str(item.get("employment_type_text") or "").strip() or None
+        if emp:
+            payload["employment_type"] = emp
+            sources["employment_type"] = "official_payload"
+        wp_code = str(item.get("workplace_type") or "").strip().lower()
+        wp = cls._WORKPLACE_MAP.get(wp_code)
+        if wp:
+            payload["workplace_type"] = wp
+            sources["workplace_type"] = "official_payload"
+        salary = cls._format_salary(item)
+        if salary:
+            payload["salary_range"] = salary
+            sources["salary_range"] = "official_payload"
+        if location:
+            sources["location"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        if description:
+            sources["description"] = "official_description"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, location, dept, description, payload)
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            host = (urlparse(source_url or "").hostname or "").lower()
+            if host.endswith(".pinpointhq.com"):
+                slug = host[: -len(".pinpointhq.com")]
+        if not slug:
+            raise ValueError("Pinpoint requires slug")
+        api_url = str(config.get("api_url") or f"https://{slug}.pinpointhq.com/postings.json")
+        data = await self.get_json(api_url)
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError(f"Pinpoint board {slug} did not return a data list")
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        for item in items:
+            if not isinstance(item, dict):
+                invalid += 1
+                continue
+            raw = self._build_raw_job(slug, source_url, item)
+            if not raw or not raw.external_job_id:
+                invalid += 1
+                continue
+            jobs_by_id.setdefault(raw.external_job_id, raw)
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if len(items) == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Pinpoint board {slug} returned an empty or demo-only job snapshot")
+        official_count = len(jobs)
+        duplicate = max(len(items) - official_count - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
+class RipplingConnector(Connector):
+    """U8-2: Public Rippling ATS v2 paginated API with delta detail hydration."""
+
+    default_max_pages = 50
+
+    _WORKPLACE_MAP = {
+        "ON_SITE": "On-site",
+        "ONSITE": "On-site",
+        "HYBRID": "Hybrid",
+        "REMOTE": "Remote",
+    }
+
+    @classmethod
+    def _parse_locations(cls, locs: Any) -> tuple[str | None, list[str], str | None]:
+        if not isinstance(locs, list):
+            return None, [], None
+        formatted: list[str] = []
+        workplaces: set[str] = set()
+        for loc in locs:
+            if not isinstance(loc, dict):
+                continue
+            parts: list[str] = []
+            for key in ("city", "stateCode", "state", "country"):
+                val = str(loc.get(key) or "").strip(" ,;|")
+                if key == "state" and loc.get("stateCode"):
+                    continue
+                if val and val.casefold() not in {p.casefold() for p in parts}:
+                    parts.append(val)
+            label = ", ".join(parts) if parts else str(loc.get("name") or "").strip()
+            if label:
+                formatted.append(label)
+            wp_raw = str(loc.get("workplaceType") or "").strip().upper()
+            if wp_raw in cls._WORKPLACE_MAP:
+                workplaces.add(cls._WORKPLACE_MAP[wp_raw])
+        unique = list(dict.fromkeys(formatted))
+        wp = next(iter(workplaces)) if len(workplaces) == 1 else ("Hybrid" if "Hybrid" in workplaces else None)
+        return (unique[0] if unique else None), unique[1:], wp
+
+    @staticmethod
+    def _format_pay_range(pay_list: Any) -> str | None:
+        if not isinstance(pay_list, list) or not pay_list:
+            return None
+        band = next((b for b in pay_list if isinstance(b, dict) and b.get("currency")), None)
+        if not band:
+            return None
+        currency = str(band.get("currency") or "").strip().upper()
+        if not currency:
+            return None
+
+        def _num(x: Any) -> str | None:
+            if x in (None, ""):
+                return None
+            try:
+                f = float(x)
+                if not math.isfinite(f) or f <= 0:
+                    return None
+                return f"{int(round(f)):,}" if abs(f - round(f)) < 1e-6 else f"{f:,.2f}"
+            except (TypeError, ValueError):
+                return None
+
+        lo = _num(band.get("rangeStart"))
+        hi = _num(band.get("rangeEnd"))
+        amount = f"{lo} - {hi}" if (lo and hi) else (lo or hi)
+        if not amount:
+            return None
+        freq = str(band.get("frequency") or "").strip().lower()
+        return f"{currency} {amount}" + (f" / {freq}" if freq else "")
+
+    @staticmethod
+    def _normalize_employment(emp: Any) -> str | None:
+        if isinstance(emp, dict):
+            raw = str(emp.get("id") or emp.get("label") or "").strip()
+        else:
+            raw = str(emp or "").strip()
+        if not raw:
+            return None
+        low = raw.lower()
+        if "intern" in low:
+            return "Internship"
+        if "part" in low or "_pt" in low:
+            return "Part-time"
+        if "contract" in low or "temp" in low:
+            return "Contract"
+        if "full" in low or "_ft" in low:
+            return "Full-time"
+        return raw
+
+    @classmethod
+    def _build_listing_job(cls, slug: str, source_url: str, item: dict[str, Any]) -> RawJob | None:
+        ext_id = str(item.get("id") or item.get("uuid") or "").strip()
+        title = str(item.get("name") or "").strip()
+        if not ext_id or not title:
+            return None
+        url = str(item.get("url") or f"https://ats.rippling.com/{slug}/jobs/{ext_id}").strip()
+        primary_loc, extra_locs, wp = cls._parse_locations(item.get("locations") or item.get("workLocations"))
+        dept_obj = item.get("department") if isinstance(item.get("department"), dict) else {}
+        dept = str(dept_obj.get("displayName") or dept_obj.get("name") or "").strip() or None
+        payload: dict[str, Any] = {
+            "rippling_slug": slug,
+            "rippling_id": ext_id,
+            "title": title,
+            "url": url,
+        }
+        sources: dict[str, str] = {}
+        if primary_loc:
+            sources["location"] = "official_payload"
+        if extra_locs:
+            payload["additional_locations"] = extra_locs
+            sources["additional_locations"] = "official_payload"
+        if wp:
+            payload["workplace_type"] = wp
+            sources["workplace_type"] = "official_payload"
+        if dept:
+            sources["department"] = "official_payload"
+        payload["structured_field_sources"] = sources
+        return RawJob(ext_id, title, url, primary_loc, dept, None, payload)
+
+    async def fetch_job_details(
+        self,
+        raw_jobs: list[RawJob],
+        concurrency: int = 5,
+        timeout: float = 25.0,
+    ) -> dict[str, RawJob]:
+        """Hydrate Rippling v2 posting details (description, createdOn, employmentType, payRangeDetails)."""
+        if not raw_jobs:
+            return {}
+        sem = asyncio.Semaphore(max(1, int(concurrency or 5)))
+        results: dict[str, RawJob] = {}
+        headers = {
+            "User-Agent": get_settings().crawler_user_agent,
+            "Accept": "application/json, text/plain, */*",
+        }
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
+            async def _fetch_one(raw: RawJob) -> None:
+                ext_id = str(raw.external_job_id or "").strip()
+                slug = str((raw.payload or {}).get("rippling_slug") or "").strip()
+                if not ext_id or not slug:
+                    return
+                detail_url = f"https://api.rippling.com/platform/api/ats/v2/board/{slug}/jobs/{ext_id}"
+                async with sem:
+                    try:
+                        resp = await client.get(detail_url)
+                        if resp.status_code in (404, 410):
+                            return
+                        resp.raise_for_status()
+                        data = resp.json()
+                        if not isinstance(data, dict):
+                            return
+                        desc_field = data.get("description")
+                        parts: list[str] = []
+                        if isinstance(desc_field, dict):
+                            for key in ("company", "role"):
+                                chunk = _decode_official_html_text(desc_field.get(key))
+                                if chunk:
+                                    parts.append(chunk)
+                        elif isinstance(desc_field, str):
+                            chunk = _decode_official_html_text(desc_field)
+                            if chunk:
+                                parts.append(chunk)
+                        desc = "\n\n".join(parts).strip()
+                        if not desc:
+                            return
+                        merged = dict(raw.payload or {})
+                        sources = dict(merged.get("structured_field_sources") or {})
+                        posted = _normalize_iso_date(data.get("createdOn"))
+                        if posted:
+                            merged["date_posted"] = posted
+                            sources["date_posted"] = "official_payload"
+                        emp = self._normalize_employment(data.get("employmentType"))
+                        if emp:
+                            merged["employment_type"] = emp
+                            sources["employment_type"] = "official_payload"
+                        salary = self._format_pay_range(data.get("payRangeDetails"))
+                        if salary:
+                            merged["salary_range"] = salary
+                            sources["salary_range"] = "official_payload"
+                        sources["description"] = "official_description"
+                        merged["structured_field_sources"] = sources
+                        merged = _official_listing_payload(merged, desc)
+                        results[ext_id] = RawJob(
+                            ext_id,
+                            str(data.get("name") or raw.title),
+                            str(data.get("url") or raw.url),
+                            raw.location,
+                            raw.department,
+                            desc,
+                            merged,
+                        )
+                    except Exception:  # noqa: BLE001 - single posting failure must not fail board
+                        return
+
+            await asyncio.gather(*(_fetch_one(raw) for raw in raw_jobs))
+        return results
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            parts = [p for p in (urlparse(source_url or "").path or "").split("/") if p]
+            if parts:
+                slug = parts[0]
+        if not slug:
+            raise ValueError("Rippling requires slug")
+        page_size = min(max(int(config.get("page_size", 100)), 1), 100)
+        max_pages = max(1, min(int(config.get("max_pages", self.default_max_pages)), 100))
+        base_api = str(config.get("api_url") or f"https://api.rippling.com/platform/api/ats/v2/board/{slug}/jobs")
+        jobs_by_id: dict[str, RawJob] = {}
+        invalid = 0
+        raw_count = 0
+        total_items: int | None = None
+        total_pages = 1
+        page = 1
+        while page <= total_pages and page <= max_pages:
+            sep = "&" if "?" in base_api else "?"
+            url = f"{base_api}{sep}page={page}&pageSize={page_size}"
+            if page == 1:
+                data = await self.get_json(url)
+            else:
+                prev_state = _CONDITIONAL.get()
+                page_timeout = float(prev_state.get("timeout") or 30) if prev_state else 30.0
+                token = set_conditional_get({"timeout": page_timeout})
+                try:
+                    data = await self.get_json(url)
+                finally:
+                    reset_conditional_get(token)
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise ValueError(f"Rippling board {slug} did not return an items list")
+            items = data["items"]
+            if total_items is None and data.get("totalItems") is not None:
+                try:
+                    total_items = int(data["totalItems"])
+                except (TypeError, ValueError):
+                    total_items = None
+            if data.get("totalPages") is not None:
+                try:
+                    total_pages = max(1, int(data["totalPages"]))
+                except (TypeError, ValueError):
+                    pass
+            for item in items:
+                if not isinstance(item, dict):
+                    invalid += 1
+                    continue
+                raw_count += 1
+                raw = self._build_listing_job(slug, source_url, item)
+                if not raw or not raw.external_job_id:
+                    invalid += 1
+                    continue
+                jobs_by_id.setdefault(raw.external_job_id, raw)
+            if not items:
+                break
+            page += 1
+
+        jobs = list(jobs_by_id.values())
+        if not jobs:
+            if raw_count == 0 and invalid == 0:
+                return []
+            raise ValueError(f"Rippling board {slug} returned an empty job snapshot")
+        official_count = total_items if total_items is not None else len(jobs)
+        duplicate = max(raw_count - len(jobs) - invalid, 0)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", len(jobs))
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", page > total_pages)
+            job.payload.setdefault("source_invalid_count", invalid)
+            job.payload.setdefault("source_duplicate_count", duplicate)
+            job.payload.setdefault("source_missing_count", max(official_count - len(jobs), 0))
+            job.payload.setdefault("source_count_basis", "publisher_reported" if total_items is not None else "complete_official_list")
+        return jobs
+
+
+class HerpConnector(Connector):
+    """U8-2: Public Japan HERP Hire board adapter with schema.org JobPosting delta hydration."""
+
+    _CASUAL_CHAT_RE = re.compile(r"カジュアル面談|casual\s+(?:chat|talk|interview)", re.I)
+
+    @classmethod
+    def _parse_listing_anchors(cls, slug: str, html: str) -> list[tuple[str, str]]:
+        pat = re.compile(
+            r'<a\b[^>]*href=["\'](/v1/' + re.escape(slug) + r'/([A-Za-z0-9_-]{8,}))["\'][^>]*>(.*?)</a>',
+            re.S | re.I,
+        )
+        seen: dict[str, str] = {}
+        for _href, req_id, inner in pat.findall(html or ""):
+            title = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
+            if not req_id or not title:
+                continue
+            if cls._CASUAL_CHAT_RE.search(title):
+                continue
+            seen.setdefault(req_id, title)
+        return list(seen.items())
+
+    @staticmethod
+    def _extract_jobposting_jsonld(html: str) -> dict[str, Any] | None:
+        blocks = re.findall(
+            r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            html or "",
+            re.S | re.I,
+        )
+        for block in blocks:
+            try:
+                parsed = json.loads(block.strip())
+            except Exception:
+                continue
+            candidates = parsed if isinstance(parsed, list) else [parsed]
+            for obj in candidates:
+                if isinstance(obj, dict) and str(obj.get("@type") or "").lower() == "jobposting":
+                    return obj
+        return None
+
+    async def fetch_job_details(
+        self,
+        raw_jobs: list[RawJob],
+        concurrency: int = 4,
+        timeout: float = 20.0,
+    ) -> dict[str, RawJob]:
+        """Hydrate Japan HERP Hire postings via official schema.org/JobPosting JSON-LD."""
+        if not raw_jobs:
+            return {}
+        sem = asyncio.Semaphore(max(1, int(concurrency or 4)))
+        results: dict[str, RawJob] = {}
+        headers = {"User-Agent": get_settings().crawler_user_agent}
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True) as client:
+            async def _fetch_one(raw: RawJob) -> None:
+                ext_id = str(raw.external_job_id or "").strip()
+                if not ext_id or not raw.url:
+                    return
+                async with sem:
+                    try:
+                        resp = await client.get(raw.url)
+                        if resp.status_code in (404, 410):
+                            return
+                        resp.raise_for_status()
+                        jp = self._extract_jobposting_jsonld(resp.text)
+                        if not jp:
+                            return
+                        desc = _decode_official_html_text(jp.get("description"))
+                        if not desc:
+                            return
+                        primary_loc, extra_locs = TeamtailorConnector._parse_locations(jp.get("jobLocation"))
+                        if not primary_loc:
+                            primary_loc = raw.location or "Japan"
+                        merged = dict(raw.payload or {})
+                        sources = dict(merged.get("structured_field_sources") or {})
+                        posted = _normalize_iso_date(jp.get("datePosted"))
+                        if posted:
+                            merged["date_posted"] = posted
+                            sources["date_posted"] = "official_payload"
+                        valid_through = _normalize_iso_date(jp.get("validThrough"))
+                        if valid_through:
+                            merged["valid_through"] = valid_through
+                            sources["valid_through"] = "official_payload"
+                        emp = TeamtailorConnector._normalize_employment(jp.get("employmentType"))
+                        if emp:
+                            merged["employment_type"] = emp
+                            sources["employment_type"] = "official_payload"
+                        if str(jp.get("jobLocationType") or "").strip().upper() == "TELECOMMUTE":
+                            merged["workplace_type"] = "Remote"
+                            sources["workplace_type"] = "official_payload"
+                        salary = _format_jsonld_salary(jp.get("baseSalary"))
+                        if salary:
+                            merged["salary_range"] = salary
+                            sources["salary_range"] = "official_payload"
+                        if extra_locs:
+                            merged["additional_locations"] = extra_locs
+                            sources["additional_locations"] = "official_payload"
+                        sources["location"] = "official_payload"
+                        sources["description"] = "official_description"
+                        merged["structured_field_sources"] = sources
+                        merged = _official_listing_payload(merged, desc)
+                        results[ext_id] = RawJob(
+                            ext_id,
+                            str(jp.get("title") or raw.title).strip(),
+                            raw.url,
+                            primary_loc,
+                            raw.department,
+                            desc,
+                            merged,
+                        )
+                    except Exception:  # noqa: BLE001 - single disappeared posting must not fail board
+                        return
+
+            await asyncio.gather(*(_fetch_one(raw) for raw in raw_jobs))
+        return results
+
+    async def fetch(self, source_url: str, config: dict[str, Any]) -> list[RawJob]:
+        slug = str(config.get("slug") or config.get("board_token") or "").strip()
+        if not slug:
+            parts = [p for p in (urlparse(source_url or "").path or "").split("/") if p]
+            if len(parts) >= 2 and parts[0] == "v1":
+                slug = parts[1]
+            elif parts:
+                slug = parts[0]
+        if not slug:
+            raise ValueError("HERP requires slug")
+        board_url = str(config.get("api_url") or f"https://herp.careers/v1/{slug}")
+        html = await self.get_text(board_url, accept="text/html,application/xhtml+xml,*/*")
+        entries = self._parse_listing_anchors(slug, html)
+        if not entries:
+            if "herp.careers" in html or "<html" in html.lower():
+                return []
+            raise ValueError(f"HERP board {slug} did not return a valid HTML board page")
+        jobs: list[RawJob] = []
+        for req_id, title in entries:
+            url = f"https://herp.careers/v1/{slug}/{req_id}"
+            payload: dict[str, Any] = {
+                "herp_slug": slug,
+                "herp_id": req_id,
+                "title": title,
+                "url": url,
+                "country": "Japan",
+                "structured_field_sources": {"location": "official_payload"},
+            }
+            jobs.append(RawJob(req_id, title, url, "Japan", None, None, payload))
+        official_count = len(jobs)
+        for job in jobs:
+            job.payload.setdefault("source_reported_count", official_count)
+            job.payload.setdefault("source_expected_count", official_count)
+            job.payload.setdefault("source_complete", True)
+            job.payload.setdefault("source_invalid_count", 0)
+            job.payload.setdefault("source_duplicate_count", 0)
+            job.payload.setdefault("source_missing_count", 0)
+            job.payload.setdefault("source_count_basis", "complete_official_list")
+        return jobs
+
+
 CONNECTORS: dict[str, Connector] = {
     "greenhouse": GreenhouseConnector(), "lever": LeverConnector(), "ashby": AshbyConnector(),
     "teamtailor": TeamtailorConnector(), "recruitee": RecruiteeConnector(), "breezy": BreezyConnector(),
+    "personio": PersonioConnector(), "workable": WorkableConnector(), "pinpoint": PinpointConnector(),
+    "rippling": RipplingConnector(), "herp": HerpConnector(),
     "goldman_sachs": GoldmanSachsConnector(), "talentbrew": TalentBrewConnector(),
     "workday": WorkdayConnector(), "smartrecruiters": SmartRecruitersConnector(), "symphony_talent": SymphonyTalentConnector(), "oracle_hcm": OracleHCMConnector(), "avature": AvatureConnector(), "beesite": BeesiteConnector(), "talent_gateway": TalentGatewayConnector(), "rss": RssConnector(), "eightfold": EightfoldConnector(), "icims": ICIMSConnector(),
     "public_feed": PublicFeedConnector(), "accenture": AccentureConnector(), "amazon": AmazonJobsConnector(), "google": GoogleCareersConnector(), "microsoft": MicrosoftCareersConnector(), "apple": AppleCareersConnector(), "meta": MetaCareersConnector(), "phenom": PhenomConnector(), "bain": BainConnector(), "mckinsey": McKinseyConnector(), "rothschild_web": RothschildWebConnector(), "sitemap": SitemapConnector(), "jibe": JibeConnector(),

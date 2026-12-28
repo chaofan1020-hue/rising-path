@@ -279,6 +279,11 @@ export function cleanWorkdaySiteCodeLocation(chunk: string): string {
   const trimmed = chunk.trim();
   if (!trimmed) return '';
 
+  // Pattern A0: HKEX / Hong Kong Exchange Square office codes ("HK-ONE ES 49/F" -> "Hong Kong")
+  if (/^HK-(?:ONE\s+ES|TWO\s+ES|THREE\s+ES|IFC|CENTRAL|ADMIRALTY|TAIKOO|KOWLOON|TSEUNG|EXCHANGE|HKEX)\b/i.test(trimmed)) {
+    return 'Hong Kong';
+  }
+
   // Pattern A: ISO2-SUB-CITY[-SITECODE][ ~ street ~ building][, Country]
   const hadTilde = trimmed.includes('~');
   const firstSegment = hadTilde ? trimmed.split('~')[0].trim() : trimmed.split(',')[0].trim();

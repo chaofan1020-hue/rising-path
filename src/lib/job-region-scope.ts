@@ -138,7 +138,7 @@ const TARGET_MARKET_TEXT_RE = new RegExp(
   + `japan|tokyo|osaka|yokohama|nagoya|fukuoka|kyoto|sapporo|shibuya|minato|shinjuku|`
   + `south korea|republic of korea|seoul|busan|incheon|pangyo|seongnam|suwon|cheonan|daejeon|`
   + `singapore|sgp|woodlands|changi|jurong|inflight catering centre|airfreight terminal 5|`
-  + `hong kong|kowloon|one island east|central,? hk|`
+  + `hong kong|kowloon|one island east|central,? hk|hk-one es|exchange square|`
   + `taiwan|taipei|hsinchu|taichung|kaohsiung|taoyuan|new taipei|`
   + `alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|west virginia|wisconsin|wyoming`
   + `)\\b`,

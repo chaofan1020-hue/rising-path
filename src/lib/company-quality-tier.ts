@@ -148,6 +148,11 @@ const RAW_S_TIER_BRANDS: readonly string[] = [
   'Singapore Airlines', 'ST Engineering', 'Orica', 'Lendlease', 'Origin Energy', 'IAG', 'DSV', 'Kuehne+Nagel', 'ZF Group',
   'Alstom', 'Engie', 'Danfoss', 'Grundfos', 'Norsk Hydro', 'SATS', 'Coloplast', 'Barry Callebaut', 'Metso', 'Wartsila', 'Yara International', 'Schaeffler', 'Mapletree', 'E.ON',
   'Eurofins', 'Veolia', 'Atlas Copco', 'Alten', 'Devoteam', 'Schindler', 'Sonova', 'Umicore', 'JTI', 'Air Liquide', 'Lonza', 'Logitech', 'EssilorLuxottica', 'CD PROJEKT RED', 'Air New Zealand', 'NEXTDC', 'Ledger', 'Stability AI', 'TrueLayer', 'bunq', 'Oatly',
+  // Stage U8-2 regional blue-chips, new ATS channels & global unicorns
+  'HKEX', 'Hong Kong Exchanges and Clearing', 'Vontobel', 'Julius Baer', 'Commonwealth Bank of Australia', 'Telstra', 'Transurban', 'Keppel',
+  'Tokio Marine', 'Tokio Marine HCC', 'Tokyo Electron', 'Fast Retailing', 'UNIQLO', 'SGS', 'Saint-Gobain', 'Avery Dennison', 'Orkla', 'Salomon', 'Coolblue',
+  'Baillie Gifford', 'Pinsent Masons', 'DAC Beachcroft', 'Perplexity', 'Perplexity AI', 'Helsing', 'Cerebras', 'Cerebras Systems', 'Linear', 'Rippling',
+  'MBition', 'TIER IV', 'Goodpatch', 'Turing', 'LegalOn Technologies', 'SmartNews', 'Lunit', 'Kahoot!', 'Scandit', 'Climeworks', 'Parloa', 'B2C2',
   'PepsiCo', 'Coca-Cola', 'Nike', 'Adidas', 'Lululemon', 'Diageo', 'Reckitt', 'Danone', 'Heineken',
   'Disney', 'Walt Disney', 'Warner Bros Discovery', 'Comcast', 'AT&T', 'Verizon', 'T-Mobile', 'Vodafone', 'BT',
   'Marriott', 'Hilton', 'Delta Air Lines', 'United Airlines', 'American Airlines', 'Qantas',
@@ -167,7 +172,7 @@ const S_TIER_EXACT_LOWER: ReadonlySet<string> = new Set([
   'slb', 'ups', 'dhl', 'bmw', 'jll', 'wsp', 'rtx', 'csl', 'kla', 'ptc', 'nxp', 'fis', 'adp',
   'ice', 'aqr', 'drw', 'imc', 'hrt', 'sig', 'msci', 'lseg', 'lvmh', 'asml', 'tsmc', 'meta',
   'uber', 'snap', 'okta', 'snyk', 'miro', 'wise', 'grab', 'sony', 'ebay', 'nike', 'ford',
-  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai', 'dsv', 'gic', 'iag', 'sats', 'e.on', 'jti', 'bunq', 'ocbc',
+  'dow', 'bhp', 'cbre', 'pwc', 'kpmg', 'bain', 'citi', 'bofa', 'a16z', 'xai', 'dsv', 'gic', 'iag', 'sats', 'e.on', 'jti', 'bunq', 'ocbc', 'sgs', 'hkex', 'mufg', 'cba',
 ]);
 
 export function isMarqueeSTierBrand(companyName: string | null | undefined): boolean {

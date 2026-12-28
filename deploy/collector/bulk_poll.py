@@ -31,6 +31,12 @@ VENDOR_BASE = {
     "teamtailor": "https://{token}.teamtailor.com/jobs",
     "recruitee": "https://{token}.recruitee.com/",
     "breezy": "https://{token}.breezy.hr/",
+    "personio": "https://{token}.jobs.personio.de/",
+    "workable": "https://apply.workable.com/{token}/",
+    "pinpoint": "https://{token}.pinpointhq.com/",
+    "rippling": "https://ats.rippling.com/{token}/jobs",
+    "herp": "https://herp.careers/v1/{token}",
+    "smartrecruiters": "https://jobs.smartrecruiters.com/{token}",
 }
 
 # X2-3 (E5): per-adapter instant kill-switch (comma-separated vendor names, e.g. "breezy").
@@ -87,11 +93,23 @@ BULK_GH_DELTA_MIN_JOBS = int(os.getenv("BULK_GH_DELTA_MIN_JOBS", "") or 500)
 BULK_GH_DELTA_MAX_DETAILS = int(os.getenv("BULK_GH_DELTA_MAX_DETAILS", "") or 60)
 BULK_GH_DELTA_CONCURRENCY = int(os.getenv("BULK_GH_DELTA_CONCURRENCY", "") or 6)
 
-# X2-3 (E5): Breezy /json listing omits descriptions; hydrate only new/updated/missing-body
-# postings via their public JobPosting JSON-LD detail page (bounded per tick).
+# X2-3 (E5) & U8-2: list-only bulk vendors whose bodies are hydrated incrementally
+# via per-posting official detail APIs/JSON-LD (bounded per tick).
 BULK_BREEZY_DELTA_ENABLED = os.getenv("BULK_BREEZY_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
 BULK_BREEZY_DELTA_MAX_DETAILS = int(os.getenv("BULK_BREEZY_DELTA_MAX_DETAILS", "") or 25)
 BULK_BREEZY_DELTA_CONCURRENCY = int(os.getenv("BULK_BREEZY_DELTA_CONCURRENCY", "") or 4)
+
+BULK_RIPPLING_DELTA_ENABLED = os.getenv("BULK_RIPPLING_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_RIPPLING_DELTA_MAX_DETAILS = int(os.getenv("BULK_RIPPLING_DELTA_MAX_DETAILS", "") or 30)
+BULK_RIPPLING_DELTA_CONCURRENCY = int(os.getenv("BULK_RIPPLING_DELTA_CONCURRENCY", "") or 5)
+
+BULK_HERP_DELTA_ENABLED = os.getenv("BULK_HERP_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_HERP_DELTA_MAX_DETAILS = int(os.getenv("BULK_HERP_DELTA_MAX_DETAILS", "") or 25)
+BULK_HERP_DELTA_CONCURRENCY = int(os.getenv("BULK_HERP_DELTA_CONCURRENCY", "") or 4)
+
+BULK_SR_DELTA_ENABLED = os.getenv("BULK_SR_DELTA_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_SR_DELTA_MAX_DETAILS = int(os.getenv("BULK_SR_DELTA_MAX_DETAILS", "") or 35)
+BULK_SR_DELTA_CONCURRENCY = int(os.getenv("BULK_SR_DELTA_CONCURRENCY", "") or 5)
 
 # X1-1 (O1): per-vendor aggregate rate-limit protection across N concurrent shards.
 # Empirically measured 2026-12-21 on 47.83.172.45: Greenhouse enforces ~500 req/min
@@ -106,6 +124,12 @@ VENDOR_AGGREGATE_SPACING = {
     "teamtailor": float(os.getenv("BULK_TEAMTAILOR_AGGREGATE_SPACING", "") or 0.15),
     "recruitee": float(os.getenv("BULK_RECRUITEE_AGGREGATE_SPACING", "") or 0.50),
     "breezy": float(os.getenv("BULK_BREEZY_AGGREGATE_SPACING", "") or 0.25),
+    "personio": float(os.getenv("BULK_PERSONIO_AGGREGATE_SPACING", "") or 0.25),
+    "workable": float(os.getenv("BULK_WORKABLE_AGGREGATE_SPACING", "") or 2.50),
+    "pinpoint": float(os.getenv("BULK_PINPOINT_AGGREGATE_SPACING", "") or 0.25),
+    "rippling": float(os.getenv("BULK_RIPPLING_AGGREGATE_SPACING", "") or 0.25),
+    "herp": float(os.getenv("BULK_HERP_AGGREGATE_SPACING", "") or 0.35),
+    "smartrecruiters": float(os.getenv("BULK_SR_AGGREGATE_SPACING", "") or 0.25),
 }
 
 
@@ -264,7 +288,9 @@ def _board_source(board: AtsBoard, fetch_content: bool = True) -> tuple[str, dic
         config = {"board_token": board.token, "fetch_content": fetch_content}
     elif board.vendor == "lever":
         config = {"site": board.token}
-    elif board.vendor in {"teamtailor", "recruitee", "breezy"}:
+    elif board.vendor == "smartrecruiters":
+        config = {"company_identifier": board.token}
+    elif board.vendor in {"teamtailor", "recruitee", "breezy", "personio", "workable", "pinpoint", "rippling", "herp"}:
         config = {"slug": board.token}
     else:
         config = {"board_name": board.token}
@@ -275,6 +301,20 @@ def _use_breezy_delta(board: Any, *, enabled: bool | None = None) -> bool:
     if enabled is None:
         enabled = BULK_BREEZY_DELTA_ENABLED
     return bool(enabled) and getattr(board, "vendor", None) == "breezy"
+
+
+def _detail_delta_params(board: Any) -> tuple[bool, int, int, str]:
+    """Return (enabled, max_details, concurrency, etag_mode) for list-only bulk vendors."""
+    vendor = getattr(board, "vendor", None)
+    if vendor == "breezy" and BULK_BREEZY_DELTA_ENABLED:
+        return True, max(1, BULK_BREEZY_DELTA_MAX_DETAILS), max(1, BULK_BREEZY_DELTA_CONCURRENCY), "breezy_delta"
+    if vendor == "rippling" and BULK_RIPPLING_DELTA_ENABLED:
+        return True, max(1, BULK_RIPPLING_DELTA_MAX_DETAILS), max(1, BULK_RIPPLING_DELTA_CONCURRENCY), "rippling_delta"
+    if vendor == "herp" and BULK_HERP_DELTA_ENABLED:
+        return True, max(1, BULK_HERP_DELTA_MAX_DETAILS), max(1, BULK_HERP_DELTA_CONCURRENCY), "herp_delta"
+    if vendor == "smartrecruiters" and BULK_SR_DELTA_ENABLED:
+        return True, max(1, BULK_SR_DELTA_MAX_DETAILS), max(1, BULK_SR_DELTA_CONCURRENCY), "sr_delta"
+    return False, 0, 1, ""
 
 
 def _wants_content(board: AtsBoard) -> bool:
@@ -333,16 +373,17 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             company = session.get(Company, board.company_id)
             if not company:
                 raise ValueError("board company missing")
-            # X1-2 (O3): big Greenhouse boards fetch lightweight list first and
-            # hydrate only new/updated/missing-body job IDs via single-job API.
+            # X1-2 (O3) & U8-2: big Greenhouse boards and list-only vendors
+            # (Breezy, Rippling, HERP, SmartRecruiters) fetch lightweight list first
+            # and hydrate only new/updated/missing-body postings via official detail APIs.
             use_gh_delta = _use_gh_delta(board, fetch_content)
-            use_breezy_delta = _use_breezy_delta(board)
+            use_vendor_delta, vendor_delta_max, vendor_delta_conc, vendor_etag_mode = _detail_delta_params(board)
             if use_gh_delta:
                 effective_fetch_content = False
                 etag_mode = "delta"
-            elif use_breezy_delta:
+            elif use_vendor_delta:
                 effective_fetch_content = False
-                etag_mode = "breezy_delta"
+                etag_mode = vendor_etag_mode
             else:
                 # The bulk lane calls this with fetch_content=False for every vendor,
                 # but a list-only Greenhouse poll cannot produce a description at all.
@@ -450,21 +491,21 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                                 existing_item = known.find(None, ext_id, company.id) if ext_id else None
                                 if existing_item is None or not (existing_item.description and existing_item.description.strip()):
                                     jobs_to_write.append(raw)
-                elif use_breezy_delta and hasattr(connector, "fetch_job_details"):
+                elif use_vendor_delta and hasattr(connector, "fetch_job_details"):
                     delta_candidates = []
                     for raw in raw_jobs:
                         ext_id = str(raw.external_job_id) if raw.external_job_id else None
                         existing_item = known.find(None, ext_id, company.id) if ext_id else None
                         if _needs_gh_detail(raw, existing_item):
                             delta_candidates.append(raw)
-                    max_details = max(1, BULK_BREEZY_DELTA_MAX_DETAILS)
+                    max_details = max(1, vendor_delta_max)
                     delta_batch = delta_candidates[:max_details]
                     delta_remaining = max(0, len(delta_candidates) - len(delta_batch))
                     if delta_batch:
                         hydrated = asyncio.run(
                             connector.fetch_job_details(
                                 delta_batch,
-                                concurrency=BULK_BREEZY_DELTA_CONCURRENCY,
+                                concurrency=vendor_delta_conc,
                             )
                         )
                         delta_fetched = len(hydrated)
@@ -656,6 +697,12 @@ VENDOR_SPACING = {
     "teamtailor": 0.25,
     "recruitee": 0.5,
     "breezy": 0.4,
+    "personio": 0.3,
+    "workable": 2.5,
+    "pinpoint": 0.3,
+    "rippling": 0.35,
+    "herp": 0.45,
+    "smartrecruiters": 0.35,
 }
 
 # A tick must finish inside its 60 s beat. One very large board used to hold the
@@ -684,7 +731,10 @@ JITTER_FRACTION = float(os.getenv("BULK_INTERVAL_JITTER", "") or 0.08)
 # (3/3 sampled), ashby. A 304 costs one round-trip and zero bytes, versus 2.7-54 MB
 # for the full board, so unchanged boards stop costing bandwidth.
 ETAG_VENDORS = frozenset(
-    os.getenv("BULK_ETAG_VENDORS", "greenhouse,lever,ashby,teamtailor,recruitee,breezy").split(",")
+    os.getenv(
+        "BULK_ETAG_VENDORS",
+        "greenhouse,lever,ashby,teamtailor,recruitee,breezy,personio,pinpoint,smartrecruiters",
+    ).split(",")
 )
 ETAG_TTL_SECONDS = 7 * 24 * 3600
 # Safety net: every Nth poll for a board ignores the cached etag and downloads the

@@ -209,6 +209,11 @@ const ATS_RULES: ReadonlyArray<{ pattern: RegExp; vendor: string; label: string;
   { pattern: /teamtailor\.com/i, vendor: 'teamtailor', label: 'Teamtailor', friction: 'fast' },
   { pattern: /recruitee\.com/i, vendor: 'recruitee', label: 'Recruitee', friction: 'fast' },
   { pattern: /breezy\.hr/i, vendor: 'breezy', label: 'Breezy', friction: 'fast' },
+  { pattern: /jobs\.personio\.(?:de|com)/i, vendor: 'personio', label: 'Personio', friction: 'fast' },
+  { pattern: /apply\.workable\.com/i, vendor: 'workable', label: 'Workable', friction: 'fast' },
+  { pattern: /pinpointhq\.com/i, vendor: 'pinpoint', label: 'Pinpoint', friction: 'fast' },
+  { pattern: /ats\.rippling\.com/i, vendor: 'rippling', label: 'Rippling', friction: 'fast' },
+  { pattern: /herp\.careers/i, vendor: 'herp', label: 'HERP Hire', friction: 'fast' },
   { pattern: /myworkdayjobs\.com|workday/i, vendor: 'workday', label: 'Workday', friction: 'account' },
   { pattern: /oraclecloud\.com/i, vendor: 'oracle_hcm', label: 'Oracle HCM', friction: 'account' },
   { pattern: /successfactors|jobs\.sap\.com/i, vendor: 'successfactors', label: 'SuccessFactors', friction: 'account' },
@@ -237,6 +242,12 @@ export function classifyAtsChannel(
     if (sk.startsWith('teamtailor:')) return { vendor: 'teamtailor', label: 'Teamtailor', friction: 'fast' };
     if (sk.startsWith('recruitee:')) return { vendor: 'recruitee', label: 'Recruitee', friction: 'fast' };
     if (sk.startsWith('breezy:')) return { vendor: 'breezy', label: 'Breezy', friction: 'fast' };
+    if (sk.startsWith('personio:')) return { vendor: 'personio', label: 'Personio', friction: 'fast' };
+    if (sk.startsWith('workable:')) return { vendor: 'workable', label: 'Workable', friction: 'fast' };
+    if (sk.startsWith('pinpoint:')) return { vendor: 'pinpoint', label: 'Pinpoint', friction: 'fast' };
+    if (sk.startsWith('rippling:')) return { vendor: 'rippling', label: 'Rippling', friction: 'fast' };
+    if (sk.startsWith('herp:')) return { vendor: 'herp', label: 'HERP Hire', friction: 'fast' };
+    if (sk.startsWith('smartrecruiters:')) return { vendor: 'smartrecruiters', label: 'SmartRecruiters', friction: 'fast' };
   }
   return { vendor: 'direct', label: 'Direct', friction: 'standard' };
 }
