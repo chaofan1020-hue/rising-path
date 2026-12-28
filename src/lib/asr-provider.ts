@@ -14,6 +14,7 @@ import {
   RealtimeASRProviderConfigError,
   type DoubaoAsrAudioConfig,
 } from './asr-realtime-provider';
+import { sanitizeRecognizedTranscript } from './interview-transcript';
 
 export interface ASRRequest {
   audioBase64: string;
@@ -107,6 +108,7 @@ export async function recognizeWithDoubao(
 
   const audioBuffer = decodeAudioBase64(request.audioBase64);
   const audioConfig = detectAudioConfig(audioBuffer, request.audioMimeType);
+  const speechLanguage: 'zh' | 'en' = request.language === 'en' ? 'en' : 'zh';
   const connectId = randomUUID();
 
   let socket: WebSocket;
@@ -147,6 +149,7 @@ export async function recognizeWithDoubao(
           uid: 'liorvix-http-asr',
           audio: audioConfig,
           mode: 'nostream',
+          language: speechLanguage,
           hotwords: request.hotwords,
         }));
 
@@ -184,10 +187,11 @@ export async function recognizeWithDoubao(
 
       if (frame.isFinal) {
         const inputAudioSeconds = durationMs !== null ? Number((durationMs / 1000).toFixed(3)) : null;
+        const cleanedText = sanitizeRecognizedTranscript(latestText, speechLanguage);
         finish({
           ok: true,
           value: {
-            text: latestText,
+            text: cleanedText,
             language: request.language,
             audioBytes: audioBuffer.byteLength,
             usage: {
@@ -216,10 +220,11 @@ export async function recognizeWithDoubao(
       if (settled) return;
       const inputAudioSeconds = durationMs !== null ? Number((durationMs / 1000).toFixed(3)) : null;
       if (latestText || durationMs !== null) {
+        const cleanedText = sanitizeRecognizedTranscript(latestText, speechLanguage);
         finish({
           ok: true,
           value: {
-            text: latestText,
+            text: cleanedText,
             language: request.language,
             audioBytes: audioBuffer.byteLength,
             usage: {

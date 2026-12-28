@@ -73,14 +73,32 @@ async function main() {
     assert.ok(hotwords.includes('ClickHouse'));
 
     // Verify SAUC binary frame builders and utterance splitter
-    const initFrame = buildDoubaoAsrFullClientRequest({ uid: 'u1', mode: 'async', hotwords });
+    const initFrame = buildDoubaoAsrFullClientRequest({ uid: 'u1', mode: 'async', language: 'zh', hotwords });
     assert.equal(initFrame[0], 0x11);
     assert.equal(initFrame[1], 0x10);
     const initJson = JSON.parse(gunzipSync(initFrame.subarray(8)).toString('utf8')) as {
+      audio?: { language?: string };
       request?: { corpus?: { context?: string } };
     };
+    assert.equal(initJson.audio?.language, undefined);
     const corpusContext = JSON.parse(initJson.request?.corpus?.context || '{}') as { hotwords?: Array<{ word: string }> };
     assert.ok(corpusContext.hotwords?.some((item) => item.word === 'Stripe'));
+
+    const enInitFrame = buildDoubaoAsrFullClientRequest({ uid: 'u1', mode: 'async', language: 'en', hotwords });
+    const enInitJson = JSON.parse(gunzipSync(enInitFrame.subarray(8)).toString('utf8')) as {
+      audio?: { language?: string };
+    };
+    assert.equal(enInitJson.audio?.language, 'en-US');
+
+    const enSplit = splitDoubaoUtterances({
+      text: "Yes, I'm sure. So I led the project.",
+      utterances: [
+        { text: "Yes, I'm sure.", definite: true },
+        { text: 'So I led the project.', definite: true },
+      ],
+    }, 'en');
+    assert.equal(enSplit.confirmedText, "Yes, I'm sure. So I led the project.");
+
     const audioFrame = buildDoubaoAsrAudioFrame(Buffer.from([1, 2, 3, 4]), true);
     assert.equal(audioFrame[1], 0x22);
 
@@ -149,6 +167,48 @@ async function main() {
     assert.equal(result.usage.inputAudioSeconds, 3.12);
     assert.equal(result.usage.model, 'seed-asr-2.0');
     assert.equal(result.usage.usageSource, 'actual');
+
+    // Verify English one-shot ASR strips stray CJK hesitation fillers and sends en-US
+    const enSentFrames: Buffer[] = [];
+    const enResult = await recognizeWithDoubao(
+      {
+        audioBase64: makeFakeWavBase64(),
+        audioMimeType: 'audio/wav',
+        language: 'en',
+      },
+      {
+        createSocket: () => {
+          const mock = new EventEmitter() as EventEmitter & {
+            readyState: number;
+            send: (data: Buffer) => void;
+            close: () => void;
+            terminate: () => void;
+          };
+          mock.readyState = 1;
+          mock.send = (data: Buffer) => {
+            enSentFrames.push(Buffer.from(data));
+            const flags = data[1] & 0x0f;
+            if ((data[1] >> 4) === 0x02 && flags === 0x02) {
+              setImmediate(() => {
+                mock.emit('message', buildMockServerResponseFrame({
+                  audio_info: { duration: 2400 },
+                  result: { text: "Yes, I'm sure. 嗯 So I led the forecast review." },
+                }, true));
+              });
+            }
+          };
+          mock.close = () => { mock.readyState = 3; };
+          mock.terminate = () => { mock.readyState = 3; };
+          setImmediate(() => mock.emit('open'));
+          return mock as unknown as WebSocket;
+        },
+      },
+    );
+    const enReqPayload = JSON.parse(gunzipSync(enSentFrames[0].subarray(8)).toString('utf8')) as {
+      audio?: { language?: string };
+    };
+    assert.equal(enReqPayload.audio?.language, 'en-US');
+    assert.equal(enResult.text, "Yes, I'm sure. So I led the forecast review.");
   } finally {
     if (savedKey === undefined) delete process.env.DOUBAO_SPEECH_API_KEY;
     else process.env.DOUBAO_SPEECH_API_KEY = savedKey;

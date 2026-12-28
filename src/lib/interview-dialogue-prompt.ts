@@ -160,6 +160,7 @@ Core principles (conduct this like a real, thoughtful human interviewer):
 7. If the candidate gives two consecutive shallow or evasive answers on the same point, close that thread politely in half a sentence and move to a fresh angle.
 8. Never repeat a question already asked earlier in this interview, and do not re-ask the exact same point in different words.
 9. The server controls round transitions and completion. Never emit hidden tags, brackets, scores, or hiring decisions.
+10. Candidate answers arrive via live speech-to-text (ASR). Ignore minor transcription typos, stray filler sounds, or awkward ASR punctuation and respond strictly to the substance of what the candidate meant.
 Reference pace for this round: about ${roundRole ? PACE_HINTS[roundRole] : '5'} progressive exchanges.`;
   }
 
@@ -194,6 +195,7 @@ ${personaBlock}${behaviorBlock}${missionBlock}${zhFocusNote}${speechBlock}${fill
 7. 如果候选人在同一个点上连续两次都答不上来或非常空泛，礼貌收住这个话题，干脆切去下一个考察点，不要反复纠缠。
 8. 严禁重复本场已经问过的问题，也不要换个说法反复问同一个已经答清楚的点。
 9. 轮次切换与面试结束由服务端控制，绝不输出任何控制标记、评分或录用结论。
+10. 候选人回答来自实时语音识别（ASR），自动忽略轻微同音错字、语气词或断句偏差，始终紧扣对方真实表达的业务与经历内容推进提问。
 本轮参考节奏：大约 ${roundRole ? PACE_HINTS[roundRole] : '5'} 轮递进问答。`;
 }
 

@@ -29,6 +29,7 @@ export interface DoubaoAsrAudioConfig {
   rate?: number;
   bits?: number;
   channel?: number;
+  language?: string;
 }
 
 export interface DoubaoAsrUtterance {
@@ -143,16 +144,24 @@ export function buildDoubaoAsrFullClientRequest(options: {
   uid?: string;
   audio?: DoubaoAsrAudioConfig;
   mode?: DoubaoAsrSocketMode;
+  language?: 'zh' | 'en';
   endWindowSizeMs?: number;
   hotwords?: string[];
 } = {}): Buffer {
   const mode = options.mode ?? 'async';
-  const audio: DoubaoAsrAudioConfig = options.audio ?? {
+  const baseAudio: DoubaoAsrAudioConfig = options.audio ?? {
     format: 'pcm',
     rate: 16000,
     bits: 16,
     channel: 1,
   };
+  // Lock English interviews to en-US so bilingual Seed-ASR does not decode
+  // English hesitation sounds ("um"/"uh"/"mm") as Chinese fillers ("嗯"/"呃").
+  // Leave Chinese interviews unset so CN+EN mixed tech terminology stays active.
+  const audio: DoubaoAsrAudioConfig =
+    options.language === 'en' && !baseAudio.language
+      ? { ...baseAudio, language: 'en-US' }
+      : baseAudio;
   const endWindowSize = options.endWindowSizeMs ?? getDoubaoAsrEndWindowSizeMs();
   const hotwordEntries = (options.hotwords || [])
     .map((word) => word.trim())
@@ -265,7 +274,10 @@ export function parseDoubaoAsrServerFrame(raw: Buffer): ParsedDoubaoAsrFrame {
   return { kind: 'response', isFinal, sequence, payload };
 }
 
-export function splitDoubaoUtterances(result?: DoubaoAsrServerPayload['result']): {
+export function splitDoubaoUtterances(
+  result?: DoubaoAsrServerPayload['result'],
+  language: 'zh' | 'en' = 'zh',
+): {
   fullText: string;
   confirmedText: string;
   draftText: string;
@@ -283,9 +295,10 @@ export function splitDoubaoUtterances(result?: DoubaoAsrServerPayload['result'])
     if (utterance.definite) confirmedParts.push(text);
     else draftParts.push(text);
   }
+  const sep = language === 'en' ? ' ' : '';
   return {
-    fullText: fullText || [...confirmedParts, ...draftParts].join(' ').trim(),
-    confirmedText: confirmedParts.join('').trim(),
-    draftText: draftParts.join('').trim(),
+    fullText: fullText || [...confirmedParts, ...draftParts].join(sep || ' ').trim(),
+    confirmedText: confirmedParts.join(sep).trim(),
+    draftText: draftParts.join(sep).trim(),
   };
 }

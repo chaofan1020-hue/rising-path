@@ -22,6 +22,7 @@ import {
   getDoubaoAsrModel,
 } from '@/lib/doubao-speech-config';
 import { extractSessionAsrHotwords } from '@/lib/interview-asr-hotwords';
+import { sanitizeRecognizedTranscript } from '@/lib/interview-transcript';
 import { parseInterviewContextDigest } from '@/lib/interview-context-memory';
 import {
   parseInterviewVoiceRoute,
@@ -172,9 +173,11 @@ function hasSpeechEnergy(chunk: Buffer): boolean {
 }
 
 function joinTranscriptParts(parts: string[], language: 'zh' | 'en'): string {
-  const cleaned = parts.map((part) => part.trim()).filter(Boolean);
+  const cleaned = parts
+    .map((part) => sanitizeRecognizedTranscript(part, language))
+    .filter(Boolean);
   if (cleaned.length === 0) return '';
-  if (language === 'en') return cleaned.join(' ').replace(/\s+/g, ' ').trim();
+  if (language === 'en') return sanitizeRecognizedTranscript(cleaned.join(' '), 'en');
   return cleaned.join('').trim();
 }
 
@@ -436,6 +439,7 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         connection.send(buildDoubaoAsrFullClientRequest({
           uid: userId,
           mode: 'async',
+          language,
           hotwords,
         }));
       } catch (error) {
@@ -510,9 +514,10 @@ function setupConnection(client: WebSocket, auth: AuthenticatedRealtimeSession):
         currentStreamAudioSeconds = durationMs / 1000;
       }
 
-      const { fullText, confirmedText: streamConfirmed, draftText: streamDraft } = splitDoubaoUtterances(
-        frame.payload.result,
-      );
+      const rawSplit = splitDoubaoUtterances(frame.payload.result, language);
+      const fullText = sanitizeRecognizedTranscript(rawSplit.fullText, language);
+      const streamConfirmed = sanitizeRecognizedTranscript(rawSplit.confirmedText, language);
+      const streamDraft = sanitizeRecognizedTranscript(rawSplit.draftText, language);
       if (fullText) {
         currentStreamFullText = fullText;
       }

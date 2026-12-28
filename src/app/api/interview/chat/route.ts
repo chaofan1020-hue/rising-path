@@ -97,6 +97,7 @@ import {
   isSkippedCandidateMessage,
 } from '@/lib/interview-round-flow';
 import { shouldEndInterviewEarly } from '@/lib/interview-answer-quality';
+import { sanitizeRecognizedTranscript } from '@/lib/interview-transcript';
 
 import { jobReadTable } from '@/lib/job-read-source';
 interface ChatMessage {
@@ -1080,6 +1081,12 @@ export async function POST(request: NextRequest) {
     const isManualEnd = endInterview === true && !isSwitchNext;
     const isSkipQuestion = skipQuestion === true && !isSwitchNext && !isManualEnd && !isTimeout;
     const isCandidateAnswerTurn = !isSwitchNext && !isTimeout && !isManualEnd && !isSkipQuestion;
+    const cleanedAnswer =
+      isCandidateAnswerTurn && answer !== undefined && answer !== null
+        ? (inputSource === 'asr' || inputSource === 'asr_fallback'
+            ? sanitizeRecognizedTranscript(String(answer), language)
+            : String(answer).trim())
+        : '';
     if (isSkipQuestion) {
       messages.push({
         role: 'candidate',
@@ -1098,7 +1105,7 @@ export async function POST(request: NextRequest) {
           }),
         }), { status: 400 });
       }
-      if (!answer || !String(answer).trim()) {
+      if (!cleanedAnswer) {
         return new Response(JSON.stringify({
           error: pickLocale(uiLocale, {
             en: 'Answer content is required',
@@ -1108,7 +1115,7 @@ export async function POST(request: NextRequest) {
         }), { status: 400 });
       }
       // 追加候选人回答（归属当前轮）
-      messages.push({ role: 'candidate', content: String(answer), round: currentRound, interviewerId: currentInterviewerId ?? undefined, ts: Date.now() });
+      messages.push({ role: 'candidate', content: cleanedAnswer, round: currentRound, interviewerId: currentInterviewerId ?? undefined, ts: Date.now() });
     }
 
     const llmClient = createTextProviderClient({ requestHeaders: request.headers });
@@ -1215,12 +1222,12 @@ export async function POST(request: NextRequest) {
     // If the client skipped waiting on /api/interview/turn-plan for latency,
     // compute the progressive turn plan in-memory right here (< 1 ms).
     const effectiveTurnPlan = verifiedTurnPlan
-      || (isCandidateAnswerTurn && answer
+      || (isCandidateAnswerTurn && cleanedAnswer
         ? createInterviewTurnPlan({
             digest: contextDigest,
             ledger: currentLedger,
             previousQuestion: latestQuestionBeforeAnswer,
-            answer: String(answer),
+            answer: cleanedAnswer,
             roundProgress: {
               answersThisRound,
               questionQuota,
@@ -1242,7 +1249,7 @@ export async function POST(request: NextRequest) {
       ledger: currentLedger,
       currentIntent: currentQuestionClassification?.intentKey,
       currentDimension: currentQuestionClassification?.dimension,
-      currentAnswer: isCandidateAnswerTurn ? String(answer || '') : null,
+      currentAnswer: isCandidateAnswerTurn ? cleanedAnswer : null,
     });
     const systemPrompt = buildInterviewSystemPrompt({
       interviewType: session.interview_type,
@@ -1298,7 +1305,7 @@ export async function POST(request: NextRequest) {
         .map((m) => m.content)
       : [];
     const earlyExit = isCandidateAnswerTurn && shouldEndInterviewEarly({
-      answer: String(answer || ''),
+      answer: cleanedAnswer,
       previousAnswers: previousAnswersThisRound,
       answersThisRound,
     });
@@ -1537,7 +1544,7 @@ export async function POST(request: NextRequest) {
             currentLedger,
             isCandidateAnswerTurn
               ? {
-                  answer: String(answer || ''),
+                  answer: cleanedAnswer,
                   answerTurnIndex: candidateTurnIndex,
                   currentIntent: currentQuestionClassification?.intentKey,
                 }

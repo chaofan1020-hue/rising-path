@@ -16,6 +16,7 @@ import {
   type NormalizedReportBody,
 } from '@/lib/interview-summary-normalize';
 import { isSkippedCandidateMessage } from '@/lib/interview-round-flow';
+import { sanitizeRecognizedTranscript } from '@/lib/interview-transcript';
 import { pickLocale, resolveRequestLocale, toVoiceLanguage, type AppLocale } from '@/lib/request-locale';
 
 interface ChatMessage {
@@ -390,16 +391,24 @@ export async function POST(request: NextRequest) {
       return p ? `${p.name} (${p.company})` : (language === 'en' ? 'Interviewer' : '面试官');
     };
     const transcript = boundSummaryContext(messages
-      .map((m, idx) => `[#${idx}] ${getInterviewerLabel(m)}: ${(m.content || '').slice(0, 600)}`)
+      .map((m, idx) => {
+        const text = m.role === 'candidate'
+          ? sanitizeRecognizedTranscript(m.content || '', language)
+          : (m.content || '');
+        return `[#${idx}] ${getInterviewerLabel(m)}: ${text.slice(0, 600)}`;
+      })
       .join('\n\n'), SUMMARY_TRANSCRIPT_MAX_CHARS);
 
     const traditionalChineseNote = reportLocale === 'zh-TW'
       ? '【語言要求】整份報告的所有中文欄位（含 headline、tags、attitude、comment、keyMoment、radar 維度與診斷、highlights、actionPlan、annotations）一律必須使用繁體中文，不得混用簡體字。'
       : '';
 
+    const asrFairnessNoteEn = 'SPEECH-TO-TEXT (ASR) FAIRNESS RULE: Candidate answers are transcribed by automatic speech recognition from live spoken audio. NEVER penalize, cite as a mistake, or annotate as "Language Switch", "loss of composure", or "cognitive overload" any ASR transcription artifacts—including spurious punctuation/periods, capitalization glitches, brief spoken hesitation fillers ("um", "uh", minor stutters), or isolated stray non-English characters misrecognized by ASR (such as "嗯"/"呃"). Judge strictly on the candidate\'s substance, logical structure, concrete evidence, and role readiness.';
+    const asrFairnessNoteZh = '【语音转写公平原则】候选人回答来自实时语音识别（ASR），可能存在标点断句偏差、轻微口语卡顿/语气词或偶发跨语种误识别单字。严禁把这些 ASR 转写瑕疵当成候选人的表达失误、语言切换或心态失控来扣分或写进批注，必须严格依据回答的实质内容、逻辑结构、量化证据与岗位匹配度评分。';
+
     const systemPrompt = language === 'en'
-      ? `You are the secretary of a hiring committee at a top company. You compile brutally honest, multi-perspective evaluation reports in structured JSON. Each interviewer speaks in their own persona voice. You are sharp, specific and never generic.\n\n${untrustedBusinessDataPolicy('en')}`
-      : `你是顶级公司面试委员会的记录秘书，负责以结构化 JSON 输出多视角评议报告。每位面试官以自己的人设口吻发言。你尖锐、具体、毫不客气，就像真实的大厂内部评议。${traditionalChineseNote ? `\n\n${traditionalChineseNote}` : ''}\n\n${untrustedBusinessDataPolicy('zh')}`;
+      ? `You are the secretary of a hiring committee at a top company. You compile brutally honest, multi-perspective evaluation reports in structured JSON. Each interviewer speaks in their own persona voice. You are sharp, specific and never generic.\n\n${asrFairnessNoteEn}\n\n${untrustedBusinessDataPolicy('en')}`
+      : `你是顶级公司面试委员会的记录秘书，负责以结构化 JSON 输出多视角评议报告。每位面试官以自己的人设口吻发言。你尖锐、具体、毫不客气，就像真实的大厂内部评议。${traditionalChineseNote ? `\n\n${traditionalChineseNote}` : ''}\n\n${asrFairnessNoteZh}\n\n${untrustedBusinessDataPolicy('zh')}`;
 
     const jsonSpec = language === 'en'
       ? `Output ONLY a single JSON object (no markdown fences, no extra text) with EXACTLY this structure:
