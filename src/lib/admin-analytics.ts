@@ -126,7 +126,7 @@ async function queryAdminAnalytics(range: AnalyticsRange): Promise<AdminAnalytic
       semantics: {
         recent: 'created_at in [from, to) UTC',
         activeUser:
-          'a user with at least one resume, application, or AI match created in the selected range',
+          'a user with real login/visit presence or business activity (resume, application, AI match, ATS, interview, favorite, AI call) in the selected range',
         jobInventory: 'all active jobs',
         trend: 'the seven UTC calendar days ending at to',
       },

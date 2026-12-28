@@ -60,6 +60,9 @@ export interface AdminSiteTrafficData {
     deviceType: 'desktop' | 'mobile' | 'tablet';
     userAgentFamily: string | null;
     isAuthenticated: boolean;
+    userId?: string | null;
+    studentCode?: string | null;
+    studentName?: string | null;
   }>;
 }
 

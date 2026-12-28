@@ -1,123 +1,22 @@
 import { getSupabaseClient } from '@/storage/database/supabase-client';
+import {
+  combineDurationSignals,
+  formatGeoLocation,
+  maxIso,
+  parseMs,
+  resolveFunnelStage,
+  resolvePresenceStatus,
+  type StudentDailyTrackedRow,
+  type StudentPresenceRow,
+  type StudentRecentVisit,
+  type StudentTelemetry,
+} from '@/lib/admin-student-telemetry-core';
 
-export type StudentFunnelStage =
-  | 'paid'
-  | 'mock_interviewed'
-  | 'ats_optimized'
-  | 'favorited'
-  | 'segmented'
-  | 'resume_uploaded'
-  | 'registered';
+export * from '@/lib/admin-student-telemetry-core';
 
-export interface StudentTelemetry {
-  estimatedMinutes: number;
-  activeDays: number;
-  sessionCount: number;
-  voiceMinutes: number;
-  peakHour: number | null;
-  retentionDays: number;
-  favoritesCount: number;
-  atsOptCount: number;
-  atsAvgLift: number | null;
-  completedInterviews: number;
-  avgInterviewScore: number | null;
-  paidOrders: number;
-  paidAmountMinor: number;
-  topFeatures: Array<{ feature: string; count: number }>;
-  topCompanies: string[];
-  funnelStage: StudentFunnelStage;
-  funnelSteps: {
-    registered: boolean;
-    resumeUploaded: boolean;
-    segmented: boolean;
-    favorited: boolean;
-    atsOptimized: boolean;
-    mockInterviewed: boolean;
-    paid: boolean;
-  };
-  firstActivityAt: string | null;
-  lastActivityAt: string | null;
-}
-
-const SESSION_GAP_MS = 20 * 60 * 1000;
-const SINGLE_EVENT_MINUTES = 2;
-const MAX_SESSION_MINUTES = 180;
-const UTC8_OFFSET_MS = 8 * 3600 * 1000;
-
-export function toUtc8DateKey(ms: number): string {
-  return new Date(ms + UTC8_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-export function toUtc8Hour(ms: number): number {
-  return new Date(ms + UTC8_OFFSET_MS).getUTCHours();
-}
-
-export function parseMs(value: unknown): number | null {
-  if (typeof value !== 'string' || !value) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-export function computeSessionMetrics(timestamps: number[]): {
-  sessionMinutes: number;
-  sessionCount: number;
-  activeDays: number;
-  peakHour: number | null;
-  retentionDays: number;
-  firstMs: number | null;
-  lastMs: number | null;
-} {
-  if (timestamps.length === 0) {
-    return { sessionMinutes: 0, sessionCount: 0, activeDays: 0, peakHour: null, retentionDays: 0, firstMs: null, lastMs: null };
-  }
-  const sorted = [...timestamps].sort((a, b) => a - b);
-  const daySet = new Set<string>();
-  const hourCounts = new Array<number>(24).fill(0);
-
-  let sessionStart = sorted[0];
-  let sessionEnd = sorted[0];
-  let sessionCount = 1;
-  let totalMinutes = 0;
-
-  for (let i = 0; i < sorted.length; i += 1) {
-    const t = sorted[i];
-    daySet.add(toUtc8DateKey(t));
-    hourCounts[toUtc8Hour(t)] += 1;
-    if (i === 0) continue;
-    if (t - sessionEnd > SESSION_GAP_MS) {
-      totalMinutes += Math.min(MAX_SESSION_MINUTES, Math.max(SINGLE_EVENT_MINUTES, (sessionEnd - sessionStart) / 60_000 + SINGLE_EVENT_MINUTES));
-      sessionStart = t;
-      sessionEnd = t;
-      sessionCount += 1;
-    } else {
-      sessionEnd = t;
-    }
-  }
-  totalMinutes += Math.min(MAX_SESSION_MINUTES, Math.max(SINGLE_EVENT_MINUTES, (sessionEnd - sessionStart) / 60_000 + SINGLE_EVENT_MINUTES));
-
-  let peakHour: number | null = null;
-  let peakVal = 0;
-  for (let h = 0; h < 24; h += 1) {
-    if (hourCounts[h] > peakVal) {
-      peakVal = hourCounts[h];
-      peakHour = h;
-    }
-  }
-
-  const firstMs = sorted[0];
-  const lastMs = sorted[sorted.length - 1];
-  const retentionDays = Math.max(0, Math.round((lastMs - firstMs) / 86_400_000));
-  return { sessionMinutes: totalMinutes, sessionCount, activeDays: daySet.size, peakHour, retentionDays, firstMs, lastMs };
-}
-
-function resolveFunnelStage(steps: StudentTelemetry['funnelSteps']): StudentFunnelStage {
-  if (steps.paid) return 'paid';
-  if (steps.mockInterviewed) return 'mock_interviewed';
-  if (steps.atsOptimized) return 'ats_optimized';
-  if (steps.favorited) return 'favorited';
-  if (steps.segmented) return 'segmented';
-  if (steps.resumeUploaded) return 'resume_uploaded';
-  return 'registered';
+export interface ComputeStudentTelemetryOptions {
+  includeRecentVisits?: boolean;
+  includeDailySeries?: boolean;
 }
 
 export async function safeSelect<T>(promise: PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
@@ -129,71 +28,143 @@ export async function safeSelect<T>(promise: PromiseLike<{ data: T[] | null; err
   }
 }
 
-export async function computeStudentTelemetryMap(userIds: string[]): Promise<Map<string, StudentTelemetry>> {
+interface VisitEventRow {
+  user_id: string;
+  visited_at: string;
+  path: string;
+  ip_address: string;
+  ip_masked: string;
+  country_code: string | null;
+  country_name: string | null;
+  region_name: string | null;
+  city_name: string | null;
+  device_type: string;
+  user_agent_family: string | null;
+}
+
+interface StudentBucket {
+  ts: number[];
+  voiceSec: number;
+  features: Map<string, number>;
+  companies: Map<string, number>;
+  hasResume: boolean;
+  hasSegmented: boolean;
+  favoritesCount: number;
+  atsOptCount: number;
+  atsLifts: number[];
+  interviewCount: number;
+  completedInterviews: number;
+  interviewScores: number[];
+  paidOrders: number;
+  paidAmountMinor: number;
+}
+
+function emptyBucket(): StudentBucket {
+  return {
+    ts: [],
+    voiceSec: 0,
+    features: new Map(),
+    companies: new Map(),
+    hasResume: false,
+    hasSegmented: false,
+    favoritesCount: 0,
+    atsOptCount: 0,
+    atsLifts: [],
+    interviewCount: 0,
+    completedInterviews: 0,
+    interviewScores: [],
+    paidOrders: 0,
+    paidAmountMinor: 0,
+  };
+}
+
+function groupByUserId<T extends { user_id: string }>(rows: T[]): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!row.user_id) continue;
+    const list = map.get(row.user_id) ?? [];
+    list.push(row);
+    map.set(row.user_id, list);
+  }
+  return map;
+}
+
+function cleanIp(value: string | null | undefined): string | null {
+  return value && value !== 'unknown' ? value : null;
+}
+
+export async function computeStudentTelemetryMap(
+  userIds: string[],
+  options: ComputeStudentTelemetryOptions = {},
+): Promise<Map<string, StudentTelemetry>> {
   const result = new Map<string, StudentTelemetry>();
   const uniqueIds = [...new Set(userIds.filter(Boolean))];
   if (uniqueIds.length === 0) return result;
 
   const client = getSupabaseClient();
-  const [aiRows, interviewRows, atsRows, resumeRows, favRows, appRows, fbRows, orderRows] = await Promise.all([
+  const dailyLimit = Math.min(5000, Math.max(400, uniqueIds.length * 60));
+  const visitLimit = Math.min(5000, Math.max(500, uniqueIds.length * 80));
+
+  const [
+    aiRows, interviewRows, atsRows, resumeRows, favRows, appRows,
+    matchRows, fbRows, orderRows, presenceRows, dailyRows, visitRows,
+  ] = await Promise.all([
     safeSelect<{ user_id: string; feature: string | null; input_audio_seconds: number | null; output_audio_seconds: number | null; created_at: string }>(
-      client.from('ai_usage_events').select('user_id,feature,input_audio_seconds,output_audio_seconds,created_at').in('user_id', uniqueIds).limit(8000),
+      client.from('ai_usage_events').select('user_id,feature,input_audio_seconds,output_audio_seconds,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(8000),
     ),
     safeSelect<{ user_id: string; target_company: string | null; status: string | null; overall_score: number | null; created_at: string; updated_at: string | null; completed_at: string | null }>(
-      client.from('interview_sessions').select('user_id,target_company,status,overall_score,created_at,updated_at,completed_at').in('user_id', uniqueIds).limit(2000),
+      client.from('interview_sessions').select('user_id,target_company,status,overall_score,created_at,updated_at,completed_at').in('user_id', uniqueIds).order('updated_at', { ascending: false }).limit(2000),
     ),
     safeSelect<{ user_id: string; target_company: string | null; original_score: number | null; optimized_score: number | null; created_at: string; updated_at: string | null }>(
-      client.from('resume_optimizations').select('user_id,target_company,original_score,optimized_score,created_at,updated_at').in('user_id', uniqueIds).limit(2000),
+      client.from('resume_optimizations').select('user_id,target_company,original_score,optimized_score,created_at,updated_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(2000),
     ),
     safeSelect<{ user_id: string; segmentation_confirmed: boolean | null; created_at: string; updated_at: string | null }>(
-      client.from('resumes').select('user_id,segmentation_confirmed,created_at,updated_at').in('user_id', uniqueIds).limit(1000),
+      client.from('resumes').select('user_id,segmentation_confirmed,created_at,updated_at').in('user_id', uniqueIds).order('updated_at', { ascending: false }).limit(1000),
     ),
     safeSelect<{ user_id: string; created_at: string }>(
-      client.from('favorites').select('user_id,created_at').in('user_id', uniqueIds).limit(3000),
+      client.from('favorites').select('user_id,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(3000),
     ),
     safeSelect<{ user_id: string; created_at: string }>(
-      client.from('applications').select('user_id,created_at').in('user_id', uniqueIds).limit(3000),
+      client.from('applications').select('user_id,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(3000),
+    ),
+    safeSelect<{ user_id: string; created_at: string }>(
+      client.from('ai_matches').select('user_id,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(2000),
     ),
     safeSelect<{ user_id: string; company: string | null; created_at: string }>(
-      client.from('interview_feedback').select('user_id,company,created_at').in('user_id', uniqueIds).limit(1000),
+      client.from('interview_feedback').select('user_id,company,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(1000),
     ),
     safeSelect<{ user_id: string; status: string | null; amount_minor: number | null; created_at: string }>(
-      client.from('billing_orders').select('user_id,status,amount_minor,created_at').in('user_id', uniqueIds).limit(1000),
+      client.from('billing_orders').select('user_id,status,amount_minor,created_at').in('user_id', uniqueIds).order('created_at', { ascending: false }).limit(1000),
+    ),
+    safeSelect<StudentPresenceRow>(
+      client.from('student_presence').select('user_id,first_seen_at,last_seen_at,last_login_at,last_login_method,last_ip,last_ip_masked,last_country_code,last_country_name,last_region_name,last_city_name,last_path,last_device_type,last_user_agent_family,total_active_seconds,total_pageviews,total_sessions,total_logins,active_days_count').in('user_id', uniqueIds),
+    ),
+    safeSelect<StudentDailyTrackedRow & { user_id: string }>(
+      client.from('student_activity_daily').select('user_id,stat_date,active_seconds,pageviews,sessions,logins,first_seen_at,last_seen_at').in('user_id', uniqueIds).order('stat_date', { ascending: false }).limit(dailyLimit),
+    ),
+    safeSelect<VisitEventRow>(
+      client.from('site_visit_events').select('user_id,visited_at,path,ip_address,ip_masked,country_code,country_name,region_name,city_name,device_type,user_agent_family').in('user_id', uniqueIds).order('visited_at', { ascending: false }).limit(visitLimit),
     ),
   ]);
 
-  const bucket = new Map<string, {
-    ts: number[];
-    voiceSec: number;
-    features: Map<string, number>;
-    companies: Map<string, number>;
-    hasResume: boolean;
-    hasSegmented: boolean;
-    favoritesCount: number;
-    atsOptCount: number;
-    atsLifts: number[];
-    interviewCount: number;
-    completedInterviews: number;
-    interviewScores: number[];
-    paidOrders: number;
-    paidAmountMinor: number;
-  }>();
+  const presenceByUser = new Map(presenceRows.filter((r) => r.user_id).map((r) => [r.user_id, r]));
+  const dailyByUser = groupByUserId(dailyRows);
+  const visitsByUser = groupByUserId(visitRows);
+  const bucket = new Map<string, StudentBucket>();
 
   const getB = (uid: string) => {
     let b = bucket.get(uid);
     if (!b) {
-      b = {
-        ts: [], voiceSec: 0, features: new Map(), companies: new Map(),
-        hasResume: false, hasSegmented: false, favoritesCount: 0, atsOptCount: 0,
-        atsLifts: [], interviewCount: 0, completedInterviews: 0, interviewScores: [],
-        paidOrders: 0, paidAmountMinor: 0,
-      };
+      b = emptyBucket();
       bucket.set(uid, b);
     }
     return b;
   };
-  const pushTs = (b: { ts: number[] }, v: unknown) => { const m = parseMs(v); if (m !== null) b.ts.push(m); };
-  const addCompany = (b: { companies: Map<string, number> }, c: string | null) => {
+  const pushTs = (b: StudentBucket, v: unknown) => {
+    const m = parseMs(v);
+    if (m !== null) b.ts.push(m);
+  };
+  const addCompany = (b: StudentBucket, c: string | null) => {
     const clean = (c || '').trim();
     if (clean) b.companies.set(clean, (b.companies.get(clean) || 0) + 1);
   };
@@ -237,6 +208,7 @@ export async function computeStudentTelemetryMap(userIds: string[]): Promise<Map
     pushTs(b, r.created_at);
   }
   for (const r of appRows) pushTs(getB(r.user_id), r.created_at);
+  for (const r of matchRows) pushTs(getB(r.user_id), r.created_at);
   for (const r of fbRows) {
     const b = getB(r.user_id);
     pushTs(b, r.created_at);
@@ -251,11 +223,59 @@ export async function computeStudentTelemetryMap(userIds: string[]): Promise<Map
     }
   }
 
+  const nowMs = Date.now();
   for (const uid of uniqueIds) {
     const b = getB(uid);
-    const sm = computeSessionMetrics(b.ts);
-    const voiceMinutes = Math.round((b.voiceSec / 60) * 10) / 10;
-    const estimatedMinutes = Math.round(Math.max(sm.sessionMinutes, voiceMinutes));
+    const presence = presenceByUser.get(uid) ?? null;
+    const dailyTracked = dailyByUser.get(uid) ?? [];
+    const userVisits = visitsByUser.get(uid) ?? [];
+    const latestVisit = userVisits[0] ?? null;
+
+    const visitTs: number[] = [];
+    for (const v of userVisits) {
+      const m = parseMs(v.visited_at);
+      if (m !== null) visitTs.push(m);
+    }
+
+    const duration = combineDurationSignals({
+      businessTimestamps: b.ts,
+      visitTimestamps: visitTs,
+      dailyTracked,
+      presence,
+      voiceSeconds: b.voiceSec,
+      nowMs,
+      includeDailySeries: options.includeDailySeries,
+    });
+
+    const lastSeenAt = maxIso(presence?.last_seen_at, latestVisit?.visited_at);
+    const lastLoginAt = maxIso(presence?.last_login_at);
+    const lastActivityAt = maxIso(
+      duration.lastMs ? new Date(duration.lastMs).toISOString() : null,
+      lastSeenAt,
+      lastLoginAt,
+    );
+    const { isOnlineNow, presenceStatus } = resolvePresenceStatus(
+      parseMs(lastSeenAt),
+      parseMs(lastActivityAt),
+      nowMs,
+    );
+
+    const lastLocation =
+      formatGeoLocation({
+        countryCode: presence?.last_country_code,
+        countryName: presence?.last_country_name,
+        regionName: presence?.last_region_name,
+        cityName: presence?.last_city_name,
+      }) ||
+      (latestVisit
+        ? formatGeoLocation({
+            countryCode: latestVisit.country_code,
+            countryName: latestVisit.country_name,
+            regionName: latestVisit.region_name,
+            cityName: latestVisit.city_name,
+          })
+        : null);
+
     const funnelSteps = {
       registered: true,
       resumeUploaded: b.hasResume,
@@ -265,22 +285,34 @@ export async function computeStudentTelemetryMap(userIds: string[]): Promise<Map
       mockInterviewed: b.interviewCount > 0,
       paid: b.paidOrders > 0,
     };
-    const topFeatures = [...b.features.entries()]
-      .sort((a, x) => x[1] - a[1])
-      .slice(0, 5)
-      .map(([feature, count]) => ({ feature, count }));
-    const topCompanies = [...b.companies.entries()]
-      .sort((a, x) => x[1] - a[1])
-      .slice(0, 4)
-      .map(([company]) => company);
+
+    const recentVisits: StudentRecentVisit[] | undefined = options.includeRecentVisits
+      ? userVisits.slice(0, 15).map((v) => ({
+          visitedAt: v.visited_at,
+          path: v.path,
+          ipAddress: v.ip_address,
+          ipMasked: v.ip_masked,
+          location: formatGeoLocation({
+            countryCode: v.country_code,
+            countryName: v.country_name,
+            regionName: v.region_name,
+            cityName: v.city_name,
+          }),
+          deviceType: v.device_type,
+          userAgentFamily: v.user_agent_family,
+        }))
+      : undefined;
 
     result.set(uid, {
-      estimatedMinutes,
-      activeDays: sm.activeDays,
-      sessionCount: sm.sessionCount,
-      voiceMinutes,
-      peakHour: sm.peakHour,
-      retentionDays: sm.retentionDays,
+      estimatedMinutes: duration.estimatedMinutes,
+      trackedMinutes: duration.trackedMinutes,
+      businessEstimatedMinutes: duration.businessEstimatedMinutes,
+      durationSource: duration.durationSource,
+      activeDays: duration.activeDays,
+      sessionCount: duration.sessionCount,
+      voiceMinutes: duration.voiceMinutes,
+      peakHour: duration.peakHour,
+      retentionDays: duration.retentionDays,
       favoritesCount: b.favoritesCount,
       atsOptCount: b.atsOptCount,
       atsAvgLift: b.atsLifts.length > 0 ? Math.round((b.atsLifts.reduce((s, v) => s + v, 0) / b.atsLifts.length) * 10) / 10 : null,
@@ -288,13 +320,28 @@ export async function computeStudentTelemetryMap(userIds: string[]): Promise<Map
       avgInterviewScore: b.interviewScores.length > 0 ? Math.round((b.interviewScores.reduce((s, v) => s + v, 0) / b.interviewScores.length) * 10) / 10 : null,
       paidOrders: b.paidOrders,
       paidAmountMinor: b.paidAmountMinor,
-      topFeatures,
-      topCompanies,
+      topFeatures: [...b.features.entries()].sort((a, x) => x[1] - a[1]).slice(0, 5).map(([feature, count]) => ({ feature, count })),
+      topCompanies: [...b.companies.entries()].sort((a, x) => x[1] - a[1]).slice(0, 4).map(([company]) => company),
       funnelStage: resolveFunnelStage(funnelSteps),
       funnelSteps,
-      firstActivityAt: sm.firstMs ? new Date(sm.firstMs).toISOString() : null,
-      lastActivityAt: sm.lastMs ? new Date(sm.lastMs).toISOString() : null,
+      firstActivityAt: duration.firstMs ? new Date(duration.firstMs).toISOString() : null,
+      lastActivityAt,
+      isOnlineNow,
+      presenceStatus,
+      lastSeenAt,
+      lastLoginAt,
+      lastLoginMethod: presence?.last_login_method ?? null,
+      lastIp: cleanIp(presence?.last_ip) || cleanIp(latestVisit?.ip_address),
+      lastIpMasked: cleanIp(presence?.last_ip_masked) || cleanIp(latestVisit?.ip_masked),
+      lastLocation,
+      lastPath: presence?.last_path || latestVisit?.path || null,
+      lastDeviceType: presence?.last_device_type || latestVisit?.device_type || null,
+      lastUserAgentFamily: presence?.last_user_agent_family || latestVisit?.user_agent_family || null,
+      visitCount30d: Math.max(userVisits.length, Number(presence?.total_pageviews || 0)),
+      recentVisits,
+      dailyActivity: duration.dailyActivity,
     });
   }
+
   return result;
 }

@@ -4,7 +4,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { adminMigrationUnavailable } from '@/lib/admin-dependency-status';
 import { resolveStudentDisplayName, studentEmailHandle, studentPublicCode } from '@/lib/admin-student-identity';
-import { computeStudentTelemetryMap } from '@/lib/admin-student-telemetry';
+import { computeStudentTelemetryMap, maxIso } from '@/lib/admin-student-telemetry';
 import { deleteResumeFile } from '@/lib/resume-storage';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,7 +37,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       countRows('applications', userId),
       countRows('interview_sessions', userId),
       countRows('ai_matches', userId),
-      computeStudentTelemetryMap([userId]),
+      computeStudentTelemetryMap([userId], { includeRecentVisits: true, includeDailySeries: true }),
       client.auth.admin.getUserById(userId).catch(() => ({ data: { user: null }, error: null })),
     ]);
     if (profileResult.error || resumeIdentityResult.error || usageResult.error || featureResult.error || eventsResult.error || resumesResult.error || applicationsResult.error || interviewsResult.error || matchesResult.error) {
@@ -60,6 +60,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       publicCode,
     });
 
+    const telemetry = telemetryMap.get(userId) || null;
+    const lastSignInAt = maxIso(authUserRes.data?.user?.last_sign_in_at, telemetry?.lastLoginAt);
+    const lastActivityAt = maxIso(telemetry?.lastActivityAt, telemetry?.lastSeenAt, lastSignInAt);
+
     return NextResponse.json({
       data: {
         student: {
@@ -74,7 +78,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           careerStage: segmentationJson?.careerStage || null,
           createdAt: profileResult.data?.created_at || null,
           updatedAt: profileResult.data?.updated_at || null,
-          lastSignInAt: authUserRes.data?.user?.last_sign_in_at || null,
+          lastSignInAt,
+          lastActivityAt,
         },
         business: {
           resumes: resumesResult.count || 0,
@@ -82,7 +87,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           interviews: interviewsResult.count || 0,
           aiMatches: matchesResult.count || 0,
         },
-        telemetry: telemetryMap.get(userId) || null,
+        telemetry: telemetry
+          ? {
+              ...telemetry,
+              lastLoginAt: lastSignInAt,
+              lastActivityAt,
+            }
+          : null,
         usage: usageResult.data?.[0] || null,
         features: featureResult.data || [],
         recentEvents: eventsResult.data || [],
