@@ -1,6 +1,7 @@
 import { ADMIN_PERMISSIONS, type AdminPermission } from '@/lib/admin-permission-constants';
 import {
   Activity,
+  BarChart3,
   BriefcaseBusiness,
   Coins,
   Dna,
@@ -16,6 +17,7 @@ import {
 
 export type OpsViewId =
   | 'overview'
+  | 'traffic'
   | 'students'
   | 'jobs'
   | 'sync'
@@ -71,6 +73,17 @@ export const OPS_NAV_SECTIONS: OpsNavSection[] = [
           '/api/admin/service-health?range=24h',
         ],
         keywords: ['总览', '监控', '健康', '趋势', '流量', '访客', 'ip', 'uv', 'pv', 'overview', 'health', 'dashboard', 'traffic'],
+      },
+      {
+        id: 'traffic',
+        label: '流量分析',
+        shortDesc: '24h 进站与使用时段热力图、双时区、留存、渠道归因、搜索词与加载速度',
+        href: '/admin/traffic',
+        icon: BarChart3,
+        permissions: [ADMIN_PERMISSIONS.dashboardRead],
+        shortcut: '',
+        prefetchUrls: ['/api/admin/traffic/deep?range=30d'],
+        keywords: ['流量', '时段', '热力图', '进站', '时区', '留存', '渠道', '跳出率', '搜索词', '投递点击', '速度', 'rum', 'traffic', 'heatmap', 'analytics'],
       },
       {
         id: 'students',
@@ -214,6 +227,7 @@ export function parseOpsLocation(pathname: string, search: string): OpsRouteStat
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   const tab = params.get('tab') || '';
 
+  if (cleanPath === '/admin/traffic') return { view: 'traffic' };
   if (cleanPath.startsWith('/admin/students/')) {
     const rawId = cleanPath.slice('/admin/students/'.length).split('/')[0];
     return {
@@ -277,6 +291,8 @@ export function buildOpsUrl(route: OpsRouteState): string {
   switch (route.view) {
     case 'overview':
       return '/admin';
+    case 'traffic':
+      return '/admin/traffic';
     case 'students':
       if (route.studentId) {
         const base = `/admin/students/${encodeURIComponent(route.studentId)}`;

@@ -16,6 +16,7 @@ import {
 import { AdminCommandPalette } from '@/components/admin/command-palette';
 import { OpsLeftRailContent } from '@/components/admin/ops-left-rail';
 import { AdminOverviewPanel } from '@/components/admin/overview-panel';
+import { OpsTrafficView } from '@/components/admin/ops-traffic-view';
 import { OpsStudentsView } from '@/components/admin/ops-students-view';
 import { OpsStudentDrawer } from '@/components/admin/ops-student-drawer';
 import { OpsJobsView } from '@/components/admin/ops-jobs-view';
@@ -314,6 +315,7 @@ function AdminShellInner({
 
           <main className={collapsed ? 'md:pl-[72px]' : 'md:pl-64'}>
             {visited.has('overview') && <div className={route.view === 'overview' ? 'block' : 'hidden'}><AdminOverviewPanel initialAnalytics={initialAnalytics} /></div>}
+            {visited.has('traffic') && <div className={route.view === 'traffic' ? 'block' : 'hidden'}><OpsTrafficView /></div>}
             {visited.has('students') && <div className={route.view === 'students' ? 'block' : 'hidden'}><OpsStudentsView /></div>}
             {visited.has('jobs') && <div className={route.view === 'jobs' ? 'block' : 'hidden'}><OpsJobsView /></div>}
             {visited.has('sync') && <div className={route.view === 'sync' ? 'block' : 'hidden'}><OpsSyncView /></div>}

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Building2, Check, Clock, Compass, Flame, Globe, Mic2, Monitor, TrendingUp } from 'lucide-react';
 import { AdminStatusPill, type StatusTone } from '@/components/admin/ui-primitives';
 import { formatPathLabel } from '@/components/admin/ops-traffic-widgets';
+import { StudentHourlyStrip } from '@/components/admin/ops-student-hourly-strip';
 import type {
   StudentFunnelStage,
   StudentPresenceStatus,
@@ -201,6 +202,8 @@ export function StudentTelemetryPanel({
           </div>
         </div>
       </div>
+
+      <StudentHourlyStrip telemetry={telemetry} />
 
       {hasDailyBars ? (
         <div>
