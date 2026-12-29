@@ -23,6 +23,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isDeadJobRedirectUrl } from '@/lib/job-location';
+import { TARGET_MARKET_COUNTRY_CODES, regionFilterMode } from '@/lib/job-region-scope';
 import { JOBS_FEED_SOURCE } from '@/lib/jobs-feed';
 import { jobWriteTable } from '@/lib/job-write-source';
 
@@ -66,6 +67,8 @@ export interface DailyTakedownReconcileResult {
   totalActiveBefore: number;
   deadRedirectCandidates: number;
   deadRedirectClosed: number;
+  nonTargetCandidates: number;
+  nonTargetClosed: number;
   upstreamScanned: number;
   upstreamMatched: number;
   upstreamClosedCandidates: number;
@@ -170,14 +173,14 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 
 async function closeJobBatchWithEvidence(
   client: SupabaseClient,
-  jobs: Array<{ id: number; reason: 'dead_redirect_url' | 'upstream_closed'; detail?: string | null; upstreamClosedAt?: string | null }>,
+  jobs: Array<{ id: number; reason: 'dead_redirect_url' | 'upstream_closed' | 'outside_target_market'; detail?: string | null; upstreamClosedAt?: string | null }>,
   nowIso: string,
 ): Promise<number> {
   if (jobs.length === 0) return 0;
   let closedCount = 0;
   const table = jobWriteTable();
   // Group by reason so we can batch-update cleanly while keeping exact evidence.
-  const byReason = new Map<'dead_redirect_url' | 'upstream_closed', number[]>();
+  const byReason = new Map<'dead_redirect_url' | 'upstream_closed' | 'outside_target_market', number[]>();
   for (const job of jobs) {
     const list = byReason.get(job.reason) ?? [];
     list.push(job.id);
@@ -189,11 +192,17 @@ async function closeJobBatchWithEvidence(
       source: DAILY_RECONCILE_SOURCE_SYSTEM,
       reason,
       checked_at: nowIso,
-      verdict: reason === 'dead_redirect_url' ? 'dead_redirect_url' : 'upstream_status_closed',
+      verdict: reason === 'dead_redirect_url'
+        ? 'dead_redirect_url'
+        : reason === 'outside_target_market'
+          ? 'outside_target_market'
+          : 'upstream_status_closed',
     };
     const errorNote = reason === 'dead_redirect_url'
       ? '每日对账发现死链重定向 URL'
-      : '每日对账确认上游岗位已 CLOSED';
+      : reason === 'outside_target_market'
+        ? '每日对账拦截 D11 非目标市场漏网岗位'
+        : '每日对账确认上游岗位已 CLOSED';
 
     for (const batchIds of chunkArray(ids, 200)) {
       const { error } = await client
@@ -278,6 +287,38 @@ export async function runDailyTakedownReconcile(
     if (rows.length < 1000) break;
   }
 
+  // Step 1B: Daily D11 non-target market self-healing sweep (when market filter is active)
+  const nonTargetIds: number[] = [];
+  if (regionFilterMode() === 'market') {
+    const allowedList = `(${[...TARGET_MARKET_COUNTRY_CODES].map((c) => `"${c}"`).join(',')})`;
+    let ntCursor = 0;
+    while (nonTargetIds.length < 10_000) {
+      const { data, error } = await client
+        .from(table)
+        .select('id,country_code')
+        .eq('is_active', true)
+        .not('country_code', 'is', null)
+        .not('country_code', 'in', allowedList)
+        .gt('id', ntCursor)
+        .order('id', { ascending: true })
+        .limit(1000);
+      if (error) {
+        console.warn('[Daily Reconcile] non-target sweep skipped:', error.message);
+        break;
+      }
+      const rows = (data ?? []) as Array<{ id: number; country_code: string | null }>;
+      if (rows.length === 0) break;
+      ntCursor = rows[rows.length - 1].id;
+      for (const row of rows) {
+        const cc = String(row.country_code || '').trim().toUpperCase();
+        if (cc.length === 2 && !TARGET_MARKET_COUNTRY_CODES.has(cc)) {
+          nonTargetIds.push(row.id);
+        }
+      }
+      if (rows.length < 1000) break;
+    }
+  }
+
   // Step 2: Stream aging active collector_feed jobs and query upstream status-check
   const cutoffIso = new Date(nowDate.getTime() - staleDays * 24 * 60 * 60 * 1000).toISOString();
   let lastId = 0;
@@ -341,7 +382,7 @@ export async function runDailyTakedownReconcile(
   }
 
   // Step 3: Evaluate circuit breaker before applying closes
-  const totalPlannedClose = deadRedirectIds.length + upstreamClosedList.length;
+  const totalPlannedClose = deadRedirectIds.length + nonTargetIds.length + upstreamClosedList.length;
   const breaker = evaluateCloseCircuitBreaker({
     plannedCloseCount: totalPlannedClose,
     totalActive: totalActiveBefore,
@@ -351,6 +392,7 @@ export async function runDailyTakedownReconcile(
   });
 
   let deadRedirectClosed = 0;
+  let nonTargetClosed = 0;
   let upstreamClosedApplied = 0;
   let upstreamOpenRefreshed = 0;
   let facetsRefreshed = false;
@@ -360,6 +402,13 @@ export async function runDailyTakedownReconcile(
       deadRedirectClosed = await closeJobBatchWithEvidence(
         client,
         deadRedirectIds.map((id) => ({ id, reason: 'dead_redirect_url' })),
+        nowIso,
+      );
+    }
+    if (nonTargetIds.length > 0) {
+      nonTargetClosed = await closeJobBatchWithEvidence(
+        client,
+        nonTargetIds.map((id) => ({ id, reason: 'outside_target_market' })),
         nowIso,
       );
     }
@@ -386,7 +435,7 @@ export async function runDailyTakedownReconcile(
       if (!error) upstreamOpenRefreshed += batchIds.length;
     }
 
-    if (deadRedirectClosed + upstreamClosedApplied > 0) {
+    if (deadRedirectClosed + nonTargetClosed + upstreamClosedApplied > 0) {
       const { error: facetErr } = await client.rpc('refresh_job_facets');
       facetsRefreshed = !facetErr;
       if (facetErr) {
@@ -423,7 +472,7 @@ export async function runDailyTakedownReconcile(
       pages: Math.ceil(upstreamScanned / batchSize),
       received: upstreamScanned,
       upserted: upstreamOpenRefreshed,
-      closed: deadRedirectClosed + upstreamClosedApplied,
+      closed: deadRedirectClosed + nonTargetClosed + upstreamClosedApplied,
       skipped: upstreamMissing,
       row_failures: batchErrors,
       fatal_failures: 0,
@@ -472,6 +521,8 @@ export async function runDailyTakedownReconcile(
     totalActiveBefore,
     deadRedirectCandidates: deadRedirectIds.length,
     deadRedirectClosed,
+    nonTargetCandidates: nonTargetIds.length,
+    nonTargetClosed,
     upstreamScanned,
     upstreamMatched,
     upstreamClosedCandidates: upstreamClosedList.length,
@@ -485,16 +536,14 @@ export async function runDailyTakedownReconcile(
     message: breaker.tripped
       ? breaker.reason || '熔断触发'
       : apply
-        ? `已核验 ${upstreamScanned} 条老化岗，安全关闭 ${deadRedirectClosed + upstreamClosedApplied} 条（上游已关 ${upstreamClosedApplied} + 死链重定向 ${deadRedirectClosed}），刷新 ${upstreamOpenRefreshed} 条在招心跳`
-        : `Dry-run 完成：扫描 ${upstreamScanned} 条老化岗，检出待关闭 ${totalPlannedClose} 条（上游已关 ${upstreamClosedList.length} + 死链重定向 ${deadRedirectIds.length}），未写入数据库`,
+        ? `已核验 ${upstreamScanned} 条老化岗，安全关闭 ${deadRedirectClosed + nonTargetClosed + upstreamClosedApplied} 条（上游已关 ${upstreamClosedApplied} + 死链 ${deadRedirectClosed} + 非目标兜底 ${nonTargetClosed}），刷新 ${upstreamOpenRefreshed} 条在招心跳`
+        : `Dry-run 完成：扫描 ${upstreamScanned} 条老化岗，检出待关闭 ${totalPlannedClose} 条（上游已关 ${upstreamClosedList.length} + 死链 ${deadRedirectIds.length} + 非目标 ${nonTargetIds.length}），未写入数据库`,
   };
 
   if (apply) {
     const statusFile = options.statusFilePath === undefined ? DEFAULT_RECONCILE_STATUS_FILE : options.statusFilePath;
     writeOpsStatusFile(statusFile, {
-      ok: result.ok,
       checked_at: result.finishedAt,
-      message: result.message,
       ...result,
     });
   }

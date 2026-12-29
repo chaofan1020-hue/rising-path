@@ -159,6 +159,20 @@ def workday_is_paused(url: str | None = None) -> bool:
         return bool(redis.exists(COOLDOWN_KEY))
 
 
+def paused_workday_keys() -> set[str]:
+    """Return all currently active Workday cooldown Redis keys (global + per-pod)."""
+    try:
+        with Redis.from_url(get_settings().redis_url, socket_timeout=2) as redis:
+            found: set[str] = set()
+            if redis.exists(COOLDOWN_KEY):
+                found.add(COOLDOWN_KEY)
+            for key in redis.scan_iter(match=f'{COOLDOWN_KEY}:*', count=100):
+                found.add(key.decode('utf-8') if isinstance(key, bytes) else str(key))
+            return found
+    except Exception:
+        return set()
+
+
 def cooldown_seconds(retry_after: str | None) -> int:
     if not retry_after:
         return DEFAULT_COOLDOWN_SECONDS

@@ -869,9 +869,7 @@ export async function runWeeklyCompanySelfHeal(
   if (apply) {
     const statusFile = options.statusFilePath === undefined ? DEFAULT_SELF_HEAL_STATUS_FILE : options.statusFilePath;
     writeOpsStatusFile(statusFile, {
-      ok: result.ok,
       checked_at: result.finishedAt,
-      message: result.message,
       ...result,
     });
   }

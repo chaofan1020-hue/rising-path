@@ -3,6 +3,7 @@ import { ExternalFetchError, fetchSafeExternalPage } from '@/lib/safe-external-f
 import { JOBS_FEED_SOURCE, fetchJobForSyncRetry, isClosedItem } from '@/lib/jobs-feed';
 import { isJobDeadlineExpired, resolveJobDeadline } from '@/lib/job-deadline';
 import { isDeadJobRedirectUrl, isMissingLocationText } from '@/lib/job-location';
+import { isTargetMarketAllowed, regionFilterMode } from '@/lib/job-region-scope';
 import { parseExperience } from '@/lib/job-connectors/utils';
 import { allowsLinkClose, isAshbyJobUrl, nextLinkFailureCount, shouldCloseAfterLinkFailure, type JobAvailabilityStatus, type JobLinkHealth, type UpstreamCloseVerdict } from '@/lib/job-link-health';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
@@ -414,8 +415,25 @@ export async function maintainJobLifecycle(options: {
           }
         }
         if (officialDetails?.location && isMissingLocationText(job.region)) {
-          jobPatch.region = officialDetails.location.slice(0, 100);
+          const resolvedLoc = officialDetails.location.slice(0, 100);
+          jobPatch.region = resolvedLoc;
           jobPatch.location_source = 'official_link_structured_field';
+          // Stage U8-6 two-stage hydration gate: if an initially "unknown"-location
+          // role resolves to a D11 excluded market on official detail hydration,
+          // soft-close it immediately with closure_evidence instead of leaking it.
+          if (
+            regionFilterMode() === 'market'
+            && !isTargetMarketAllowed({ location: resolvedLoc, jobUrl: page.url || job.job_url })
+          ) {
+            jobPatch.is_active = false;
+            jobPatch.is_closed = true;
+            jobPatch.closure_evidence = {
+              source: 'job_maintenance_region_gate',
+              reason: 'outside_target_market',
+              location: resolvedLoc,
+              checked_at: new Date().toISOString(),
+            };
+          }
         }
         if (shouldPersistRedirect(job.job_url, page.url)) {
           jobPatch.job_url = page.url;

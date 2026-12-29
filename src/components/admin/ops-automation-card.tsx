@@ -41,6 +41,7 @@ export interface AutomationHealthPayload {
   upstreamOutages: {
     trueOutageCount: number;
     wafBlockedCount: number;
+    workdayCooldownCount?: number;
     stale48hCount: number;
     affectedActiveJobs: number;
     bulkBoardFailing: number;
@@ -175,6 +176,7 @@ export function OpsAutomationCard({
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: 'var(--ops-muted)' }}>
             <span>受影响在招：<strong style={{ color: 'var(--ops-fg)' }}>{fmt(out.affectedActiveJobs)}</strong> 岗</span>
             <span>超 48h 未抓：<strong style={{ color: 'var(--ops-fg)' }}>{fmt(out.stale48hCount)}</strong> 家</span>
+            <span>限流冷却：<strong style={{ color: 'var(--ops-fg)' }}>{fmt(out.workdayCooldownCount ?? 0)}</strong> 家</span>
             <span>预期 WAF 403：<strong style={{ color: 'var(--ops-fg)' }}>{fmt(out.wafBlockedCount)}</strong> 家</span>
           </div>
         </div>

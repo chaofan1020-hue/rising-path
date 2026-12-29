@@ -2413,6 +2413,7 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
         listing_raw: list[tuple[RawJob, str]] = []
         enrichment_raw: list[tuple[RawJob, str]] = []
         source_errors: list[str] = []
+        workday_cooldown_errors: list[str] = []
         completeness_errors: list[str] = []
         source_observations: list[dict[str, Any]] = []
         marked_completeness = [
@@ -2439,6 +2440,8 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
                 error = f"{source.source_type}: {type(exc).__name__}: {exc}"
                 source.last_error = error[:4000]
                 source_errors.append(error)
+                if isinstance(exc, WorkdayCooldown):
+                    workday_cooldown_errors.append(error)
                 if source.id in completeness_ids:
                     completeness_errors.append(error)
         # Some ATS pagination endpoints repeat records across page boundaries.
@@ -2451,6 +2454,15 @@ async def crawl_company(session: Session, company: Company) -> CrawlRun:
         for raw, source_type in enrichment_raw:
             unique_enrichment.setdefault(raw.external_job_id or raw.url, (raw, source_type))
         if sources and not unique_jobs:
+            if workday_cooldown_errors and len(workday_cooldown_errors) == len(source_errors):
+                # Transient per-pod Workday 429 cooldown deferral: preserve open roles
+                # and record `deferred` instead of `failed` so watchdog retries promptly
+                # once cooldown expires without triggering false outage alerts.
+                run.status = "deferred"
+                run.error = "; ".join(workday_cooldown_errors)[:4000]
+                run.completed_at = datetime.now(timezone.utc)
+                session.commit()
+                return run
             detail = "; ".join(source_errors)
             message = "All listing sources returned zero jobs; preserving existing open roles"
             raise RuntimeError(f"{message}. {detail}" if detail else message)

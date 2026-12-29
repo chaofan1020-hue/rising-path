@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from app.source_discovery import canonicalize_source_url, discover_official_page_sources
 from app.services import ENRICHMENT_EXTRACTION_VERSION, backfill_lifecycle_events, backfill_structured_fields, crawl_company, enrich_job, promote_listing_teasers, repair_job_details, repair_workday_job_urls, sync_job
 from app.bulk_poll import poll_due_boards
-from app.workday_pacing import workday_is_paused
+from app.workday_pacing import COOLDOWN_KEY, cooldown_key_for_url, paused_workday_keys, workday_is_paused
 
 settings = get_settings()
 celery_app = Celery("global_jobs", broker=settings.redis_url, backend=settings.redis_url)
@@ -56,18 +56,31 @@ def _crawl_dispatch_key(company_id: str) -> str:
 
 
 def _paused_workday_companies(session, companies: list[Company]) -> set:
-    if not workday_is_paused():
+    active_keys = paused_workday_keys()
+    if not active_keys:
         return set()
+    global_paused = COOLDOWN_KEY in active_keys
     source_types: dict = {}
+    workday_urls: dict = {}
     active_sources = session.scalars(select(CompanySource).where(CompanySource.is_active.is_(True)))
     for source in active_sources:
         if source.source_type == "official" and (source.connector_config or {}).get("auto_discover"):
             continue
         source_types.setdefault(source.company_id, set()).add(source.source_type)
-    return {
-        company.id for company in companies
-        if source_types.get(company.id, {company.connector_type}) == {"workday"}
-    }
+        if source.source_type == "workday" and source.source_url:
+            workday_urls.setdefault(source.company_id, []).append(source.source_url)
+
+    paused: set = set()
+    for company in companies:
+        if source_types.get(company.id, {company.connector_type}) != {"workday"}:
+            continue
+        if global_paused:
+            paused.add(company.id)
+            continue
+        urls = workday_urls.get(company.id) or [u for u in (company.source_url, company.career_url) if u]
+        if urls and all(cooldown_key_for_url(u) in active_keys for u in urls):
+            paused.add(company.id)
+    return paused
 
 
 def _queue_company_crawl(company_id: str) -> bool:
@@ -343,7 +356,11 @@ def reconcile_crawls() -> dict[str, int]:
                 and latest.expected_count > 0
                 and latest.discovered_count < latest.expected_count * 0.9
             )
-            if latest.status == "failed" or hard_transient_warning or (
+            if latest.status == "deferred":
+                # Transient per-pod Workday cooldown deferral: retry promptly once
+                # its pod cooldown expires (already filtered by `paused` above).
+                retry_after = timedelta(minutes=5)
+            elif latest.status == "failed" or hard_transient_warning or (
                 coverage_warning and large_coverage_gap
             ):
                 # Exponential-style backoff: if the last 5 runs all failed (e.g.

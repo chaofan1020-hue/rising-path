@@ -95,6 +95,11 @@ export function isWafBlockedError(error?: string | null): boolean {
   return /\b403\b|403\s+forbidden|cloudflare|access denied/i.test(error);
 }
 
+export function isWorkdayCooldownError(error?: string | null): boolean {
+  if (!error) return false;
+  return /workdaycooldown|rate-limit cooldown|workday returned http 429/i.test(error);
+}
+
 export function derivePipelineStatus(options: {
   sourceStatus?: string | null;
   state?: DashboardState | null;
@@ -122,6 +127,8 @@ export function deriveCompanyStatus(options: {
   coverageAttention?: boolean;
   /** The collector's latest run failed. Ignored while a pipeline is actively running. */
   upstreamRunFailed?: boolean;
+  /** The collector deferred this run due to transient per-pod Workday rate-limit cooldown. */
+  upstreamDeferred?: boolean;
   /** The collector has not crawled this active enterprise source within the staleness SLA. */
   upstreamCrawlStalled?: boolean;
   /** Official list is already verified complete, so a discovery ledger flag is not an outage. */
@@ -130,6 +137,7 @@ export function deriveCompanyStatus(options: {
   if (options.feedStatus === 'running' || options.officialStatus === 'running') return 'running';
   if (options.feedStatus === 'failed' || options.officialStatus === 'failed' || options.upstreamRunFailed) return 'failed';
   if (options.feedStatus === 'stalled' || options.officialStatus === 'stalled' || options.upstreamCrawlStalled) return 'stalled';
+  if (options.upstreamDeferred) return 'retrying';
   if (options.coverageAttention) return 'attention';
   // Due rechecks stay on the pipeline status. They are not company outages.
   // A discovery ledger flag is only an outage when coverage itself is unverified.
@@ -203,6 +211,8 @@ export type CompanySyncReport = {
 };
 
 const FAILED_RUN_STATUSES = new Set(['failed', 'error', 'failure']);
+const DEFERRED_RUN_STATUSES = new Set(['deferred']);
+export const WORKDAY_COOLDOWN_ESCALATE_MS = 24 * 60 * 60 * 1_000;
 
 function cleanReportNote(value: string | null | undefined, max = 160): string | null {
   if (!value) return null;
@@ -224,14 +234,19 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
   const qualityNotes: CompanySyncReason[] = [];
   const verdict = officialCoverageVerdict(input.officialCountStatus);
   const latestRun = (input.latestRunStatus || '').trim().toLowerCase();
-  const upstreamRunFailed = FAILED_RUN_STATUSES.has(latestRun);
   const nowMs = input.nowMs ?? Date.now();
   const crawlStaleMs = input.upstreamCrawlStaleMs ?? DEFAULT_UPSTREAM_CRAWL_STALE_MS;
   const hasActiveFootprint = (input.localActiveJobs ?? 0) > 0 || (input.upstreamActiveJobs ?? 0) > 0;
   const crawlMs = timestampMs(input.upstreamLastCrawlAt);
+  const isTransientCooldown = (
+    DEFERRED_RUN_STATUSES.has(latestRun)
+    || (FAILED_RUN_STATUSES.has(latestRun) && isWorkdayCooldownError(input.snapshotError))
+  ) && (crawlMs === null || nowMs - crawlMs < WORKDAY_COOLDOWN_ESCALATE_MS);
+  const upstreamRunFailed = FAILED_RUN_STATUSES.has(latestRun) && !isTransientCooldown;
   const upstreamCrawlStalled = Boolean(
     hasActiveFootprint
     && !upstreamRunFailed
+    && !isTransientCooldown
     && crawlMs !== null
     && nowMs - crawlMs > crawlStaleMs,
   );
@@ -245,7 +260,12 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
   if (input.officialStatus === 'failed') reasons.push({ code: 'official_failed', label: '官方字段同步失败' });
   if (effectiveFeedStatus === 'stalled') reasons.push({ code: 'feed_stalled', label: '主 Feed 游标停滞' });
   if (input.officialStatus === 'stalled') reasons.push({ code: 'official_stalled', label: '官方字段游标停滞' });
-  if (upstreamRunFailed) {
+  if (isTransientCooldown) {
+    qualityNotes.push({
+      code: 'workday_cooldown',
+      label: 'Workday 分 Pod 限流冷却中（现有在招岗已保留，冷却结束自动重试）',
+    });
+  } else if (upstreamRunFailed) {
     const error = cleanReportNote(input.snapshotError);
     const prefix = isWafBlockedError(input.snapshotError)
       ? '官网 WAF 403 拦截（按规范不绕过）'
@@ -347,6 +367,7 @@ export function buildCompanySyncReport(input: CompanySyncReportInput): CompanySy
     coverageAttention: reasons.some((reason) => reason.code === 'coverage_incomplete' || reason.code === 'count_shortfall'),
     coverageVerified: verdict === 'complete',
     upstreamRunFailed,
+    upstreamDeferred: isTransientCooldown,
     upstreamCrawlStalled,
   });
   return { status, actionable: reasons.length > 0, reasons, qualityNotes };
@@ -361,11 +382,13 @@ export interface UpstreamOutageItem {
   staleHours: number | null;
   error: string | null;
   wafBlocked: boolean;
+  workdayCooldown?: boolean;
 }
 
 export interface UpstreamOutageSummary {
   trueOutageCount: number;
   wafBlockedCount: number;
+  workdayCooldownCount: number;
   stale48hCount: number;
   affectedActiveJobs: number;
   topOutages: UpstreamOutageItem[];
@@ -389,6 +412,7 @@ export function summarizeUpstreamOutages(
 
   let trueOutageCount = 0;
   let wafBlockedCount = 0;
+  let workdayCooldownCount = 0;
   let stale48hCount = 0;
   let affectedActiveJobs = 0;
   const outages: UpstreamOutageItem[] = [];
@@ -396,8 +420,16 @@ export function summarizeUpstreamOutages(
   for (const row of rows) {
     const runStatus = (row.upstreamLatestRunStatus || '').trim().toLowerCase();
     const isFailed = FAILED_RUN_STATUSES.has(runStatus);
+    const isDeferred = DEFERRED_RUN_STATUSES.has(runStatus);
     const crawlMs = timestampMs(row.upstreamLastCrawlAt);
     const staleHours = crawlMs !== null ? Math.max(0, Math.round((nowMs - crawlMs) / 3_600_000)) : null;
+    const isTransientCooldown = (
+      isDeferred || (isFailed && isWorkdayCooldownError(row.upstreamSnapshotError))
+    ) && (crawlMs === null || nowMs - crawlMs < WORKDAY_COOLDOWN_ESCALATE_MS);
+    if (isTransientCooldown) {
+      workdayCooldownCount += 1;
+      continue;
+    }
     const isCrawlStale = crawlMs !== null && nowMs - crawlMs > staleMs && row.localActiveJobs > 0;
     if (!isFailed && !isCrawlStale) continue;
 
@@ -419,6 +451,7 @@ export function summarizeUpstreamOutages(
       staleHours,
       error: cleanReportNote(row.upstreamSnapshotError, 180),
       wafBlocked,
+      workdayCooldown: false,
     });
   }
 
@@ -430,6 +463,7 @@ export function summarizeUpstreamOutages(
   return {
     trueOutageCount,
     wafBlockedCount,
+    workdayCooldownCount,
     stale48hCount,
     affectedActiveJobs,
     topOutages: outages.slice(0, limit),

@@ -362,10 +362,14 @@ else
   note "每周新企自愈闭环 ${SELF_HEAL_AGE_D} 天前成功"
 fi
 
-OUTAGE_ROW=$(dbq "select count(*)::text || '|' || coalesce(sum(active_jobs),0)::text || '|' || coalesce(string_agg(company_name || '(' || active_jobs || ')', ', ' order by active_jobs desc), '') from (select company_name, active_jobs from public.job_company_sources where is_active = true and active_jobs >= 20 and (upstream_latest_run_status in ('failed','error') or (upstream_last_crawl_at is not null and upstream_last_crawl_at < now() - interval '72 hours')) and coalesce(upstream_snapshot_error, '') !~* '(403|forbidden|cloudflare|access denied)' order by active_jobs desc limit 50) t")
+OUTAGE_ROW=$(dbq "select count(*)::text || '|' || coalesce(sum(active_jobs),0)::text || '|' || coalesce(string_agg(company_name || '(' || active_jobs || ')', ', ' order by active_jobs desc), '') from (select company_name, active_jobs from public.job_company_sources where is_active = true and active_jobs >= 20 and ((upstream_latest_run_status in ('failed','error') and not (coalesce(upstream_snapshot_error, '') ~* '(workdaycooldown|rate-limit cooldown|http 429)' and (upstream_last_crawl_at is null or upstream_last_crawl_at >= now() - interval '24 hours'))) or (upstream_last_crawl_at is not null and upstream_last_crawl_at < now() - interval '72 hours')) and coalesce(upstream_snapshot_error, '') !~* '(403|forbidden|cloudflare|access denied)' order by active_jobs desc limit 50) t")
+COOLDOWN_SOURCES=$(num_or_minus_one "$(dbq "select count(*) from public.job_company_sources where is_active = true and active_jobs >= 20 and (upstream_latest_run_status = 'deferred' or (upstream_latest_run_status in ('failed','error') and coalesce(upstream_snapshot_error, '') ~* '(workdaycooldown|rate-limit cooldown|http 429)')) and (upstream_last_crawl_at is null or upstream_last_crawl_at >= now() - interval '24 hours')")")
 OUTAGE_SOURCES=$(num_or_minus_one "$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f1)")
 OUTAGE_JOBS=$(num_or_minus_one "$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f2)")
 OUTAGE_TOP=$(printf '%s' "$OUTAGE_ROW" | cut -d'|' -f3- | cut -c1-160)
+if [ "$COOLDOWN_SOURCES" -gt 0 ]; then
+  note "Workday 分 Pod 限流冷却退避中（<24h 自动重试）：${COOLDOWN_SOURCES} 家"
+fi
 if [ "$OUTAGE_SOURCES" -ge "$OUTAGE_FAIL_SOURCES" ] || [ "$OUTAGE_JOBS" -ge "$OUTAGE_FAIL_JOBS" ]; then
   fail "上游大厂源大面积断更/报错：${OUTAGE_SOURCES} 家（受影响 ${OUTAGE_JOBS} 岗）：${OUTAGE_TOP}"
 elif [ "$OUTAGE_SOURCES" -gt 0 ]; then
