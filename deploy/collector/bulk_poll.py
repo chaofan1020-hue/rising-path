@@ -15,13 +15,13 @@ from typing import Any
 
 from redis import Redis
 from redis.exceptions import LockError
-from sqlalchemy import case, select, text
+from sqlalchemy import case, or_, select, text, update
 
 from app.connectors import NotModified, get_connector, reset_conditional_get, set_conditional_get
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import AtsBoard, BoardPollRun, Company, Job
-from app.services import upsert_job
+from app.models import AtsBoard, BoardPollRun, Company, Job, JobStatus
+from app.services import record_job_lifecycle, refresh_feed_revision, upsert_job
 
 
 VENDOR_BASE = {
@@ -56,7 +56,16 @@ BULK_SKIP_UNCHANGED = os.getenv("BULK_SKIP_UNCHANGED", "true").lower() in {"1", 
 
 # Bumped whenever the extraction logic changes, so stale signatures are ignored
 # and every board gets one full refresh after a deploy.
-SIGNATURE_VERSION = "v1"
+SIGNATURE_VERSION = "v2"
+
+# U8-8: Safe auto-closing for bulk ATS postings that disappear from official
+# boards. Protected by short-snapshot guard (<50% drop skips missing updates),
+# consecutive missing streak threshold, and minimum unseen age window so brief
+# ATS hiccups never false-close active postings.
+# Kill-switch: BULK_CLOSE_MISSING_ENABLED=false disables auto-closing immediately.
+BULK_CLOSE_MISSING_ENABLED = os.getenv("BULK_CLOSE_MISSING_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+BULK_CLOSE_MISSING_STREAK = max(2, int(os.getenv("BULK_CLOSE_MISSING_STREAK", "") or 3))
+BULK_CLOSE_MIN_AGE_HOURS = max(1, int(os.getenv("BULK_CLOSE_MIN_AGE_HOURS", "") or 12))
 
 # Bound on how long a signature may be trusted. Guarantees a full refresh even
 # when content is unchanged, which keeps last_seen_at fresh (the coverage
@@ -218,8 +227,19 @@ def _use_gh_delta(
     return count is not None and int(count) >= max(1, int(min_jobs))
 
 
+_DELTA_TIMESTAMP_KEYS = (
+    "updated_at",
+    "published_date",
+    "publishedAt",
+    "published_at",
+    "date_posted",
+    "createdAt",
+    "releasedDate",
+)
+
+
 def _needs_gh_detail(raw: Any, existing: Any) -> bool:
-    """Return True if a Greenhouse lightweight listing item requires detail hydration."""
+    """Return True if a delta-mode listing item requires detail hydration/upsert."""
     if existing is None:
         return True
     existing_desc = getattr(existing, "description", None)
@@ -229,16 +249,46 @@ def _needs_gh_detail(raw: Any, existing: Any) -> bool:
         return True
     raw_payload = getattr(raw, "payload", None) or {}
     existing_payload = getattr(existing, "raw_payload", None) or {}
-    raw_updated = raw_payload.get("updated_at")
-    existing_updated = existing_payload.get("updated_at")
-    if raw_updated and raw_updated != existing_updated:
-        return True
+    for ts_key in _DELTA_TIMESTAMP_KEYS:
+        raw_ts = raw_payload.get(ts_key)
+        existing_ts = existing_payload.get(ts_key)
+        if raw_ts and raw_ts != existing_ts:
+            return True
     if getattr(raw, "title", None) and getattr(existing, "title", None) != getattr(raw, "title", None):
         return True
     raw_loc = getattr(raw, "location", None)
     if raw_loc and getattr(existing, "location", None) != raw_loc:
         return True
     return False
+
+
+def _should_close_missing_bulk_job(
+    job: Any,
+    now: datetime,
+    *,
+    enabled: bool | None = None,
+    min_streak: int | None = None,
+    min_age_hours: int | None = None,
+) -> bool:
+    """Return True when a missing bulk-board OPEN posting is safe to auto-close (U8-8)."""
+    if enabled is None:
+        enabled = BULK_CLOSE_MISSING_ENABLED
+    if not enabled:
+        return False
+    status = getattr(job, "status", None)
+    if status != JobStatus.OPEN and str(status).upper() != "OPEN":
+        return False
+    streak_req = max(2, int(min_streak if min_streak is not None else BULK_CLOSE_MISSING_STREAK))
+    if int(getattr(job, "missing_streak", 0) or 0) < streak_req:
+        return False
+    age_hours = max(1, int(min_age_hours if min_age_hours is not None else BULK_CLOSE_MIN_AGE_HOURS))
+    last_seen = getattr(job, "last_seen_at", None)
+    if last_seen is not None:
+        if last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=timezone.utc)
+        if (now - last_seen) < timedelta(hours=age_hours):
+            return False
+    return True
 
 
 def shard_lock_key(shard: int | None, shard_count: int = 1) -> str:
@@ -429,6 +479,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             new_count = 0
             changed_count = 0
             missing_count = 0
+            closed_count = 0
 
             # Skip the whole per-job pipeline when this snapshot is identical to
             # the last one we fully processed. Everything the pipeline writes is
@@ -540,6 +591,8 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 ) if existing else None
                 before_last_seen = existing.last_seen_at if existing else None
                 before_updated = existing.updated_at if existing else None
+                before_date_posted = existing.date_posted if existing else None
+                before_feed_updated = existing.feed_updated_at if existing else None
                 job, created = upsert_job(
                     session,
                     company,
@@ -562,12 +615,16 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     job.is_list_only = not has_body
                 if created:
                     new_count += 1
-                elif before != (
-                    job.title,
-                    job.description,
-                    job.source_url,
-                    job.location,
-                    job.department,
+                elif (
+                    before != (
+                        job.title,
+                        job.description,
+                        job.source_url,
+                        job.location,
+                        job.department,
+                    )
+                    or job.date_posted != before_date_posted
+                    or job.feed_updated_at != before_feed_updated
                 ):
                     changed_count += 1
                 else:
@@ -578,9 +635,26 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                     job.last_seen_at = before_last_seen
 
             # Track missing jobs against the full listing snapshot (works for both
-            # standard and Greenhouse delta mode, where jobs_to_write is only the diff).
+            # standard and delta modes, where jobs_to_write is only the diff).
             if not (skip_upsert or not_modified) and BULK_BOARD_WRITE and raw_jobs:
                 seen_ids = {str(raw.external_job_id) for raw in raw_jobs if raw.external_job_id}
+                source_key = f"{board.vendor}:{board.token}"
+                if seen_ids:
+                    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                    session.execute(
+                        update(Job)
+                        .where(
+                            Job.source_key == source_key,
+                            Job.status == JobStatus.OPEN,
+                            Job.external_job_id.in_(seen_ids),
+                            or_(
+                                Job.missing_streak > 0,
+                                Job.last_seen_at.is_(None),
+                                Job.last_seen_at < today_start,
+                            ),
+                        )
+                        .values(missing_streak=0, last_seen_at=now)
+                    )
                 # Lifecycle Guard #1 (Q3-1): short-snapshot protection. If a board with >=20 jobs
                 # suddenly returns <50% of its prior posting_count, do not advance missing_streak.
                 prior_count = int(board.posting_count or 0)
@@ -588,12 +662,33 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 if seen_ids and not short_snapshot:
                     missing = session.scalars(
                         select(Job).where(
-                            Job.source_key == f"{board.vendor}:{board.token}",
+                            Job.source_key == source_key,
+                            Job.status == JobStatus.OPEN,
                             Job.external_job_id.notin_(seen_ids),
                         )
                     ).all()
                     for job in missing:
                         job.missing_streak = (job.missing_streak or 0) + 1
+                        if _should_close_missing_bulk_job(job, now):
+                            prev_sig = (job.raw_payload or {}).get("feed_content_signature")
+                            job.status = JobStatus.CLOSED
+                            job.closed_at = now
+                            job.updated_at = now
+                            closed_payload = dict(job.raw_payload or {})
+                            closed_payload["closed_reason"] = "missing_from_bulk_board"
+                            closed_payload["closed_checked_at"] = now.isoformat()
+                            closed_payload["closed_missing_streak"] = job.missing_streak
+                            job.raw_payload = closed_payload
+                            record_job_lifecycle(
+                                session,
+                                job,
+                                "closed",
+                                now,
+                                reason="missing_from_bulk_board",
+                                source_type=job.source_type or f"ats_{board.vendor}",
+                            )
+                            refresh_feed_revision(job, prev_sig, now)
+                            closed_count += 1
                     missing_count = len(missing)
             session.flush()
             board.consecutive_failures = 0
@@ -603,7 +698,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
             # X1-2 (O2): adaptive interval based on change-rate streak.
             # Keep interval at 1.0x when any change occurred OR delta hydration still has backlog.
             has_real_change = (
-                (not not_modified and not skip_upsert and (new_count > 0 or changed_count > 0 or missing_count > 0))
+                (not not_modified and not skip_upsert and (new_count > 0 or changed_count > 0 or missing_count > 0 or closed_count > 0))
                 or delta_remaining > 0
             )
             unchanged_streak = _update_unchanged_streak(board.id, has_real_change)
@@ -647,7 +742,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
                 status, http_status, error = "success", 200 if raw_jobs else 204, None
             seen = len(raw_jobs)
     except Exception as exc:  # noqa: BLE001 - persisted below for the dashboard
-        seen = new_count = changed_count = missing_count = 0
+        seen = new_count = changed_count = missing_count = closed_count = 0
         skip_upsert = False
         not_modified = False
         status, http_status, error = "failed", _error_status(exc), f"{type(exc).__name__}: {exc}"
@@ -683,6 +778,7 @@ def poll_ats_board(board_id: str, fetch_content: bool = True) -> dict[str, Any]:
         "new": new_count,
         "changed": changed_count,
         "missing": missing_count,
+        "closed": closed_count,
         "error": error,
         "duration_ms": duration_ms,
         "skipped_unchanged": skip_upsert,

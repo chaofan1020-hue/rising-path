@@ -33,6 +33,108 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.strip().lower().encode()).hexdigest()
 
 
+_OFFICIAL_DATE_POSTED_KEYS = (
+    "date_posted",
+    "published_date",
+    "publishedAt",
+    "published_at",
+    "publishedDate",
+    "datePosted",
+    "datePostedISO",
+    "first_published",
+    "firstPublished",
+    "ExternalPostedStartDate",
+    "PostedDate",
+    "PublicationStartDate",
+    "postedOn",
+    "postedDate",
+    "posted_date",
+    "createdAt",
+    "created_at",
+)
+
+
+def _parse_official_timestamp_utc(value: Any) -> datetime | None:
+    """Parse an explicit official timestamp (ISO-8601 or unix epoch) into UTC datetime."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if num <= 0:
+            return None
+        if num >= 1e16:
+            num = num / 1_000_000.0
+        elif num >= 1e11:
+            num = num / 1_000.0
+        elif num < 1e9:
+            return None
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d+(\.\d+)?", raw):
+        return _parse_official_timestamp_utc(float(raw))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raw = f"{raw}T00:00:00+00:00"
+    elif raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _extract_official_posted_dt(payload: dict[str, Any] | None) -> tuple[datetime | None, str | None]:
+    """Return the latest valid official posted timestamp found in a payload dict."""
+    if not isinstance(payload, dict):
+        return None, None
+    containers: list[dict[str, Any]] = [payload]
+    detail = payload.get("detail_payload")
+    if isinstance(detail, dict):
+        containers.append(detail)
+    best_dt: datetime | None = None
+    best_iso: str | None = None
+    for container in containers:
+        for key in _OFFICIAL_DATE_POSTED_KEYS:
+            val = container.get(key)
+            if val in (None, "", []):
+                continue
+            dt = _parse_official_timestamp_utc(val)
+            if dt is None:
+                continue
+            if best_dt is None or dt > best_dt:
+                best_dt = dt
+                best_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return best_dt, best_iso
+
+
+def _newer_official_date_posted(
+    existing_payload: dict[str, Any] | None,
+    incoming_payload: dict[str, Any] | None,
+    now: datetime,
+) -> str | None:
+    """Return canonical ISO date_posted when incoming carries a strictly newer official date.
+
+    Rejects implausible dates (<2015 or >24h in the future) and never fabricates
+    a timestamp when the ATS itself did not advance its official posted date.
+    """
+    incoming_dt, incoming_iso = _extract_official_posted_dt(incoming_payload)
+    if incoming_dt is None or incoming_iso is None:
+        return None
+    if incoming_dt.year < 2015 or incoming_dt > (now + timedelta(hours=24)):
+        return None
+    existing_dt, _ = _extract_official_posted_dt(existing_payload)
+    if existing_dt is None or incoming_dt > existing_dt:
+        return incoming_iso
+    return None
+
+
 _FEED_STRUCTURED_FIELDS = (
     "date_posted", "valid_through", "employment_type", "workplace_type",
     "remote_type", "work_arrangement", "responsibilities", "qualifications",
@@ -2201,6 +2303,15 @@ def upsert_job(
     job.location, job.country, job.department, job.description = effective_location, resolved_country, effective_department, effective_description
     job.city, job.city_source = infer_city(effective_location)
     payload = {**existing_payload, **incoming_payload}
+    # U8-8: Allow strictly newer official posted timestamps (e.g. Breezy
+    # published_date bump/repost) to advance `date_posted` forward without ever
+    # fabricating dates or overwriting with stale/future values.
+    refreshed_posted = _newer_official_date_posted(existing_payload, incoming_payload, now)
+    if refreshed_posted is not None:
+        payload["date_posted"] = refreshed_posted
+        refreshed_sources = dict(payload.get("structured_field_sources") or {})
+        refreshed_sources["date_posted"] = "official_payload"
+        payload["structured_field_sources"] = refreshed_sources
     if incoming_detail:
         # A successful remote/detail refresh supersedes a previous transient
         # error. Do not leave a stale failure reason visible in the dashboard.
@@ -2225,6 +2336,7 @@ def upsert_job(
     payload["missing_fields"] = missing_fields
     payload["quality_checked_at"] = now.isoformat()
     job.raw_payload, job.status, job.last_seen_at, job.closed_at, job.updated_at = payload, JobStatus.OPEN, now, None, now
+    job.missing_streak = 0
     if created:
         session.add(job)
         record_job_lifecycle(session, job, "opened", now, reason="first_seen", source_type=effective_source_type)

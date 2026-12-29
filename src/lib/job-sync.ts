@@ -392,6 +392,7 @@ export function jobContentHash(job: JobSyncRecord): string {
     job.apply_url,
     timestampForHash(job.source_updated_at),
     timestampForHash(job.first_seen_at),
+    timestampForHash(job.posted_at),
     job.source_tier,
     job.is_list_only,
     job.display_status,
