@@ -3,30 +3,26 @@
  * accurate job education requirements (`education_level`, `education_preferred`,
  * `education_field`) across active `jobs_v3` rows.
  *
+ * Calls `extractJobEducation` directly on stored `sections.{requirements,preferred}`
+ * + plain-text `description` (~0.05ms/row, ~35s for 540k rows across 4 shards via
+ * direct `pg` bulk `jsonb_to_recordset` updates), with zero PostgREST contention.
+ *
  * Safety invariants:
  *   - Defaults to `--dry-run`; refuses to write to localhost unless `--allow-local`.
  *   - Never touches `is_active`, `is_closed`, `updated_at`, or lifecycle fields.
- *   - Upgrades any remaining legacy `v6-rules-*` / `v3-rules-*` rows to `native-v2`
- *     sections + hardened U8-10 education facets, and re-evaluates all `native-v2*`
- *     rows so inflated `phd` / `master` / false-positive degrees and truncated
- *     `education_field` values are deterministically corrected.
- *   - Writes only rows whose education facets (or legacy parser version) actually change.
- *
- * Usage:
- *   pnpm exec tsx scripts/backfill-u8-10-job-education.ts --limit=2000
- *   pnpm exec tsx scripts/backfill-u8-10-job-education.ts --id-min=1 --id-max=300000 --limit=500000 --apply
+ *   - Backs up every modified row into `public._u810_job_education_backup_20261229`
+ *     before applying bulk updates.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { Client as PgClient } from 'pg';
 import { createClient } from '@supabase/supabase-js';
 
+import { jobHtmlToPlainText } from '../src/lib/job-content';
 import { detectPollutedDescription } from '../src/lib/job-description-quality';
-import {
-  mergeNativeStructuredRequirements,
-  structureJobNative,
-} from '../src/lib/job-native-structurer';
+import { extractJobEducation } from '../src/lib/job-education-extractor';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -59,42 +55,40 @@ const args = new Map(
 const apply = args.get('apply') === 'true';
 const allowLocal = args.get('allow-local') === 'true';
 const limit = Math.max(1, Number(args.get('limit') ?? 2000));
-const batchSize = Math.min(Math.max(1, Number(args.get('batch') ?? 400)), 500);
-const concurrency = Math.min(Math.max(1, Number(args.get('concurrency') ?? 16)), 32);
+const batchSize = Math.min(Math.max(50, Number(args.get('batch') ?? 1500)), 3000);
 const idMin = args.has('id-min') ? Number(args.get('id-min')) : 0;
 const idMax = args.has('id-max') ? Number(args.get('id-max')) : 2_147_483_646;
 const company = args.get('company') ?? null;
 
 const env = { ...loadEnv(), ...process.env };
-const url = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL;
-const key = env.SUPABASE_SERVICE_ROLE_KEY;
-if (!url || !key) {
-  console.error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing');
+const dbUrl = args.get('db-url') || env.DATABASE_URL || '';
+const supaUrl = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '';
+const supaKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
+
+if (!dbUrl && (!supaUrl || !supaKey)) {
+  console.error('Either --db-url / DATABASE_URL or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY is required');
   process.exit(1);
 }
 
-const host = new URL(url).hostname;
-const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+const targetHost = dbUrl
+  ? new URL(dbUrl.replace(/^postgresql:/, 'http:').replace(/^postgres:/, 'http:')).hostname
+  : new URL(supaUrl).hostname;
+const isLoopback = targetHost === '127.0.0.1' || targetHost === 'localhost' || targetHost === '::1';
 
 console.log(JSON.stringify({
-  target: new URL(url).origin,
-  host,
+  driver: dbUrl ? 'pg-bulk-fast' : 'supabase-rest',
+  host: targetHost,
   mode: apply ? 'APPLY' : 'DRY_RUN',
   limit,
   batchSize,
-  concurrency,
   idRange: [idMin, idMax],
   company,
 }));
 
 if (apply && isLoopback && !allowLocal) {
-  console.error(
-    'Refusing to write to localhost/loopback without --allow-local.',
-  );
+  console.error('Refusing to write to localhost/loopback without --allow-local.');
   process.exit(2);
 }
-
-const client = createClient(url, key, { auth: { persistSession: false } });
 
 interface JobEduRow {
   id: number;
@@ -102,14 +96,27 @@ interface JobEduRow {
   company: string | null;
   description: string | null;
   requirements: string | null;
-  responsibilities: string | null;
   nice_to_have: string | null;
-  requirements_structured: Record<string, unknown> | null;
+  sec_req?: unknown;
+  sec_pref?: unknown;
+  old_facets?: Record<string, unknown> | null;
+  requirements_structured?: Record<string, unknown> | null;
   requirements_parser_version: string | null;
 }
 
 function strOrNull(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+function toStringList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+}
+
+const HTML_HINT_RE = /<[a-z!/]|&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-f]+);/i;
+function fastPlainText(raw: string | null): string {
+  if (!raw) return '';
+  return HTML_HINT_RE.test(raw) ? jobHtmlToPlainText(raw) : raw;
 }
 
 const transitions = new Map<string, number>();
@@ -120,19 +127,14 @@ function recordTransition(fromLvl: string | null, toLvl: string | null, toPref: 
   transitions.set(k, (transitions.get(k) ?? 0) + 1);
 }
 
-async function runPool<T>(items: T[], worker: (item: T) => Promise<void>, width: number): Promise<void> {
-  let idx = 0;
-  const runners = Array.from({ length: Math.min(width, items.length) }, async () => {
-    while (idx < items.length) {
-      const current = items[idx];
-      idx += 1;
-      await worker(current);
-    }
-  });
-  await Promise.all(runners);
-}
-
 async function main() {
+  const pg = dbUrl ? new PgClient({ connectionString: dbUrl }) : null;
+  const supa = !pg ? createClient(supaUrl, supaKey, { auth: { persistSession: false } }) : null;
+  if (pg) {
+    await pg.connect();
+    await pg.query('SET statement_timeout = 0');
+  }
+
   let cursor = idMax + 1;
   const now = new Date().toISOString();
 
@@ -144,190 +146,201 @@ async function main() {
     level_changed: 0,
     pref_added: 0,
     field_changed: 0,
-    legacy_upgraded: 0,
     written: 0,
     backed_up: 0,
-    write_failed: 0,
   };
 
   const samples: Array<Record<string, unknown>> = [];
 
-  while (stats.scanned < limit) {
-    const take = Math.min(batchSize, limit - stats.scanned);
-    let q = client
-      .from('jobs_v3')
-      .select('id,title,company,description,requirements,responsibilities,nice_to_have,requirements_structured,requirements_parser_version')
-      .eq('is_active', true)
-      .eq('is_closed', false)
-      .gte('id', idMin)
-      .lt('id', cursor)
-      .order('id', { ascending: false })
-      .limit(take);
+  try {
+    while (stats.scanned < limit) {
+      const take = Math.min(batchSize, limit - stats.scanned);
+      let rows: JobEduRow[] = [];
 
-    if (company) q = q.eq('company', company);
-
-    const { data, error } = await q;
-    if (error) throw new Error(`select failed at cursor ${cursor}: ${error.message}`);
-    const rows = (data ?? []) as JobEduRow[];
-    if (rows.length === 0) break;
-
-    stats.scanned += rows.length;
-    cursor = rows[rows.length - 1].id;
-
-    const pendingUpdates: Array<{
-      id: number;
-      backup: {
-        id: number;
-        old_parser_version: string | null;
-        old_education_level: string | null;
-        old_education_preferred: string | null;
-        old_education_field: string | null;
-        old_requirements_structured: Record<string, unknown> | null;
-      };
-      patch: {
-        requirements_structured: Record<string, unknown>;
-        requirements_structured_at: string;
-        requirements_parser_version: string;
-      };
-    }> = [];
-
-    for (const row of rows) {
-      if (!row.description && !row.requirements && !row.nice_to_have) {
-        stats.unchanged += 1;
-        continue;
-      }
-      if (row.description && detectPollutedDescription(row.description).polluted) {
-        stats.skipped_polluted += 1;
-        continue;
+      if (pg) {
+        const params: unknown[] = [idMin, cursor, take];
+        let coClause = '';
+        if (company) {
+          params.push(company);
+          coClause = ` AND company = $${params.length}`;
+        }
+        const res = await pg.query<JobEduRow>(
+          `SELECT id, title, company, description, requirements, nice_to_have,
+                  requirements_structured->'sections'->'requirements' AS sec_req,
+                  requirements_structured->'sections'->'preferred' AS sec_pref,
+                  requirements_structured->'facets' AS old_facets,
+                  requirements_parser_version
+             FROM public.jobs_v3
+            WHERE is_active = true
+              AND is_closed = false
+              AND id >= $1
+              AND id < $2
+              AND (requirements_parser_version IS DISTINCT FROM '${TARGET_PARSER_VERSION}')
+              ${coClause}
+            ORDER BY id DESC
+            LIMIT $3`,
+          params,
+        );
+        rows = res.rows;
+      } else if (supa) {
+        let q = supa
+          .from('jobs_v3')
+          .select('id,title,company,description,requirements,nice_to_have,requirements_structured,requirements_parser_version')
+          .eq('is_active', true)
+          .eq('is_closed', false)
+          .gte('id', idMin)
+          .lt('id', cursor)
+          .order('id', { ascending: false })
+          .limit(take);
+        if (company) q = q.eq('company', company);
+        const { data, error } = await q;
+        if (error) throw new Error(`select failed at cursor ${cursor}: ${error.message}`);
+        rows = (data ?? []) as JobEduRow[];
       }
 
-      const computed = structureJobNative({
-        title: row.title,
-        company: row.company,
-        description: row.description,
-        requirements: row.requirements,
-        responsibilities: row.responsibilities,
-        nice_to_have: row.nice_to_have,
-      });
-      if (!computed) {
-        stats.unchanged += 1;
-        continue;
-      }
+      if (rows.length === 0) break;
+      stats.scanned += rows.length;
+      cursor = Number(rows[rows.length - 1].id);
 
-      const oldFacets = (row.requirements_structured?.facets && typeof row.requirements_structured.facets === 'object')
-        ? (row.requirements_structured.facets as Record<string, unknown>)
-        : {};
-      const oldLevel = strOrNull(oldFacets.education_level);
-      const oldPref = strOrNull(oldFacets.education_preferred);
-      const oldField = strOrNull(oldFacets.education_field);
+      const backups: Array<Record<string, unknown>> = [];
+      const updates: Array<{ id: number; facets: Record<string, unknown> }> = [];
 
-      const isLegacyParser = !row.requirements_parser_version
-        || (!row.requirements_parser_version.startsWith('native-v2'));
+      for (const row of rows) {
+        if (!row.description && !row.requirements && !row.nice_to_have && !row.sec_req && !row.sec_pref && !row.requirements_structured) {
+          stats.unchanged += 1;
+          continue;
+        }
+        if (row.description && row.description.length < 4000 && detectPollutedDescription(row.description).polluted) {
+          stats.skipped_polluted += 1;
+          continue;
+        }
 
-      let nextStructured: Record<string, unknown>;
-      if (isLegacyParser || !row.requirements_structured) {
-        nextStructured = mergeNativeStructuredRequirements(row.requirements_structured, computed);
-      } else {
-        // Keep existing sections/skills/perks/languages intact while refreshing sections if optional promotion changed & refreshing education facets
-        const base = { ...row.requirements_structured };
-        const mergedFacets: Record<string, unknown> = {
-          ...oldFacets,
-        };
-        delete mergedFacets.education_level;
-        delete mergedFacets.education_preferred;
-        delete mergedFacets.education_field;
-        if (computed.facets.education_level) mergedFacets.education_level = computed.facets.education_level;
-        if (computed.facets.education_preferred) mergedFacets.education_preferred = computed.facets.education_preferred;
-        if (computed.facets.education_field) mergedFacets.education_field = computed.facets.education_field;
-        base.facets = mergedFacets;
-        nextStructured = base;
-      }
+        const struct = (row.requirements_structured && typeof row.requirements_structured === 'object' && !Array.isArray(row.requirements_structured))
+          ? row.requirements_structured
+          : null;
+        const sections = (struct?.sections && typeof struct.sections === 'object')
+          ? (struct.sections as Record<string, unknown>)
+          : {};
+        const oldFacets = (row.old_facets && typeof row.old_facets === 'object' && !Array.isArray(row.old_facets))
+          ? row.old_facets
+          : ((struct?.facets && typeof struct.facets === 'object') ? (struct.facets as Record<string, unknown>) : {});
 
-      const newFacets = (nextStructured.facets as Record<string, unknown>) ?? {};
-      const newLevel = strOrNull(newFacets.education_level);
-      const newPref = strOrNull(newFacets.education_preferred);
-      const newField = strOrNull(newFacets.education_field);
+        const reqItems = toStringList(row.sec_req ?? sections.requirements);
+        const prefItems = toStringList(row.sec_pref ?? sections.preferred);
+        if (reqItems.length === 0 && row.requirements) {
+          reqItems.push(...fastPlainText(row.requirements).split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+        }
+        if (prefItems.length === 0 && row.nice_to_have) {
+          prefItems.push(...fastPlainText(row.nice_to_have).split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+        }
 
-      const eduChanged = oldLevel !== newLevel || oldPref !== newPref || oldField !== newField;
-      if (!eduChanged && !isLegacyParser) {
-        stats.unchanged += 1;
-        continue;
-      }
-
-      stats.changed += 1;
-      if (oldLevel !== newLevel) {
-        stats.level_changed += 1;
-        recordTransition(oldLevel, newLevel, newPref);
-      }
-      if (!oldPref && newPref) stats.pref_added += 1;
-      if (oldField !== newField) stats.field_changed += 1;
-      if (isLegacyParser) stats.legacy_upgraded += 1;
-
-      if (samples.length < 25 && (oldLevel !== newLevel || oldField !== newField || newPref)) {
-        samples.push({
-          id: row.id,
-          company: row.company,
+        const edu = extractJobEducation({
           title: row.title,
-          ver: row.requirements_parser_version,
-          from: { level: oldLevel, pref: oldPref, field: oldField },
-          to: { level: newLevel, pref: newPref, field: newField },
+          requirementsItems: reqItems,
+          preferredItems: prefItems,
+          fullCleanText: fastPlainText(row.description),
         });
-      }
 
-      if (apply) {
-        pendingUpdates.push({
-          id: row.id,
-          backup: {
-            id: row.id,
+        const oldLevel = strOrNull(oldFacets.education_level);
+        const oldPref = strOrNull(oldFacets.education_preferred);
+        const oldField = strOrNull(oldFacets.education_field);
+
+        const newLevel = edu.education_level ?? null;
+        const newPref = edu.education_preferred ?? null;
+        const newField = edu.education_field ?? null;
+
+        if (oldLevel === newLevel && oldPref === newPref && oldField === newField) {
+          stats.unchanged += 1;
+          continue;
+        }
+
+        stats.changed += 1;
+        if (oldLevel !== newLevel) {
+          stats.level_changed += 1;
+          recordTransition(oldLevel, newLevel, newPref);
+        }
+        if (!oldPref && newPref) stats.pref_added += 1;
+        if (oldField !== newField) stats.field_changed += 1;
+
+        if (samples.length < 20) {
+          samples.push({
+            id: Number(row.id),
+            company: row.company,
+            title: row.title,
+            from: { level: oldLevel, pref: oldPref, field: oldField },
+            to: { level: newLevel, pref: newPref, field: newField },
+          });
+        }
+
+        if (apply) {
+          const nextFacets: Record<string, unknown> = { ...oldFacets };
+          delete nextFacets.education_level;
+          delete nextFacets.education_preferred;
+          delete nextFacets.education_field;
+          if (newLevel) nextFacets.education_level = newLevel;
+          if (newPref) nextFacets.education_preferred = newPref;
+          if (newField) nextFacets.education_field = newField;
+
+          backups.push({
+            id: Number(row.id),
             old_parser_version: row.requirements_parser_version,
             old_education_level: oldLevel,
             old_education_preferred: oldPref,
             old_education_field: oldField,
-            old_requirements_structured: isLegacyParser ? row.requirements_structured : null,
-          },
-          patch: {
-            requirements_structured: nextStructured,
-            requirements_structured_at: now,
-            requirements_parser_version: TARGET_PARSER_VERSION,
-          },
-        });
+          });
+          updates.push({
+            id: Number(row.id),
+            facets: nextFacets,
+          });
+        }
       }
-    }
 
-    if (apply && pendingUpdates.length > 0) {
-      const backupRows = pendingUpdates.map((u) => u.backup);
-      const { error: bErr } = await client
-        .from('_u810_job_education_backup_20261229')
-        .upsert(backupRows, { onConflict: 'id', ignoreDuplicates: true });
-      if (bErr) {
-        throw new Error(`backup insert failed (ensure _u810_job_education_backup_20261229 exists): ${bErr.message}`);
+      if (apply && updates.length > 0 && pg) {
+        await pg.query(
+          `INSERT INTO public._u810_job_education_backup_20261229
+             (id, old_parser_version, old_education_level, old_education_preferred, old_education_field)
+           SELECT x.id, x.old_parser_version, x.old_education_level, x.old_education_preferred, x.old_education_field
+             FROM jsonb_to_recordset($1::jsonb) AS x(
+               id bigint,
+               old_parser_version text,
+               old_education_level text,
+               old_education_preferred text,
+               old_education_field text
+             )
+           ON CONFLICT (id) DO NOTHING`,
+          [JSON.stringify(backups)],
+        );
+        stats.backed_up += backups.length;
+
+        const updRes = await pg.query(
+          `UPDATE public.jobs_v3 AS j
+              SET requirements_structured = jsonb_set(
+                    COALESCE(j.requirements_structured, '{"sections":{},"item_count":0,"section_count":0}'::jsonb),
+                    '{facets}',
+                    u.facets,
+                    true
+                  ),
+                  requirements_structured_at = $2::timestamptz,
+                  requirements_parser_version = $3::text
+             FROM jsonb_to_recordset($1::jsonb) AS u(
+               id bigint,
+               facets jsonb
+             )
+            WHERE j.id = u.id
+              AND j.is_active = true`,
+          [JSON.stringify(updates), now, TARGET_PARSER_VERSION],
+        );
+        stats.written += updRes.rowCount ?? updates.length;
       }
-      stats.backed_up += backupRows.length;
 
-      await runPool(
-        pendingUpdates,
-        async (item) => {
-          const { error: uErr } = await client
-            .from('jobs_v3')
-            .update(item.patch)
-            .eq('id', item.id)
-            .eq('is_active', true);
-          if (uErr) {
-            stats.write_failed += 1;
-            console.error(`update failed id=${item.id}: ${uErr.message}`);
-          } else {
-            stats.written += 1;
-          }
-        },
-        concurrency,
-      );
+      if (stats.scanned % 30000 < rows.length) {
+        console.error(`[progress] scanned=${stats.scanned} changed=${stats.changed} written=${stats.written} cursor=${cursor}`);
+      }
+
+      if (rows.length < take) break;
     }
-
-    if (stats.scanned % 10000 === 0) {
-      console.error(`[progress] scanned=${stats.scanned} changed=${stats.changed} written=${stats.written} cursor=${cursor}`);
-    }
-
-    if (rows.length < take) break;
+  } finally {
+    if (pg) await pg.end();
   }
 
   const topTransitions = Object.fromEntries(
