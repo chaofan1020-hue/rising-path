@@ -19,10 +19,14 @@ type PdfJsLegacyModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
 let pdfJsPromise: Promise<{ pdfjs: PdfJsLegacyModule; assets: PdfJsAssets }> | null = null;
 
+function makeNodeRequire() {
+  return createRequire(join(process.cwd(), 'package.json'));
+}
+
 function ensureNodeBuiltinModule(): void {
   const proc = process as NodeJS.Process & { getBuiltinModule?: (id: string) => unknown };
   if (typeof proc.getBuiltinModule === 'function') return;
-  const req = createRequire(import.meta.url);
+  const req = makeNodeRequire();
   proc.getBuiltinModule = (id: string) => {
     try {
       return req(id.startsWith('node:') ? id : `node:${id}`);
@@ -34,7 +38,7 @@ function ensureNodeBuiltinModule(): void {
 
 function resolvePdfJsAssets(): PdfJsAssets {
   try {
-    const req = createRequire(import.meta.url);
+    const req = makeNodeRequire();
     const pkgPath = req.resolve('pdfjs-dist/package.json');
     const pkgDir = dirname(pkgPath);
     return {
