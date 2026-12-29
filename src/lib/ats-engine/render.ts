@@ -6,13 +6,15 @@
 //   * Strictly honors the resume's own language (`en` vs `zh`), original `section_order`,
 //     original `section_titles`, `skill_groups`, `custom_sections`, `education[].details`,
 //     and `has_original_summary` (never forces an unsolicited Summary onto a 1-page resume).
-//   * Recruiter-grade compact layout: 0.55" margins, bottom-bordered section headings, and
-//     right-aligned date/location tab stops (`TabStopType.RIGHT`) so 1-page resumes stay 1 page.
+//   * Smart 1-page auto-fit (`chooseDocxDensityTier`): adaptively tightens margins/spacing
+//     across 4 recruiter-approved presets so a ~1.1-page resume stays on 1 clean balanced page
+//     instead of spilling 2–6 orphan lines onto Page 2, with `keepNext` preventing orphan headings.
 
 import {
   AlignmentType,
   BorderStyle,
   Document,
+  LineRuleType,
   Packer,
   Paragraph,
   TabStopPosition,
@@ -25,6 +27,12 @@ import {
   sanitizeResumeForLanguage,
   type ResumeLang,
 } from './language-guard';
+import {
+  chooseDocxDensityTier,
+  PAGE_HEIGHT_PT,
+  PAGE_WIDTH_PT,
+  type DensityTier,
+} from './layout-fit';
 
 export interface ContactLike {
   email?: string;
@@ -169,8 +177,7 @@ export function resolveOrderedSectionKeys(data: OptimizedResumeLike): string[] {
 
 function customSectionByKey(data: OptimizedResumeLike, key: string): CustomSectionLike | null {
   const listSections = data.custom_sections || [];
-  const direct = listSections.find((sec, idx) => (tidy(sec.id) || `custom:${idx}`) === key);
-  return direct || null;
+  return listSections.find((sec, idx) => (tidy(sec.id) || `custom:${idx}`) === key) || null;
 }
 
 function sectionTitleFor(data: OptimizedResumeLike, key: string, lang: ResumeLang): string {
@@ -275,138 +282,154 @@ export function resumeToPlainText(data: OptimizedResumeLike): string {
     .concat('\n');
 }
 
-// US Letter (12240 x 15840 twips) with compact 0.55" top/bottom and 0.6" left/right margins.
-const PAGE_MARGIN_Y = 792;
-const PAGE_MARGIN_X = 864;
-const CONTENT_WIDTH_TWIPS = 12240 - PAGE_MARGIN_X * 2; // 10512 twips (~7.3 in)
 const INK_PRIMARY = '111827';
 const INK_MUTED = '4B5563';
 const RULE_COLOR = '1F2937';
+
+const ptToTwips = (pt: number) => Math.round(pt * 20);
+const ptToHalfPt = (pt: number) => Math.round(pt * 2);
 
 function fontFor(lang: ResumeLang): string {
   return lang === 'zh' ? 'Microsoft YaHei' : 'Calibri';
 }
 
-function sectionHeading(text: string, lang: ResumeLang): Paragraph {
-  const display = lang === 'en' ? text.toUpperCase() : text;
-  return new Paragraph({
-    spacing: { before: 150, after: 60 },
-    border: {
-      bottom: { style: BorderStyle.SINGLE, size: 6, color: RULE_COLOR, space: 2 },
+function makeBuilders(lang: ResumeLang, tier: DensityTier) {
+  const font = fontFor(lang);
+  const marginXTwips = ptToTwips(tier.marginX);
+  const contentWidthTwips = Math.min(ptToTwips(PAGE_WIDTH_PT) - marginXTwips * 2, TabStopPosition.MAX);
+  const bodyLineTwips = ptToTwips(tier.bodyPt * tier.lineMult);
+  const subLineTwips = ptToTwips(tier.subPt * tier.lineMult);
+
+  const sectionHeading = (text: string): Paragraph => {
+    const display = lang === 'en' ? text.toUpperCase() : text;
+    return new Paragraph({
+      keepNext: true,
+      widowControl: true,
+      spacing: { before: ptToTwips(tier.headingBeforePt), after: ptToTwips(tier.headingAfterPt) },
+      border: {
+        bottom: { style: BorderStyle.SINGLE, size: 6, color: RULE_COLOR, space: 2 },
+      },
+      children: [
+        new TextRun({
+          text: display,
+          bold: true,
+          size: ptToHalfPt(tier.headingPt),
+          color: INK_PRIMARY,
+          font,
+        }),
+      ],
+    });
+  };
+
+  const splitHeaderLine = (leftPrimary: string, leftSecondary: string, rightText: string): Paragraph => {
+    const runs: TextRun[] = [];
+    if (leftPrimary) {
+      runs.push(new TextRun({ text: leftPrimary, bold: true, size: ptToHalfPt(tier.entryPt), color: INK_PRIMARY, font }));
+    }
+    if (leftSecondary) {
+      runs.push(new TextRun({
+        text: leftPrimary ? ` — ${leftSecondary}` : leftSecondary,
+        italics: lang === 'en',
+        size: ptToHalfPt(tier.bodyPt),
+        color: INK_PRIMARY,
+        font,
+      }));
+    }
+    if (rightText) {
+      runs.push(new TextRun({ text: `\t${rightText}`, size: ptToHalfPt(tier.subPt), color: INK_MUTED, font }));
+    }
+    return new Paragraph({
+      keepNext: true,
+      widowControl: true,
+      spacing: {
+        before: ptToTwips(tier.entryBeforePt),
+        after: ptToTwips(tier.entryAfterPt),
+        line: ptToTwips(tier.entryPt * tier.lineMult),
+        lineRule: LineRuleType.AT_LEAST,
+      },
+      tabStops: [{ type: TabStopType.RIGHT, position: contentWidthTwips }],
+      children: runs,
+    });
+  };
+
+  const subLine = (leftText: string, rightText: string): Paragraph => {
+    const runs: TextRun[] = [];
+    if (leftText) {
+      runs.push(new TextRun({ text: leftText, italics: lang === 'en', size: ptToHalfPt(tier.subPt), color: INK_MUTED, font }));
+    }
+    if (rightText) {
+      runs.push(new TextRun({ text: `\t${rightText}`, italics: lang === 'en', size: ptToHalfPt(tier.subPt), color: INK_MUTED, font }));
+    }
+    return new Paragraph({
+      widowControl: true,
+      spacing: { after: ptToTwips(tier.paraAfterPt * 0.7), line: subLineTwips, lineRule: LineRuleType.AT_LEAST },
+      tabStops: [{ type: TabStopType.RIGHT, position: contentWidthTwips }],
+      children: runs,
+    });
+  };
+
+  const bullet = (text: string): Paragraph => new Paragraph({
+    bullet: { level: 0 },
+    widowControl: true,
+    spacing: { after: ptToTwips(tier.bulletAfterPt), line: bodyLineTwips, lineRule: LineRuleType.AT_LEAST },
+    children: [new TextRun({ text, size: ptToHalfPt(tier.bodyPt), color: INK_PRIMARY, font })],
+  });
+
+  const bodyLine = (text: string, opts: { bold?: boolean; pt?: number; color?: string } = {}): Paragraph => new Paragraph({
+    widowControl: true,
+    spacing: {
+      after: ptToTwips(tier.paraAfterPt),
+      line: opts.pt ? ptToTwips(opts.pt * tier.lineMult) : bodyLineTwips,
+      lineRule: LineRuleType.AT_LEAST,
     },
     children: [
       new TextRun({
-        text: display,
-        bold: true,
-        size: 20, // 10pt
-        color: INK_PRIMARY,
-        font: fontFor(lang),
-      }),
-    ],
-  });
-}
-
-function splitHeaderLine(
-  leftPrimary: string,
-  leftSecondary: string,
-  rightText: string,
-  lang: ResumeLang,
-): Paragraph {
-  const font = fontFor(lang);
-  const runs: TextRun[] = [];
-  if (leftPrimary) {
-    runs.push(new TextRun({ text: leftPrimary, bold: true, size: 20, color: INK_PRIMARY, font }));
-  }
-  if (leftSecondary) {
-    runs.push(new TextRun({
-      text: leftPrimary ? ` — ${leftSecondary}` : leftSecondary,
-      italics: lang === 'en',
-      size: 19,
-      color: INK_PRIMARY,
-      font,
-    }));
-  }
-  if (rightText) {
-    runs.push(new TextRun({ text: `\t${rightText}`, size: 18, color: INK_MUTED, font }));
-  }
-  return new Paragraph({
-    spacing: { before: 80, after: 25 },
-    tabStops: [{ type: TabStopType.RIGHT, position: Math.min(CONTENT_WIDTH_TWIPS, TabStopPosition.MAX) }],
-    children: runs,
-  });
-}
-
-function subLine(leftText: string, rightText: string, lang: ResumeLang): Paragraph {
-  const font = fontFor(lang);
-  const runs: TextRun[] = [];
-  if (leftText) {
-    runs.push(new TextRun({ text: leftText, italics: lang === 'en', size: 18, color: INK_MUTED, font }));
-  }
-  if (rightText) {
-    runs.push(new TextRun({ text: `\t${rightText}`, italics: lang === 'en', size: 18, color: INK_MUTED, font }));
-  }
-  return new Paragraph({
-    spacing: { after: 30 },
-    tabStops: [{ type: TabStopType.RIGHT, position: Math.min(CONTENT_WIDTH_TWIPS, TabStopPosition.MAX) }],
-    children: runs,
-  });
-}
-
-function bullet(text: string, lang: ResumeLang): Paragraph {
-  return new Paragraph({
-    bullet: { level: 0 },
-    spacing: { after: 30, line: 232 },
-    children: [new TextRun({ text, size: 19, color: INK_PRIMARY, font: fontFor(lang) })],
-  });
-}
-
-function bodyLine(text: string, lang: ResumeLang, options: { bold?: boolean; size?: number; color?: string } = {}): Paragraph {
-  return new Paragraph({
-    spacing: { after: 35, line: 232 },
-    children: [
-      new TextRun({
         text,
-        bold: options.bold,
-        size: options.size ?? 19,
-        color: options.color ?? INK_PRIMARY,
-        font: fontFor(lang),
+        bold: opts.bold,
+        size: ptToHalfPt(opts.pt ?? tier.bodyPt),
+        color: opts.color ?? INK_PRIMARY,
+        font,
       }),
     ],
   });
+
+  const labeledLine = (label: string, value: string): Paragraph => {
+    const sep = lang === 'zh' ? '：' : ': ';
+    return new Paragraph({
+      widowControl: true,
+      spacing: { after: ptToTwips(tier.paraAfterPt), line: bodyLineTwips, lineRule: LineRuleType.AT_LEAST },
+      children: [
+        new TextRun({ text: `${label}${sep}`, bold: true, size: ptToHalfPt(tier.bodyPt), color: INK_PRIMARY, font }),
+        new TextRun({ text: value, size: ptToHalfPt(tier.bodyPt), color: INK_PRIMARY, font }),
+      ],
+    });
+  };
+
+  return { sectionHeading, splitHeaderLine, subLine, bullet, bodyLine, labeledLine, font };
 }
 
-function labeledLine(label: string, value: string, lang: ResumeLang): Paragraph {
-  const font = fontFor(lang);
-  const sep = lang === 'zh' ? '：' : ': ';
-  return new Paragraph({
-    spacing: { after: 32, line: 232 },
-    children: [
-      new TextRun({ text: `${label}${sep}`, bold: true, size: 19, color: INK_PRIMARY, font }),
-      new TextRun({ text: value, size: 19, color: INK_PRIMARY, font }),
-    ],
-  });
-}
-
-/** Build a recruiter-grade, single-column ATS DOCX preserving language, order, and structure. */
+/** Build a recruiter-grade, single-column ATS DOCX with automatic 1-page anti-orphan density fit. */
 export async function resumeToDocx(rawData: OptimizedResumeLike): Promise<Buffer> {
   const { cleaned: data, lang } = cleanForExport(rawData);
-  const font = fontFor(lang);
+  const tier = chooseDocxDensityTier(data, lang);
+  const { sectionHeading, splitHeaderLine, subLine, bullet, bodyLine, labeledLine, font } = makeBuilders(lang, tier);
   const children: Paragraph[] = [];
 
   const name = tidy(data.name);
   if (name) {
     children.push(new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { after: 45 },
-      children: [new TextRun({ text: name, bold: true, size: 32, color: INK_PRIMARY, font })],
+      keepNext: true,
+      spacing: { after: ptToTwips(2.5) },
+      children: [new TextRun({ text: name, bold: true, size: ptToHalfPt(tier.namePt), color: INK_PRIMARY, font })],
     }));
   }
   const meta = contactItems(data.contact);
   if (meta.length) {
     children.push(new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { after: 90 },
-      children: [new TextRun({ text: meta.join('  |  '), size: 18, color: INK_MUTED, font })],
+      spacing: { after: ptToTwips(4) },
+      children: [new TextRun({ text: meta.join('  |  '), size: ptToHalfPt(tier.contactPt), color: INK_MUTED, font })],
     }));
   }
 
@@ -415,102 +438,95 @@ export async function resumeToDocx(rawData: OptimizedResumeLike): Promise<Buffer
     const title = sectionTitleFor(data, key, lang);
 
     if (key === 'summary') {
-      children.push(sectionHeading(title, lang));
-      children.push(bodyLine(tidy(data.summary), lang));
+      children.push(sectionHeading(title));
+      children.push(bodyLine(tidy(data.summary)));
       continue;
     }
 
     if (key === 'skills') {
-      children.push(sectionHeading(title, lang));
+      children.push(sectionHeading(title));
       const groups = (data.skill_groups || []).filter((g) => list(g.items).length > 0);
       if (groups.length) {
         groups.forEach((group) => {
           const cat = tidy(group.category);
           const joined = list(group.items).join(', ');
-          children.push(cat ? labeledLine(cat, joined, lang) : bodyLine(joined, lang));
+          children.push(cat ? labeledLine(cat, joined) : bodyLine(joined));
         });
       } else {
-        children.push(bodyLine(list(data.skills).join(', '), lang));
+        children.push(bodyLine(list(data.skills).join(', ')));
       }
       continue;
     }
 
     if (key === 'experience') {
-      children.push(sectionHeading(title, lang));
+      children.push(sectionHeading(title));
       (data.experience || []).forEach((entry) => {
         const role = tidy(entry.title);
         const company = tidy(entry.company);
-        const loc = tidy(entry.location);
-        const period = tidy(entry.period);
-        if (company || role || period) {
-          children.push(splitHeaderLine(company || role, company ? role : '', period, lang));
+        const rightMeta = [entry.location, entry.period].map(tidy).filter(Boolean).join('  |  ');
+        if (company || role || rightMeta) {
+          children.push(splitHeaderLine(company || role, company ? role : '', rightMeta));
         }
-        if (loc) {
-          children.push(subLine('', loc, lang));
-        }
-        list(entry.highlights).forEach((h) => children.push(bullet(h, lang)));
+        list(entry.highlights).forEach((h) => children.push(bullet(h)));
       });
       continue;
     }
 
     if (key === 'projects') {
-      children.push(sectionHeading(title, lang));
+      children.push(sectionHeading(title));
       (data.projects || []).forEach((entry) => {
         const projName = tidy(entry.name);
         const role = tidy(entry.role);
         const period = tidy(entry.period);
         if (projName || role || period) {
-          children.push(splitHeaderLine(projName, role, period, lang));
+          children.push(splitHeaderLine(projName, role, period));
         }
         if (tidy(entry.description)) {
-          children.push(bodyLine(tidy(entry.description), lang, { size: 18, color: INK_MUTED }));
+          children.push(bodyLine(tidy(entry.description), { pt: tier.subPt, color: INK_MUTED }));
         }
-        list(entry.highlights).forEach((h) => children.push(bullet(h, lang)));
+        list(entry.highlights).forEach((h) => children.push(bullet(h)));
       });
       continue;
     }
 
     if (key === 'education') {
-      children.push(sectionHeading(title, lang));
+      children.push(sectionHeading(title));
       (data.education || []).forEach((entry) => {
         const school = tidy(entry.school);
         const degMajor = [entry.degree, entry.major].map(tidy).filter(Boolean).join(lang === 'zh' ? ' · ' : ' in ');
-        const period = tidy(entry.period);
-        const loc = tidy(entry.location);
+        const rightMeta = [entry.location, entry.period].map(tidy).filter(Boolean).join('  |  ');
         const gpa = tidy(entry.gpa);
-        if (school || degMajor || period) {
-          children.push(splitHeaderLine(school || degMajor, school ? '' : '', period, lang));
+        if (school || degMajor || rightMeta) {
+          children.push(splitHeaderLine(school || degMajor, '', rightMeta));
         }
         const subLeft = [school ? degMajor : '', gpa ? `GPA: ${gpa}` : ''].filter(Boolean).join('  |  ');
-        if (subLeft || loc) {
-          children.push(subLine(subLeft, loc, lang));
+        if (subLeft) {
+          children.push(subLine(subLeft, ''));
         }
-        list(entry.details).forEach((d) => children.push(bodyLine(d, lang, { size: 18, color: INK_MUTED })));
+        list(entry.details).forEach((d) => children.push(bodyLine(d, { pt: tier.subPt, color: INK_MUTED })));
       });
       continue;
     }
 
     if (key === 'certifications') {
-      children.push(sectionHeading(title, lang));
-      list(data.certifications).forEach((item) => children.push(bullet(item, lang)));
+      children.push(sectionHeading(title));
+      list(data.certifications).forEach((item) => children.push(bullet(item)));
       continue;
     }
 
     if (key.startsWith('custom:')) {
       const sec = customSectionByKey(data, key);
       if (!sec) continue;
-      children.push(sectionHeading(title, lang));
-      list(sec.items).forEach((item) => children.push(bullet(item, lang)));
+      children.push(sectionHeading(title));
+      list(sec.items).forEach((item) => children.push(bullet(item)));
       (sec.entries || []).forEach((entry) => {
         const head = tidy(entry.heading);
         const sub = tidy(entry.subheading);
-        const loc = tidy(entry.location);
-        const period = tidy(entry.period);
-        if (head || sub || period) {
-          children.push(splitHeaderLine(head, sub, period, lang));
+        const rightMeta = [entry.location, entry.period].map(tidy).filter(Boolean).join('  |  ');
+        if (head || sub || rightMeta) {
+          children.push(splitHeaderLine(head, sub, rightMeta));
         }
-        if (loc) children.push(subLine('', loc, lang));
-        list(entry.bullets).forEach((b) => children.push(bullet(b, lang)));
+        list(entry.bullets).forEach((b) => children.push(bullet(b)));
       });
     }
   }
@@ -519,8 +535,13 @@ export async function resumeToDocx(rawData: OptimizedResumeLike): Promise<Buffer
     sections: [{
       properties: {
         page: {
-          size: { width: 12240, height: 15840 },
-          margin: { top: PAGE_MARGIN_Y, bottom: PAGE_MARGIN_Y, left: PAGE_MARGIN_X, right: PAGE_MARGIN_X },
+          size: { width: ptToTwips(PAGE_WIDTH_PT), height: ptToTwips(PAGE_HEIGHT_PT) },
+          margin: {
+            top: ptToTwips(tier.marginY),
+            bottom: ptToTwips(tier.marginY),
+            left: ptToTwips(tier.marginX),
+            right: ptToTwips(tier.marginX),
+          },
         },
       },
       children,

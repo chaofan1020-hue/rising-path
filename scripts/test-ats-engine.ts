@@ -25,6 +25,7 @@ import { resumeToDocx, resumeToMarkdown, resumeToPlainText, safeExportName } fro
 import { readDocxContent } from '@/lib/ats-engine/docx-reader';
 import { patchDocxInPlace } from '@/lib/ats-engine/docx-patcher';
 import { resumeToPdf } from '@/lib/ats-engine/pdf-render';
+import { chooseDocxDensityTier, estimateResumePages } from '@/lib/ats-engine/layout-fit';
 import { extractPdfVisualText } from '@/lib/ats-engine/pdf-text';
 import { buildLosslessOriginalResumeData } from '@/lib/ats-engine/resume-structure';
 import { containsUnexpectedCjk, sanitizeResumeForLanguage } from '@/lib/ats-engine/language-guard';
@@ -1098,6 +1099,89 @@ async function a6RegressionSuite() {
       });
       assert.equal(fmt.checks.find((c) => c.key === 'text_extractable')?.status, 'pass', 'PDF text_extractable must pass');
       assert.equal(fmt.checks.find((c) => c.key === 'layout_columns')?.status, 'pass', 'PDF layout_columns must pass');
+    }
+  });
+
+  await test('a6-3: adaptive 1-page anti-orphan density fits dense 1.15-page resume onto 1 page in both DOCX and PDF', async () => {
+    const alexChen = {
+      name: 'ALEX CHEN',
+      contact: { email: 'alex.chen@email.com', phone: '(212) 555-0148', location: 'New York, NY', linkedin: 'linkedin.com/in/alexchen' },
+      summary: 'M.S. Computer Science candidate with strong foundation in distributed systems and full-stack engineering. Experienced in building cloud-based solutions using AWS, Java, and Python, with a focus on high-reliability microservices and performance optimization. Proven ability to lead technical initiatives and improve system efficiency through data-driven optimizations.',
+      skills: ['Java', 'Python', 'C++', 'JavaScript/TypeScript', 'SQL', 'Spring Boot', 'Node.js', 'REST APIs', 'gRPC', 'AWS (EC2, S3, RDS)', 'Docker', 'Kubernetes', 'Kafka', 'Redis', 'PostgreSQL', 'MySQL', 'MongoDB', 'Git', 'Linux', 'Jenkins', 'JUnit', 'PyTest'],
+      experience: [
+        {
+          title: 'Software Engineering Intern',
+          company: 'Northstar Commerce',
+          location: 'New York, NY',
+          period: 'May 2024 - Aug 2024',
+          highlights: [
+            'Built and maintained Java/Spring Boot microservices supporting checkout and order workflows; implemented 8 REST endpoints and validation logic used by 3 internal services.',
+            'Improved a high-traffic product search API by adding Redis caching and optimizing PostgreSQL queries, reducing p95 response latency from 420 ms to 185 ms in load tests.',
+            'Developed Kafka-based asynchronous order events with retry and dead-letter handling, reducing synchronous service dependencies and improving failure isolation.',
+            'Added 35+ unit and integration tests with JUnit and Testcontainers; integrated checks into CI, increasing measured line coverage from 68% to 84%.',
+          ],
+        },
+        {
+          title: 'Software Engineer Intern',
+          company: 'Harbor Analytics',
+          location: 'Remote',
+          period: 'Jun 2023 - Aug 2023',
+          highlights: [
+            'Implemented Python data-ingestion jobs to normalize and validate 1.2M financial records from external APIs into PostgreSQL.',
+            'Designed REST endpoints and SQL indexes for an internal analytics dashboard, cutting median report-generation time by 32%.',
+            'Containerized two backend services with Docker and documented local setup and deployment steps, shortening new-developer onboarding.',
+          ],
+        },
+      ],
+      projects: [
+        {
+          name: 'Distributed Job Scheduler',
+          role: 'Developer',
+          period: 'Jan 2025 - Apr 2025',
+          description: 'Designed a distributed task scheduler with REST-based submission, priority queues, worker heartbeats, and retry policies.',
+          highlights: [
+            'Sustained 1,000 simulated task submissions per minute.',
+            'Implemented Redis-based lease locking and PostgreSQL persistence to prevent duplicate execution and recover queued jobs after worker restarts.',
+            'Added Docker Compose deployment and integration tests covering worker failures, retries, and concurrent task submission.',
+          ],
+        },
+        {
+          name: 'Campus Marketplace',
+          role: 'Full-Stack Developer',
+          period: 'Sep 2024 - Dec 2024',
+          description: 'Built a full-stack marketplace prototype with authentication, listing search, saved items, and messaging APIs for a 4-person course team.',
+          highlights: [
+            'Implemented cursor-based pagination and database indexes, keeping search responses below 250 ms across a locally generated 50K-listing dataset.',
+            'Deployed the application to AWS and added GitHub Actions CI for automated linting and test execution.',
+          ],
+        },
+      ],
+      education: [{
+        degree: 'M.S. in Computer Science',
+        school: 'New York University, Tandon School of Engineering',
+        major: 'Computer Science',
+        period: 'May 2025',
+        gpa: '3.7/4.0',
+      }],
+      certifications: [],
+    };
+
+    const tier = chooseDocxDensityTier(alexChen, 'en');
+    const est = estimateResumePages(alexChen, 'en', tier, 1.06);
+    assert.equal(est.pages, 1, `DOCX density tier (${tier.name}) must pull dense 1.15-page resume onto 1 page, got ${est.pages} (fill=${est.lastPageFill.toFixed(2)})`);
+
+    const docxBuf = await resumeToDocx(alexChen);
+    const docxParsed = readDocxContent(docxBuf);
+    assert.ok(docxParsed && docxParsed.tables === 0 && !docxParsed.hasImages);
+    assert.equal(containsUnexpectedCjk(docxParsed.text), false);
+
+    const pdfRes = resumeToPdf(alexChen);
+    assert.equal(pdfRes.ok, true);
+    if (pdfRes.ok) {
+      assert.equal(pdfRes.pages, 1, `PDF must auto-fit Alex Chen resume onto 1 page (got ${pdfRes.pages}, tier=${pdfRes.density})`);
+      const visual = await extractPdfVisualText(new Uint8Array(pdfRes.buffer));
+      assert.ok(visual && visual.pages === 1 && visual.text.includes('Tandon School of Engineering'));
+      assert.equal(containsUnexpectedCjk(visual.text), false);
     }
   });
 }
