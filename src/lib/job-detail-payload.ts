@@ -4,6 +4,7 @@ import { isDisplayableJobDeadline } from '@/lib/job-deadline';
 import { isVerifiedField } from '@/lib/job-field-provenance';
 import { resolveEmploymentKind } from '@/lib/job-employment-kind';
 import { cleanJobLocation } from '@/lib/job-location';
+import { resolveCanonicalWorkFields } from '@/lib/job-work-taxonomy';
 
 /**
  * 岗位详情的显式列白名单（jobs_v3）。
@@ -182,6 +183,13 @@ export function buildJobDetailPayload(
     asString(sanitized.employment_type),
     asString(sanitized.employment_category),
   ) ?? 'unknown';
+
+  const canonicalWork = resolveCanonicalWorkFields({
+    workplace_type: asString(sanitized.workplace_type),
+    employment_type: asString(sanitized.employment_type),
+  });
+  sanitized.workplace_type = canonicalWork.workplace_type;
+  sanitized.employment_type = canonicalWork.employment_type;
 
   // 经验区间已经用结构化数字表达时，重复的文本段不再下发（单条可占 400 B）。
   if (sanitized.experience_text != null
