@@ -24,6 +24,7 @@ import {
   extractLanguagesFromDescription,
   extractPerksFromDescription,
 } from '@/lib/job-perks-languages';
+import { extractJobEducation } from '@/lib/job-education-extractor';
 import type {
   RequirementFacets,
   RequirementSectionKey,
@@ -538,7 +539,8 @@ function promoteOptionalRequirements(sections: Map<InternalSectionKind, string[]
   const keep: string[] = [];
   const promoted: string[] = [];
   for (const item of requirements) {
-    if (item.trim().length >= 15 && OPTIONAL_ITEM_RE.test(item)) {
+    const hasHardRequiredPrefix = /\b(?:required|must\s+(?:have|hold|possess))\b[^;()\n]{0,40}[;(]/i.test(item);
+    if (item.trim().length >= 15 && !hasHardRequiredPrefix && OPTIONAL_ITEM_RE.test(item)) {
       promoted.push(item);
     } else {
       keep.push(item);
@@ -819,26 +821,6 @@ function applyQualityGate(
 
 // ------------------------------------------------------------------ facets
 
-const DEGREES: Array<[NonNullable<RequirementFacets['education_level']>, RegExp]> = [
-  ['phd', /\b(?:ph\.?\s?d\.?|doctorate|doctoral)\b|博士/i],
-  ['master', /\b(?:master'?s?|m\.s\.c?\.?|m\.?sc\.?|mba|m\.?eng\.?|ms\s+(?:in|degree|or|\/)\b|(?:bs|ba)\/ms\b|ms\/phd\b)\b|硕士|修士/i],
-  ['bachelor', /\b(?:bachelor'?s?|b\.s\.c?\.?|b\.?sc\.?|b\.a\.|b\.?eng\.?|undergraduate\s+degree|(?:bs|ba)\s+(?:in|degree|or|\/)\b|ba\/bs\b|bs\/ms\b)\b|本科|学士/i],
-  ['associate', /\b(?:associate'?s?\s+degree|a\.a\.s\.?)\b/i],
-  ['high_school', /\b(?:high\s+school\s+diploma|ged\s+(?:required|preferred|equivalent|or)|secondary\s+school\s+diploma)\b/i],
-];
-
-// Stricter degree patterns for full-JD prose fallback (avoids matching "MS Office" or "BA").
-const FULL_TEXT_DEGREES: Array<[NonNullable<RequirementFacets['education_level']>, RegExp]> = [
-  ['phd', /\b(?:ph\.?\s?d\.?|doctorate|doctoral\s+degree)\b|博士/i],
-  ['master', /\b(?:master'?s?\s+(?:degree|in\b)|m\.s\.c?\.?\s+(?:in|degree|or|\/)|mba\s+(?:degree|preferred|required)|m\.?eng\b|m\.?sc\.?\s+(?:in|degree)|(?:bs|ba)\/ms\b|ms\/phd\b)\b|硕士|修士/i],
-  ['bachelor', /\b(?:bachelor'?s?\s+(?:degree|in\b)|bachelor\s+of\s+(?:science|arts|engineering)|undergraduate\s+degree|bs\/ms|ba\/bs|b\.s\.\/m\.s\.|b\.a\.\/b\.s\.|b\.?sc\.?\s+(?:in|degree))\b|本科|学士/i],
-  ['associate', /\b(?:associate'?s?\s+degree)\b/i],
-  ['high_school', /\b(?:high\s+school\s+diploma|ged\s+(?:required|equivalent))\b/i],
-];
-
-const EDUCATION_FIELD_RE =
-  /\b(?:degree|bachelor'?s?|master'?s?|ph\.?d|major)\s+in\s+([A-Za-z][A-Za-z ,/&()\-]{2,60})/i;
-
 const CERT_GENERIC_RE = /\b(?:certified|certification|certificate|licensed|license|accredited)\b/i;
 const CERT_NAMED_RE =
   /\b(?:PMP|CPA|CFA|CISSP|AWS Certified|Azure Certified|Scrum Master|Six Sigma|ITIL|CPR|BLS|ACLS|RN|LPN|CNA|PE|EIT|Series 7|Series 63)\b/g;
@@ -852,7 +834,12 @@ const LANG_RE =
 const PHYS_RE =
   /\b(?:lift|carry|stand|walk|bend|kneel|crouch|reach|climb)\w*\b.{0,40}?\b(?:pounds|lbs|kg|hours?)\b/i;
 
-function extractFacets(items: string[], fullCleanText: string, title?: string | null): RequirementFacets {
+function extractFacets(
+  items: string[],
+  fullCleanText: string,
+  title?: string | null,
+  educationSections?: { requirements?: readonly string[]; preferred?: readonly string[] },
+): RequirementFacets {
   const blob = items.join('\n');
   const out: RequirementFacets = {};
 
@@ -861,29 +848,15 @@ function extractFacets(items: string[], fullCleanText: string, title?: string | 
   if (exp.min != null) out.experience_min_years = exp.min;
   if (exp.max != null) out.experience_max_years = exp.max;
 
-  for (const [level, pattern] of DEGREES) {
-    if (pattern.test(blob)) {
-      out.education_level = level;
-      break;
-    }
-  }
-  // Fall back to fullCleanText if structured bullet items didn't include the degree line
-  if (!out.education_level && fullCleanText) {
-    for (const [level, pattern] of FULL_TEXT_DEGREES) {
-      if (pattern.test(fullCleanText)) {
-        out.education_level = level;
-        break;
-      }
-    }
-  }
-
-  const fieldMatch = EDUCATION_FIELD_RE.exec(blob) ?? (fullCleanText ? EDUCATION_FIELD_RE.exec(fullCleanText) : null);
-  if (fieldMatch) {
-    const field = fieldMatch[1].replace(/^[ ,;/]+|[ ,;/]+$/g, '').replace(/\s+/g, ' ').trim();
-    if (field.length > 2 && field.length < 60) {
-      out.education_field = field;
-    }
-  }
+  const edu = extractJobEducation({
+    title,
+    requirementsItems: educationSections?.requirements,
+    preferredItems: educationSections?.preferred,
+    fullCleanText,
+  });
+  if (edu.education_level) out.education_level = edu.education_level;
+  if (edu.education_preferred) out.education_preferred = edu.education_preferred;
+  if (edu.education_field) out.education_field = edu.education_field;
 
   // Canonical zero-AI skill extraction over the structured blob (falls back to fullCleanText if blob had none)
   const skills = extractSkillsFromDescription(blob, 10);
@@ -1043,8 +1016,19 @@ export function structureJobNative(input: NativeStructurerInput): NativeStructur
   const finalSectionCount = EXPOSED_SECTIONS.filter((key) => (exposed[key]?.length ?? 0) > 0).length;
 
   const fullCleanText = [cleanDesc, rawRequirements, rawResponsibilities, rawNiceToHave].filter(Boolean).join('\n');
+  const eduRequirements = !droppedSet.has('requirements')
+    ? (exposed.requirements ?? deduped.get('requirements') ?? [])
+    : [];
+  const eduPreferred = !droppedSet.has('preferred')
+    ? (exposed.preferred ?? deduped.get('preferred') ?? [])
+    : [];
   const facets = finalItemCount > 0 || fullCleanText.length >= 120
-    ? extractFacets(facetItems.length > 0 ? facetItems : [fullCleanText], fullCleanText, input.title)
+    ? extractFacets(
+      facetItems.length > 0 ? facetItems : [fullCleanText],
+      fullCleanText,
+      input.title,
+      { requirements: eduRequirements, preferred: eduPreferred },
+    )
     : {};
 
   return {
@@ -1075,6 +1059,15 @@ export function mergeNativeStructuredRequirements(
         ...computed.facets,
         ...prevFacets,
       };
+      // `job-llm-promotion` never promoted education facets; any stored
+      // `prevFacets.education_*` came from older deterministic parsers and
+      // must yield to the hardened U8-10 education extractor.
+      delete mergedFacets.education_level;
+      delete mergedFacets.education_preferred;
+      delete mergedFacets.education_field;
+      if (computed.facets.education_level) mergedFacets.education_level = computed.facets.education_level;
+      if (computed.facets.education_preferred) mergedFacets.education_preferred = computed.facets.education_preferred;
+      if (computed.facets.education_field) mergedFacets.education_field = computed.facets.education_field;
       if (!Array.isArray(prevFacets.skills) || prevFacets.skills.length === 0) {
         if (computed.facets.skills && computed.facets.skills.length > 0) {
           mergedFacets.skills = computed.facets.skills;

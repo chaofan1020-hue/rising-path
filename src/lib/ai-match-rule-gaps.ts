@@ -54,7 +54,18 @@ export const ENTRY_EVIDENCE = /\b(intern|internship|co-?op|new grad(?:uate)?|gra
 export const INTERN_TITLE = /\b(intern|internship|co-?op|summer associate|summer analyst|summer internship|working student|praktikum|werkstudent|summer\s+20\d{2}(?=.*\b\d+\s*months?\b))\b|实习|暑期/i;
 export const GRAD_PROGRAM_TITLE = /\b(new grad|graduate program|campus program)\b|校园招聘|校招/i;
 export const MANAGER_TITLE = /\bmanager\b|经理/i;
-export const PHD_ONLY_TITLE = /\b(ph\.?d\.?|doctoral|postdoc(?:toral)?)\b|博士/i;
+export const PHD_ONLY_TITLE = /\b(ph\.?d\.?|doctoral|postdoc(?:toral)?)\b|博士(?!\s*(?:前期|課程前期))/i;
+const PHD_TITLE_LOWER_DEGREE_ALT =
+  /\b(bachelor'?s?|master'?s?|b\.?s\.?c?\.?|m\.?s\.?c?\.?|b\.a\.|m\.a\.|mba|m\.?eng|b\.?eng|undergrad\w*)\b|本硕|本碩|硕博|碩博|本科|学士|學士|硕士|碩士|修士|석사|학사/i;
+
+/**
+ * True when a job title explicitly targets PhD/postdoctoral candidates WITHOUT
+ * offering Master's or Bachelor's as an accepted alternative (e.g. "Senior AI
+ * Engineer (Master / PhD)" or "ML Intern (BS/MS/PhD)" returns `false`).
+ */
+export function isStrictPhdOnlyTitle(title: string): boolean {
+  return PHD_ONLY_TITLE.test(title) && !PHD_TITLE_LOWER_DEGREE_ALT.test(title);
+}
 
 /**
  * Non-target corporate side-tracks caught by the R-1g blind cross-audit

@@ -394,6 +394,7 @@ interface StructuredWithSections {
   facets?: {
     skills?: unknown;
     education_level?: unknown;
+    education_preferred?: unknown;
     education_field?: unknown;
   };
 }
@@ -404,16 +405,31 @@ export type DegreeLevel = 'high_school' | 'associate' | 'bachelor' | 'master' | 
 
 export interface EducationSignal {
   level: DegreeLevel | null;
+  preferred?: DegreeLevel | null;
   field: string | null;
 }
 
 const DEGREE_RULES: Array<[DegreeLevel, RegExp]> = [
+  ['bachelor', /\b(bachelor'?s?|b\.?s\.?c\.?|b\.a\.|b\.?eng|undergraduate\s+degree|university\s+degree)\b/i],
+  ['master', /\b(master'?s?(?:\s+degree)?|^master$|m\.?s\.?c\.?|mba|m\.?eng|m\.a\.)\b/i],
   ['doctorate', /\b(ph\.?\s?d|doctora(te|l)|d\.?phil)\b/i],
-  ['master', /\b(master'?s?|m\.?s\.?c?|mba|m\.?eng|m\.?a\.?)\b/i],
-  ['bachelor', /\b(bachelor'?s?|b\.?s\.?c?|b\.?a\.?|undergraduate|degree)\b/i],
-  ['associate', /\bassociate'?s?\s+degree\b|\ba\.?a\.?s?\b/i],
-  ['high_school', /\bhigh\s+school\b|\bged\b/i],
+  ['associate', /\b(^associate$|associate'?s?\s+degree|a\.a\.s\.?)\b/i],
+  ['high_school', /\b(high[_\s]+school|ged)\b/i],
 ];
+
+function matchNormalizedDegree(raw: string): DegreeLevel | null {
+  if (!raw) return null;
+  const exact = raw.toLowerCase();
+  if (exact === 'phd' || exact === 'doctorate') return 'doctorate';
+  if (exact === 'master') return 'master';
+  if (exact === 'bachelor') return 'bachelor';
+  if (exact === 'associate') return 'associate';
+  if (exact === 'high_school') return 'high_school';
+  for (const [candidate, pattern] of DEGREE_RULES) {
+    if (pattern.test(raw)) return candidate;
+  }
+  return null;
+}
 
 /**
  * Degree level as the parser wrote it ("master", "Bachelor's degree", "PhD"),
@@ -424,20 +440,15 @@ export function readEducation(structured: unknown): EducationSignal {
   if (!structured || typeof structured !== 'object') return { level: null, field: null };
   const facets = (structured as StructuredWithSections).facets;
   const rawLevel = typeof facets?.education_level === 'string' ? facets.education_level.trim() : '';
+  const rawPref = typeof facets?.education_preferred === 'string' ? facets.education_preferred.trim() : '';
   const rawField = typeof facets?.education_field === 'string' ? facets.education_field.trim() : '';
 
-  let level: DegreeLevel | null = null;
-  if (rawLevel) {
-    for (const [candidate, pattern] of DEGREE_RULES) {
-      if (pattern.test(rawLevel)) {
-        level = candidate;
-        break;
-      }
-    }
-  }
+  const level = matchNormalizedDegree(rawLevel);
+  const preferred = matchNormalizedDegree(rawPref);
 
   return {
     level,
+    ...(preferred ? { preferred } : {}),
     field: rawField && rawField.length <= 80 ? rawField : null,
   };
 }

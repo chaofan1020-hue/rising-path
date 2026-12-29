@@ -599,8 +599,10 @@ def _fallback_sentences(text: str, pattern: re.Pattern[str], *, limit: int = 10)
 
 
 _EDUCATION_RE = re.compile(
-    r"\b(?:bachelor(?:'s)?|master(?:'s)?|mba|ph\.?d\.?|doctorate|undergraduate|graduate degree|"
-    r"college degree|university degree|associate(?:'s)? degree|\b(?:b[as]|m[as]|ms|jd|llm)\b)\b",
+    r"\b(?:bachelor(?:'s)?(?:\s+degree)?|master's(?:\s+degree)?|masters?\s+degree|mba|"
+    r"ph\.?d\.?|doctorate|doctoral\s+degree|undergraduate\s+degree|graduate\s+degree|"
+    r"college\s+degree|university\s+degree|associate(?:'s)?\s+degree|b\.?s\.?c\.?|m\.?s\.?c\.?|"
+    r"b\.a\.\s*/\s*b\.s\.|ba/bs|bs/ms)\b",
     re.IGNORECASE,
 )
 _EXPERIENCE_RE = re.compile(
@@ -687,27 +689,50 @@ def _first_explicit_sentences(text: str, pattern: re.Pattern[str], limit: int = 
     return _compact("\n".join(matches), 4000)
 
 
+_EDUCATION_NON_DEGREE_SCRUB_RE = re.compile(
+    r"\b(?:scrum|agile|security|item|vendor|customer|material|project|program|integrated|digital|"
+    r"automation|web|post|toast|station|harbou?r)\s+masters?\b|"
+    r"\bmasters?\s+(?:data|plan\w*|schedul\w*|agreements?|services?\s+agreements?|technicians?|"
+    r"electricians?|plumbers?|mechanics?|instructors?|train\w*|branch\w*|nodes?)\b|"
+    r"\bm\.?s\.?\s+(?:office|word|excel|powerpoint|outlook|project|teams|sql|dynamics|windows|azure|365)\b|"
+    r"\b(?:to\s+master|ability\s+to\s+master|master\s+(?:the|new|complex|our))\b|"
+    r"\bmasters?\s+of\s+(?:multitasking|ceremonies|your\s+craft|the\s+craft|none)\b",
+    re.IGNORECASE,
+)
+
 _EDUCATION_LEVEL_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("High School Diploma / GED", r"\b(?:high\s+school|secondary\s+school|ged)\b"),
-    ("Associate Degree", r"\bassociate(?:'s)?\s+degree\b"),
-    ("Bachelor's Degree", r"\bbachelor(?:'s)?(?:\s+degree)?\b|\bundergraduate\b"),
-    ("Master's Degree / MBA", r"\bmaster(?:'s)?(?:\s+degree)?\b|\bmba\b|\bgraduate\s+degree\b"),
-    ("Doctorate / PhD", r"\bph\.?d\.?\b|\bdoctorate\b"),
-    ("Law Degree", r"\b(?:j\.d\.?|jd|llm)\b"),
-    ("Professional Accounting Qualification", r"\b(?:chartered\s+accountant|cpa|acca|ca\s+qualification)\b"),
+    ("High School Diploma / GED", r"\b(?:high\s+school\s+(?:diploma|degree|or\s+ged|equivalent)|secondary\s+school\s+diploma|g\.?e\.?d\.?\s+(?:required|equivalent|diploma))\b|高中|高卒|고졸"),
+    ("Associate Degree", r"\b(?:associate(?:'s)?\s+degree|associates\s+degree|a\.a\.s\.?)\b|大专|大專|副学士|副學士|専門卒|短大卒|高専卒"),
+    ("Bachelor's Degree", r"\b(?:bachelor(?:'s)?(?:\s+degree)?|b\.?s\.?c\.?|b\.?eng\.?|ba/bs|bs/ba|bs/ms|b\.s\./m\.s\.|undergraduate\s+degree|university\s+degree|college\s+degree|(?:4|four)[- ]year\s+degree)\b|本科|学士|學士|本硕|本碩|大學[／/]碩士|大學(?:及以上|以上)?(?:學歷|學位|畢業)|大卒|학사"),
+    ("Master's Degree / MBA", r"\b(?:master's(?:\s+degree)?|masters?\s+degree|m\.?s\.?c\.?|m\.?eng\.?|mba|graduate\s+degree|post-?graduate\s+degree|ms\s*(?:/|or)\s*ph\.?d|m\.s\.)\b|硕士|碩士|硕博|碩博|修士|博士前期|석사"),
+    ("Doctorate / PhD", r"\b(?:ph\.?d\.?|doctorate|doctoral\s+degree|d\.?phil\.?)\b|博士(?!\s*前期)|박사"),
+    ("Law Degree", r"\b(?:juris\s+doctor|j\.d\.\s+degree|ll\.m\.|ll\.b\.)\b"),
+    ("Professional Accounting Qualification", r"\b(?:chartered\s+accountant|\bcpa\b|\bacca\b|ca\s+qualification)\b"),
 )
 
 
 def _education_level(text: str | None) -> str | None:
-    """Normalize only degree labels explicitly present in a posting."""
+    """Normalize minimum required degree label explicitly present in a posting."""
 
     if not text:
         return None
-    levels = [
-        label for label, expression in _EDUCATION_LEVEL_PATTERNS
-        if re.search(expression, text, re.IGNORECASE)
+    cleaned = _EDUCATION_NON_DEGREE_SCRUB_RE.sub(" ", text)
+    clauses = [c.strip() for c in re.split(r"[;；\n]+|(?<=[.!?。])\s+", cleaned) if c.strip()]
+    req_clauses = [c for c in clauses if not _PREFERRED_RE.search(c) or _REQUIRED_RE.search(c)]
+    target = "\n".join(req_clauses) if req_clauses else ""
+    if not target:
+        return None
+    # Ordered from lowest to highest academic tier so alternatives ("Bachelor's, Master's, or PhD")
+    # return the minimum accepted floor first rather than inflating to PhD.
+    academic_tiers = _EDUCATION_LEVEL_PATTERNS[:5]
+    for label, expression in academic_tiers:
+        if re.search(expression, target, re.IGNORECASE):
+            return label
+    extras = [
+        label for label, expression in _EDUCATION_LEVEL_PATTERNS[5:]
+        if re.search(expression, target, re.IGNORECASE)
     ]
-    return "; ".join(levels) if levels else None
+    return "; ".join(extras) if extras else None
 
 
 _COUNTRY_NAME_TO_ISO2: dict[str, str] = {

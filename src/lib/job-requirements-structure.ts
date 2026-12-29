@@ -24,6 +24,7 @@ export interface RequirementFacets {
   experience_min_years?: number;
   experience_max_years?: number;
   education_level?: 'phd' | 'master' | 'bachelor' | 'associate' | 'high_school';
+  education_preferred?: 'phd' | 'master' | 'bachelor' | 'associate' | 'high_school';
   education_field?: string;
   skills?: string[];
   perks?: JobPerkSlug[];
@@ -129,12 +130,14 @@ export function getFacetChips(
   }
 
   const level = facets.education_level ? EDUCATION_LABELS[facets.education_level] : '';
-  if (level) {
+  const prefLevel = !level && facets.education_preferred ? EDUCATION_LABELS[facets.education_preferred] : '';
+  if (level || prefLevel) {
     const field = (facets.education_field || '').trim();
+    const baseLabel = level || `${prefLevel} (pref.)`;
     chips.push({
       key: 'education',
       label: localize('jobDetail.facetEducation'),
-      value: field ? `${level} · ${field}` : level,
+      value: field ? `${baseLabel} · ${field}` : baseLabel,
     });
   }
 

@@ -40,7 +40,7 @@ import type { RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
 import {
-  PHD_ONLY_TITLE,
+  isStrictPhdOnlyTitle,
   jdMinimumYears,
   profileHasPhd,
   requiresSecurityClearance,
@@ -375,7 +375,7 @@ export function evaluateGatesWith(job: ScoreV2Job, target: GateTargetProfile): M
     return { blocked: true, code: 'sponsorship' };
   }
 
-  if (target.hasPhd === false && PHD_ONLY_TITLE.test(title)) {
+  if (target.hasPhd === false && isStrictPhdOnlyTitle(title)) {
     return { blocked: true, code: 'stage' };
   }
 
