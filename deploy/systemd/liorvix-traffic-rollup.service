@@ -1,0 +1,21 @@
+[Unit]
+Description=Liorvix daily site traffic rollup & 180-day raw retention prune (A3-1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/liorvix
+EnvironmentFile=/opt/liorvix/.env.local
+Environment=NODE_OPTIONS=--max-old-space-size=512
+ExecStart=/opt/liorvix/node_modules/.bin/tsx /opt/liorvix/scripts/daily-traffic-rollup.ts --retain-days=180
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=liorvix-traffic-rollup
+TimeoutStartSec=10min
+Nice=15
+
+[Install]
+WantedBy=multi-user.target

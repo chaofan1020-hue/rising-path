@@ -19,6 +19,19 @@ import {
   parseUserAgentFamily,
   peekCachedGeo,
 } from '@/lib/site-traffic';
+import {
+  classifyChannelGroup,
+  computeLocalTimeParts,
+  normalizeBrowserLang,
+  normalizeClientTimezone,
+  normalizeReferrerPath,
+  normalizeSessionId,
+  normalizeTzOffsetMin,
+  normalizeUiLang,
+  normalizeUiTheme,
+  normalizeViewportDimension,
+  persistentVisitorHash,
+} from '@/lib/site-traffic-session';
 
 function runTest(name: string, fn: () => void) {
   try {
@@ -205,6 +218,84 @@ runTest('migration 0211 enforces RLS, multi-tab lock, backfill, directory v4, an
   assert.match(rollbackSql, /drop table if exists public\.student_activity_daily/i);
   assert.match(rollbackSql, /drop table if exists public\.student_presence/i);
   assert.match(rollbackSql, /drop function if exists public\.get_admin_student_directory_v4/i);
+});
+
+runTest('A3-1 persistent visitor hash, channel classification, timezone local-time & UI normalizers', () => {
+  const p1 = persistentVisitorHash('v_abc123456789');
+  const p2 = persistentVisitorHash('v_abc123456789');
+  const p3 = persistentVisitorHash('v_xyz987654321');
+  assert.equal(p1.length, 32);
+  assert.equal(p1, p2);
+  assert.notEqual(p1, p3);
+
+  assert.equal(normalizeSessionId('s_abcdef123456'), 's_abcdef123456');
+  assert.ok(normalizeSessionId('bad;id', 'seed-1').startsWith('s_'));
+
+  assert.equal(classifyChannelGroup({}), 'direct');
+  assert.equal(classifyChannelGroup({ referrerHost: 'google.com' }), 'organic_search');
+  assert.equal(classifyChannelGroup({ referrerHost: 'xiaohongshu.com' }), 'social');
+  assert.equal(classifyChannelGroup({ referrerHost: '1point3acres.com' }), 'social');
+  assert.equal(classifyChannelGroup({ utmSource: 'xhs' }), 'social');
+  assert.equal(classifyChannelGroup({ utmSource: 'google', utmMedium: 'cpc' }), 'paid_campaign');
+  assert.equal(classifyChannelGroup({ utmMedium: 'newsletter' }), 'email_community');
+  assert.equal(classifyChannelGroup({ referrerHost: 'news.ycombinator.com' }), 'referral');
+
+  assert.equal(normalizeReferrerPath('https://www.zhihu.com/question/12345/?x=1', 'liorvix.com'), 'zhihu.com/question/12345');
+  assert.equal(normalizeReferrerPath('https://liorvix.com/app', 'liorvix.com'), null);
+
+  assert.equal(normalizeClientTimezone('America/New_York'), 'America/New_York');
+  assert.equal(normalizeClientTimezone('Asia/Shanghai'), 'Asia/Shanghai');
+  assert.equal(normalizeClientTimezone('Invalid/Zone_999'), null);
+  assert.equal(normalizeTzOffsetMin(480), 480);
+  assert.equal(normalizeTzOffsetMin(-300), -300);
+  assert.equal(normalizeTzOffsetMin(9999), null);
+
+  // 2026-12-29T02:30:00Z = Tue 10:30 Asia/Shanghai = Mon 21:30 America/New_York (EST, UTC-5)
+  const sampleMs = Date.parse('2026-12-29T02:30:00Z');
+  assert.deepEqual(computeLocalTimeParts(sampleMs, 'Asia/Shanghai', 480), { localHour: 10, localDow: 2 });
+  assert.deepEqual(computeLocalTimeParts(sampleMs, 'America/New_York', -300), { localHour: 21, localDow: 1 });
+  assert.deepEqual(computeLocalTimeParts(sampleMs, null, -300), { localHour: 21, localDow: 1 });
+
+  assert.equal(normalizeUiLang('zh-CN'), 'zh');
+  assert.equal(normalizeUiLang('zh-TW'), 'zh-TW');
+  assert.equal(normalizeUiLang('en-US'), 'en');
+  assert.equal(normalizeBrowserLang('en-GB'), 'en-GB');
+  assert.equal(normalizeBrowserLang('<bad>'), null);
+  assert.equal(normalizeUiTheme('dark'), 'dark');
+  assert.equal(normalizeUiTheme('light'), 'light');
+  assert.equal(normalizeUiTheme('neon'), null);
+  assert.equal(normalizeViewportDimension(1440), 1440);
+  assert.equal(normalizeViewportDimension(50), null);
+});
+
+runTest('migration 0216 enforces 180-day retention, permanent hourly tables, RLS, session lock & rollback', () => {
+  const sql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/0216_site_traffic_sessions_and_hourly.sql'),
+    'utf8',
+  );
+  assert.match(sql, /create table if not exists public\.site_visitors/i);
+  assert.match(sql, /alter table public\.site_visitors enable row level security/i);
+  assert.match(sql, /create table if not exists public\.site_sessions/i);
+  assert.match(sql, /alter table public\.site_sessions enable row level security/i);
+  assert.match(sql, /create table if not exists public\.site_traffic_hourly/i);
+  assert.match(sql, /alter table public\.site_traffic_hourly enable row level security/i);
+  assert.match(sql, /create table if not exists public\.site_traffic_local_hourly/i);
+  assert.match(sql, /create table if not exists public\.student_activity_hourly/i);
+  assert.match(sql, /create or replace function public\.record_site_session_activity/i);
+  assert.match(sql, /pg_advisory_xact_lock/i);
+  assert.match(sql, /prune_expired_site_visits\(p_retain_days integer default 180\)/i);
+  assert.match(sql, /'retentionDays', 180/);
+  assert.match(sql, /'sessionMetrics'/);
+
+  const rollbackSql = fs.readFileSync(
+    path.join(process.cwd(), 'supabase/migrations/rollback_0216_site_traffic_sessions_and_hourly.sql'),
+    'utf8',
+  );
+  assert.match(rollbackSql, /drop table if exists public\.site_sessions/i);
+  assert.match(rollbackSql, /drop table if exists public\.site_traffic_hourly/i);
+  assert.match(rollbackSql, /drop table if exists public\.site_traffic_local_hourly/i);
+  assert.match(rollbackSql, /drop table if exists public\.student_activity_hourly/i);
+  assert.match(rollbackSql, /drop table if exists public\.site_visitors/i);
 });
 
 console.log('ALL SITE TRAFFIC TESTS PASSED');

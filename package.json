@@ -38,6 +38,7 @@
     "reconcile:jobs": "tsx scripts/sync-jobs-feed.ts --mode=reconcile",
     "reconcile:takedown": "tsx scripts/daily-takedown-reconcile.ts",
     "heal:companies": "tsx scripts/weekly-company-self-heal.ts",
+    "rollup:traffic": "tsx scripts/daily-traffic-rollup.ts",
     "test:u8-4": "tsx scripts/test-u8-4-self-healing.ts",
     "maintain:jobs": "tsx scripts/maintain-jobs.ts",
     "maintain:jobs:ttl": "tsx scripts/maintain-job-ttl.ts",

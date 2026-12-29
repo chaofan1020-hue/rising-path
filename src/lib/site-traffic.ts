@@ -228,10 +228,12 @@ export function scheduleGeoEnrichment(
   ip: string,
   visitEventId?: number | null,
   userId?: string | null,
+  sessionId?: string | null,
+  visitorKey?: string | null,
 ): void {
   const prefix = ipGeoPrefix(ip);
   if (!prefix) return;
-  if (!visitEventId && !userId) return;
+  if (!visitEventId && !userId && !sessionId && !visitorKey) return;
 
   const resolvePrefix = async (): Promise<SiteGeoInfo | null> => {
     const memHit = peekCachedGeo(ip);
@@ -332,6 +334,33 @@ export function scheduleGeoEnrichment(
             })
             .eq('user_id', userId)
             .eq('last_ip', ip)
+            .is('last_country_code', null),
+        );
+      }
+      if (sessionId) {
+        tasks.push(
+          client
+            .from('site_sessions')
+            .update({
+              country_code: info.countryCode,
+              country_name: info.countryName,
+              region_name: info.regionName,
+              city_name: info.cityName,
+            })
+            .eq('session_id', sessionId)
+            .is('country_code', null),
+        );
+      }
+      if (visitorKey) {
+        tasks.push(
+          client
+            .from('site_visitors')
+            .update({
+              last_country_code: info.countryCode,
+              last_country_name: info.countryName,
+              last_city_name: info.cityName,
+            })
+            .eq('visitor_key', visitorKey)
             .is('last_country_code', null),
         );
       }

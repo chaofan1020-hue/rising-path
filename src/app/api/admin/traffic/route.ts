@@ -5,7 +5,7 @@ import { getSupabaseClient } from '@/storage/database/supabase-client';
 
 export const dynamic = 'force-dynamic';
 
-const ALLOWED_DAYS = new Set([7, 14, 30, 90]);
+const ALLOWED_DAYS = new Set([0, 1, 7, 14, 30, 90, 180, 365]);
 
 export interface AdminSiteTrafficData {
   retentionDays: number;
@@ -30,6 +30,17 @@ export interface AdminSiteTrafficData {
     uniqueIps: number;
     authedUv: number;
     mobilePv: number;
+    sessions?: number;
+    activeMinutes?: number;
+  };
+  sessionMetrics?: {
+    sessions: number;
+    authedSessions: number;
+    newVisitors: number;
+    returningVisitors: number;
+    bounceRate: number;
+    avgSessionSeconds: number;
+    pagesPerSession: number;
   };
   dailySeries: Array<{
     date: string;
@@ -38,6 +49,8 @@ export interface AdminSiteTrafficData {
     uniqueIps: number;
     authedUv: number;
     mobilePv: number;
+    sessions?: number;
+    activeMinutes?: number;
   }>;
   topPaths: Array<{ label: string; pv: number; uv: number }>;
   topCountries: Array<{ code: string; label: string; uv: number; pv: number }>;
@@ -57,6 +70,8 @@ export interface AdminSiteTrafficData {
     path: string;
     referrerHost: string | null;
     utmSource: string | null;
+    channelGroup?: string | null;
+    clientTz?: string | null;
     deviceType: 'desktop' | 'mobile' | 'tablet';
     userAgentFamily: string | null;
     isAuthenticated: boolean;
@@ -70,8 +85,9 @@ export async function GET(request: NextRequest) {
   const permissionError = await requireAdminPermission(request, ADMIN_PERMISSIONS.dashboardRead);
   if (permissionError) return permissionError;
 
-  const rawDays = Number(request.nextUrl.searchParams.get('days') || '14');
-  const days = ALLOWED_DAYS.has(rawDays) ? rawDays : 14;
+  const daysParam = (request.nextUrl.searchParams.get('days') || '14').trim().toLowerCase();
+  const parsedDays = daysParam === 'all' ? 0 : Number(daysParam);
+  const days = ALLOWED_DAYS.has(parsedDays) ? parsedDays : 14;
   const rawLimit = Number(request.nextUrl.searchParams.get('recentLimit') || '60');
   const recentLimit = Number.isInteger(rawLimit) ? Math.max(10, Math.min(rawLimit, 100)) : 60;
 
