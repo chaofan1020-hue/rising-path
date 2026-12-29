@@ -1184,6 +1184,55 @@ async function a6RegressionSuite() {
       assert.equal(containsUnexpectedCjk(visual.text), false);
     }
   });
+
+  await test('a6-2: real-world wrapped PDF text unwraps multi-line bullets, splits inline skill categories, and cleans phone/website', () => {
+    const realWrapped = [
+      'ALEX CHEN',
+      'New York, NY | (212) 555-0148 | alex.chen@email.com | linkedin.com/in/alexchen | github.com/alexchen',
+      'EDUCATION',
+      'New York University, Tandon School of Engineering — Brooklyn, NY May 2025',
+      'M.S. in Computer Science | GPA: 3.7/4.0',
+      'Relevant Coursework: Data Structures & Algorithms, Distributed Systems',
+      'TECHNICAL SKILLS',
+      'Languages: Java, Python, SQL Backend: Spring Boot, Node.js, gRPC',
+      'Infrastructure: AWS (EC2, S3, RDS), Docker, Kafka, Redis Databases: PostgreSQL, MySQL',
+      'Tools: Git, Linux, JUnit',
+      'EXPERIENCE',
+      'Software Engineering Intern | Northstar Commerce, New York, NY May 2024 – Aug 2024',
+      '• Built and maintained Java/Spring Boot microservices supporting checkout and order workflows; implemented 8 REST endpoints and validation',
+      'logic used by 3 internal services.',
+      '• Improved a high-traffic product search API by adding Redis caching and optimizing PostgreSQL queries, reducing p95 response latency from',
+      '420 ms to 185 ms in load tests.',
+      'ADDITIONAL',
+      'Activities: NYU Tandon Computer Science Club — Project Team Member; participated in weekly algorithm practice and peer code',
+      'reviews.',
+    ].join('\n');
+
+    const orig = buildLosslessOriginalResumeData({
+      resume: {
+        user_info: { name: 'ALEX CHEN', email: 'alex.chen@email.com' },
+        profile: {
+          education: [{ school: 'New York University, Tandon School of Engineering', degree: '硕士', major: 'Computer Science', endYear: 2025, gpa: '3.7/4.0' }],
+          internships: [{
+            company: 'Northstar Commerce',
+            role: 'Software Engineering Intern',
+            highlights: ['Reduced p95 response latency from 420 ms to 185 ms by adding Redis caching.'],
+          }],
+        },
+      },
+      visualText: realWrapped,
+    });
+
+    assert.equal(orig.contact.phone, '(212) 555-0148', 'phone must preserve leading parenthesis');
+    assert.equal(orig.contact.website, undefined, 'email prefix alex.chen must not be mistaken for website');
+    assert.equal(orig.skill_groups?.length, 5, `expected 5 skill groups, got ${JSON.stringify(orig.skill_groups)}`);
+    assert.equal(orig.experience[0].period, 'May 2024 – Aug 2024', 'full date range must be preserved');
+    assert.equal(orig.experience[0].highlights.length, 2, 'must keep exact 2 unwrapped verbatim bullets without duplicating paraphrased profile bullet');
+    assert.ok(orig.experience[0].highlights[0].endsWith('logic used by 3 internal services.'), 'wrapped line 1 must unwrap cleanly');
+    assert.ok(orig.experience[0].highlights[1].endsWith('420 ms to 185 ms in load tests.'), 'wrapped line 2 must unwrap cleanly');
+    assert.equal(orig.custom_sections?.[0]?.items.length, 1, 'wrapped Activities line must join into 1 clean item');
+    assert.ok(orig.custom_sections?.[0]?.items[0].endsWith('peer code reviews.'));
+  });
 }
 
 async function main() {

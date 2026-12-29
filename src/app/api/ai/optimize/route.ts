@@ -601,12 +601,15 @@ Return valid JSON matching this structure:
 }
 
 STRICT EDITING RULES:
-1. IN-PLACE PRESERVATION: Keep ALL original companies, roles, dates, schools, degrees, projects, certifications, and every untouched bullet VERBATIM. Do NOT drop any entry, do NOT reorder sections, and do NOT silently rewrite bullets outside change_items.
-2. NEVER DROP MATCHED KEYWORDS: When rewriting an experience or project bullet, retain every technical skill, tool, and metric that was already in that bullet. Moving a keyword out of experience/projects reduces ATS score.
-3. ALIGN REAL SKILLS ONLY: Rephrase skills the candidate genuinely used to match JD terminology. NEVER invent skills, metrics, numbers, percentages, dollar amounts, team sizes, or visa/citizenship claims not present in original_resume.
-4. PROMOTE SKILLS INTO EVIDENCE: Where ats_diagnosis.skills_only_in_list contains tools the candidate clearly used in an existing experience/project, weave the exact tool name naturally into that experience/project bullet.
-5. STRENGTHEN WEAK OPENERS: Rewrite bullets listed in ats_diagnosis.weak_openers to open with strong past/present action verbs (Built, Engineered, Designed, Led, Developed, Optimized, Automated, Analyzed) + concrete scope + existing metric.
-6. EVIDENCE & JD KEYWORDS: Every change_item MUST cite a verbatim snippet from original_resume in "evidence", and "jd_keywords" may ONLY contain terms appearing in target_job_description.
+1. MANDATORY OUTPUT VOLUME (4–8 CHANGE ITEMS): You MUST return **4 to 8 concrete, reviewable change_items** across experience, projects, and/or skills whenever the resume contains experience or project bullets. NEVER return an empty "change_items": [] array! Even if the target role is cross-domain or shares few exact technical keywords with the resume, still produce 4–8 truthful rewrites that:
+   - reframe real achievements with transferable strengths relevant to the target role (e.g. operational reliability, cross-team collaboration, data pipeline governance, scalability, stakeholder delivery, measurable optimization);
+   - elevate weak/descriptive bullet openers into crisp STAR bullets (Action Verb + Approach + Scope + Existing Metric);
+   - reorder/prioritize existing skills or weave skills listed only in Skills into matching experience/project bullets.
+2. IN-PLACE PRESERVATION: Keep ALL original companies, roles, dates, schools, degrees, projects, certifications, and every untouched bullet VERBATIM. Do NOT drop any entry, do NOT reorder sections, and do NOT silently rewrite bullets outside change_items.
+3. NEVER DROP MATCHED KEYWORDS: When rewriting an experience or project bullet, retain every technical skill, tool, and metric that was already in that bullet. Moving a keyword out of experience/projects reduces ATS score.
+4. ALIGN REAL SKILLS ONLY: Rephrase skills the candidate genuinely used to match JD terminology. NEVER invent skills, metrics, numbers, percentages, dollar amounts, team sizes, or visa/citizenship claims not present in original_resume.
+5. PROMOTE SKILLS INTO EVIDENCE: Where ats_diagnosis.skills_only_in_list contains tools the candidate clearly used in an existing experience/project, weave the exact tool name naturally into that experience/project bullet.
+6. EVIDENCE & JD KEYWORDS: Every change_item MUST cite a verbatim snippet from original_resume in "evidence". "jd_keywords" may ONLY contain terms appearing in target_job_description — if an edit is a pure STAR / impact / transferable-framing upgrade with no exact JD term, set "jd_keywords": [] rather than skipping the edit.
 7. PLAIN TEXT ONLY: change_items[].before and change_items[].after MUST be plain resume text (one bullet, summary, or comma-separated skill list) — NEVER JSON strings or serialized arrays.
 
 Return ONLY valid JSON.`
@@ -691,14 +694,15 @@ ${diagnosisSection}
 }
 
 优化要求：
-1. 原地精准改写：完整保留原简历的所有公司、岗位、起止时间、学校、项目、证书以及未改动要点，不得擅自删减经历、重排板块或在 change_items 之外偷偷改写其他要点。
-2. 严禁丢失已命中关键词：改写经历/项目要点时，必须完整保留原句已有的核心技术词、工具名与数字，避免从经历中删掉技能导致分数下降。
-3. 对齐关键词而不是编造关键词：原简历里**已经做过**、但用词与 JD 不一致的技能，改用 JD 的说法表达；原简历里没有的技能一个都不要新增。
-4. 禁止编造数字与身份信息：after 里出现的任何百分比、金额、人数、时长、QPS 等数字都必须能在原简历中找到；原简历未写签证/身份时严禁编造。
-5. 每条 change_item 必须给出 evidence（原简历逐字片段），jd_keywords 只填 JD 原文出现过的词。
-6. 优先修复 ats_diagnosis 指出的具体问题：把仅出现在技能列表的技能自然融入相关经历要点，把「负责 / 参与」弱动词开头改写成「强动词 + 做法 + 已有量化结果」。
-7. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
-8. change_items 的 before 和 after 必须是可直接阅读的简历纯文本，严禁输出 JSON 数组或对象字符串。
+1. 必须输出 4–8 条实质可审阅的 change_items：只要原简历包含经历、项目或技能内容，严禁返回空的 change_items: []！即使目标岗位偏跨行、与原简历直接重合的技术词较少，也必须基于原简历真实经历产出 4–8 条高质量改写，围绕「可迁移能力包装（跨团队协作、数据可靠性、流程治理、业务交付、性能优化）」「STAR 结构与强动词升级」「将仅出现在技能列表的工具自然融入对应经历」展开；纯表达/STAR 升级的条目可将 jd_keywords 设为 []，绝不要因此放弃改写。
+2. 原地精准改写：完整保留原简历的所有公司、岗位、起止时间、学校、项目、证书以及未改动要点，不得擅自删减经历、重排板块或在 change_items 之外偷偷改写其他要点。
+3. 严禁丢失已命中关键词：改写经历/项目要点时，必须完整保留原句已有的核心技术词、工具名与数字，避免从经历中删掉技能导致分数下降。
+4. 对齐关键词而不是编造关键词：原简历里**已经做过**、但用词与 JD 不一致的技能，改用 JD 的说法表达；原简历里没有的技能一个都不要新增。
+5. 禁止编造数字与身份信息：after 里出现的任何百分比、金额、人数、时长、QPS 等数字都必须能在原简历中找到；原简历未写签证/身份时严禁编造。
+6. 每条 change_item 必须给出 evidence（原简历逐字片段），jd_keywords 只填 JD 原文出现过的词（无直接重合词可留空数组 []）。
+7. 优先修复 ats_diagnosis 指出的具体问题：把仅出现在技能列表的技能自然融入相关经历要点，把「负责 / 参与」弱动词开头改写成「强动词 + 做法 + 已有量化结果」。
+8. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
+9. change_items 的 before 和 after 必须是可直接阅读的简历纯文本，严禁输出 JSON 数组或对象字符串。
 
 只返回JSON，不要其他说明文字。`;
 
@@ -707,7 +711,7 @@ ${diagnosisSection}
     { role: 'system', content: systemPrompt },
     { role: 'user', content: prompt },
   ], {
-    temperature: 0.25,
+    temperature: 0.35,
     thinking: 'disabled',
     responseFormat: {
       name: 'optimized_resume',
@@ -738,6 +742,43 @@ ${diagnosisSection}
       }),
       502,
     );
+  }
+
+  // Safety retry: never leave a paying user on an empty "0 change_items" dead end when the
+  // resume has real bullets (common on cross-domain/low-overlap JDs if the model over-censors).
+  const hasRewritableContent = (originalData.experience.length + originalData.projects.length) > 0
+    || originalData.skills.length > 0;
+  if (parsed.change_items.length === 0 && hasRewritableContent) {
+    try {
+      const retryPrompt = isEnglishResume
+        ? `${prompt}\n\nIMPORTANT CORRECTION: Your previous response returned an empty "change_items": [] array. That is NOT acceptable. Even when the target role is cross-domain or shares few exact technical keywords, you MUST produce 4–6 truthful, grounded change_items that strengthen STAR structure, action verbs, and transferable framing (e.g. scalability, reliability, cross-team API/partner delivery, data quality, measurable optimization) using ONLY real facts and numbers from original_resume. Set "jd_keywords": [] for pure STAR/transferable edits.`
+        : `${prompt}\n\n重要纠正：你上一次输出返回了空的 change_items: []，这是不可接受的。即便目标岗位与原简历跨度较大或直接技术词重合很少，你也必须基于原简历真实事实产出 4–6 条可审阅的 change_items，重点强化 STAR 结构、强动词开头与可迁移能力表达（如跨团队协作、数据可靠性、工程交付、量化成果），不得编造数字或不存在的技能；纯表达优化条目可将 jd_keywords 设为 []。`;
+      const retryGen = await consumeTrackedTextStream(llmClient, [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: retryPrompt },
+      ], {
+        temperature: 0.5,
+        thinking: 'disabled',
+        responseFormat: {
+          name: 'optimized_resume',
+          schema: OPTIMIZED_RESUME_RESPONSE_SCHEMA,
+        },
+      }, {
+        userId: auth.user.id,
+        feature: 'resume_optimize',
+        resumeId: resume.id,
+        jobId: targetJob?.id || null,
+        metadata: { target_position: targetPosition, target_company: targetCompany || null, retry_empty_changes: true },
+      }, (content) => {
+        channel?.addGeneratedChars(content.length);
+      });
+      const retryParsed = parseOptimizedResume(retryGen.content);
+      if (retryParsed.change_items.length > 0) {
+        parsed = retryParsed;
+      }
+    } catch (retryErr) {
+      console.warn('[ats-optimize] retry after empty change_items failed:', retryErr);
+    }
   }
 
   const { change_items: generatedChangeItems, ...resumeData } = parsed;

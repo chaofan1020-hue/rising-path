@@ -31,14 +31,20 @@ type ResumeBody = Omit<OptimizedResumeData, 'change_items'>;
 
 const BULLET_RE = /^\s*(?:[-•*·▪◦‣●]|\d+[.)、]|[（(]\d+[)）])\s*/;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
-const PHONE_RE = /(?:\+?\d[\d\s().-]{7,}\d)/;
+const PHONE_RE = /(?:\+?\d|\(\d{2,4}\))[\d\s().-]{6,}\d/;
 const LINKEDIN_RE = /(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[A-Za-z0-9._%-]+/i;
 const GITHUB_RE = /(?:https?:\/\/)?(?:www\.)?github\.com\/[A-Za-z0-9._-]+/i;
-const WEBSITE_RE = /(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z]{2,})+(?:\/[^\s|,]*)?/gi;
+const WEBSITE_RE = /(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|me|co|edu|app|xyz|tech|site|page|gg|sh|us|uk|ca|sg|hk|cn)(?:\/[^\s|,]*)?/gi;
 
-const CUSTOM_HEADING_RE = /^(?:publications?|selected\s+publications?|research(?:\s+(?:interests?|projects?))?|leadership(?:\s*(?:&|and)\s*(?:activities|involvement|experience|service))?|extracurricular(?:\s+activities)?|activities(?:\s*(?:&|and)\s*(?:leadership|honors|interests))?|campus\s+involvement|volunteering|volunteer\s+experience|community\s+service|teaching(?:\s+experience)?|honors?(?:\s*(?:&|and)\s*awards?)?|awards?(?:\s*(?:&|and)\s*honors?)?|scholarships?|relevant\s+coursework|coursework|additional\s+information|languages?|interests?|patents?|presentations?|talks?|open\s+source|发表论文|论文发表|学术成果|科研成果|校园经历|社团经历|志愿服务|获奖情况|荣誉奖项|荣誉证书|语言能力|个人优势|其他信息)$/i;
+const CUSTOM_HEADING_RE = /^(?:publications?|selected\s+publications?|research(?:\s+(?:interests?|projects?))?|leadership(?:\s*(?:&|and)\s*(?:activities|involvement|experience|service))?|extracurricular(?:\s+activities)?|activities(?:\s*(?:&|and)\s*(?:leadership|honors|interests))?|campus\s+involvement|volunteering|volunteer\s+experience|community\s+service|teaching(?:\s+experience)?|honors?(?:\s*(?:&|and)\s*awards?)?|awards?(?:\s*(?:&|and)\s*honors?)?|scholarships?|relevant\s+coursework|coursework|additional(?:\s+information)?|languages?|interests?|patents?|presentations?|talks?|open\s+source|发表论文|论文发表|学术成果|科研成果|校园经历|社团经历|志愿服务|获奖情况|荣誉奖项|荣誉证书|语言能力|个人优势|其他信息)$/i;
 
-const PERIOD_HINT_RE = /(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|(?:19|20)\d{2}(?:[./-]\d{1,2})?\s*[-–—~至到]\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|(?:19|20)\d{2}(?:[./-]\d{1,2})?|Present|Current|Now|至今|现在))/i;
+const MONTH_DATE = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?\\s+\\d{4}';
+const NUM_DATE = '(?:19|20)\\d{2}(?:[./-]\\d{1,2})?';
+const DATE_TOKEN = `(?:${MONTH_DATE}|${NUM_DATE})`;
+const PERIOD_HINT_RE = new RegExp(
+  `(?:${DATE_TOKEN}\\s*[-–—~至到]\\s*(?:${DATE_TOKEN}|Present|Current|Now|至今|现在)|${MONTH_DATE})`,
+  'i',
+);
 
 const EDU_DETAIL_PREFIX_RE = /^(?:relevant\s+coursework|coursework|courses|honors?|awards?|activities|societies|thesis|concentration|minor|dean'?s\s+list|主修课程|核心课程|相关课程|荣誉|奖项|论文)\s*[:：]/i;
 
@@ -109,9 +115,18 @@ function parseSkillGroups(lines: string[]): SkillGroup[] {
   const groups: SkillGroup[] = [];
   const ungrouped: string[] = [];
 
-  for (const rawLine of lines) {
-    const line = rawLine.replace(BULLET_RE, '').trim();
-    if (!line) continue;
+  // Split two side-by-side categories printed on the same PDF line
+  // (e.g. "Languages: Java, SQL Backend: Spring Boot, gRPC" or "... Redis Databases: PostgreSQL").
+  const expandedLines = lines.flatMap((raw) => {
+    const clean = raw.replace(BULLET_RE, '').trim();
+    if (!clean) return [];
+    return clean
+      .split(/\s+(?=(?:(?:Cloud|Data|Web|Mobile|Soft|Machine|Programming)\s+(?:&\s+)?)?[A-Z][a-z]{2,18}:\s)/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  });
+
+  for (const line of expandedLines) {
     const colonMatch = line.match(/^([^:：]{2,36})\s*[:：]\s*(.+)$/);
     if (colonMatch) {
       const category = colonMatch[1].trim();
@@ -152,14 +167,45 @@ function splitRespectingParens(text: string): string[] {
   return out;
 }
 
+function isContinuationLine(prevLine: string, nextLine: string): boolean {
+  const prev = prevLine.trim();
+  const next = nextLine.trim();
+  if (!prev || !next) return false;
+  if (BULLET_RE.test(nextLine)) return false;
+  if (PERIOD_HINT_RE.test(next)) return false;
+  // A new entry header usually has a pipe separator ("Role | Company") or starts a labeled field ("Work Authorization: ...")
+  if (/^[A-Z][A-Za-z &/-]{1,28}\s*[:：]/.test(next)) return false;
+  if (/\s\|\s/.test(next) && !/[.!?]$/.test(next)) return false;
+  // Unmistakable PDF line wrap: next line starts lowercase/digit, OR previous bullet didn't finish a sentence.
+  if (/^[a-z0-9(]/.test(next)) return true;
+  if (BULLET_RE.test(prevLine) && !/[.!?。！？]$/.test(prev) && !/\s[|—–]\s/.test(next)) return true;
+  return false;
+}
+
+function unwrapSectionLines(lines: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (out.length > 0 && isContinuationLine(out[out.length - 1], raw)) {
+      const prev = out[out.length - 1];
+      out[out.length - 1] = prev.endsWith('-') ? `${prev.slice(0, -1)}${trimmed}` : `${prev} ${trimmed}`;
+    } else {
+      out.push(raw);
+    }
+  }
+  return out;
+}
+
 function parseCustomSection(id: string, title: string, lines: string[]): CustomSection {
+  const unwrapped = unwrapSectionLines(lines);
   const entries: CustomSectionEntry[] = [];
   const items: string[] = [];
-  const hasBullets = lines.some((l) => BULLET_RE.test(l));
+  const hasBullets = unwrapped.some((l) => BULLET_RE.test(l));
 
   if (hasBullets) {
     let current: CustomSectionEntry | null = null;
-    for (const line of lines) {
+    for (const line of unwrapped) {
       if (BULLET_RE.test(line)) {
         const clean = line.replace(BULLET_RE, '').trim();
         if (!clean) continue;
@@ -177,7 +223,7 @@ function parseCustomSection(id: string, title: string, lines: string[]): CustomS
       }
     }
   } else {
-    lines.forEach((line) => {
+    unwrapped.forEach((line) => {
       const clean = line.replace(BULLET_RE, '').trim();
       if (clean) items.push(clean);
     });
@@ -197,7 +243,9 @@ function extractHeaderContact(headerLines: string[]): ParsedResumeLayout['header
   const phone = (joined.match(PHONE_RE) || [''])[0].trim();
   const linkedin = (joined.match(LINKEDIN_RE) || [''])[0];
   const github = (joined.match(GITHUB_RE) || [''])[0];
-  const urls = joined.match(WEBSITE_RE) || [];
+  // Strip emails before scanning for personal websites so `alex.chen@email.com` never matches `alex.chen`.
+  const withoutEmails = joined.replace(new RegExp(EMAIL_RE.source, 'g'), ' ');
+  const urls = withoutEmails.match(WEBSITE_RE) || [];
   const website = urls.find((u) => (
     !u.includes('@')
     && !/linkedin\.com|github\.com/i.test(u)
@@ -334,9 +382,10 @@ function normMatchKey(value: string): string {
 }
 
 function parseVisualSectionEntries(lines: string[]): CustomSectionEntry[] {
+  const unwrapped = unwrapSectionLines(lines);
   const entries: CustomSectionEntry[] = [];
   let current: CustomSectionEntry | null = null;
-  for (const rawLine of lines) {
+  for (const rawLine of unwrapped) {
     if (BULLET_RE.test(rawLine)) {
       const clean = rawLine.replace(BULLET_RE, '').trim();
       if (!clean) continue;
@@ -435,16 +484,19 @@ export function buildLosslessOriginalResumeData(input: {
         || (titleKey.length >= 4 && hay.includes(titleKey));
     });
     if (visualMatch?.bullets.length) {
-      highlights = mergeMissingVisualBullets(highlights, visualMatch.bullets);
+      // Prefer verbatim bullets extracted straight from the candidate's PDF/DOCX over earlier
+      // LLM-paraphrased profile summaries so `change_items[].before` matches 1-to-1 verbatim.
+      highlights = visualMatch.bullets.length >= highlights.length
+        ? [...visualMatch.bullets]
+        : mergeMissingVisualBullets(highlights, visualMatch.bullets);
     }
     return {
       title,
       company,
       location: textValue(item.location) || visualMatch?.location || '',
-      period: textValue(item.period)
-        || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - ')
-        || visualMatch?.period
-        || '',
+      period: visualMatch?.period
+        || textValue(item.period)
+        || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
       highlights,
     };
   });
@@ -474,15 +526,16 @@ export function buildLosslessOriginalResumeData(input: {
       return nameKey.length >= 3 && hay.includes(nameKey);
     });
     if (visualMatch?.bullets.length) {
-      highlights = mergeMissingVisualBullets(highlights, visualMatch.bullets);
+      highlights = visualMatch.bullets.length >= highlights.length
+        ? [...visualMatch.bullets]
+        : mergeMissingVisualBullets(highlights, visualMatch.bullets);
     }
     return {
       name,
       role: textValue(item.role),
-      period: textValue(item.period)
-        || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - ')
-        || visualMatch?.period
-        || '',
+      period: visualMatch?.period
+        || textValue(item.period)
+        || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
       description: textValue(item.description) || (Array.isArray(item.techStack) && item.techStack.length
         ? item.techStack.map(String).join(', ')
         : ''),
