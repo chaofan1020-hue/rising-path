@@ -314,34 +314,38 @@ export function employeeCountFromText(text: string): number | null {
 }
 
 /**
- * 行业词表：precision 优先。
+ * 行业词表：precision 优先（单一真相源，供官网抽取与每周自愈共用）。
  * strong = 定义性名词（"bank" "insurer" "airline"），命中即基本定性；
  * weak = 辅助词，单独命中不落地。宁可 industry 为空，也不给错标签。
+ *
+ * 严禁使用容易在 IT/JD 正文误触发的裸词（例如裸 `infrastructure`、`construction`、
+ * `shipping`、`payments`、`utility`、`defense`、`publishing`）。
  */
 const INDUSTRY_RULES: Array<{ label: string; strong: RegExp; weak?: RegExp }> = [
-  { label: 'Banking', strong: /\b(?:banks?|banking|neobanks?|credit unions?)\b/i, weak: /\bdeposits?\b|\bloans?\b/i },
-  { label: 'Insurance', strong: /\b(?:insurers?|reinsurance|underwriting|insurance (?:broker(?:age|s)?|compan(?:y|ies)|carriers?|plans?|products?|services?|industry)|health insurance)\b/i, weak: /\bpolicyholders?\b/i },
-  { label: 'Financial Services', strong: /\b(?:fintech|payments?|payment processing|corporate cards?|expense management|spend management|asset management|wealth management|capital markets|investment banks?|investment banking|private equity|venture capital|hedge funds?|trading firms?|financial infrastructure|financial services|brokerages?)\b/i },
-  { label: 'Healthcare', strong: /\b(?:hospitals?|healthcare|health care|clinics?|medical cent(?:er|re)s?|health systems?|senior care|home care|telehealth|patient care|nursing|behavioral health|mental health|psychiatry)\b/i },
-  { label: 'Pharmaceuticals & Biotech', strong: /\b(?:pharmaceuticals?|pharma|biotech(?:nology)?|drug discovery|clinical[- ]stage|therapeutics)\b/i },
+  { label: 'Artificial Intelligence', strong: /\b(?:artificial intelligence|generative ai|ai[- ]native|ai agents?|revenue agent platform|agent intelligence|foundation models?|large language models?|llms?|frontier ai|frontier lab|gpu cloud|neocloud|ai infrastructure|physical ai|machine learning platforms?|autonomous ai|ai operations cloud|multimodal ai|ai training|ai inference|train and scale ai|ai operating system|ai coding agents?|intelligent systems company)\b/i },
+  { label: 'Banking', strong: /(?<!\b(?:food|blood|power|river|west|data|word|test)\s+)\b(?:banks?|banking|neobanks?|credit unions?)\b/i, weak: /\bdeposits?\b|\bloans?\b/i },
+  { label: 'Insurance', strong: /\b(?:insurers?|reinsurance|underwriting|insurtech|insurance (?:broker(?:age|s)?|compan(?:y|ies)|carriers?|plans?|products?|services?|industry|platform|provider)|health insurance (?:compan(?:y|ies)|carriers?|plans?|providers?))\b/i, weak: /\bpolicyholders?\b/i },
+  { label: 'Financial Services', strong: /\b(?:fintech|financial technology|financial data|financial,?\s+software|payment processing|payments? platforms?|payment infrastructure|payment orchestration|payment services?|payment solutions?|payment gateways?|credit infrastructure|corporate cards?|expense management|spend management|asset management|wealth management|capital markets|investment banks?|investment banking|private equity|venture capital|hedge funds?|trading firms?|quantitative trading|proprietary trading|alternative investment|sovereign wealth funds?|registered investment advis(?:er|or)s?|digital assets?|financial infrastructure|financial services|(?<!freight\s+)brokerages?|stocks?,?\s+etfs?|equity and index options|payroll)\b/i, weak: /\bpayments?\b|\blending\b|\bfinancing\b/i },
+  { label: 'Healthcare', strong: /\b(?:hospitals?|healthcare|health care|healthtech|health tech|clinics?|medical cent(?:er|re)s?|health systems?|senior care|memory care|home care|telehealth|patient care|nursing|behavioral health|mental health|psychiatry|dental|medical front office|electronic health records?|ehr|practice management|sleep tracker|medically tailored|health plans?|care delivery|clinical research)\b/i },
+  { label: 'Pharmaceuticals & Biotech', strong: /\b(?:pharmaceuticals?|pharma|biopharma|biotech(?:nology)?|drug discovery|clinical[- ]stage|therapeutics|genomics|oncology|sequencing infrastructure|modern biology|life sciences|biomedical)\b/i },
   { label: 'Medical Devices', strong: /\b(?:medical devices?|diagnostics|surgical|implants?)\b/i },
-  { label: 'Software', strong: /\b(?:software compan(?:y|ies)|software platforms?|saas|cloud platforms?|developer platforms?|work management platforms?|data platforms?|analytics platforms?|design platforms?|software)\b/i },
-  { label: 'Cybersecurity', strong: /\b(?:cybersecurity|cyber security|security platforms?|threat detection|zero trust|endpoint security|identity management|identity platform|single sign-on)\b/i },
-  { label: 'Semiconductors', strong: /\b(?:semiconductors?|chipmakers?|chip design|integrated circuits|microprocessors?)\b/i },
-  { label: 'Aerospace & Defense', strong: /\b(?:aerospace|defense|defence|spacecraft|satellites?|missiles?|national security)\b/i },
+  { label: 'Cybersecurity', strong: /\b(?:cybersecurity|cyber security|security platforms?|threat detection|threat intelligence|zero[- ]trust|endpoint security|identity management|identity platform|identity verification|fraud prevention|single sign-on|ssl certificate|public key infrastructure|trust infrastructure|infosec|password manager|protect passwords)\b/i },
+  { label: 'Semiconductors', strong: /\b(?:semiconductors?|chipmakers?|chip design|integrated circuits|microprocessors?|silicon photonics|fpga|asic)\b/i },
+  { label: 'Aerospace & Defense', strong: /\b(?:aerospace|defense (?:contractor|compan(?:y|ies)|technology|systems?|industry|sector)|national defense|defence|spacecraft|space exploration|lunar|satellites?|missiles?|national security|battlespace|precision strike|aviation|avionics)\b/i },
   { label: 'Automotive', strong: /\b(?:automotive|automakers?|carmakers?|vehicle manufacturers?|commercial vehicles?|electric vehicles?|automobiles?)\b/i },
   { label: 'Manufacturing', strong: /\b(?:manufacturers?|manufacturing|industrial groups?|machinery|factor(?:y|ies)|precision engineering|fabrication)\b/i },
-  { label: 'Energy & Utilities', strong: /\b(?:energy compan(?:y|ies)|utilities|utility|oil and gas|renewable energy|solar|wind power|electric grid|nuclear power|power generation)\b/i },
+  { label: 'Energy & Utilities', strong: /\b(?:energy compan(?:y|ies)|energy solutions?|energy storage|integrated energy|electric utilities|water utilities|energy utilities|public utilities|utility compan(?:y|ies)|oil and gas|renewable energy|clean energy|solar|wind power|wind turbines?|electric grid|nuclear power|power generation|co2 emissions|decarbonization|battery storage|ev charging|electric charging station)\b/i },
   { label: 'Chemicals & Materials', strong: /\b(?:chemicals?|specialty materials|advanced materials|polymers?)\b/i },
-  { label: 'Telecommunications', strong: /\b(?:telecom|telecommunications|wireless carriers?|broadband|mobile networks?)\b/i },
-  { label: 'Retail & E-commerce', strong: /\b(?:retailers?|retail chains?|e-commerce|ecommerce|online marketplaces?|grocery chains?|supermarkets?|department stores?)\b/i },
-  { label: 'Consumer Goods', strong: /\b(?:consumer goods|consumer products|apparel|footwear|cosmetics|food and beverage)\b/i },
-  { label: 'Media & Entertainment', strong: /\b(?:media compan(?:y|ies)|entertainment|film studios?|television networks?|streaming services?|video games?|gaming compan(?:y|ies))\b/i },
+  { label: 'Telecommunications', strong: /\b(?:telecom|telecommunications|wireless carriers?|broadband|mobile networks?|communications (?:company|platform|infrastructure|services?))\b/i },
+  { label: 'Software', strong: /\b(?:software compan(?:y|ies)|software platforms?|saas|cloud platforms?|cloud provider|cloud infrastructure|developer platforms?|developer tools?|work management platforms?|data platforms?|analytics platforms?|design platforms?|compiler|it operations|data centers?|transactional database|operating system|software)\b/i },
+  { label: 'Retail & E-commerce', strong: /\b(?:retailers?|retail chains?|e-commerce|ecommerce|online marketplaces?|grocery chains?|supermarkets?|department stores?|designer rental|pre-loved fashion|ticket resale)\b/i },
+  { label: 'Consumer Goods', strong: /\b(?:consumer goods|consumer products|apparel|footwear|cosmetics|skincare|food and beverage|specialty food|home comfort)\b/i },
+  { label: 'Media & Entertainment', strong: /\b(?:media compan(?:y|ies)|entertainment|film studios?|television networks?|streaming services?|video games?|gaming compan(?:y|ies)|gaming studio|professional (?:baseball|basketball|football|hockey|soccer) league|sports league|primary ticket outlet)\b/i },
   { label: 'Education', strong: /\b(?:universit(?:y|ies)|colleges?|school districts?|charter schools?|edtech|education technology|online learning)\b/i },
   { label: 'Professional Services', strong: /\b(?:consulting firms?|consultanc(?:y|ies)|advisory firms?|professional services|accounting firms?|audit firms?|systems integrators?|it services)\b/i },
   { label: 'Legal Services', strong: /\b(?:law firms?|legal services|attorneys at law)\b/i },
-  { label: 'Real Estate & Construction', strong: /\b(?:real estate|property developers?|construction compan(?:y|ies)|homebuilders?|commercial real estate)\b/i },
-  { label: 'Transportation & Logistics', strong: /\b(?:logistics|freight|shipping compan(?:y|ies)|couriers?|airlines?|railroads?|trucking|delivery (?:compan(?:y|ies)|services?))\b/i, weak: /\bsupply chain\b/i },
+  { label: 'Real Estate & Construction', strong: /\b(?:real estate|property management|property developers?|construction compan(?:y|ies)|construction industry|industrial construction|general contractors?|homebuilders?|commercial real estate|proptech|residential (?:housing|communities|properties)|housing (?:company|operator)|flex-living|affordable housing|multifamily|architecture firms?|civil engineering|structural engineering|landscape architecture|building engineering|home building|drywall)\b/i },
+  { label: 'Transportation & Logistics', strong: /\b(?:logistics (?:compan(?:y|ies)|provider|platform|software|services?|solutions?)|third-party logistics|\b3pl\b|freight|shipping compan(?:y|ies)|couriers?|airlines?|railroads?|trucking|delivery (?:compan(?:y|ies)|services?)|maritime|cargo|conveying|palletizing|transportation (?:consulting|engineering|planning|services?))\b/i, weak: /\bsupply chain\b/i },
   { label: 'Hospitality & Travel', strong: /\b(?:hotels?|hospitality|restaurant chains?|travel compan(?:y|ies)|tourism)\b/i },
   { label: 'Nonprofit', strong: /\b(?:nonprofits?|non-profits?|charities|charity|ngos?|501\(c\)\(3\))\b/i },
   { label: 'Government', strong: /\b(?:government agenc(?:y|ies)|federal agenc(?:y|ies)|public sector|municipal)\b/i },
@@ -355,7 +359,7 @@ export function inferIndustries(text: string): IndustryLabel[] {
   if (!text) return [];
   const scored = INDUSTRY_RULES.map((rule) => {
     const strongHits = countRealHits(text, rule.strong);
-    const weakHits = rule.weak ? (text.match(new RegExp(rule.weak.source, 'gi'))?.length ?? 0) : 0;
+    const weakHits = rule.weak ? countRealHits(text, rule.weak, 1) : 0;
     return { label: rule.label, score: Math.min(strongHits, 2) * 3 + Math.min(weakHits, 1) };
   })
     .filter((item) => item.score >= 3)
@@ -369,16 +373,16 @@ export function inferIndustries(text: string): IndustryLabel[] {
   return labels.slice(0, 2);
 }
 
-/** 「largest network of banks」「for hospitals」说的是客户行业，不是自己的行业。 */
-const SERVED_CONTEXT = /\b(?:serving|serves|served|customers?|clients?|partners?|network of|used by|trusted by)\b/i;
+/** 「largest network of banks」「covered by insurance」「helps nonprofits」说的是客户行业或福利，不是自己的行业。 */
+const SERVED_CONTEXT = /\b(?:serving|serves|served|helps?|helping|customers?|clients?|partners?|network of|used by|trusted by|covered by|accepted by|benefits include|401\(k\))\b/i;
 
-function countRealHits(text: string, re: RegExp): number {
+function countRealHits(text: string, re: RegExp, maxHits = 2): number {
   let hits = 0;
   for (const match of text.matchAll(new RegExp(re.source, 'gi'))) {
-    const prefix = text.slice(Math.max(0, (match.index ?? 0) - 40), match.index ?? 0);
+    const prefix = text.slice(Math.max(0, (match.index ?? 0) - 45), match.index ?? 0);
     if (SERVED_CONTEXT.test(prefix)) continue;
     hits += 1;
-    if (hits >= 2) break;
+    if (hits >= maxHits) break;
   }
   return hits;
 }

@@ -97,6 +97,68 @@ assert.deepEqual(
 // 配送服务算物流
 assert.deepEqual(inferIndustries('Zipline runs the largest drone delivery service in the world.'), ['Transportation & Logistics']);
 
+// Stage U8-9 回归：禁止把 AI / Cloud / Fintech / Space / Biotech / Security 公司的
+// "infrastructure" / "shipping" / "payments" / "construction" 误判成地产或物流
+assert.deepEqual(
+  inferIndustries('Nooks is the Revenue Agent Platform where human sellers and AI agents work together to drive pipeline and win more deals. Sellers and agents operate within a single platform, sharing account context and infrastructure across the entire revenue lifecycle.'),
+  ['Artificial Intelligence'],
+);
+assert.deepEqual(
+  inferIndustries('LangChain is the platform companies use to own their agent intelligence, from open source frameworks to production infrastructure.'),
+  ['Artificial Intelligence'],
+);
+const tensorwaveInd = inferIndustries('TensorWave is an AMD-exclusive GPU cloud provider, a neocloud delivering AI training and inference infrastructure.');
+assert.equal(tensorwaveInd[0], 'Artificial Intelligence');
+assert.equal(tensorwaveInd.includes('Real Estate & Construction'), false);
+assert.deepEqual(
+  inferIndustries('Intuitive Machines, Inc. is an American space exploration company headquartered in Houston, Texas. Today the company offers lunar surface access and infrastructure-as-a-service.'),
+  ['Aerospace & Defense'],
+);
+assert.deepEqual(
+  inferIndustries('Plasmidsaurus is the sequencing infrastructure for modern biology.'),
+  ['Pharmaceuticals & Biotech'],
+);
+assert.deepEqual(
+  inferIndustries('Keyfactor is the leader in trust infrastructure for enterprise identity verification.'),
+  ['Cybersecurity'],
+);
+const nexhealthInd = inferIndustries('NexHealth is the operating system for the dental and medical front office. Scheduling, Forms, Communications, Payments, Verification and Insights, synced to the practice management system or EHR.');
+assert.equal(nexhealthInd[0], 'Healthcare');
+assert.equal(nexhealthInd.includes('Financial Services'), false);
+assert.deepEqual(
+  inferIndustries('Major League Baseball (MLB) is a professional baseball league in North America composed of 30 teams.'),
+  ['Media & Entertainment'],
+);
+assert.deepEqual(
+  inferIndustries('AEVEX designs and delivers autonomous precision strike systems to dominate the modern battlespace.'),
+  ['Aerospace & Defense'],
+);
+// 裸 shipping / construction / infrastructure / health insurance 不得触发错误行业
+assert.deepEqual(
+  inferIndustries('We move fast, shipping features every day with comprehensive benefits include health insurance and 401(k).'),
+  [],
+);
+assert.deepEqual(
+  inferIndustries('Food bank supporting local families across the community.'),
+  [],
+);
+assert.equal(
+  inferIndustries('FactSet Research Systems Inc., trading as FactSet, is an American financial data and software company.')[0],
+  'Financial Services',
+);
+assert.equal(
+  inferIndustries('Logistics software and freight brokerage company based in Chicago.')[0],
+  'Transportation & Logistics',
+);
+assert.equal(
+  inferIndustries('Train and scale AI on NVIDIA GPUs. Launch on-demand instances or reserve a cluster.')[0],
+  'Artificial Intelligence',
+);
+assert.equal(
+  inferIndustries('Cresta is the AI operating system for customer experience, where human and AI agents work together.')[0],
+  'Artificial Intelligence',
+);
+
 // meta description 以 "About X |" 开头时去掉标题前缀
 assert.equal(cleanDescription('About Canonical |The publisher of Ubuntu and open source security.').value, 'The publisher of Ubuntu and open source security.');
 assert.equal(cleanDescription('About us | We build robots for warehouses.').value, 'We build robots for warehouses.');

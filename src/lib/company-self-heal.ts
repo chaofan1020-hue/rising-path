@@ -20,6 +20,7 @@ import {
   toCommonsLogoUrl,
 } from '@/lib/company-enrichment-worker';
 import { classifyCompanyQualityTier, isMarqueeSTierBrand } from '@/lib/company-quality-tier';
+import { inferIndustries } from '@/lib/company-profile';
 import { isKnownAggregatorOrSpamCompany } from '@/lib/job-aggregator-filter';
 import { inspectImage, safeSlug } from '@/lib/logo-candidates';
 import { writeOpsStatusFile } from '@/lib/job-takedown-reconciler';
@@ -136,27 +137,6 @@ const ISO2_TO_COUNTRY: Readonly<Record<string, string>> = {
   IL: 'Israel',
 };
 
-const INDUSTRY_RULES: ReadonlyArray<[RegExp, string]> = [
-  [/\b(?:cybersecurity|endpoint security|cloud security|threat intelligence|zero[- ]trust|infosec)\b/i, 'Cybersecurity'],
-  [/\b(?:semiconductor|microchip|silicon photonics|wafer|chipmaker|fpga|asic|integrated circuit)\b/i, 'Semiconductors'],
-  [/\b(?:biotech|biotechnology|biopharma|pharmaceutical|therapeutics|clinical trial|life sciences|genomics|oncology)\b/i, 'Biotechnology & Pharma'],
-  [/\b(?:medtech|medical device|diagnostics|digital health|healthcare technology|healthtech|hospital system|health plan)\b/i, 'Healthcare'],
-  [/\b(?:fintech|payments? platform|neobank|digital banking|wealth management|investment bank|asset management|private equity|venture capital|hedge fund|capital markets|financial services|insurtech|insurance)\b/i, 'Financial Services'],
-  [/\b(?:artificial intelligence|generative ai|machine learning platform|foundation model|autonomous driving|robotics|humanoid)\b/i, 'Artificial Intelligence & Robotics'],
-  [/\b(?:aerospace|defense|defence|satellite|spacecraft|aviation|avionics)\b/i, 'Aerospace & Defense'],
-  [/\b(?:automotive|electric vehicle|ev manufacturer|mobility platform|powertrain)\b/i, 'Automotive & Mobility'],
-  [/\b(?:renewable energy|clean energy|solar|wind power|battery storage|energy transition|oil and gas|utilities|grid)\b/i, 'Energy & Sustainability'],
-  [/\b(?:management consulting|strategy consulting|advisory firm|audit and assurance|professional services)\b/i, 'Consulting & Professional Services'],
-  [/\b(?:law firm|legal services|attorneys|solicitors|barristers)\b/i, 'Legal Services'],
-  [/\b(?:e-commerce|ecommerce|online marketplace|retailer|consumer goods|fmcg|apparel|fashion house|luxury brand)\b/i, 'Retail & Consumer'],
-  [/\b(?:telecommunications|telecom|wireless network|5g network|broadband|fiber network)\b/i, 'Telecommunications'],
-  [/\b(?:logistics|supply chain|freight|shipping|aviation cargo|maritime)\b/i, 'Logistics & Supply Chain'],
-  [/\b(?:real estate|property management|commercial real estate|proptech|construction|civil engineering)\b/i, 'Real Estate & Construction'],
-  [/\b(?:video game|gaming studio|interactive entertainment|streaming media|publishing|advertising agency|adtech)\b/i, 'Media & Gaming'],
-  [/\b(?:saas|cloud infrastructure|enterprise software|developer tools|devops|data platform|analytics platform|software company)\b/i, 'Enterprise Software & Cloud'],
-  [/\b(?:industrial automation|manufacturing|robotics manufacturing|chemicals|materials science|mining)\b/i, 'Industrial & Manufacturing'],
-];
-
 export function normalizeCountryLabel(raw: string | null | undefined): string | null {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -168,7 +148,16 @@ export function normalizeCountryLabel(raw: string | null | undefined): string | 
   return null;
 }
 
-export function extractCompanyMetaFromOfficialText(text: string | null | undefined): CompanyOfficialMeta {
+/**
+ * Extract structured company metadata from an official company-level self-description.
+ * Industry classification strictly delegates to precision-first `inferIndustries()`
+ * (single source of truth in `company-profile.ts`); never pass raw JD role postings
+ * into industry inference.
+ */
+export function extractCompanyMetaFromOfficialText(
+  text: string | null | undefined,
+  options: { allowIndustry?: boolean } = {},
+): CompanyOfficialMeta {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (clean.length < 40) return {};
   const sample = clean.slice(0, 3500);
@@ -192,11 +181,10 @@ export function extractCompanyMetaFromOfficialText(text: string | null | undefin
     }
   }
 
-  const introWindow = sample.slice(0, 1600);
-  for (const [re, industry] of INDUSTRY_RULES) {
-    if (re.test(introWindow)) {
-      out.industry = industry;
-      break;
+  if (options.allowIndustry !== false) {
+    const inferred = inferIndustries(sample.slice(0, 1200));
+    if (inferred.length > 0) {
+      out.industry = inferred[0];
     }
   }
 
@@ -239,6 +227,12 @@ export function extractCompanyMetaFromHtml(html: string | null | undefined, doma
       for (const org of nodes) {
         if (!out.description && typeof org.description === 'string' && org.description.trim().length >= 40) {
           out.description = org.description.trim().slice(0, 600);
+        }
+        if (!out.industry && typeof org.industry === 'string') {
+          const ind = org.industry.replace(/\s+/g, ' ').trim();
+          if (ind.length >= 2 && ind.length <= 48 && !/^https?:\/\//i.test(ind)) {
+            out.industry = ind;
+          }
         }
         if (!out.logoUrl) {
           const rawLogo = typeof org.logo === 'string'
@@ -720,21 +714,28 @@ export async function runWeeklyCompanySelfHeal(
       }
     }
 
+    // Industry MUST only be inferred from verified company-level bio or official JSON-LD —
+    // NEVER from raw JD role postings (which mention "shipping features", "cloud security",
+    // "health insurance", "supply chain leader", etc. and cause severe misclassifications).
+    const officialBioText = [company.description || '', htmlMeta?.description || '']
+      .filter(Boolean)
+      .join('\n');
+    const bioMeta = extractCompanyMetaFromOfficialText(officialBioText, { allowIndustry: true });
+
     const combinedJdText = samples
       .map((s) => (s.description || '').slice(0, 1500))
       .filter(Boolean)
       .join('\n');
-    const textMeta = extractCompanyMetaFromOfficialText(
-      [company.description || '', htmlMeta?.description || '', combinedJdText].join('\n'),
-    );
+    const jdFallbackMeta = extractCompanyMetaFromOfficialText(combinedJdText, { allowIndustry: false });
 
-    if (needInd && textMeta.industry) {
-      patch.industry = textMeta.industry;
-      company.industry = textMeta.industry;
+    const resolvedIndustry = htmlMeta?.industry || bioMeta.industry;
+    if (needInd && resolvedIndustry) {
+      patch.industry = resolvedIndustry;
+      company.industry = resolvedIndustry;
       industriesFilled += 1;
     }
     if (needHq) {
-      const hq = htmlMeta?.hqCountry || textMeta.hqCountry;
+      const hq = htmlMeta?.hqCountry || bioMeta.hqCountry || jdFallbackMeta.hqCountry;
       if (hq) {
         patch.hq_country = hq;
         company.hq_country = hq;
@@ -742,7 +743,7 @@ export async function runWeeklyCompanySelfHeal(
       }
     }
     if (needEmp) {
-      const emp = wd?.employees || htmlMeta?.employees || textMeta.employees;
+      const emp = wd?.employees || htmlMeta?.employees || bioMeta.employees || jdFallbackMeta.employees;
       if (emp) {
         patch.employees = emp;
         company.employees = emp;

@@ -129,9 +129,14 @@ export function textOrNull(value: string | null | undefined): string | null {
  */
 const GENERIC_DESCRIPTION = /^(?:[a-z]{2}|american|british|german|french|dutch|swiss|japanese|chinese|indian|canadian|australian|spanish|italian|swedish|norwegian|danish|finnish|irish|israeli|singaporean|korean|brazilian|mexican)?\s*(?:company|business|enterprise|corporation|firm|organization|organisation)$/i;
 
+/** 常见维基百科同名消歧误配词条（非企业实体：陨石坑、水坝、虚构角色、学科概念、导弹、灯塔、已倒闭历史实体等）。 */
+const NON_COMPANY_WIKI_DESCRIPTION =
+  /(?:\bis a (?:crater on|gravity dam|fictional (?:character|antihero|superhero|villain)|mythological|species of|genus of|village in|town in|municipality in|river in|mountain in|constellation|asteroid|album by|song by|film directed|television series|novel by|comic book|convention center|concrete based building material|group of developmental disabilities|short-range air-to-air missile|tower,\s*building|prep basketball program)\b|\bexisted from \d{4} to \d{4}\b|^former\b.{0,100}\(\d{4}[–-]\d{4}\)|^in (?:computing|mathematics|physics|chemistry|biology|linguistics|music|law|economics|art history),)/i;
+
 export function isUsableCompanyDescription(value: string | null | undefined, minLength = 20): boolean {
   const text = textOrNull(value);
   if (!text || text.length < minLength) return false;
+  if (NON_COMPANY_WIKI_DESCRIPTION.test(text)) return false;
   return !GENERIC_DESCRIPTION.test(text);
 }
 

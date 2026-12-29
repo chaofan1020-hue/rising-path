@@ -119,6 +119,30 @@ eq(
 );
 eq(
   extractCompanyBioFromJd(
+    '<p>About Us</p><p>Are you an experienced Supply Chain leader passionate about driving operational excellence at Takeda?</p>',
+    'Takeda',
+  ),
+  null,
+  'Rejects Are-you-an-experienced JD pitch (U8-9)',
+);
+eq(
+  extractCompanyBioFromJd(
+    '<p>About Us</p><p>We’re looking for a Staff Data Engineer who can own problems end to end and work across the full data stack.</p>',
+    'DriveWealth',
+  ),
+  null,
+  'Rejects We-are-looking-for JD pitch with curly apostrophe (U8-9)',
+);
+eq(
+  extractCompanyBioFromJd(
+    '<p>About Us</p><p>Reporting to the Director of Contracts, this position supports day-to-day government contract operations.</p>',
+    'Raft',
+  ),
+  null,
+  'Rejects Reporting-to-the JD role description (U8-9)',
+);
+eq(
+  extractCompanyBioFromJd(
     '<p>About Us</p><p>What would you build if you had the freedom to set your own schedule without a ceiling?</p>',
     'The N2 Company',
   ),

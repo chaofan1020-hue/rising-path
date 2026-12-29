@@ -328,6 +328,21 @@ async function main() {
     assert.equal(jdMeta.hqCountry, 'United Kingdom');
     assert.equal(jdMeta.employees, 3400);
 
+    // U8-9 regression: allowIndustry=false must never extract industry from raw JD text,
+    // and AI/software bios containing "infrastructure" or "shipping" must not misclassify.
+    const rawJdOnly = extractCompanyMetaFromOfficialText(
+      'We are headquartered in Austin, Texas with over 500 employees. You will be shipping production code, managing cloud security, and building supply chain tools. Benefits include health insurance.',
+      { allowIndustry: false },
+    );
+    assert.equal(rawJdOnly.industry, undefined);
+    assert.equal(rawJdOnly.hqCountry, 'United States');
+    assert.equal(rawJdOnly.employees, 500);
+
+    const nooksMeta = extractCompanyMetaFromOfficialText(
+      'Nooks is the Revenue Agent Platform where human sellers and AI agents work together, sharing account context and infrastructure across the revenue lifecycle.',
+    );
+    assert.equal(nooksMeta.industry, 'Artificial Intelligence');
+
     assert.equal(normalizeCountryLabel('SG'), 'Singapore');
     assert.equal(normalizeCountryLabel('Zurich, Switzerland'), 'Switzerland');
   });
