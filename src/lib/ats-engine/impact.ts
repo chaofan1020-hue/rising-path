@@ -9,13 +9,14 @@ import type { ResumeEntry } from './corpus';
 // A number only counts as evidence when it carries a unit or counts real things. "PostgreSQL 16"
 // is a version, not a result — treating any digit as quantification is how resume advice turns
 // into flattery.
-const METRIC_COUNT_UNIT = '(?:users?|customers?|clients?|students?|documents?|requests?|records?|tests?|hours?|days?|weeks?|months?|teams?|engineers?|interns?|people|persons?|members?|developers?|tickets?|endpoints?|services?|apis?|microservices?|pipelines?|models?|tables?|queries|jobs?|tasks?|submissions?|listings?|events?|nodes?|servers?|clusters?|projects?|modules?|deployments?|orders?|transactions?|accounts?|campaigns?)\\b';
-const METRIC_DIRECT_UNIT = `(?:%|％|k\\b|m\\b|b\\b|x\\b|倍|万|亿|人|项|个|条|次|ms\\b|s\\b|sec(?:onds?)?\\b|min(?:utes?)?\\b|hrs?\\b|gb\\b|mb\\b|tb\\b|qps\\b|rps\\b|rpm\\b|${METRIC_COUNT_UNIT})`;
+const METRIC_COUNT_UNIT = '(?:users?|customers?|clients?|students?|documents?|requests?|records?|tests?|hours?|days?|weeks?|months?|years?|teams?|engineers?|interns?|people|persons?|members?|developers?|tickets?|endpoints?|services?|apis?|microservices?|pipelines?|models?|tables?|queries|jobs?|tasks?|submissions?|listings?|events?|nodes?|servers?|clusters?|projects?|modules?|deployments?|orders?|transactions?|accounts?|campaigns?|reports?|dashboards?|features?|components?|bugs?|issues?|papers?|datasets?|experiments?|metrics?|regions?|countries|markets?|partners?|vendors?|channels?|slides?|pages?)\\b';
+const METRIC_DIRECT_UNIT = `(?:%|％|k\\b|m\\b|b\\b|x\\b|倍|万|亿|人|项|个|条|次|笔|单|家|份|篇|套|名|ms\\b|s\\b|sec(?:onds?)?\\b|min(?:utes?)?\\b|hrs?\\b|gb\\b|mb\\b|tb\\b|qps\\b|rps\\b|rpm\\b|${METRIC_COUNT_UNIT})`;
 const METRIC = new RegExp(
   `(?:\\d[\\d.,]*\\+?\\s*-?\\s*${METRIC_DIRECT_UNIT})`
   + `|(?:\\d[\\d.,]*\\+?\\s+(?:[a-z-]+\\s+){1,3}${METRIC_COUNT_UNIT})`
-  + `|(?:\\d[\\d.,]*\\+?\\s+(?:[a-z-]+\\s+){0,4}per\\s+(?:second|minute|hour|day|week|month)\\b)`
-  + `|\\$\\s*\\d|\\d+\\s*(?:元|美元)`,
+  + `|(?:\\d[\\d.,]*\\+?\\s+(?:[a-z-]+\\s+){0,4}per\\s+(?:second|minute|hour|day|week|month|year)\\b)`
+  + `|(?:[$€£¥]\\s*\\d|\\d+\\s*(?:元|美元|万元|亿元|USD|EUR|GBP|CAD|SGD|HKD|AUD|RMB|CNY)\\b)`
+  + `|(?:\\btop\\s+\\d+(?:\\.\\d+)?%)`,
   'i',
 );
 
@@ -26,7 +27,7 @@ const WEAK_OPENERS = [
 
 const VAGUE = /\b(?:various|several|many|numerous|multiple|some|a\s+lot\s+of|significantly|substantially|greatly)\b|多个|若干|各种|很多|大量|显著|有效/;
 const VAGUE_BUT_QUANTIFIED_ALLOWED = /\d/;
-const STRONG_OPENERS = /^(?:(?:built|designed|developed|implemented|led|launched|shipped|reduced|increased|improved|optimized|migrated|automated|scaled|architected|delivered|owned|drove|cut|raised|accelerated|streamlined|rewrote|replaced|introduced|negotiated|mentored|trained|deployed|refactored|tuned|benchmarked|fine-tuned|pretrained|pre-trained|evaluated|modeled|profiled|engineered|spearheaded|established|consolidated|orchestrated)\b|(?:主导|设计|构建|搭建|开发|实现|重构|优化|提升|降低|缩短|缩减|落地|交付|推进|攻克|独立开发|独立完成|独立负责|自动化|迁移|部署|训练|微调|研发|打造|建立|制定|统筹|推动|突破))/i;
+const STRONG_OPENERS = /^(?:(?:built|designed|developed|implemented|led|launched|shipped|reduced|increased|improved|optimized|migrated|automated|scaled|architected|delivered|owned|drove|cut|raised|accelerated|streamlined|rewrote|replaced|introduced|negotiated|mentored|trained|deployed|refactored|tuned|benchmarked|fine-tuned|pretrained|pre-trained|evaluated|modeled|profiled|engineered|spearheaded|established|consolidated|orchestrated|analyzed|authored|collaborated|compiled|conducted|configured|coordinated|crafted|created|debugged|directed|drafted|enabled|enhanced|executed|expanded|expedited|facilitated|forecasted|formulated|generated|identified|initiated|integrated|investigated|maintained|managed|mapped|modernized|monitored|navigated|organized|partnered|pioneered|planned|prepared|presented|prioritized|produced|programmed|published|quantified|reconciled|redesigned|remediated|researched|resolved|restructured|revamped|reviewed|secured|selected|shaped|simplified|solved|standardized|strengthened|structured|supervised|supported|synthesized|tested|tracked|transformed|troubleshot|unified|upgraded|validated|verified|visualized)\b|(?:主导|设计|构建|搭建|开发|实现|重构|优化|提升|降低|缩短|缩减|落地|交付|推进|攻克|独立开发|独立完成|独立负责|自动化|迁移|部署|训练|微调|研发|打造|建立|制定|统筹|推动|突破|撰写|分析|策划|运营|完成|执行|验证|测试|调研|梳理|升级|整合|规划|管理|发起|创建|编写|调试|排查|监控|维护|评估|预测|建模|提炼|赋能|保障))/i;
 
 const MAX_ISSUES = 12;
 const TOO_LONG_CHARS = 240;

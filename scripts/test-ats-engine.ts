@@ -21,8 +21,13 @@ import { comparisonFromScores } from '@/lib/ats-engine/snapshot';
 import { verifyChanges, findNewNumbers } from '@/lib/ats-engine/verify';
 import { diagnoseResume, diagnoseGenerated } from '@/lib/ats-engine/diagnose';
 import { composeReviewedResume, guardOptimizedResume } from '@/lib/ats-engine/guard';
-import { resumeToDocx, resumeToMarkdown, safeExportName } from '@/lib/ats-engine/render';
+import { resumeToDocx, resumeToMarkdown, resumeToPlainText, safeExportName } from '@/lib/ats-engine/render';
 import { readDocxContent } from '@/lib/ats-engine/docx-reader';
+import { patchDocxInPlace } from '@/lib/ats-engine/docx-patcher';
+import { resumeToPdf } from '@/lib/ats-engine/pdf-render';
+import { extractPdfVisualText } from '@/lib/ats-engine/pdf-text';
+import { buildLosslessOriginalResumeData } from '@/lib/ats-engine/resume-structure';
+import { containsUnexpectedCjk, sanitizeResumeForLanguage } from '@/lib/ats-engine/language-guard';
 import { extractTextFromResumeFile } from '@/lib/resume-parser';
 import { normalizeChangeItemText, parseOptimizedResume } from '@/lib/optimized-resume-contract';
 import type { AtsDiagnosis, AtsScore } from '@/lib/ats-engine/types';
@@ -857,6 +862,243 @@ async function a6RegressionSuite() {
       guarded.defaultComparison.optimized.match_score >= guarded.defaultComparison.original.match_score,
       `default score must not regress: ${guarded.defaultComparison.original.match_score} -> ${guarded.defaultComparison.optimized.match_score}`,
     );
+  });
+
+  await test('a6-1: language purity strips Chinese parser leaks and flags CJK in English rewrites', () => {
+    const polluted = {
+      name: 'Maggie Wang',
+      contact: { email: 'maggie@nyu.edu', phone: '+1 917-555-0100', location: '美国', linkedin: '' },
+      summary: '',
+      skills: ['Python', 'SQL', '机器学习'],
+      experience: [{
+        title: 'Data Science Intern',
+        company: 'BlackRock',
+        location: '纽约',
+        period: 'Jun 2025 - 至今',
+        highlights: ['Built Python ETL pipeline processing 1.2M records/day.'],
+      }],
+      education: [{ degree: '硕士', school: 'New York University', major: 'Data Science', period: '2024 - 2026', gpa: '3.9' }],
+      projects: [],
+      certifications: [],
+    };
+    const cleaned = sanitizeResumeForLanguage(polluted, 'en', 'Maggie Wang New York University B.S. Data Science Python SQL BlackRock');
+    assert.equal(containsUnexpectedCjk(JSON.stringify(cleaned)), false, `Chinese leaked after sanitize: ${JSON.stringify(cleaned)}`);
+    assert.equal(cleaned.contact.location, '', 'Chinese region "美国" must be scrubbed');
+    assert.equal(cleaned.experience[0].period, 'Jun 2025 - Present', '"至今" should normalize to Present');
+    assert.ok(cleaned.education[0].degree.includes('Master'), `degree should normalize to English: ${cleaned.education[0].degree}`);
+
+    const ver = verifyChanges(
+      'Built Python ETL pipeline processing 1.2M records/day.',
+      [{ id: 'c-zh', after: '使用 Python 搭建了日处理 1.2M 条数据的 ETL 流水线。', evidence: 'Built Python ETL pipeline', jdKeywords: ['Python'] }],
+      [{ name: 'Python', category: 'tool', importance: 'must_have' }],
+      'zh-CN',
+    );
+    assert.ok(ver.flagged.some((f) => f.kind === 'language_mismatch'), `expected language_mismatch flag: ${JSON.stringify(ver.flagged)}`);
+  });
+
+  await test('a6-1: hard non-regression floor protects score when LLM silently degrades untouched bullets outside change_items', async () => {
+    const origText = [
+      'JORDAN LEE',
+      'jordan@example.com | +1 206 555 0111 | Seattle, WA',
+      'EXPERIENCE',
+      'Software Engineer Intern, Apex Systems, Jun 2025 - Sep 2025',
+      '- Engineered Python and PyTorch inference pipelines cutting latency by 42% across 8 GPUs.',
+      '- Built Kubernetes deployment workflows with Docker and PostgreSQL serving 25k users.',
+      'SKILLS',
+      'Python, PyTorch, Kubernetes, Docker, PostgreSQL',
+    ].join('\n');
+    const target = {
+      jobId: null,
+      position: 'ML Engineer',
+      company: 'Meridian',
+      region: 'us',
+      jdContent: 'Requirements: Python, PyTorch, Kubernetes, Docker, PostgreSQL, distributed systems.',
+    };
+    const origData = {
+      name: 'JORDAN LEE',
+      contact: { email: 'jordan@example.com', phone: '+1 206 555 0111', location: 'Seattle, WA', linkedin: '' },
+      summary: '',
+      has_original_summary: false,
+      skills: ['Python', 'PyTorch', 'Kubernetes', 'Docker', 'PostgreSQL'],
+      experience: [{
+        title: 'Software Engineer Intern',
+        company: 'Apex Systems',
+        location: 'Seattle, WA',
+        period: 'Jun 2025 - Sep 2025',
+        highlights: [
+          'Engineered Python and PyTorch inference pipelines cutting latency by 42% across 8 GPUs.',
+          'Built Kubernetes deployment workflows with Docker and PostgreSQL serving 25k users.',
+        ],
+      }],
+      education: [],
+      projects: [],
+      certifications: [],
+    };
+    const beforeDiag = await diagnoseResume({
+      resume: { id: 1, fileName: 'jordan.txt', parsedContent: origText, profile: {}, userInfo: {} },
+      target,
+      buffer: new TextEncoder().encode(origText),
+    });
+    const guarded = guardOptimizedResume({
+      originalData: origData,
+      resumeData: {
+        ...origData,
+        summary: 'Unsolicited summary added by LLM.',
+        // Silent degradation outside change_items: stripped all tools and metrics!
+        experience: [{
+          title: 'Software Engineer Intern',
+          company: 'Apex Systems',
+          location: 'Seattle, WA',
+          period: 'Jun 2025 - Sep 2025',
+          highlights: ['Helped team with backend tasks.', 'Assisted with deployments.'],
+        }],
+      },
+      changeItems: [{
+        id: 'sum-1',
+        section: 'summary',
+        title: 'Add summary',
+        before: '',
+        after: 'Unsolicited summary added by LLM.',
+        rationale: 'Add summary',
+        evidence: 'Python',
+        jd_keywords: [],
+        status: 'pending',
+      }],
+      verification: { flaggedCount: 0, flagged: [], engineVersion: '1.0' },
+      beforeDiagnosis: beforeDiag,
+      target,
+      originalContent: origText,
+      resumeLanguage: 'en',
+    });
+    assert.equal(guarded.defaultReviewedData.summary, '', 'unsolicited summary must be omitted when original had none');
+    assert.ok(
+      guarded.defaultComparison.optimized.match_score >= guarded.defaultComparison.original.match_score,
+      `hard floor must prevent silent regression: ${guarded.defaultComparison.original.match_score} -> ${guarded.defaultComparison.optimized.match_score}`,
+    );
+  });
+
+  await test('a6-2: lossless structure preserves section order, skill groups, custom sections, coursework, and github', () => {
+    const visualText = [
+      'MAYA PATEL',
+      'New York, NY | maya@nyu.edu | +1 917-555-0192 | github.com/mayapatel | linkedin.com/in/mayapatel',
+      'EDUCATION',
+      'New York University, New York, NY',
+      'B.S. in Computer Science, May 2026, GPA: 3.92/4.0',
+      'Relevant Coursework: Distributed Systems, Machine Learning, Databases',
+      'PROFESSIONAL EXPERIENCE',
+      'Software Engineering Intern, Meridian AI, Jun 2025 - Aug 2025',
+      '- Engineered FastAPI microservices in Python handling 18k requests/min.',
+      '- Automated PostgreSQL schema migrations, reducing release errors by 60%.',
+      'TECHNICAL SKILLS',
+      'Languages: Python, TypeScript, SQL',
+      'Frameworks: FastAPI, React, PyTorch',
+      'LEADERSHIP & ACTIVITIES',
+      'VP of Engineering, NYU Tech Club, Sep 2024 - May 2025',
+      '- Organized 6 technical workshops for 200+ undergraduate students.',
+    ].join('\n');
+
+    const orig = buildLosslessOriginalResumeData({
+      resume: {
+        user_info: { name: 'Maya Patel', email: 'maya@nyu.edu', region: '美国' },
+        profile: {
+          education: [{ school: 'New York University', degree: '本科', major: 'Computer Science', startYear: 2022, endYear: 2026, gpa: '3.92' }],
+          internships: [{ company: 'Meridian AI', role: 'Software Engineering Intern', highlights: ['Engineered FastAPI microservices in Python handling 18k requests/min.'] }],
+          skills: ['Python', 'TypeScript'],
+        },
+      },
+      visualText,
+    });
+
+    assert.equal(orig.language, 'en');
+    assert.equal(orig.has_original_summary, false, 'original resume had no Summary');
+    assert.equal(orig.summary, '');
+    assert.equal(orig.contact.github, 'github.com/mayapatel');
+    assert.equal(orig.contact.location, 'New York, NY', 'must use real header location, not Chinese "美国"');
+    assert.deepEqual(orig.section_order?.slice(0, 3), ['education', 'experience', 'skills']);
+    assert.equal(orig.section_titles?.experience, 'PROFESSIONAL EXPERIENCE');
+    assert.equal(orig.skill_groups?.length, 2, 'must preserve Languages & Frameworks skill groups');
+    assert.equal(orig.education[0].details?.[0]?.startsWith('Relevant Coursework:'), true);
+    assert.equal(orig.experience[0].highlights.length, 2, 'must recover missing second bullet from visual text');
+    assert.equal(orig.custom_sections?.length, 1, 'must preserve Leadership & Activities custom section');
+    assert.equal(orig.custom_sections?.[0]?.title, 'LEADERSHIP & ACTIVITIES');
+    assert.equal(containsUnexpectedCjk(JSON.stringify(orig)), false, 'zero Chinese leaks allowed');
+  });
+
+  await test('a6-2: extractPdfVisualText preserves multi-line headings and bullets from fixture PDF', async () => {
+    const pdfBytes = new Uint8Array(readFileSync(PDF_PATH));
+    const visual = await extractPdfVisualText(pdfBytes);
+    assert.ok(visual, 'fixture PDF must extract cleanly');
+    const lines = visual.text.split('\n').filter((l) => l.trim());
+    assert.ok(lines.length >= 8, `expected multi-line PDF extraction, got ${lines.length} lines`);
+  });
+
+  await test('a6-3: patchDocxInPlace updates accepted bullet while preserving original Word XML styling', async () => {
+    const sourceData = {
+      name: 'Maya Patel',
+      contact: { email: 'maya@nyu.edu', phone: '+1 917-555-0192', location: 'New York, NY', github: 'github.com/mayapatel' },
+      has_original_summary: false,
+      section_order: ['education', 'experience', 'skills', 'custom:0'],
+      section_titles: { experience: 'PROFESSIONAL EXPERIENCE', skills: 'TECHNICAL SKILLS' },
+      education: [{ school: 'New York University', degree: 'B.S.', major: 'Computer Science', period: '2022 - 2026', gpa: '3.92', details: ['Relevant Coursework: Algorithms, Databases'] }],
+      experience: [{
+        company: 'Meridian AI',
+        title: 'Software Engineering Intern',
+        location: 'New York, NY',
+        period: 'Jun 2025 - Aug 2025',
+        highlights: ['Built internal data pipeline in Python handling 18k requests/min.'],
+      }],
+      skill_groups: [
+        { category: 'Languages', items: ['Python', 'TypeScript', 'SQL'] },
+        { category: 'Frameworks', items: ['FastAPI', 'PyTorch'] },
+      ],
+      skills: ['Python', 'TypeScript', 'SQL', 'FastAPI', 'PyTorch'],
+      custom_sections: [{
+        id: 'custom:0',
+        title: 'LEADERSHIP & ACTIVITIES',
+        items: [],
+        entries: [{ heading: 'VP of Engineering, NYU Tech Club', subheading: '', location: '', period: '2024 - 2025', bullets: ['Led 6 workshops for 200+ students.'] }],
+      }],
+    };
+    const originalDocx = await resumeToDocx(sourceData);
+    const patched = patchDocxInPlace(originalDocx, [{
+      before: 'Built internal data pipeline in Python handling 18k requests/min.',
+      after: 'Engineered scalable Python ETL data pipeline processing 18k requests/min.',
+    }]);
+    assert.ok(patched, 'patchDocxInPlace must return a valid result');
+    assert.equal(patched.appliedCount, 1);
+    const parsed = readDocxContent(patched.buffer);
+    assert.ok(parsed, 'patched DOCX must survive readDocxContent round-trip');
+    assert.ok(parsed.text.includes('Engineered scalable Python ETL data pipeline processing 18k requests/min.'));
+    assert.ok(parsed.text.includes('LEADERSHIP & ACTIVITIES'), 'custom section must survive');
+    assert.ok(parsed.text.includes('Languages: Python, TypeScript, SQL'), 'skill group must survive');
+    assert.equal(parsed.tables, 0);
+    assert.equal(containsUnexpectedCjk(parsed.text), false);
+
+    const md = resumeToMarkdown(sourceData);
+    assert.ok(md.indexOf('## Education') < md.indexOf('## PROFESSIONAL EXPERIENCE'), 'Markdown must preserve Education-first section order');
+    assert.ok(md.includes('**Languages**: Python, TypeScript, SQL'), 'Markdown must preserve skill groups');
+    assert.ok(md.includes('## LEADERSHIP & ACTIVITIES'), 'Markdown must preserve custom sections');
+    assert.equal(containsUnexpectedCjk(md), false);
+    assert.equal(containsUnexpectedCjk(resumeToPlainText(sourceData)), false);
+
+    // Server-side text-layer PDF export check
+    const pdfRes = resumeToPdf(sourceData);
+    assert.equal(pdfRes.ok, true, 'English resume PDF must render cleanly');
+    if (pdfRes.ok) {
+      const pdfVisual = await extractPdfVisualText(new Uint8Array(pdfRes.buffer));
+      assert.ok(pdfVisual && pdfVisual.text.includes('Meridian AI'), 'PDF must contain selectable text layer');
+      assert.ok(pdfVisual.text.includes('LEADERSHIP & ACTIVITIES'), 'PDF must contain custom section');
+      assert.equal(containsUnexpectedCjk(pdfVisual.text), false, 'English PDF must have 0 Chinese characters');
+      const fmt = await analyzeFormat({
+        buffer: new Uint8Array(pdfRes.buffer),
+        fileName: 'maya-ats.pdf',
+        parsedText: pdfVisual.text,
+        headingCount: 4,
+        locale: 'en',
+      });
+      assert.equal(fmt.checks.find((c) => c.key === 'text_extractable')?.status, 'pass', 'PDF text_extractable must pass');
+      assert.equal(fmt.checks.find((c) => c.key === 'layout_columns')?.status, 'pass', 'PDF layout_columns must pass');
+    }
   });
 }
 

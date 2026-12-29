@@ -5,6 +5,8 @@ const contactSchema = z.object({
   phone: z.string().default(''),
   location: z.string().default(''),
   linkedin: z.string().default(''),
+  github: z.string().optional(),
+  website: z.string().optional(),
 });
 
 const experienceSchema = z.object({
@@ -21,6 +23,8 @@ const educationSchema = z.object({
   major: z.string().default(''),
   period: z.string().default(''),
   gpa: z.string().default(''),
+  location: z.string().optional(),
+  details: z.array(z.string()).optional(),
 });
 
 const projectSchema = z.object({
@@ -29,6 +33,26 @@ const projectSchema = z.object({
   period: z.string().default(''),
   description: z.string().default(''),
   highlights: z.array(z.string()).default([]),
+});
+
+const skillGroupSchema = z.object({
+  category: z.string().default(''),
+  items: z.array(z.string()).default([]),
+});
+
+const customSectionEntrySchema = z.object({
+  heading: z.string().default(''),
+  subheading: z.string().default(''),
+  location: z.string().default(''),
+  period: z.string().default(''),
+  bullets: z.array(z.string()).default([]),
+});
+
+const customSectionSchema = z.object({
+  id: z.string().default(''),
+  title: z.string().default(''),
+  items: z.array(z.string()).default([]),
+  entries: z.array(customSectionEntrySchema).default([]),
 });
 
 const changeItemSchema = z.object({
@@ -42,6 +66,8 @@ const changeItemSchema = z.object({
   evidence: z.string().max(2000).optional(),
   /** JD keywords this rewrite aligns with; used by the provenance check. */
   jd_keywords: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+  /** Optional structural node coordinate (e.g. `experience[0].highlights[1]`) for exact in-place patching. */
+  target_node: z.string().trim().max(120).optional(),
 });
 
 export const optimizationChangeStateSchema = changeItemSchema.extend({
@@ -69,8 +95,18 @@ export const optimizedResumeSchema = z.object({
   education: z.array(educationSchema).default([]),
   projects: z.array(projectSchema).default([]),
   certifications: z.array(z.string()).default([]),
+  language: z.enum(['en', 'zh']).optional(),
+  has_original_summary: z.boolean().optional(),
+  section_order: z.array(z.string()).optional(),
+  section_titles: z.record(z.string(), z.string()).optional(),
+  skill_groups: z.array(skillGroupSchema).optional(),
+  custom_sections: z.array(customSectionSchema).optional(),
   change_items: z.array(changeItemSchema).default([]),
 });
+
+export type SkillGroup = z.infer<typeof skillGroupSchema>;
+export type CustomSectionEntry = z.infer<typeof customSectionEntrySchema>;
+export type CustomSection = z.infer<typeof customSectionSchema>;
 
 export type OptimizedResumeData = z.infer<typeof optimizedResumeSchema>;
 

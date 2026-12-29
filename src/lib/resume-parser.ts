@@ -1,5 +1,7 @@
 import PDFParser from 'pdf2json';
 import mammoth from 'mammoth';
+import { readDocxContent } from '@/lib/ats-engine/docx-reader';
+import { extractPdfVisualText } from '@/lib/ats-engine/pdf-text';
 import { AIProviderConfigError, createTextProviderClient, type TextProviderClient } from '@/lib/ai/text-provider';
 import { invokeTrackedTextGeneration } from '@/lib/ai-usage';
 import {
@@ -221,6 +223,13 @@ function decodePdfText(rawText: string): string {
 }
 
 async function extractTextFromPDF(buffer: Buffer): Promise<{ text: string; pages: number }> {
+  // Primary: geometry-aware pdfjs-dist extractor preserves real visual line breaks, headings,
+  // bullets, and grouped skills (whereas pdf2json join(' ') flattens every page to one line).
+  const visual = await extractPdfVisualText(new Uint8Array(buffer));
+  if (visual && visual.text.trim().length > 0) {
+    return visual;
+  }
+
   return new Promise((resolve, reject) => {
     const pdfParser = new PDFParser(null, true);
     let settled = false;
@@ -266,11 +275,13 @@ async function extractTextFromPDF(buffer: Buffer): Promise<{ text: string; pages
 async function extractTextFromWord(buffer: Buffer): Promise<string> {
   try {
     const result = await mammoth.extractRawText({ buffer });
-    return result.value;
+    if (result.value && result.value.trim()) return result.value;
   } catch (error) {
-    console.error('Word extraction error:', error);
-    throw new Error('Word文档解析失败');
+    console.warn('mammoth extraction failed, falling back to native DOCX reader:', error);
   }
+  const fallback = readDocxContent(new Uint8Array(buffer));
+  if (fallback && fallback.text.trim()) return fallback.text;
+  throw new Error('Word文档解析失败');
 }
 
 export async function extractTextFromResumeFile(
@@ -447,6 +458,7 @@ function normalizeExperienceEntries(value: unknown): ExperienceEntry[] {
     return [{
       company,
       role,
+      location: toStringValue(item.location),
       startDate: toStringValue(item.startDate),
       endDate: toStringValue(item.endDate),
       months: toNumberValue(item.months),
@@ -469,6 +481,8 @@ function normalizeProjects(value: unknown): ProjectEntry[] {
     return [{
       name,
       role: toStringValue(item.role),
+      period: toStringValue(item.period),
+      description: toStringValue(item.description),
       techStack: toStringArray(item.techStack),
       outcomes: toStringArray(item.outcomes),
     }];
@@ -639,16 +653,16 @@ ${content.slice(0, PROFILE_INPUT_LIMIT)}
   "phone": "电话",
   "location": "所在地",
   "education": [
-    { "school": "学校全称", "degree": "本科/硕士/博士/MBA", "major": "专业", "startYear": 2021, "endYear": 2025, "gpa": "GPA或学位等级(如First/2:1)", "qsEstimate": 50 }
+    { "school": "学校全称（保持原文语言）", "degree": "学位原文（英文简历保留 B.S./M.S./B.A./Ph.D.，中文简历保留 本科/硕士/博士）", "major": "专业（保持原文语言）", "startYear": 2021, "endYear": 2025, "gpa": "GPA或学位等级(如First/2:1)", "qsEstimate": 50 }
   ],
   "internships": [
-    { "company": "公司", "role": "岗位", "months": 3, "convertedToFulltime": false, "highlights": ["量化成果1"] }
+    { "company": "公司", "role": "岗位", "location": "地点（保持原文）", "startDate": "开始时间（原文）", "endDate": "结束时间（原文）", "months": 3, "convertedToFulltime": false, "highlights": ["完整保留原简历每条要点，不要翻译、不要删减"] }
   ],
   "workExperience": [
-    { "company": "公司", "role": "岗位", "months": 24, "level": "职级(如P6/ Senior)", "isInternship": false, "highlights": ["量化成果"] }
+    { "company": "公司", "role": "岗位", "location": "地点（保持原文）", "startDate": "开始时间（原文）", "endDate": "结束时间（原文）", "months": 24, "level": "职级(如P6/ Senior)", "isInternship": false, "highlights": ["完整保留原简历每条要点，不要翻译、不要删减"] }
   ],
   "projects": [
-    { "name": "项目名", "role": "角色", "techStack": ["技术"], "outcomes": ["量化结果"] }
+    { "name": "项目名", "role": "角色", "period": "时间段（原文）", "description": "项目简介（如有）", "techStack": ["技术"], "outcomes": ["完整保留原简历每条项目要点，不要翻译、不要删减"] }
   ],
   "skills": ["技能1", "技能2"],
   "certificates": ["证书1"],
@@ -696,7 +710,7 @@ ${content.slice(0, PROFILE_INPUT_LIMIT)}
 1. endYear 是毕业年份（推断年级的关键），在读学生按预计毕业年份填；
 2. qsEstimate：你对该校 QS 世界排名的大致估计（不确定给 null）；
 3. months 为时长月数（起止时间推算）；实习放 internships，全职放 workExperience；
-4. highlights/outcomes 优先保留含数字的量化描述；
+4. highlights/outcomes 必须忠实保留原简历中对应经历/项目的全部要点及原文语言，严禁把英文简历的学校、学位、地点、职位、经历要点或技能翻译成中文；
 5. intention 仅在简历明确写出时提取，否则 null；
 6. wordDensity 按简历内容密度判断；resumeLanguage 判断简历语言版本。
 只返回 JSON，不要任何说明文字。`;

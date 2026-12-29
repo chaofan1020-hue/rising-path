@@ -19,6 +19,7 @@ export interface ResumeSection {
 export interface ResumeEntry {
   section: 'experience' | 'projects';
   heading: string;
+  description?: string;
   bullets: string[];
 }
 
@@ -45,13 +46,17 @@ const SECTION_TITLES: Record<ResumeSectionKey, string> = {
 };
 
 const HEADING_RULES: Array<{ key: ResumeSectionKey; pattern: RegExp }> = [
-  { key: 'summary', pattern: /^(?:summary|profile|objective|about\s*me|personal\s+statement|个人简介|自我评价|个人总结|求职意向)\b/i },
-  { key: 'experience', pattern: /^(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|internships?|research\s+experience|工作经历|实习经历|相关经历|实践经历|经历)\b/i },
-  { key: 'projects', pattern: /^(?:projects?|project\s+experience|research\s+projects?|项目经历|项目经验|科研经历)\b/i },
-  { key: 'skills', pattern: /^(?:technical\s+skills|skills?|technologies|core\s+competencies|技术栈|专业技能|技能|专业能力)\b/i },
-  { key: 'education', pattern: /^(?:education(?:\s+background)?|academic\s+background|教育背景|教育经历)\b/i },
-  { key: 'certifications', pattern: /^(?:certifications?|certificates?|awards?|honors?|证书|荣誉|奖项|获奖)\b/i },
+  { key: 'summary', pattern: /^(?:summary|professional\s+summary|executive\s+summary|profile|objective|career\s+objective|about\s*me|personal\s+statement|个人简介|自我评价|个人总结|求职意向)$/i },
+  { key: 'experience', pattern: /^(?:work\s+experience|professional\s+experience|relevant\s+experience|experience|employment(?:\s+history)?|internships?|research\s+experience|industry\s+experience|工作经历|实习经历|相关经历|实践经历|工作与实习经历|经历)$/i },
+  { key: 'projects', pattern: /^(?:projects?|project\s+experience|selected\s+projects?|academic\s+projects?|research\s+projects?|personal\s+projects?|项目经历|项目经验|科研经历|科研项目)$/i },
+  { key: 'skills', pattern: /^(?:technical\s+skills|skills?(?:\s*(?:&|and)\s*(?:tools|technologies|interests|languages))?|technologies|core\s+competencies|tech\s+stack|技术栈|专业技能|技能清单|技能|专业能力)$/i },
+  { key: 'education', pattern: /^(?:education(?:\s+background)?|academic\s+background|教育背景|教育经历)$/i },
+  { key: 'certifications', pattern: /^(?:certifications?|certificates?|licenses?(?:\s*(?:&|and)\s*certifications?)?|证书|证书资质)$/i },
 ];
+
+export function classifySectionHeading(line: string): ResumeSectionKey | null {
+  return headingKey(line);
+}
 
 const BULLET = /^\s*(?:[-•*·▪◦‣]|\d+[.)、]|[（(]\d+[)）]|●)\s*/;
 
@@ -138,21 +143,62 @@ function profileEntries(profile: Record<string, unknown>): { entries: ResumeEntr
   recordList(profile.projects).forEach((item) => {
     const heading = [textOf(item.name), textOf(item.role), periodOf(item)].filter(Boolean).join(' · ');
     const bullets = [...stringList(item.outcomes), ...stringList(item.highlights)];
-    const stack = stringList(item.techStack).join(', ') || textOf(item.description);
+    const description = textOf(item.description);
+    const stack = stringList(item.techStack).join(', ') || description;
     if (!heading && !bullets.length && !stack) return;
-    entries.push({ section: 'projects', heading, bullets });
+    // Include substantive prose descriptions when bullets are absent so project impact & relevance
+    // are evaluated symmetrically instead of dropping to zero.
+    const effectiveBullets = bullets.length
+      ? bullets
+      : (description && description.length >= 24 && /\s/.test(description) && !/^[^.!?。！？]+,\s*[^.!?。！？]+,\s*[^.!?。！？]+$/.test(description)
+        ? [description]
+        : []);
+    entries.push({
+      section: 'projects',
+      heading,
+      ...(description ? { description } : {}),
+      bullets: effectiveBullets,
+    });
     if (heading) blocks.projects.push(heading);
     if (stack) blocks.projects.push(stack);
     blocks.projects.push(...bullets);
   });
   blocks.skills.push(...stringList(profile.skills));
+  recordList(profile.skill_groups).forEach((group) => {
+    const cat = textOf(group.category);
+    const items = stringList(group.items);
+    if (items.length) blocks.skills.push(cat ? `${cat}: ${items.join(', ')}` : items.join(', '));
+  });
   recordList(profile.education).forEach((item) => {
-    const line = [textOf(item.school), textOf(item.degree), textOf(item.major), periodOf(item), textOf(item.gpa)]
+    const line = [textOf(item.school), textOf(item.degree), textOf(item.major), textOf(item.location), periodOf(item), textOf(item.gpa)]
       .filter(Boolean).join(' · ');
     if (line) blocks.education.push(line);
+    stringList(item.details).forEach((d) => blocks.education.push(d));
   });
   blocks.certifications.push(...stringList(profile.certificates), ...stringList(profile.certifications));
   blocks.summary.push(textOf(profile.summary), textOf(profile.objective));
+  recordList(profile.custom_sections).forEach((sec) => {
+    const title = textOf(sec.title);
+    const mappedKey = headingKey(title) || 'other';
+    const targetBucket = blocks[mappedKey] || (blocks.other ?? (blocks.other = []));
+    if (title) targetBucket.push(title);
+    const items = stringList(sec.items);
+    targetBucket.push(...items);
+    const secEntries = recordList(sec.entries);
+    secEntries.forEach((en) => {
+      const enHead = [textOf(en.heading), textOf(en.subheading), textOf(en.location), textOf(en.period)].filter(Boolean).join(' · ');
+      const enBullets = stringList(en.bullets);
+      if (enHead) targetBucket.push(enHead);
+      targetBucket.push(...enBullets);
+      if ((mappedKey === 'experience' || mappedKey === 'projects' || /research|leadership|activit|volunteer|teaching|publication/i.test(title)) && enBullets.length) {
+        entries.push({
+          section: mappedKey === 'projects' ? 'projects' : 'experience',
+          heading: enHead || title,
+          bullets: enBullets,
+        });
+      }
+    });
+  });
   return { entries, blocks };
 }
 
@@ -232,6 +278,8 @@ export function buildResumeCorpus(input: CorpusInput): ResumeCorpus {
     textOf(userInfo.phone) || textOf(structuredContact.phone),
     textOf(structuredContact.location),
     textOf(structuredContact.linkedin),
+    textOf(structuredContact.github),
+    textOf(structuredContact.website),
   ].filter(Boolean).join(' ');
   if (contactLines) {
     const existing = byKey.get('other');

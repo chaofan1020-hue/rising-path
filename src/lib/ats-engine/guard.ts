@@ -1,31 +1,58 @@
-// Lossless merge & non-regression guard for ATS resume optimization.
+// Lossless merge, language sanitization, & strict non-regression guard for ATS resume optimization.
 //
-// Why this exists:
-//   1. The LLM occasionally omits original skills, contact fields, education/certifications, or
-//      entire secondary experience/project entries when focusing on the target JD, causing the
-//      after-score to lose keywords that the original resume already matched.
-//   2. A single rewrite item can accidentally drop a real metric ("34%") or a matched JD skill
-//      from `before`, lowering the overall ATS score.
-//   3. Computing the default-accepted `reviewed_content` must be strictly section-scoped and
-//      non-destructive (never cross-section substring `.replace()`).
+// Invariants enforced here:
+//   1. Resume language purity: English resumes never receive Chinese parser/LLM leaks ("美国", "硕士", "至今").
+//   2. Lossless structure retention: original section order, titles, skill groups, custom sections,
+//      contact links, and education details survive optimization untouched.
+//   3. No unsolicited Summary bloat: if the original resume had no summary section
+//      (`has_original_summary === false`), do not force an AI summary onto the top of the page.
+//   4. No duplicate entries when the LLM tweaks company/project naming.
+//   5. Strict non-regression: every default-accepted change must neither drop an experience/project
+//      JD keyword into skills-only (1.00x -> 0.68x) nor lower the aligned overall ATS score; if
+//      silent LLM mutations outside `change_items` drag the score down, rebuild cleanly from
+//      `originalData` + forward-applied non-regressing patches.
 
 import { pickLocale, type AppLocale } from '@/lib/request-locale';
-import type { OptimizationChange, OptimizedResumeData } from '@/lib/optimized-resume-contract';
+import type { OptimizationChange, OptimizedResumeData, SkillGroup } from '@/lib/optimized-resume-contract';
 import { matchTerm, normalizeKey } from './lexicon';
+import { EVIDENCE_SECTIONS } from './corpus';
 import { diagnoseGenerated, type DiagnoseResult, type DiagnoseTarget } from './diagnose';
+import {
+  containsUnexpectedCjk,
+  detectResumeDataLanguage,
+  sanitizeResumeForLanguage,
+  type ResumeLang,
+} from './language-guard';
 import type { StageContext } from './score';
 import { comparisonFromScores } from './snapshot';
 import { flaggedChangeIds, type VerificationResult } from './verify';
+
+type ResumeBody = Omit<OptimizedResumeData, 'change_items'>;
 
 function cloneData<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
 function splitSkillList(text: string): string[] {
-  return String(text || '')
-    .split(/[,;，；、·|\n]/)
-    .map((item) => item.trim().replace(/^[-•*]\s*/, '').trim())
-    .filter(Boolean);
+  const s = String(text || '');
+  const out: string[] = [];
+  let buf = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '(' || ch === '（' || ch === '[' || ch === '【') { depth += 1; buf += ch; continue; }
+    if ((ch === ')' || ch === '）' || ch === ']' || ch === '】') && depth > 0) { depth -= 1; buf += ch; continue; }
+    if (depth === 0 && /[,;，；、·|\n]/.test(ch)) {
+      const part = buf.trim().replace(/^[-•*]\s*/, '').trim();
+      if (part) out.push(part);
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = buf.trim().replace(/^[-•*]\s*/, '').trim();
+  if (tail) out.push(tail);
+  return out;
 }
 
 function normLine(value: string): string {
@@ -34,6 +61,36 @@ function normLine(value: string): string {
     .replace(/^[-•*·]\s*/, '')
     .replace(/\s+/g, ' ')
     .toLowerCase();
+}
+
+const ENTITY_STOP = new Set([
+  'inc', 'llc', 'ltd', 'corp', 'corporation', 'company', 'co', 'group', 'holdings',
+  'technologies', 'technology', 'tech', 'labs', 'lab', 'studio', 'systems', 'solutions',
+  'the', 'of', 'and', 'for', 'in', 'at', 'app', 'project', 'platform', 'system',
+]);
+
+function entityTokens(value: string): string[] {
+  return normalizeKey(value)
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !ENTITY_STOP.has(tok));
+}
+
+function entriesRepresentSameEntity(
+  leftA: string,
+  leftB: string,
+  rightA: string,
+  rightB: string,
+): boolean {
+  const a1 = normalizeKey(leftA);
+  const a2 = normalizeKey(rightA);
+  if (a1 && a2 && (a1 === a2 || a1.includes(a2) || a2.includes(a1))) return true;
+  const toks1 = entityTokens(`${leftA} ${leftB}`);
+  const toks2 = entityTokens(`${rightA} ${rightB}`);
+  if (!toks1.length || !toks2.length) return false;
+  const set2 = new Set(toks2);
+  const overlap = toks1.filter((t) => set2.has(t)).length;
+  const minLen = Math.min(toks1.length, toks2.length);
+  return overlap >= Math.max(1, Math.ceil(minLen * 0.6));
 }
 
 function replaceSingleText(source: string, after: string, before: string): { next: string; hit: boolean } {
@@ -91,16 +148,44 @@ function revertHighlights(highlights: string[], after: string, before: string): 
   return { next: out, hit };
 }
 
+function syncSkillGroupsWithSkills(
+  groups: SkillGroup[] | undefined,
+  skills: string[],
+): SkillGroup[] | undefined {
+  if (!Array.isArray(groups) || !groups.length) return groups;
+  const allowed = new Set(skills.map(normalizeKey));
+  const nextGroups = groups
+    .map((g) => ({
+      category: g.category || '',
+      items: (g.items || []).filter((item) => allowed.has(normalizeKey(item))),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const covered = new Set(nextGroups.flatMap((g) => g.items.map(normalizeKey)));
+  const extras = skills.filter((s) => !covered.has(normalizeKey(s)));
+  if (extras.length) {
+    if (nextGroups.length) {
+      nextGroups[nextGroups.length - 1] = {
+        ...nextGroups[nextGroups.length - 1],
+        items: [...nextGroups[nextGroups.length - 1].items, ...extras],
+      };
+    } else {
+      nextGroups.push({ category: '', items: extras });
+    }
+  }
+  return nextGroups;
+}
+
 /**
  * Deterministically compose a reviewed `OptimizedResumeData` from the full generated `baseOptimized`
  * by reverting ONLY the unaccepted changes inside their own `section` (never cross-section).
  */
 export function composeReviewedResume(
-  baseOptimized: Omit<OptimizedResumeData, 'change_items'>,
+  baseOptimized: ResumeBody,
   changes: ReadonlyArray<Pick<OptimizationChange, 'id' | 'section' | 'before' | 'after'>>,
   acceptedIds: ReadonlySet<string>,
-  originalData?: Omit<OptimizedResumeData, 'change_items'> | null,
-): Omit<OptimizedResumeData, 'change_items'> {
+  originalData?: ResumeBody | null,
+): ResumeBody {
   const out = cloneData(baseOptimized);
 
   for (const change of changes) {
@@ -117,7 +202,7 @@ export function composeReviewedResume(
     }
 
     if (sec === 'contact') {
-      const fields: Array<keyof OptimizedResumeData['contact']> = ['email', 'phone', 'location', 'linkedin'];
+      const fields: Array<'email' | 'phone' | 'location' | 'linkedin'> = ['email', 'phone', 'location', 'linkedin'];
       for (const field of fields) {
         const res = replaceSingleText(out.contact[field] || '', after, before);
         if (res.hit) {
@@ -131,11 +216,18 @@ export function composeReviewedResume(
     if (sec === 'skills') {
       const afterSet = new Set(splitSkillList(after).map(normalizeKey));
       const beforeItems = splitSkillList(before);
+      const beforeKeys = new Set(beforeItems.map(normalizeKey));
+      const origSkillKeys = new Set((originalData?.skills || []).map(normalizeKey));
       const nextSkills: string[] = [];
       let replaced = false;
       (out.skills || []).forEach((skill) => {
         const key = normalizeKey(skill);
         if (afterSet.has(key) || normalizeKey(after) === key) {
+          // Never delete a skill that already existed in the original resume when skipping an edit.
+          if (beforeKeys.has(key) || origSkillKeys.has(key)) {
+            if (!nextSkills.some((x) => normalizeKey(x) === key)) nextSkills.push(skill);
+            return;
+          }
           if (!replaced) {
             beforeItems.forEach((b) => {
               if (!nextSkills.some((x) => normalizeKey(x) === normalizeKey(b))) nextSkills.push(b);
@@ -152,6 +244,7 @@ export function composeReviewedResume(
         });
       }
       out.skills = nextSkills;
+      out.skill_groups = syncSkillGroupsWithSkills(out.skill_groups, nextSkills);
       continue;
     }
 
@@ -197,106 +290,349 @@ export function composeReviewedResume(
   return out;
 }
 
-/**
- * Restore any ground-truth contact fields, sections, entries, or already-matched JD skills from
- * the original resume that the LLM accidentally omitted during generation.
- */
-export function preserveOriginalGroundTruth(
-  originalData: Omit<OptimizedResumeData, 'change_items'>,
-  resumeData: Omit<OptimizedResumeData, 'change_items'>,
-  beforeDiagnosis: DiagnoseResult,
-): Omit<OptimizedResumeData, 'change_items'> {
-  const out = cloneData(resumeData);
-  if (!out.name && originalData.name) out.name = originalData.name;
-  out.contact = {
-    email: out.contact?.email || originalData.contact?.email || '',
-    phone: out.contact?.phone || originalData.contact?.phone || '',
-    location: out.contact?.location || originalData.contact?.location || '',
-    linkedin: out.contact?.linkedin || originalData.contact?.linkedin || '',
-  };
-  if (!out.education?.length && originalData.education?.length) {
-    out.education = cloneData(originalData.education);
-  }
-  if (!out.certifications?.length && originalData.certifications?.length) {
-    out.certifications = cloneData(originalData.certifications);
+function applySingleForward(
+  out: ResumeBody,
+  change: Pick<OptimizationChange, 'section' | 'before' | 'after' | 'target_node'>,
+): boolean {
+  const sec = String(change.section || '').trim().toLowerCase();
+  const before = String(change.before || '').trim();
+  const after = String(change.after || '').trim();
+  if (!after) return false;
+
+  // Support explicit coordinate patching when `target_node` is provided (e.g. `experience[0].highlights[1]`).
+  const nodeMatch = String(change.target_node || '').match(/^(experience|projects)\[(\d+)\]\.(highlights|description|title)(?:\[(\d+)\])?$/);
+  if (nodeMatch) {
+    const [, kind, entryIdxStr, field, bulletIdxStr] = nodeMatch;
+    const entryIdx = Number(entryIdxStr);
+    if (kind === 'experience' && out.experience[entryIdx]) {
+      if (field === 'highlights' && bulletIdxStr !== undefined) {
+        const bIdx = Number(bulletIdxStr);
+        if (out.experience[entryIdx].highlights[bIdx] !== undefined) {
+          out.experience[entryIdx].highlights[bIdx] = after;
+          return true;
+        }
+      } else if (field === 'title') {
+        out.experience[entryIdx].title = after;
+        return true;
+      }
+    }
+    if (kind === 'projects' && out.projects[entryIdx]) {
+      if (field === 'highlights' && bulletIdxStr !== undefined) {
+        const bIdx = Number(bulletIdxStr);
+        if (out.projects[entryIdx].highlights[bIdx] !== undefined) {
+          out.projects[entryIdx].highlights[bIdx] = after;
+          return true;
+        }
+      } else if (field === 'description') {
+        out.projects[entryIdx].description = after;
+        return true;
+      }
+    }
   }
 
-  // Never let the LLM drop entire internship/work or project entries that existed in originalData.
-  if (originalData.experience?.length) {
-    const existingKeys = new Set(
-      (out.experience || []).map((e) => normalizeKey(`${e.company || ''} ${e.title || ''}`)).filter(Boolean),
-    );
-    originalData.experience.forEach((origEntry) => {
-      const compKey = normalizeKey(origEntry.company || '');
-      const fullKey = normalizeKey(`${origEntry.company || ''} ${origEntry.title || ''}`);
-      const hasCompany = compKey && (out.experience || []).some((e) => normalizeKey(e.company || '').includes(compKey) || compKey.includes(normalizeKey(e.company || '')));
-      if (!hasCompany && fullKey && !existingKeys.has(fullKey) && (origEntry.highlights?.length || origEntry.title || origEntry.company)) {
+  if (sec === 'summary') {
+    if (out.has_original_summary === false && !before) return false;
+    if (before && out.summary) {
+      const res = replaceSingleText(out.summary, before, after);
+      out.summary = res.hit ? res.next : after;
+    } else {
+      out.summary = after;
+    }
+    return true;
+  }
+
+  if (sec === 'skills') {
+    const afterSkills = splitSkillList(after);
+    const existing = new Set((out.skills || []).map(normalizeKey));
+    let added = false;
+    afterSkills.forEach((sk) => {
+      const key = normalizeKey(sk);
+      if (key && !existing.has(key)) {
+        out.skills.push(sk);
+        existing.add(key);
+        added = true;
+      }
+    });
+    if (added) out.skill_groups = syncSkillGroupsWithSkills(out.skill_groups, out.skills);
+    return added;
+  }
+
+  if (sec === 'experience') {
+    if (before) {
+      for (const entry of out.experience || []) {
+        for (let i = 0; i < (entry.highlights || []).length; i += 1) {
+          const res = replaceSingleText(entry.highlights[i], before, after);
+          if (res.hit) { entry.highlights[i] = res.next; return true; }
+        }
+        const tRes = replaceSingleText(entry.title || '', before, after);
+        if (tRes.hit) { entry.title = tRes.next; return true; }
+      }
+    } else if (out.experience?.length) {
+      const afterLines = after.split(/\r?\n/).map((l) => l.replace(/^[-•*·]\s*/, '').trim()).filter(Boolean);
+      afterLines.forEach((line) => {
+        if (!out.experience[0].highlights.some((h) => normLine(h) === normLine(line))) {
+          out.experience[0].highlights.push(line);
+        }
+      });
+      return afterLines.length > 0;
+    }
+    return false;
+  }
+
+  if (sec === 'projects') {
+    if (before) {
+      for (const entry of out.projects || []) {
+        for (let i = 0; i < (entry.highlights || []).length; i += 1) {
+          const res = replaceSingleText(entry.highlights[i], before, after);
+          if (res.hit) { entry.highlights[i] = res.next; return true; }
+        }
+        const dRes = replaceSingleText(entry.description || '', before, after);
+        if (dRes.hit) { entry.description = dRes.next; return true; }
+      }
+    } else if (out.projects?.length) {
+      const afterLines = after.split(/\r?\n/).map((l) => l.replace(/^[-•*·]\s*/, '').trim()).filter(Boolean);
+      afterLines.forEach((line) => {
+        if (!out.projects[0].highlights.some((h) => normLine(h) === normLine(line))) {
+          out.projects[0].highlights.push(line);
+        }
+      });
+      return afterLines.length > 0;
+    }
+    return false;
+  }
+
+  if (sec === 'education' && before) {
+    for (const entry of out.education || []) {
+      const fields: Array<'degree' | 'school' | 'major' | 'period' | 'gpa'> = ['degree', 'school', 'major', 'period', 'gpa'];
+      for (const f of fields) {
+        const res = replaceSingleText(entry[f] || '', before, after);
+        if (res.hit) { entry[f] = res.next; return true; }
+      }
+    }
+    return false;
+  }
+
+  if (sec === 'certifications') {
+    if (!out.certifications.some((c) => normLine(c) === normLine(after))) {
+      out.certifications.push(after);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Forward-applies ONLY accepted change items onto the lossless `originalData` base so untouched
+ * original bullets, headings, and entries stay 100% verbatim.
+ */
+export function applyChangesForward(
+  originalData: ResumeBody,
+  changes: ReadonlyArray<Pick<OptimizationChange, 'id' | 'section' | 'before' | 'after' | 'target_node'>>,
+  acceptedIds: ReadonlySet<string>,
+): ResumeBody {
+  const out = cloneData(originalData);
+  for (const change of changes) {
+    if (!acceptedIds.has(change.id)) continue;
+    applySingleForward(out, change);
+  }
+  return out;
+}
+
+/**
+ * Restore any ground-truth contact fields, layout metadata, sections, entries, or already-matched
+ * JD skills from the original resume that the LLM accidentally omitted during generation, while
+ * enforcing strict language purity and no unsolicited Summary injection.
+ */
+export function preserveOriginalGroundTruth(
+  originalData: ResumeBody,
+  resumeData: ResumeBody,
+  beforeDiagnosis: DiagnoseResult,
+  options?: { resumeLanguage?: ResumeLang; sourceText?: string },
+): ResumeBody {
+  const lang: ResumeLang = options?.resumeLanguage
+    || originalData.language
+    || detectResumeDataLanguage(originalData, options?.sourceText || '');
+  const sourceText = options?.sourceText || '';
+  const cleanOrig = sanitizeResumeForLanguage(originalData, lang, sourceText);
+  const out = sanitizeResumeForLanguage(cloneData(resumeData), lang, sourceText);
+
+  out.language = lang;
+  if (cleanOrig.has_original_summary !== undefined) {
+    out.has_original_summary = cleanOrig.has_original_summary;
+  }
+  if (cleanOrig.section_order?.length) out.section_order = [...cleanOrig.section_order];
+  if (cleanOrig.section_titles && Object.keys(cleanOrig.section_titles).length) {
+    out.section_titles = { ...cleanOrig.section_titles };
+  }
+  if (cleanOrig.custom_sections?.length && !out.custom_sections?.length) {
+    out.custom_sections = cloneData(cleanOrig.custom_sections);
+  }
+
+  // Respect original resume's layout: do not inject an unrequested Summary onto a resume that had none.
+  if (cleanOrig.has_original_summary === false) {
+    out.summary = '';
+  }
+
+  if (!out.name && cleanOrig.name) out.name = cleanOrig.name;
+  out.contact = {
+    email: out.contact?.email || cleanOrig.contact?.email || '',
+    phone: out.contact?.phone || cleanOrig.contact?.phone || '',
+    location: out.contact?.location || cleanOrig.contact?.location || '',
+    linkedin: out.contact?.linkedin || cleanOrig.contact?.linkedin || '',
+    ...(out.contact?.github || cleanOrig.contact?.github ? { github: out.contact?.github || cleanOrig.contact?.github } : {}),
+    ...(out.contact?.website || cleanOrig.contact?.website ? { website: out.contact?.website || cleanOrig.contact?.website } : {}),
+  };
+
+  if (!out.education?.length && cleanOrig.education?.length) {
+    out.education = cloneData(cleanOrig.education);
+  } else if (out.education?.length && cleanOrig.education?.length) {
+    // Preserve original education location & details (coursework/honors) that the LLM schema omits.
+    out.education = out.education.map((edu, idx) => {
+      const matchedOrig = cleanOrig.education.find((origEdu) => (
+        entriesRepresentSameEntity(edu.school || '', edu.major || '', origEdu.school || '', origEdu.major || '')
+      )) || cleanOrig.education[idx];
+      if (!matchedOrig) return edu;
+      return {
+        ...edu,
+        location: edu.location || matchedOrig.location,
+        details: edu.details?.length ? edu.details : matchedOrig.details,
+      };
+    });
+  }
+  if (!out.certifications?.length && cleanOrig.certifications?.length) {
+    out.certifications = cloneData(cleanOrig.certifications);
+  }
+
+  // Never let the LLM drop entire internship/work or project entries that existed in originalData,
+  // while using token-overlap entity matching so slightly renamed companies/projects are NOT duplicated.
+  if (cleanOrig.experience?.length) {
+    cleanOrig.experience.forEach((origEntry) => {
+      const exists = (out.experience || []).some((e) => (
+        entriesRepresentSameEntity(e.company || '', e.title || '', origEntry.company || '', origEntry.title || '')
+      ));
+      if (!exists && (origEntry.highlights?.length || origEntry.title || origEntry.company)) {
         out.experience = [...(out.experience || []), cloneData(origEntry)];
-        existingKeys.add(fullKey);
       }
     });
   }
-  if (originalData.projects?.length) {
-    const existingProj = new Set((out.projects || []).map((p) => normalizeKey(p.name || '')).filter(Boolean));
-    originalData.projects.forEach((origProj) => {
-      const nameKey = normalizeKey(origProj.name || '');
-      const hasProj = nameKey && [...existingProj].some((k) => k.includes(nameKey) || nameKey.includes(k));
-      if (!hasProj && (origProj.highlights?.length || origProj.description || origProj.name)) {
+  if (cleanOrig.projects?.length) {
+    cleanOrig.projects.forEach((origProj) => {
+      const exists = (out.projects || []).some((p) => (
+        entriesRepresentSameEntity(p.name || '', p.role || '', origProj.name || '', origProj.role || '')
+      ));
+      if (!exists && (origProj.highlights?.length || origProj.description || origProj.name)) {
         out.projects = [...(out.projects || []), cloneData(origProj)];
-        if (nameKey) existingProj.add(nameKey);
       }
     });
   }
 
   // Preserve original skills and any JD hard skills that already matched the original resume text
-  // (e.g. tools mentioned in raw PDF coursework/sub-lines) so keyword coverage never regresses.
+  // so keyword coverage never regresses, while rejecting CJK leaks on English resumes.
   const fullText = JSON.stringify(out);
   const nextSkills = [...(out.skills || [])];
   const hasSkill = (term: string) => matchTerm(fullText, term).matched
     || nextSkills.some((s) => normalizeKey(s) === normalizeKey(term) || matchTerm(s, term).matched);
 
-  (originalData.skills || []).forEach((origSkill) => {
+  (cleanOrig.skills || []).forEach((origSkill) => {
     const trimmed = String(origSkill || '').trim();
-    if (trimmed && !hasSkill(trimmed)) nextSkills.push(trimmed);
+    if (!trimmed) return;
+    if (lang === 'en' && containsUnexpectedCjk(trimmed, sourceText)) return;
+    if (!hasSkill(trimmed)) nextSkills.push(trimmed);
   });
   beforeDiagnosis.keywords.hard.matched.forEach((matchedKw) => {
     const label = matchedKw.matchedText || matchedKw.name;
-    if (label && !hasSkill(matchedKw.name)) nextSkills.push(label);
+    if (!label) return;
+    if (lang === 'en' && containsUnexpectedCjk(label, sourceText)) return;
+    if (!hasSkill(matchedKw.name)) nextSkills.push(label);
   });
   out.skills = nextSkills;
+  if (cleanOrig.skill_groups?.length) {
+    out.skill_groups = syncSkillGroupsWithSkills(cloneData(cleanOrig.skill_groups), nextSkills);
+  }
 
   return out;
 }
 
 export interface GuardOptimizeInput {
-  originalData: Omit<OptimizedResumeData, 'change_items'>;
-  resumeData: Omit<OptimizedResumeData, 'change_items'>;
+  originalData: ResumeBody;
+  resumeData: ResumeBody;
   changeItems: OptimizationChange[];
   verification: VerificationResult;
   beforeDiagnosis: DiagnoseResult;
   target: DiagnoseTarget;
   segmentation?: StageContext;
   locale?: AppLocale;
+  originalContent?: string;
+  resumeLanguage?: ResumeLang;
+}
+
+function evidenceHardKeywordCount(diag: { keywords: DiagnoseResult['keywords'] }): number {
+  return diag.keywords.hard.matched.filter((item) => (
+    item.sections.some((sec) => EVIDENCE_SECTIONS.has(sec))
+  )).length;
+}
+
+function hasStructuredEntries(data: ResumeBody | null | undefined): boolean {
+  if (!data) return false;
+  return Boolean(
+    (data.experience && data.experience.length > 0)
+    || (data.projects && data.projects.length > 0)
+    || (data.skills && data.skills.length > 0),
+  );
 }
 
 /**
- * Ensures lossless ground-truth retention and checks each unflagged change item for score
- * regression: any change item whose inclusion lowers the aligned overall score is flagged so
- * the default-accepted rewrite never scores below the original resume.
+ * Ensures lossless ground-truth retention, language purity, and strict non-regression:
+ *   - Unsolicited summary additions (when original resume had no summary) are skipped by default;
+ *   - Any change item whose inclusion lowers the aligned overall score (or drops an experience-level
+ *     JD hard skill into skills-only without raising overall score) is flagged and skipped by default;
+ *   - If silent LLM edits outside `change_items` still cause a score drop below `before`, rebuilds
+ *     cleanly from `originalData` + non-regressing accepted patches so default score is guaranteed
+ *     >= original score.
  */
 export function guardOptimizedResume(input: GuardOptimizeInput) {
   const locale: AppLocale = input.locale ?? 'en';
   const careerStage = input.segmentation?.careerStage || null;
   const baselineBullets = input.beforeDiagnosis.impact.bulletCount;
-  const preservedFull = preserveOriginalGroundTruth(input.originalData, input.resumeData, input.beforeDiagnosis);
+  const sourceText = input.originalContent || '';
+  const resumeLanguage: ResumeLang = input.resumeLanguage
+    || input.originalData.language
+    || detectResumeDataLanguage(input.originalData, sourceText);
 
-  const flaggedIds = flaggedChangeIds(input.verification);
-  const acceptedIds = new Set(
-    input.changeItems.filter((item) => !flaggedIds.has(item.id)).map((item) => item.id),
+  const cleanOriginal = sanitizeResumeForLanguage(input.originalData, resumeLanguage, sourceText);
+  const preservedFull = preserveOriginalGroundTruth(
+    cleanOriginal,
+    input.resumeData,
+    input.beforeDiagnosis,
+    { resumeLanguage, sourceText },
   );
 
-  const scoreCandidate = (ids: ReadonlySet<string>) => {
-    const composed = composeReviewedResume(preservedFull, input.changeItems, ids, input.originalData);
+  const flaggedIds = flaggedChangeIds(input.verification);
+  const extraFlags = [...input.verification.flagged];
+  const acceptedIds = new Set<string>();
+
+  input.changeItems.forEach((item) => {
+    if (flaggedIds.has(item.id)) return;
+    if (
+      cleanOriginal.has_original_summary === false
+      && String(item.section || '').trim().toLowerCase() === 'summary'
+      && !String(item.before || '').trim()
+    ) {
+      extraFlags.push({
+        changeId: item.id,
+        kind: 'empty_evidence',
+        detail: pickLocale(locale, {
+          en: 'Original resume has no Summary section; skipped by default to preserve original one-page layout',
+          'zh-TW': '原履歷無個人簡介板塊，預設跳過以保留原版式與篇幅',
+          'zh-CN': '原简历无个人简介板块，默认跳过以保留原版式与篇幅',
+        }),
+      });
+      return;
+    }
+    acceptedIds.add(item.id);
+  });
+
+  const scoreResumeBody = (composed: ResumeBody) => {
     const diag = diagnoseGenerated({
       resumeData: composed,
       target: input.target,
@@ -310,17 +646,25 @@ export function guardOptimizedResume(input: GuardOptimizeInput) {
     return { composed, diag, cmp };
   };
 
-  let current = scoreCandidate(acceptedIds);
-  const extraFlags = [...input.verification.flagged];
+  const scoreCandidate = (ids: ReadonlySet<string>) => scoreResumeBody(
+    composeReviewedResume(preservedFull, input.changeItems, ids, cleanOriginal),
+  );
 
-  // Greedy single-item regression filter: if dropping an accepted item strictly improves the
-  // aligned overall score, mark it skipped-by-default so a bad rewrite cannot drag the score down.
+  let current = scoreCandidate(acceptedIds);
+  const beforeEvidenceHits = evidenceHardKeywordCount(input.beforeDiagnosis);
+
+  // Greedy single-item regression filter: drop any accepted item that lowers the aligned score
+  // or strips an experience/project-level JD hard skill down to skills-only without net gain.
   for (const item of input.changeItems) {
     if (!acceptedIds.has(item.id)) continue;
     const trialIds = new Set(acceptedIds);
     trialIds.delete(item.id);
     const withoutItem = scoreCandidate(trialIds);
-    if (withoutItem.cmp.optimized.match_score > current.cmp.optimized.match_score) {
+    const lowersScore = withoutItem.cmp.optimized.match_score > current.cmp.optimized.match_score;
+    const dropsEvidenceSkill = withoutItem.cmp.optimized.match_score === current.cmp.optimized.match_score
+      && evidenceHardKeywordCount(withoutItem.diag) > evidenceHardKeywordCount(current.diag)
+      && evidenceHardKeywordCount(current.diag) < beforeEvidenceHits;
+    if (lowersScore || dropsEvidenceSkill) {
       acceptedIds.delete(item.id);
       current = withoutItem;
       extraFlags.push({
@@ -335,8 +679,53 @@ export function guardOptimizedResume(input: GuardOptimizeInput) {
     }
   }
 
+  let finalBaseResume = preservedFull;
+
+  // Hard non-regression floor: if silent LLM edits outside `change_items` dragged the score
+  // below `before`, rebuild from lossless `cleanOriginal` + forward-applied non-regressing items
+  // so untouched original bullets remain verbatim and the score cannot drop below original.
+  if (
+    hasStructuredEntries(cleanOriginal)
+    && current.cmp.optimized.match_score < current.cmp.original.match_score
+  ) {
+    const forwardAccepted = new Set<string>();
+    let bestForward = scoreResumeBody(cloneData(cleanOriginal));
+    for (const item of input.changeItems) {
+      if (!acceptedIds.has(item.id)) continue;
+      const trialIds = new Set(forwardAccepted);
+      trialIds.add(item.id);
+      const candidate = scoreResumeBody(applyChangesForward(cleanOriginal, input.changeItems, trialIds));
+      if (candidate.cmp.optimized.match_score >= bestForward.cmp.optimized.match_score) {
+        forwardAccepted.add(item.id);
+        bestForward = candidate;
+      } else {
+        acceptedIds.delete(item.id);
+        extraFlags.push({
+          changeId: item.id,
+          kind: 'empty_evidence',
+          detail: pickLocale(locale, {
+            en: 'This rewrite lowered the aligned ATS score against the original resume; left unchecked by default',
+            'zh-TW': '此改寫導致同口徑 ATS 分數低於原履歷，預設跳過',
+            'zh-CN': '该条改写导致同口径 ATS 分数低于原简历，默认跳过',
+          }),
+        });
+      }
+    }
+    if (bestForward.cmp.optimized.match_score >= current.cmp.optimized.match_score) {
+      current = bestForward;
+      // Keep baseResumeData aligned with cleanOriginal + all changeItems (preserving restored JD skills).
+      const allIds = new Set(input.changeItems.map((c) => c.id));
+      finalBaseResume = preserveOriginalGroundTruth(
+        cleanOriginal,
+        applyChangesForward(cleanOriginal, input.changeItems, allIds),
+        input.beforeDiagnosis,
+        { resumeLanguage, sourceText },
+      );
+    }
+  }
+
   const fullAfterDiagnosis = diagnoseGenerated({
-    resumeData: preservedFull,
+    resumeData: finalBaseResume,
     target: input.target,
     keywords: input.beforeDiagnosis.jdKeywords,
     segmentation: input.segmentation,
@@ -346,7 +735,7 @@ export function guardOptimizedResume(input: GuardOptimizeInput) {
   });
 
   return {
-    resumeData: preservedFull,
+    resumeData: finalBaseResume,
     defaultReviewedData: current.composed,
     defaultComparison: current.cmp,
     defaultAfterDiagnosis: current.diag,

@@ -7,11 +7,17 @@
 
 import { pickLocale, type AppLocale } from '@/lib/request-locale';
 import { matchTerm, normalizeKey, normalizeText } from './lexicon';
+import { containsUnexpectedCjk, detectResumeLanguage } from './language-guard';
 import { GENERIC_EN } from './tech-lexicon';
 import type { JdKeyword } from './types';
 import { ATS_ENGINE_VERSION } from './types';
 
-export type FlagKind = 'new_number' | 'unsupported_skill' | 'empty_evidence' | 'unsupported_fact';
+export type FlagKind =
+  | 'new_number'
+  | 'unsupported_skill'
+  | 'empty_evidence'
+  | 'unsupported_fact'
+  | 'language_mismatch';
 
 export interface FlaggedChange {
   changeId: string;
@@ -173,6 +179,7 @@ export function verifyChanges(
   locale: AppLocale = 'en',
 ): VerificationResult {
   const source = normalizeForLookup(originalText);
+  const resumeLang = detectResumeLanguage(originalText);
   const flagged: FlaggedChange[] = [];
   const keywordNames = jdKeywords
     .filter((keyword) => keyword.category !== 'soft')
@@ -257,6 +264,18 @@ export function verifyChanges(
           en: `Rewrite adds ${shown} not present in the original resume; confirm this personally before accepting`,
           'zh-TW': `改寫為候選人加了原履歷沒有的${shown}，這類事實必須本人確認`,
           'zh-CN': `改写给候选人加了原简历没有的${shown}，这类事实必须本人确认`,
+        }),
+      });
+    }
+
+    if (resumeLang === 'en' && containsUnexpectedCjk(after, originalText)) {
+      flagged.push({
+        changeId: change.id,
+        kind: 'language_mismatch',
+        detail: pickLocale(locale, {
+          en: 'Rewrite contains Chinese text that does not appear in the English original resume; left unchecked by default',
+          'zh-TW': '改寫內容在英文原履歷中混入了中文文字，預設不勾選',
+          'zh-CN': '改写内容在英文原简历中混入了中文文字，默认不勾选',
         }),
       });
     }

@@ -62,10 +62,20 @@ function engineComparison(
 ) {
   const target = snapshot.target;
   const stage = { careerStage: snapshot.careerStage || null };
-  const beforeCorpus = buildResumeCorpus({
-    parsedContent: originalContent,
-    structuredData: originalData,
-  });
+  // Symmetric scoring: when `originalData` carries structured entries, evaluate `before` and
+  // `after` on the same structured basis so legacy raw-text-only snippets cannot make an
+  // untouched or improved rewrite score lower than `before`. Fall back to `parsedContent` (and
+  // `snapshot.before`) only when `originalData` is absent or lacks entries.
+  const structuredBeforeCorpus = originalData
+    ? buildResumeCorpus({ structuredData: originalData })
+    : null;
+  const hasStructuredOriginal = Boolean(structuredBeforeCorpus && structuredBeforeCorpus.entries.length > 0);
+  const beforeCorpus = hasStructuredOriginal && structuredBeforeCorpus
+    ? structuredBeforeCorpus
+    : buildResumeCorpus({
+      parsedContent: originalContent,
+      structuredData: originalData,
+    });
   const beforeImpact = analyzeImpact(beforeCorpus.entries, locale);
   const computedBefore = scoreResume({
     corpus: beforeCorpus,
@@ -87,14 +97,16 @@ function engineComparison(
   const beforeScore = !beforeCorpus.entries.length && snapshotHasEntries
     ? snapshot.before
     : computedBefore;
-  const baselineBulletCount = snapshot.beforeBulletCount ?? beforeImpact.bulletCount;
+  const baselineBulletCount = beforeImpact.bulletCount > 0
+    ? beforeImpact.bulletCount
+    : snapshot.beforeBulletCount;
   const after = diagnoseGenerated({
     resumeData: optimizedContent,
     target: { jobId: null, ...target },
     keywords: snapshot.jdKeywords,
     segmentation: stage,
     format: snapshot.format,
-    baselineBulletCount: baselineBulletCount > 0 ? baselineBulletCount : undefined,
+    baselineBulletCount: baselineBulletCount && baselineBulletCount > 0 ? baselineBulletCount : undefined,
     locale,
   });
   return comparisonFromScores(beforeScore, after.score, snapshot.careerStage, locale);

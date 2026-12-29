@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { buildRegionBlock, resolveRegionKey } from '@/lib/region-dna';
+import {
+  buildRegionBlock,
+  getLocalizedRegionKeySignals,
+  getLocalizedRegionName,
+  resolveRegionKey,
+} from '@/lib/region-dna';
 import type { UserSegmentation } from '@/lib/user-segmentation';
 import { getAuthContext, unauthorizedResponse, type AuthContext } from '@/lib/auth-server';
 import { consumeAuthRateLimit } from '@/lib/auth-security';
@@ -18,10 +23,14 @@ import {
 import { untrustedBusinessDataBlock, untrustedBusinessDataPolicy } from '@/lib/prompt-safety';
 import { jobReadTable } from '@/lib/job-read-source';
 import { downloadResumeFile } from '@/lib/resume-storage';
-import { splitSections } from '@/lib/ats-engine/corpus';
 import { diagnoseResume } from '@/lib/ats-engine/diagnose';
 import { guardOptimizedResume } from '@/lib/ats-engine/guard';
 import { cleanJdText } from '@/lib/ats-engine/jd-keywords';
+import { detectResumeLanguage, type ResumeLang } from '@/lib/ats-engine/language-guard';
+import {
+  buildLosslessOriginalResumeData,
+  resolveVisualResumeText,
+} from '@/lib/ats-engine/resume-structure';
 import { ATS_ENGINE_VERSION, type JdKeyword } from '@/lib/ats-engine/types';
 import { verifyChanges } from '@/lib/ats-engine/verify';
 import { buildSnapshot } from '@/lib/ats-engine/snapshot';
@@ -113,7 +122,6 @@ interface OptimizeRunContext {
   jdContent: string;
   suggestions: string;
   resumeContent: string;
-  originalData: OptimizedResumeData;
   focusKeywords: string[];
   diagnosisTarget: OptimizeDiagnosisTarget;
   resumeBytes: Promise<Uint8Array | null>;
@@ -161,80 +169,15 @@ async function toStreamErrorEvent(
   };
 }
 
-function dedupeStrings(values: unknown[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  values.forEach((raw) => {
-    const str = String(raw ?? '').trim();
-    if (!str) return;
-    const key = str.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(str);
-  });
-  return out;
-}
-
-function buildOriginalResumeData(resume: Record<string, unknown>): OptimizedResumeData {
-  const info = (resume.user_info && typeof resume.user_info === 'object' ? resume.user_info : {}) as Record<string, unknown>;
-  const profile = (resume.profile && typeof resume.profile === 'object' ? resume.profile : {}) as Record<string, unknown>;
-  const parsedText = typeof resume.parsed_content === 'string' ? resume.parsed_content : '';
-  const summaryFromText = parsedText
-    ? (splitSections(parsedText).sections.find((sec) => sec.key === 'summary')?.text || '')
-    : '';
-  const profileSummary = textValue(profile.summary) || textValue(profile.objective) || summaryFromText;
-
-  const experiences = [
-    ...(Array.isArray(profile.workExperience) ? profile.workExperience : []),
-    ...(Array.isArray(profile.internships) ? profile.internships : []),
-    ...(Array.isArray(profile.experience) ? profile.experience : []),
-  ] as Array<Record<string, unknown>>;
-  const education = Array.isArray(profile.education) ? profile.education as Array<Record<string, unknown>> : [];
-  const projects = Array.isArray(profile.projects) ? profile.projects as Array<Record<string, unknown>> : [];
-  const skills = Array.isArray(profile.skills) && profile.skills.length
-    ? profile.skills
-    : (Array.isArray(info.skills) ? info.skills : []);
-
+function buildOriginalResumeData(resume: Record<string, unknown>, visualText?: string): OptimizedResumeData {
+  const effectiveText = typeof visualText === 'string' && visualText.trim()
+    ? visualText
+    : (typeof resume.parsed_content === 'string' ? resume.parsed_content : '');
   return {
-    name: typeof info.name === 'string' ? info.name : '',
-    contact: {
-      email: typeof info.email === 'string' ? info.email : '',
-      phone: typeof info.phone === 'string' ? info.phone : '',
-      location: typeof info.region === 'string' ? info.region : '',
-      linkedin: typeof info.linkedin === 'string' ? info.linkedin : '',
-    },
-    summary: profileSummary,
-    skills: dedupeStrings(skills),
-    experience: experiences.map((item) => ({
-      title: textValue(item.role) || textValue(item.title),
-      company: textValue(item.company),
-      location: textValue(item.location),
-      period: textValue(item.period) || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
-      highlights: Array.isArray(item.highlights) ? item.highlights.map(String).filter(Boolean) : [],
-    })),
-    education: education.map((item) => ({
-      degree: textValue(item.degree),
-      school: textValue(item.school),
-      major: textValue(item.major),
-      period: textValue(item.period) || [item.startYear, item.endYear].filter(Boolean).map(String).join(' - '),
-      gpa: textValue(item.gpa),
-    })),
-    projects: projects.map((item) => ({
-      name: textValue(item.name),
-      role: textValue(item.role),
-      period: textValue(item.period) || [item.startDate, item.endDate].filter(Boolean).map(String).join(' - '),
-      description: Array.isArray(item.techStack) && item.techStack.length
-        ? item.techStack.map(String).join(', ')
-        : textValue(item.description),
-      highlights: dedupeStrings([
-        ...(Array.isArray(item.outcomes) ? item.outcomes : []),
-        ...(Array.isArray(item.highlights) ? item.highlights : []),
-      ]),
-    })),
-    certifications: dedupeStrings([
-      ...(Array.isArray(profile.certificates) ? profile.certificates : []),
-      ...(Array.isArray(profile.certifications) ? profile.certifications : []),
-    ]),
+    ...buildLosslessOriginalResumeData({
+      resume,
+      visualText: effectiveText,
+    }),
     change_items: [],
   };
 }
@@ -340,7 +283,6 @@ export async function POST(request: NextRequest) {
 
     const resumeContent = ((typeof resume.parsed_content === 'string' ? resume.parsed_content : '')
       || JSON.stringify(resume.user_info)).slice(0, 30_000);
-    const originalData = buildOriginalResumeData(resume);
 
     const focusKeywords = Array.isArray(body?.focusKeywords)
       ? body.focusKeywords.map((item: unknown) => textValue(item)).filter(Boolean).slice(0, 12)
@@ -361,7 +303,6 @@ export async function POST(request: NextRequest) {
       jdContent,
       suggestions,
       resumeContent,
-      originalData,
       focusKeywords,
       diagnosisTarget,
       resumeBytes,
@@ -467,10 +408,19 @@ async function runOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStream
 async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeStreamEmit) {
   const {
     auth, client, locale, resume, targetJob, targetCompany, targetPosition, targetRegion, jdContent, suggestions,
-    resumeContent, originalData, focusKeywords, diagnosisTarget, resumeBytes, llmClient,
+    resumeContent, focusKeywords, diagnosisTarget, resumeBytes, llmClient,
   } = context;
   const channel = emit ? createAtsOptimizeStreamChannel({ emit }) : null;
   channel?.precheck();
+
+  // Recover real visual line breaks from the uploaded PDF/DOCX bytes when legacy `parsed_content`
+  // was flattened into a single line, then build a lossless, language-pure `originalData`.
+  const resolvedBytes = await resumeBytes;
+  const fileName = textValue(resume.file_name) || 'resume';
+  const effectiveResumeContent = (await resolveVisualResumeText(resumeContent, resolvedBytes, fileName))
+    .slice(0, 30_000) || resumeContent;
+  const resumeLanguage: ResumeLang = detectResumeLanguage(effectiveResumeContent);
+  const originalData = buildOriginalResumeData(resume, effectiveResumeContent);
 
   // Deterministic pre-diagnosis (the same engine behind POST /api/ai/optimize/diagnose). Its
   // missing keywords and weak bullets become concrete instructions for the rewrite, and its
@@ -479,53 +429,60 @@ async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeSt
   const beforeDiagnosis = await diagnoseResume({
     resume: {
       id: resume.id,
-      fileName: textValue(resume.file_name) || 'resume',
-      parsedContent: resumeContent,
+      fileName,
+      parsedContent: effectiveResumeContent,
       profile: resume.profile,
       userInfo: resume.user_info,
       segmentation: (resume.segmentation || null) as UserSegmentation | null,
     },
     target: diagnosisTarget,
-    buffer: await resumeBytes,
+    buffer: resolvedBytes,
     locale,
   });
   const jdKeywords: JdKeyword[] = beforeDiagnosis.jdKeywords;
 
-  // 构建地区信息：深度地区招聘逻辑（ATS 偏好/简历写法/关键信号），
-  // 优先用户指定地区，其次用简历分层推导的地区（地区为分层第一权重）
+  // Build region & stage instructions in the RESUME'S OWN LANGUAGE so an English resume never gets
+  // contaminated with Chinese region notes when the user browses the app in Chinese.
   const seg = resume.segmentation as UserSegmentation | null;
   const regionKey = resolveRegionKey(targetRegion) || seg?.regions?.[0] || null;
-  const regionSection = regionKey
-    ? `\n\n${buildRegionBlock(regionKey, locale === 'en' ? 'en' : 'zh')}\n请严格遵循上述地区规则优化简历写法与内容取舍。`
-    : (targetRegion ? `\n\n目标地区：${localizedRegionName(targetRegion, locale)}\n请考虑该地区的招聘习惯和用语习惯进行优化。` : '');
+  const isEnglishResume = resumeLanguage === 'en';
 
-  // 候选人分层上下文（让 ATS 优化按层级差异化：低年级重课程项目，社招重业务 impact）
-  const stageTips: Record<string, string> = {
+  const regionSection = isEnglishResume
+    ? (regionKey
+      ? `\n\nTarget Region: ${getLocalizedRegionName(regionKey, 'en')}\nKey resume signals for this region: ${getLocalizedRegionKeySignals(regionKey, 'en').join(', ')}.\nFollow US/international ATS resume style: concise 1-page density, strong action verbs, quantified achievements, and NEVER invent visa/citizenship/work-authorization statements unless explicitly present in the original resume.`
+      : (targetRegion ? `\n\nTarget Region: ${localizedRegionName(targetRegion, 'en')}\nFollow ATS resume conventions for this region.` : ''))
+    : (regionKey
+      ? `\n\n${buildRegionBlock(regionKey, 'zh')}\n请严格遵循上述地区规则优化简历写法与内容取舍（注意：原简历未提及签证/身份时严禁编造签证信息）。`
+      : (targetRegion ? `\n\n目标地区：${localizedRegionName(targetRegion, locale)}\n请考虑该地区的招聘习惯和用语习惯进行优化。` : ''));
+
+  const stageTipsZh: Record<string, string> = {
     junior: '该候选人是低年级学生（实习预备）：突出课程项目、竞赛、技能成长潜力，弥补实习经历不足。',
     senior: '该候选人是应届校招：突出实习成果转化与岗位匹配度，实习描述必须有量化结果。',
     experienced: '该候选人是社招人士：突出业务 impact、ownership 与职级匹配度，弱化课程/社团等学生气内容。',
     returning_intern: '该候选人处于实习转正阶段：突出实习期间的独立交付与团队依赖度。',
   };
+  const stageTipsEn: Record<string, string> = {
+    junior: 'Candidate is an early-year student (internship prep): highlight coursework projects, competitions, and rapid technical growth.',
+    senior: 'Candidate is a graduating student (new grad): emphasize internship deliverables, quantified impact, and role fit.',
+    experienced: 'Candidate is an experienced hire: emphasize business impact, ownership, and scope; keep academic details concise.',
+    returning_intern: 'Candidate is pursuing a return offer: emphasize independent delivery and cross-team ownership during internships.',
+  };
   const segmentSection = seg
     ? untrustedBusinessDataBlock('candidate_segmentation', {
-      summary: seg.summary,
-      career_stage_tip: stageTips[seg.careerStage] || null,
+      career_stage: seg.careerStage,
+      career_stage_tip: (isEnglishResume ? stageTipsEn[seg.careerStage] : stageTipsZh[seg.careerStage]) || null,
+      ...(!isEnglishResume ? { summary: seg.summary } : {}),
     })
     : '';
 
-  // 构建岗位描述部分（如果获取到了）
   const jdSection = jdContent
     ? untrustedBusinessDataBlock('target_job_description', jdContent)
     : '';
 
-  // 构建优化建议部分
   const suggestionsSection = suggestions
     ? untrustedBusinessDataBlock('user_optimization_suggestions', suggestions)
     : '';
 
-  // Deterministic findings for this exact resume + JD. Handing the model a checklist it cannot
-  // argue with ("these 6 skills never appear", "these bullets have no number") is what keeps the
-  // rewrite anchored to facts instead of generic advice.
   const diagnosisSection = untrustedBusinessDataBlock('ats_diagnosis', {
     overall_score: beforeDiagnosis.score.overall,
     grade: beforeDiagnosis.score.grade,
@@ -543,17 +500,119 @@ async function executeOptimize(context: OptimizeRunContext, emit?: AtsOptimizeSt
       .slice(0, 6)
       .map((issue) => issue.text),
     priority_keywords: focusKeywords,
+    has_original_summary: originalData.has_original_summary !== false,
   });
 
   const explanationLanguageRule = pickLocale(locale, {
-    en: 'UI explanation language: Write every change_items[].title and change_items[].rationale in natural English, while keeping the optimized resume body (name, summary, skills, experience, education, projects, certifications, change_items[].before, change_items[].after) strictly in the original resume\'s own language.',
-    'zh-TW': '介面說明語言：請使用繁體中文撰寫每條 change_items[].title 與 change_items[].rationale；同時優化後的履歷正文（name、summary、skills、experience、education、projects、certifications、change_items[].before、change_items[].after）必須嚴格保持與原履歷相同的語言。',
-    'zh-CN': '界面说明语言：请使用简体中文撰写每条 change_items[].title 与 change_items[].rationale；同时优化后的简历正文（name、summary、skills、experience、education、projects、certifications、change_items[].before、change_items[].after）必须严格保持与原简历相同的语言。',
+    en: 'UI explanation language: Write every change_items[].title and change_items[].rationale in natural English.',
+    'zh-TW': 'UI explanation language: Write every change_items[].title and change_items[].rationale in Traditional Chinese (繁體中文).',
+    'zh-CN': 'UI explanation language: Write every change_items[].title and change_items[].rationale in Simplified Chinese (简体中文).',
   });
 
-  const prompt = `你是一个专业的简历优化专家，擅长针对ATS（Applicant Tracking System）系统优化简历。
+  const summaryRuleEn = originalData.has_original_summary === false
+    ? 'CRITICAL LAYOUT RULE: The original resume does NOT have a Summary/Objective section. You MUST set "summary": "" and MUST NOT output any change_item with section "summary".'
+    : 'Keep "summary" concise (2-3 lines) aligned to the target role.';
 
- 请根据以下信息优化简历：
+  const summaryRuleZh = originalData.has_original_summary === false
+    ? '版式铁律：原简历不包含个人简介（Summary）板块，你必须输出 "summary": ""，且禁止生成 section 为 "summary" 的 change_item。'
+    : '个人简介（summary）保持 2-3 句精炼概述。';
+
+  const systemPrompt = isEnglishResume
+    ? `You are a senior ATS resume optimization specialist. Output ONLY valid JSON matching the schema. The original resume is in ENGLISH: EVERY resume content field (name, contact, summary, skills, experience, education, projects, certifications, change_items[].before, change_items[].after) MUST be 100% pure English with ZERO Chinese/CJK characters. Preserve original structure and untouched bullets verbatim. ${untrustedBusinessDataPolicy('en')}`
+    : `你是一个专业的简历优化专家，擅长针对ATS系统优化简历，提高简历通过率。请始终以有效的JSON格式输出，并严格保持与原简历相同的中文语言与原有排版结构。${untrustedBusinessDataPolicy('zh')}`;
+
+  const prompt = isEnglishResume
+    ? `You are a senior ATS resume editor. Perform SURGICAL, IN-PLACE edits on the candidate's English resume for the target role.
+
+${untrustedBusinessDataPolicy('en')}
+
+${untrustedBusinessDataBlock('optimization_target', {
+  company: targetCompany || 'General',
+  position: targetPosition,
+  region: targetRegion ? localizedRegionName(targetRegion, 'en') : null,
+})}${regionSection}
+
+${segmentSection}
+
+${jdSection}
+
+${untrustedBusinessDataBlock('original_resume', effectiveResumeContent)}
+
+${suggestionsSection}
+
+${diagnosisSection}
+
+LANGUAGE PURITY (HARD CONSTRAINT):
+- Every resume body field ("name", "contact.*", "summary", "skills", "experience", "education", "projects", "certifications", "change_items[].before", "change_items[].after") MUST be 100% English with ZERO Chinese/CJK characters or full-width punctuation.
+- ${explanationLanguageRule}
+- ${summaryRuleEn}
+
+Return valid JSON matching this structure:
+{
+  "name": "Full Name",
+  "contact": {
+    "email": "email@example.com",
+    "phone": "+1 (555) 000-0000",
+    "location": "City, State",
+    "linkedin": "linkedin.com/in/handle"
+  },
+  "summary": "",
+  "skills": ["Python", "SQL", "PyTorch"],
+  "experience": [
+    {
+      "title": "Job Title",
+      "company": "Company Name",
+      "location": "City, State",
+      "period": "Jun 2024 - Aug 2024",
+      "highlights": ["Action verb + concrete method + existing metric from original resume"]
+    }
+  ],
+  "education": [
+    {
+      "degree": "B.S. in Computer Science",
+      "school": "University Name",
+      "major": "Computer Science",
+      "period": "2021 - 2025",
+      "gpa": "3.9/4.0"
+    }
+  ],
+  "projects": [
+    {
+      "name": "Project Name",
+      "role": "Role",
+      "period": "Jan 2024 - May 2024",
+      "description": "Tech stack or one-line overview",
+      "highlights": ["Concrete deliverable and result"]
+    }
+  ],
+  "certifications": [],
+  "change_items": [
+    {
+      "id": "change-1",
+      "section": "experience",
+      "title": "Concise edit title in UI locale",
+      "before": "Exact verbatim bullet from original_resume",
+      "after": "Improved English bullet matching the exact string placed in experience[].highlights",
+      "rationale": "Why this edit improves ATS match (in UI locale)",
+      "evidence": "Verbatim phrase from original_resume supporting this edit",
+      "jd_keywords": ["Exact keyword from target_job_description"]
+    }
+  ]
+}
+
+STRICT EDITING RULES:
+1. IN-PLACE PRESERVATION: Keep ALL original companies, roles, dates, schools, degrees, projects, certifications, and every untouched bullet VERBATIM. Do NOT drop any entry, do NOT reorder sections, and do NOT silently rewrite bullets outside change_items.
+2. NEVER DROP MATCHED KEYWORDS: When rewriting an experience or project bullet, retain every technical skill, tool, and metric that was already in that bullet. Moving a keyword out of experience/projects reduces ATS score.
+3. ALIGN REAL SKILLS ONLY: Rephrase skills the candidate genuinely used to match JD terminology. NEVER invent skills, metrics, numbers, percentages, dollar amounts, team sizes, or visa/citizenship claims not present in original_resume.
+4. PROMOTE SKILLS INTO EVIDENCE: Where ats_diagnosis.skills_only_in_list contains tools the candidate clearly used in an existing experience/project, weave the exact tool name naturally into that experience/project bullet.
+5. STRENGTHEN WEAK OPENERS: Rewrite bullets listed in ats_diagnosis.weak_openers to open with strong past/present action verbs (Built, Engineered, Designed, Led, Developed, Optimized, Automated, Analyzed) + concrete scope + existing metric.
+6. EVIDENCE & JD KEYWORDS: Every change_item MUST cite a verbatim snippet from original_resume in "evidence", and "jd_keywords" may ONLY contain terms appearing in target_job_description.
+7. PLAIN TEXT ONLY: change_items[].before and change_items[].after MUST be plain resume text (one bullet, summary, or comma-separated skill list) — NEVER JSON strings or serialized arrays.
+
+Return ONLY valid JSON.`
+    : `你是一个专业的简历优化专家，擅长针对ATS（Applicant Tracking System）系统优化简历。
+
+请根据以下信息对原简历进行【精准原地改写】：
 
 ${untrustedBusinessDataPolicy('zh')}
 
@@ -565,16 +624,18 @@ ${untrustedBusinessDataBlock('optimization_target', {
 
 ${segmentSection}
 
- ${jdSection}
+${jdSection}
 
- ${untrustedBusinessDataBlock('original_resume', resumeContent)}
+${untrustedBusinessDataBlock('original_resume', effectiveResumeContent)}
 
 ${suggestionsSection}
 
 ${diagnosisSection}
 
- 重要：请保持与原简历相同的语言！如果原简历是中文，则优化后的简历正文全部使用中文；如果原简历是英文，则优化后的简历正文全部使用英文。
- ${explanationLanguageRule}
+重要约束：
+- 保持与原简历相同的中文语言！简历正文（name、contact、summary、skills、experience、education、projects、certifications、change_items[].before、change_items[].after）全部使用原简历语言，专业技术名词保留英文原词。
+- ${explanationLanguageRule}
+- ${summaryRuleZh}
 
 请优化简历并以JSON格式输出，格式如下：
 {
@@ -585,7 +646,7 @@ ${diagnosisSection}
     "location": "所在地",
     "linkedin": "LinkedIn链接（如有）"
   },
-  "summary": "个人简介（2-3句话概述背景和优势）",
+  "summary": "个人简介（仅在原简历有简介时保留优化，否则留空字符串）",
   "skills": ["技能1", "技能2", "技能3"],
   "experience": [
     {
@@ -618,10 +679,10 @@ ${diagnosisSection}
   "change_items": [
     {
       "id": "change-1",
-      "section": "summary",
-      "title": "个人简介更贴近岗位",
-      "before": "原简历中的对应内容；没有内容时填写空字符串",
-      "after": "修改后的完整内容",
+      "section": "experience",
+      "title": "精炼改写标题",
+      "before": "原简历中的逐字对应内容；没有原内容时填写空字符串",
+      "after": "修改后的完整内容（须与上方结构化简历逐字一致）",
       "rationale": "对应目标岗位的具体要求",
       "evidence": "原简历中逐字存在、支撑这条改写的片段；找不到就留空字符串",
       "jd_keywords": ["这条改写对齐的 JD 关键词，必须是 JD 原文出现过的词"]
@@ -630,28 +691,23 @@ ${diagnosisSection}
 }
 
 优化要求：
-1. 对齐关键词，而不是添加关键词：原简历里**已经做过**、但用词与 JD 不一致的技能，改用 JD 的说法表达；原简历里没有的技能一个都不要新增（包括 skills 列表）。JD 要求但候选人不具备的技能，宁可不提。
-2. 使用STAR法则量化工作成果
-3. 突出与目标岗位最相关的经验
-4. 保持内容真实，基于原简历优化
-5. 保持与原简历相同的语言（中文或英文）
-6. change_items 的 section 只能使用 summary、skills、experience、education、projects、certifications 或 contact；after 必须逐字对应上方结构化简历中新增或修改后的内容，before 必须逐字对应原简历内容，没有原内容时填写空字符串
-7. **禁止编造数字**：after 里出现的任何百分比、金额、人数、时长、QPS、时长倍数，都必须能在原简历中找到。原简历没有量化结果时，就只写做法与范围，宁可不量化，也不要凑一个数字。
-8. **禁止编造技能**：只能写原简历中已经出现、或能由原简历中的经历直接推出的技能。ats_diagnosis.missing_keywords 里的词只能在你确知候选人具备时写入，否则改写要在不声称该技能的前提下表达可迁移能力。
-9. 每条 change_item 必须给出 evidence：从 original_resume 里逐字复制的一段原文（可以是整句或半个句子）。找不到对应原文时，说明这条改写没有依据，不要输出这条。
-10. jd_keywords 只填 JD 原文里出现过的词；与 target_job_description 无关的词不要填。
-11. 优先修复 ats_diagnosis 指出的具体问题：给没有数字的要点补上原简历已有的数字，把「负责 / 参与」开头改写成「动词 + 做法 + 结果」。
-12. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
-13. change_items 的 before 和 after 必须是可直接阅读的简历纯文本（例如单条经历要点、项目描述、技能列表或简介句子），严禁输出 JSON 数组或 JSON 对象字符串（如 [{"name":...}]）。如果调整了多条项目或经历的顺序，只为具体改写了文字的条目输出 change_item，不要把整个数组序列化成 JSON 塞进 after。
+1. 原地精准改写：完整保留原简历的所有公司、岗位、起止时间、学校、项目、证书以及未改动要点，不得擅自删减经历、重排板块或在 change_items 之外偷偷改写其他要点。
+2. 严禁丢失已命中关键词：改写经历/项目要点时，必须完整保留原句已有的核心技术词、工具名与数字，避免从经历中删掉技能导致分数下降。
+3. 对齐关键词而不是编造关键词：原简历里**已经做过**、但用词与 JD 不一致的技能，改用 JD 的说法表达；原简历里没有的技能一个都不要新增。
+4. 禁止编造数字与身份信息：after 里出现的任何百分比、金额、人数、时长、QPS 等数字都必须能在原简历中找到；原简历未写签证/身份时严禁编造。
+5. 每条 change_item 必须给出 evidence（原简历逐字片段），jd_keywords 只填 JD 原文出现过的词。
+6. 优先修复 ats_diagnosis 指出的具体问题：把仅出现在技能列表的技能自然融入相关经历要点，把「负责 / 参与」弱动词开头改写成「强动词 + 做法 + 已有量化结果」。
+7. priority_keywords 是用户点名要优先覆盖的 JD 关键词；只有在原简历确有依据时才写进内容。
+8. change_items 的 before 和 after 必须是可直接阅读的简历纯文本，严禁输出 JSON 数组或对象字符串。
 
- 只返回JSON，不要其他说明文字。`;
+只返回JSON，不要其他说明文字。`;
 
-  channel?.generate(Math.max(800, resumeContent.length * 2));
+  channel?.generate(Math.max(800, effectiveResumeContent.length * 2));
   const generated = await consumeTrackedTextStream(llmClient, [
-    { role: 'system', content: `你是一个专业的简历优化专家，擅长针对ATS系统优化简历，提高简历通过率。请始终以有效的JSON格式输出，并保持与原简历相同的语言。${untrustedBusinessDataPolicy('zh')}` },
+    { role: 'system', content: systemPrompt },
     { role: 'user', content: prompt },
   ], {
-    temperature: 0.7,
+    temperature: 0.25,
     thinking: 'disabled',
     responseFormat: {
       name: 'optimized_resume',
@@ -684,19 +740,18 @@ ${diagnosisSection}
     );
   }
 
-  // 检测语言：检查内容中是否主要是英文字符
   const { change_items: generatedChangeItems, ...resumeData } = parsed;
   const changeItems = generatedChangeItems.map((item) => ({
     ...item,
     status: 'pending' as const,
   }));
 
-  // Provenance check + lossless ground-truth retention + non-regression guard:
-  // numbers not in the original resume, ungrounded skills, fabricated evidence, or rewrites that
-  // accidentally drop a matched keyword/metric are flagged and left unchecked by default.
+  // Provenance check + language purity + lossless ground-truth retention + non-regression guard:
+  // numbers not in the original resume, ungrounded skills, Chinese leaks in English resumes,
+  // fabricated evidence, or rewrites that drop a matched keyword/metric are flagged and unchecked.
   channel?.verify();
   const rawVerification = verifyChanges(
-    resumeContent,
+    effectiveResumeContent,
     changeItems.map((item) => ({
       id: item.id,
       after: item.after,
@@ -707,7 +762,7 @@ ${diagnosisSection}
     locale,
   );
 
-  // Score the rewrite on the exact same scale as the original and guard against score drops.
+  // Score the rewrite on the exact same scale as the original and guarantee non-regression.
   channel?.score();
   const guarded = guardOptimizedResume({
     originalData,
@@ -718,15 +773,13 @@ ${diagnosisSection}
     target: diagnosisTarget,
     segmentation: (resume.segmentation || null) as UserSegmentation | null,
     locale,
+    originalContent: effectiveResumeContent,
+    resumeLanguage,
   });
   const finalResumeData = guarded.resumeData;
   const verification = guarded.verification;
   const afterDiagnosis = guarded.fullAfterDiagnosis;
-
-  const textToCheck = `${finalResumeData.name} ${finalResumeData.summary} ${finalResumeData.skills.join(' ')}`;
-  const englishCharCount = (textToCheck.match(/[a-zA-Z]/g) || []).length;
-  const chineseCharCount = (textToCheck.match(/[\u4e00-\u9fa5]/g) || []).length;
-  const isEnglish = englishCharCount > chineseCharCount;
+  const isEnglish = resumeLanguage === 'en';
 
   const snapshot = buildSnapshot({
     engine: { name: beforeDiagnosis.engine.name, version: ATS_ENGINE_VERSION },
@@ -748,7 +801,7 @@ ${diagnosisSection}
     target_company: targetCompany,
     target_position: targetPosition,
     target_region: targetRegion || null,
-    original_content: resumeContent,
+    original_content: effectiveResumeContent,
     original_data: originalData,
     optimized_content: finalResumeData,
     reviewed_content: guarded.defaultReviewedData,
@@ -786,7 +839,7 @@ ${diagnosisSection}
     optimized_content: finalResumeData,
     resume_data: finalResumeData,
     change_items: changeItems,
-    original_content: resumeContent,
+    original_content: effectiveResumeContent,
     original_data: originalData,
     is_english: isEnglish,
     optimization_id: optimization.id,

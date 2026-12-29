@@ -85,6 +85,7 @@ export interface EducationEntry {
 export interface ExperienceEntry {
   company: string;
   role: string;
+  location?: string;
   startDate?: string;
   endDate?: string;
   months?: number;
@@ -97,6 +98,8 @@ export interface ExperienceEntry {
 export interface ProjectEntry {
   name: string;
   role?: string;
+  period?: string;
+  description?: string;
   techStack?: string[];
   outcomes?: string[];
 }

@@ -7,6 +7,7 @@ import { resolveRegionKey } from '@/lib/region-dna';
 import type { UserSegmentation } from '@/lib/user-segmentation';
 import { diagnoseResume } from '@/lib/ats-engine/diagnose';
 import { cleanJdText } from '@/lib/ats-engine/jd-keywords';
+import { resolveVisualResumeText } from '@/lib/ats-engine/resume-structure';
 import type { JdKeyword } from '@/lib/ats-engine/types';
 import { pickLocale, resolveRequestLocale } from '@/lib/request-locale';
 
@@ -148,12 +149,13 @@ export async function POST(request: NextRequest) {
 
     const fileName = textValue(resume.file_name) || 'resume';
     const buffer = await readResumeBytes(textValue(resume.file_key));
+    const parsedContent = await resolveVisualResumeText(textValue(resume.parsed_content), buffer, fileName);
 
     const diagnosis = await diagnoseResume({
       resume: {
         id: resume.id,
         fileName,
-        parsedContent: textValue(resume.parsed_content),
+        parsedContent,
         profile: resume.profile,
         userInfo: resume.user_info,
         segmentation,

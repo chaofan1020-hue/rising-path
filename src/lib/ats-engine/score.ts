@@ -143,14 +143,14 @@ function experienceRelevance(
   // When title tokens collapse to empty (e.g. "Developer" / "Engineer" / "实习生"), fall back to JD hard skills.
   const allowHeadingSkillFallback = targetTokens.length === 0;
   const headingHit = entries.filter((entry) => {
-    const fullEntry = `${entry.heading} ${entry.bullets.join(' ')}`;
+    const fullEntry = `${entry.heading} ${entry.description || ''} ${entry.bullets.join(' ')}`;
     return textHitsTargetOrSkill(fullEntry, allowHeadingSkillFallback || skillTokens.size > 0);
   }).length;
 
   let totalBullets = 0;
   let relevantBullets = 0;
   const bulletHit = entries.filter((entry) => {
-    let hitInEntry = false;
+    let hitInEntry = Boolean(entry.description && textHitsTargetOrSkill(entry.description, true));
     entry.bullets.forEach((bullet) => {
       if (!bullet.trim()) return;
       totalBullets += 1;
