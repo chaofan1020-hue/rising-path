@@ -34,6 +34,25 @@ export interface StudentDailyActivityPoint {
   logins: number;
 }
 
+export interface StudentHourlyPoint {
+  hour: number;
+  sessions: number;
+  activeMinutes: number;
+  pageviews: number;
+}
+
+export interface StudentRecentSession {
+  startedAt: string;
+  activeSeconds: number;
+  pageviews: number;
+  entryPath: string;
+  exitPath: string;
+  clientTz: string | null;
+  localHour: number | null;
+  channelGroup: string | null;
+  sourceLabel: string | null;
+}
+
 export interface StudentTelemetry {
   estimatedMinutes: number;
   trackedMinutes: number;
@@ -77,6 +96,12 @@ export interface StudentTelemetry {
   lastDeviceType: string | null;
   lastUserAgentFamily: string | null;
   visitCount30d: number;
+  clientTz?: string | null;
+  uiLang?: string | null;
+  acquisitionChannel?: string | null;
+  acquisitionSource?: string | null;
+  hourlyProfile?: StudentHourlyPoint[];
+  recentSessions?: StudentRecentSession[];
   recentVisits?: StudentRecentVisit[];
   dailyActivity?: StudentDailyActivityPoint[];
 }
@@ -112,6 +137,8 @@ export interface StudentPresenceRow extends StudentPresenceSummaryRow {
   last_path: string | null;
   last_device_type: string | null;
   last_user_agent_family: string | null;
+  last_client_tz?: string | null;
+  last_ui_lang?: string | null;
   total_pageviews: number | null;
   total_logins: number | null;
 }

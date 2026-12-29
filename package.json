@@ -95,6 +95,7 @@
     "test:safe-external-fetch": "tsx scripts/test-safe-external-fetch.ts",
     "test:site-traffic": "tsx scripts/test-site-traffic.ts",
     "test:site-events": "tsx scripts/test-site-events.ts",
+    "test:admin-traffic-deep": "tsx scripts/test-admin-traffic-deep.ts",
     "test:student-telemetry": "tsx scripts/test-student-telemetry.ts",
     "test:google-official-detail": "tsx scripts/test-google-official-detail.ts",
     "test:interview-validation": "tsx scripts/test-interview-chat-validation.ts",
