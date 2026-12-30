@@ -13,10 +13,12 @@ import { parseGreenhouseTarget } from '@/lib/job-description-enrichment';
 import { hasMatchingPhenomDetailPayload } from '@/lib/job-connectors/fetch';
 import { isRegisteredPhenomJobUrl } from '@/lib/job-connectors/company-profiles';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 import { jobWriteTable } from '@/lib/job-write-source';
 
 interface LinkCandidate {
   id: number;
+  title?: string | null;
   company: string;
   job_url: string;
   source_url: string | null;
@@ -289,7 +291,7 @@ export async function maintainJobLifecycle(options: {
     ? { data: [], error: null }
     : await client
       .from(jobWriteTable())
-      .select('id,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region,sponsorship')
+      .select('id,title,company,job_url,source_url,external_job_id,source_key,valid_through,source_system,field_evidence,description,requirements,experience_min_years,experience_max_years,experience_text,region,sponsorship')
       .in('id', jobIds)
       .eq('is_active', true)
       .not('job_url', 'is', null);
@@ -349,9 +351,6 @@ export async function maintainJobLifecycle(options: {
           || detectPollutedDescription(job.description).polluted;
         if (officialContent && existingNeedsBody) {
           jobPatch.description = officialContent;
-          jobPatch.requirements_structured = null;
-          jobPatch.requirements_structured_at = null;
-          jobPatch.requirements_parser_version = null;
           const baseEvidence = (jobPatch.field_evidence as Record<string, unknown> | undefined) || job.field_evidence || {};
           const existingFields = baseEvidence.fields && typeof baseEvidence.fields === 'object' && !Array.isArray(baseEvidence.fields)
             ? baseEvidence.fields as Record<string, unknown>
@@ -379,6 +378,20 @@ export async function maintainJobLifecycle(options: {
         } else if (officialContent && !job.requirements) {
           const requirements = extractOfficialJobRequirements(officialContent);
           if (requirements) jobPatch.requirements = requirements;
+        }
+        if (officialContent && existingNeedsBody) {
+          const nativeStructured = structureJobNative({
+            title: job.title ?? null,
+            company: job.company,
+            description: officialContent,
+            requirements: (typeof jobPatch.requirements === 'string' ? jobPatch.requirements : job.requirements) ?? null,
+            responsibilities: typeof jobPatch.responsibilities === 'string' ? jobPatch.responsibilities : null,
+          });
+          jobPatch.requirements_structured = nativeStructured
+            ? (nativeStructured as unknown as Record<string, unknown>)
+            : null;
+          jobPatch.requirements_structured_at = nativeStructured ? new Date().toISOString() : null;
+          jobPatch.requirements_parser_version = nativeStructured ? NATIVE_STRUCTURER_VERSION : null;
         }
         if (officialContent && job.experience_min_years == null && job.experience_max_years == null && !job.experience_text) {
           const experience = parseExperience([officialDetails?.experience || '', officialContent, officialDetails?.requirements || '']);

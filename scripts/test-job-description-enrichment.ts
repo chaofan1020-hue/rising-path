@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict';
 
+import { NATIVE_STRUCTURER_VERSION } from '../src/lib/job-native-structurer';
 import {
   MIN_DESCRIPTION_LENGTH,
   descriptionPatch,
@@ -188,7 +189,7 @@ assert.equal(additivePatch.salary_min, 120000);
 assert.equal(additivePatch.salary_max, 150000);
 assert.equal(additivePatch.experience_min_years, 3);
 assert.equal(additivePatch.sponsorship, 'yes');
-assert.equal(additivePatch.requirements_parser_version, 'native-v2');
+assert.equal(additivePatch.requirements_parser_version, NATIVE_STRUCTURER_VERSION);
 assert.equal(additivePatch.requirements_structured_at, '2026-12-10T01:02:03.000Z');
 assert.ok(additivePatch.requirements_structured && typeof additivePatch.requirements_structured === 'object');
 assert.equal('workplace_type' in additivePatch, false, 'existing workplace_type must not be overwritten');

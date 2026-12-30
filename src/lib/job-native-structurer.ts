@@ -32,7 +32,7 @@ import type {
   StructuredRequirements,
 } from '@/lib/job-requirements-structure';
 
-export const NATIVE_STRUCTURER_VERSION = 'native-v2';
+export const NATIVE_STRUCTURER_VERSION = 'native-v2.3';
 
 export interface NativeStructuredQuality {
   gate: 'v2';
@@ -50,7 +50,7 @@ export interface NativeStructuredRequirements extends StructuredRequirements {
   facets: RequirementFacets;
   item_count: number;
   section_count: number;
-  engine: 'native-v2';
+  engine: typeof NATIVE_STRUCTURER_VERSION;
   quality: NativeStructuredQuality;
 }
 

@@ -190,7 +190,7 @@ const feedRecord = normalizeFeedItem({
 check('feed_sets_native_v2', feedRecord?.requirements_parser_version === NATIVE_STRUCTURER_VERSION);
 check('feed_sets_sections', Boolean((feedRecord?.requirements_structured as { item_count?: number })?.item_count));
 
-// 14. `toJobPayload` preserves existing structure when routine sync description is unchanged
+// 14. `toJobPayload` preserves existing structure when routine sync description is unchanged AND already on current version
 const unchangedPayload = toJobPayload(feedRecord!, {
   id: 1,
   job_url: 'https://stripe.com/jobs/999',
@@ -198,6 +198,7 @@ const unchangedPayload = toJobPayload(feedRecord!, {
   source_system: 'collector_feed',
   external_job_id: 'greenhouse:stripe:999',
   description: feedRecord!.description,
+  requirements_parser_version: NATIVE_STRUCTURER_VERSION,
   is_active: true,
   is_closed: false,
 });

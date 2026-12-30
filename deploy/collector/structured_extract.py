@@ -701,8 +701,8 @@ _EDUCATION_NON_DEGREE_SCRUB_RE = re.compile(
 )
 
 _EDUCATION_LEVEL_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("High School Diploma / GED", r"\b(?:high\s+school\s+(?:diploma|degree|or\s+ged|equivalent)|secondary\s+school\s+diploma|g\.?e\.?d\.?\s+(?:required|equivalent|diploma))\b|高中|高卒|고졸"),
-    ("Associate Degree", r"\b(?:associate(?:'s)?\s+degree|associates\s+degree|a\.a\.s\.?)\b|大专|大專|副学士|副學士|専門卒|短大卒|高専卒"),
+    ("High School Diploma / GED", r"\b(?:high\s+school\s*(?:diploma|degree|equivalen\w*|graduate|or\s+g\.?e\.?d\.?|or\s+equivalent|/\s*(?:g\.?e\.?d\.?|college|university|equivalent|diploma))|h\.?s\.?\s+(?:diploma|degree|equivalen\w*|graduate|or\s+g\.?e\.?d\.?)|h\.?s\.?\s*/\s*g\.?e\.?d\.?|general\s+education(?:al)?\s+(?:development|degree|diploma)|(?:diploma\s+or\s+)?(?:\(\s*)?g\.?e\.?d\.?(?:\s*\))?\s*(?:required|preferred|equivalent|diploma|certificate|or\s+(?:higher|above|equivalent)|\+\s*\d+)|secondary\s+school\s*(?:diploma|certificate|graduation|degree|education|or\s+(?:college|university|technical|equivalent|higher)))\b|(?:^|;|\bdegree\b[^.;\n]{0,140})\s*(?:,\s*)?\bor\s+high\s+school\b(?=\s*(?:$|[.,;)]|\+|(?:with|and)\s+\d+))|高中|高卒|고졸"),
+    ("Associate Degree", r"\b(?:associate(?:'s)?\s+degree|associates\s+degree|associate(?:'s)?\s*(?:\+\s*\d+|with\s+\d+|or\s+(?:bachelor|higher|above|equivalent)|and/or\s+bachelor)|a\.a\.s\.?|(?:a\.?s\.?|a\.?a\.?)\s*(?:/|\bor\b)\s*(?:b\.?s\.?|b\.?a\.?)\s+degree|(?:an?\s+|with\s+(?:an?\s+)?)(?:as|aa)\s+degree)\b|大专|大專|副学士|副學士|専門卒|短大卒|高専卒"),
     ("Bachelor's Degree", r"\b(?:bachelor(?:'s)?(?:\s+degree)?|b\.?s\.?c\.?|b\.?eng\.?|ba/bs|bs/ba|bs/ms|b\.s\./m\.s\.|undergraduate\s+degree|university\s+degree|college\s+degree|(?:4|four)[- ]year\s+degree)\b|本科|学士|學士|本硕|本碩|大學[／/]碩士|大學(?:及以上|以上)?(?:學歷|學位|畢業)|大卒|학사"),
     ("Master's Degree / MBA", r"\b(?:master's(?:\s+degree)?|masters?\s+degree|m\.?s\.?c\.?|m\.?eng\.?|mba|graduate\s+degree|post-?graduate\s+degree|ms\s*(?:/|or)\s*ph\.?d|m\.s\.)\b|硕士|碩士|硕博|碩博|修士|博士前期|석사"),
     ("Doctorate / PhD", r"\b(?:ph\.?d\.?|doctorate|doctoral\s+degree|d\.?phil\.?)\b|博士(?!\s*前期)|박사"),

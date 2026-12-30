@@ -7,6 +7,7 @@ import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
 import { deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 import { isMissingLocationText } from '@/lib/job-location';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { NATIVE_STRUCTURER_VERSION } from '@/lib/job-native-structurer';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -179,6 +180,7 @@ export interface ExistingJob {
   responsibilities?: string | null;
   requirements?: string | null;
   nice_to_have?: string | null;
+  requirements_parser_version?: string | null;
   is_active: boolean;
   is_closed: boolean;
 }
@@ -594,9 +596,16 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
     }
   }
 
-  if (existing && isDisplayableJobDescription(existing.description) && payload.description === existing.description) {
-    // Routine sync where description did not change: keep existing stored
-    // requirements_structured (including any historical llm or native-v2 data).
+  if (
+    existing
+    && isDisplayableJobDescription(existing.description)
+    && payload.description === existing.description
+    && existing.requirements_parser_version === NATIVE_STRUCTURER_VERSION
+  ) {
+    // Routine sync where description did not change and row is already on the
+    // current native structurer version: keep existing stored requirements_structured.
+    // Rows on stale/legacy parser versions (e.g. v6-rules-*, native-v2.1/v2.2)
+    // automatically upgrade to NATIVE_STRUCTURER_VERSION.
     delete (payload as Record<string, unknown>).requirements_structured;
     delete (payload as Record<string, unknown>).requirements_structured_at;
     delete (payload as Record<string, unknown>).requirements_parser_version;
@@ -714,7 +723,7 @@ export async function syncJobRecords(
   // that record before inserting so the unique source/id index remains useful.
   for (const batch of chunks(externalIds, EXISTING_EXTERNAL_ID_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('external_job_id', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, requirements_parser_version, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('external_job_id', batch),
       '查询岗位外部 ID',
     );
     if (error) throw new Error(`查询岗位外部 ID 失败: ${error.message}`);
@@ -741,7 +750,7 @@ export async function syncJobRecords(
   // oversized URL that surfaces as a generic fetch failure.
   for (const batch of chunks(urls, EXISTING_JOB_LOOKUP_BATCH_SIZE)) {
     const { data, error } = await retryDatabaseOperation(
-      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('job_url', batch),
+      () => client.from(jobWriteTable()).select('id, job_url, company, source_system, external_job_id, source_key, apply_url, source_updated_at, first_seen_at, last_seen_at, snapshot_id, source_tier, display_status, is_list_only, region, description, overview, responsibilities, requirements, nice_to_have, requirements_parser_version, salary_range, employment_type, employment_category, experience_min_years, experience_max_years, experience_text, workplace_type, valid_through, posted_at, deadline_source, salary_source, location_source, sponsorship, field_evidence, is_active, is_closed').in('job_url', batch),
       '查询岗位',
     );
     if (error) throw new Error(`查询岗位失败: ${error.message}`);
@@ -823,7 +832,11 @@ export async function syncJobRecords(
       continue;
     }
     const lifecycleChanged = found.is_active !== job.is_active || found.is_closed !== job.is_closed;
-    if (existingSyncRecords.get(found.id)?.content_hash === contentHash && !lifecycleChanged) {
+    const needsStructUpgrade = Boolean(
+      job.requirements_structured
+      && (!found.requirements_parser_version || /^v\d+-rules/i.test(found.requirements_parser_version)),
+    );
+    if (existingSyncRecords.get(found.id)?.content_hash === contentHash && !lifecycleChanged && !needsStructUpgrade) {
       unchanged.push(makeSyncRecord(found.id, job, contentHash, timestamp, existingSyncRecords.get(found.id)));
       continue;
     }

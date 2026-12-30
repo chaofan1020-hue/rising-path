@@ -29,9 +29,10 @@
 import assert from 'node:assert/strict';
 
 import { extractJobEducation, isPhdOnlyJobTitle } from '../src/lib/job-education-extractor';
-import { mergeNativeStructuredRequirements, structureJobNative } from '../src/lib/job-native-structurer';
+import { mergeNativeStructuredRequirements, NATIVE_STRUCTURER_VERSION, structureJobNative } from '../src/lib/job-native-structurer';
 import { readEducation } from '../src/lib/job-card-v2';
 import { isStrictPhdOnlyTitle } from '../src/lib/ai-match-rule-gaps';
+import { toJobPayload } from '../src/lib/job-sync';
 
 let checks = 0;
 function check(name: string, condition: unknown, detail = ''): void {
@@ -364,6 +365,192 @@ function check(name: string, condition: unknown, detail = ''): void {
   check('phd_only_false_for_bs_ms_phd', !isStrictPhdOnlyTitle('Research Intern (BS/MS/PhD)'));
   check('phd_only_false_for_zh_shuobo', !isStrictPhdOnlyTitle('大模型算法工程师（硕博）'));
   check('phd_only_false_for_ja_zenki', !isStrictPhdOnlyTitle('研究開発職（博士前期・後期）'));
+}
+
+// --- 9. Stage S11-3: High school / GED / HS diploma / Secondary / Associate blind spots & sync auto-upgrade ---
+{
+  const santanderDataQuality = extractJobEducation({
+    title: 'Staff, Data Quality',
+    requirementsItems: [
+      "High school diploma or associate degree required; bachelor's degree -preferred",
+      '0+ years of experience in data entry, quality assurance, operations, or administrative support',
+    ],
+  });
+  check(
+    's11_3_santander_hs_required_bachelor_preferred',
+    santanderDataQuality.education_level === 'high_school' && santanderDataQuality.education_preferred === 'bachelor',
+    JSON.stringify(santanderDataQuality),
+  );
+
+  const santanderBanker = extractJobEducation({
+    requirementsItems: [
+      'Diploma or General Education Degree (GED) required',
+      "Advanced degrees (Associates and/or Bachelor's)",
+    ],
+  });
+  check('s11_3_santander_general_ed_ged', santanderBanker.education_level === 'high_school', JSON.stringify(santanderBanker));
+
+  const eurofinsLab = extractJobEducation({
+    requirementsItems: [
+      'HS Diploma required',
+      'BA degree recommended but not required',
+      'AS or BS Degree in Microbiology, Food Sciences, Chemistry, Biology, Biochemistry or a related field.',
+    ],
+  });
+  check('s11_3_eurofins_hs_diploma_required', eurofinsLab.education_level === 'high_school', JSON.stringify(eurofinsLab));
+
+  const geVernova = extractJobEducation({
+    requirementsItems: [
+      "Bachelor's degree in engineering, Construction Management, Supply Chain, Business, or related field (or HS / GED with equivalent experience).",
+    ],
+  });
+  check('s11_3_ge_vernova_hs_slash_ged', geVernova.education_level === 'high_school', JSON.stringify(geVernova));
+
+  const trace3 = extractJobEducation({
+    requirementsItems: [
+      '4 years with a BS degree or 6 years with AS degree or 8 years with HS or GED of general work experience',
+    ],
+  });
+  check('s11_3_trace3_hs_or_ged', trace3.education_level === 'high_school', JSON.stringify(trace3));
+
+  const amgen = extractJobEducation({
+    requirementsItems: [
+      'High school/GED + 4 years Manufacturing work experience',
+      "Associate's + 2 years Manufacturing work experience",
+      "Bachelor's + 6 months Manufacturing work experience",
+    ],
+  });
+  check('s11_3_amgen_hs_no_space_slash_ged', amgen.education_level === 'high_school', JSON.stringify(amgen));
+
+  const amgenAssocOnly = extractJobEducation({
+    requirementsItems: [
+      "Associate's + 2 years Manufacturing work experience",
+      "Bachelor's + 6 months Manufacturing work experience",
+    ],
+  });
+  check('s11_3_amgen_associate_plus_years', amgenAssocOnly.education_level === 'associate', JSON.stringify(amgenAssocOnly));
+
+  const eyIntern = extractJobEducation({
+    requirementsItems: ['High school / College / University degree'],
+  });
+  check('s11_3_ey_hs_slash_college', eyIntern.education_level === 'high_school', JSON.stringify(eyIntern));
+
+  const abbott = extractJobEducation({
+    requirementsItems: [
+      "Bachelor's degree in Life Sciences, Engineering, Marketing, Business, Finance, or related field of study; or High School",
+    ],
+  });
+  check('s11_3_abbott_or_high_school', abbott.education_level === 'high_school', JSON.stringify(abbott));
+
+  const caciTrainee = extractJobEducation({
+    title: 'AI Prompt Engineering Trainee (High School)',
+    requirementsItems: ['Currently enrolled in high school (senior year) and on track to graduate by June 2027'],
+  });
+  check('s11_3_caci_enrolled_in_high_school', caciTrainee.education_level === 'high_school', JSON.stringify(caciTrainee));
+
+  const abbSecondary = extractJobEducation({
+    requirementsItems: ['Secondary school or university degree in a technical field.'],
+  });
+  check('s11_3_abb_secondary_or_university', abbSecondary.education_level === 'high_school', JSON.stringify(abbSecondary));
+
+  const eurofinsAsOrBs = extractJobEducation({
+    requirementsItems: ['AS or BS Degree in Microbiology, Chemistry, or a related field.'],
+  });
+  check('s11_3_as_or_bs_degree_is_associate', eurofinsAsOrBs.education_level === 'associate', JSON.stringify(eurofinsAsOrBs));
+
+  // Negative guards: must NOT false-positive as high_school / associate
+  const kbrGedAgency = extractJobEducation({
+    requirementsItems: [
+      'Support for the Intelligence Community Customer Ground Enterprise Directorate (GED).',
+      'GED plays a critical role in enabling intelligence-gathering missions.',
+      "Bachelor's degree in Systems Engineering or Computer Science",
+    ],
+  });
+  check('s11_3_kbr_ged_acronym_not_high_school', kbrGedAgency.education_level === 'bachelor', JSON.stringify(kbrGedAgency));
+
+  const teacherInHighSchool = extractJobEducation({
+    requirementsItems: [
+      'Teaching experience in an upper elementary, middle, or high school with an underserved population',
+      'Teaching experience in an elementary, middle, or high school.',
+      "Bachelor's degree in Education required",
+    ],
+  });
+  check('s11_3_teaching_in_high_school_not_hs_degree', teacherInHighSchool.education_level === 'bachelor', JSON.stringify(teacherInHighSchool));
+
+  const ixlSecondaryLevel = extractJobEducation({
+    requirementsItems: [
+      'BA/BS degree in a relevant field and prior experience in a related role',
+      'Experience as a math teacher in the Australian education system (primary or secondary school level)',
+    ],
+  });
+  check('s11_3_ixl_secondary_level_not_hs_degree', ixlSecondaryLevel.education_level === 'bachelor', JSON.stringify(ixlSecondaryLevel));
+
+  const suchAsDegree = extractJobEducation({
+    requirementsItems: [
+      'Must demonstrate leadership traits such as degree of ownership and accountability.',
+      "Bachelor's degree in Business required.",
+    ],
+  });
+  check('s11_3_such_as_degree_not_associate', suchAsDegree.education_level === 'bachelor', JSON.stringify(suchAsDegree));
+
+  // toJobPayload auto-upgrades legacy v6-rules-2026-12-10 even when description is unchanged,
+  // while skipping redundant writes when row is already on NATIVE_STRUCTURER_VERSION.
+  const sameDesc = "Requirements:\n- High school diploma or associate degree required; bachelor's degree -preferred\n- Strong attention to detail and Excel proficiency for daily quality reviews.";
+  const structuredPayload = structureJobNative({ title: 'Staff, Data Quality', company: 'Santander', description: sameDesc })!;
+  const baseJob = {
+    title: 'Staff, Data Quality',
+    company: 'Santander',
+    region: 'MA Wilmington, United States',
+    direction: 'Data',
+    audience: '留学生',
+    job_type: '社招',
+    description: sameDesc,
+    overview: null,
+    responsibilities: null,
+    requirements: null,
+    nice_to_have: null,
+    requirements_structured: structuredPayload as unknown as Record<string, unknown>,
+    requirements_structured_at: '2026-12-30T08:00:00.000Z',
+    requirements_parser_version: NATIVE_STRUCTURER_VERSION,
+    salary_range: '$35,250.00 USD',
+    job_url: 'https://santander.wd3.myworkdayjobs.com/job/1071916',
+    source_url: 'https://santander.wd3.myworkdayjobs.com/job/1071916',
+    sponsorship: 'no' as const,
+    is_active: true,
+    is_closed: false,
+  };
+  const upgraded = toJobPayload(baseJob, {
+    id: 1071916,
+    job_url: baseJob.job_url,
+    company: 'Santander',
+    source_system: 'collector_feed',
+    external_job_id: 'req-1071916',
+    description: sameDesc,
+    requirements_parser_version: 'v6-rules-2026-12-10',
+    is_active: true,
+    is_closed: false,
+  });
+  check(
+    's11_3_sync_upgrades_legacy_v6_rules',
+    upgraded.requirements_parser_version === NATIVE_STRUCTURER_VERSION && Boolean(upgraded.requirements_structured),
+    JSON.stringify(upgraded.requirements_parser_version),
+  );
+  const keptCurrent = toJobPayload(baseJob, {
+    id: 1071916,
+    job_url: baseJob.job_url,
+    company: 'Santander',
+    source_system: 'collector_feed',
+    external_job_id: 'req-1071916',
+    description: sameDesc,
+    requirements_parser_version: NATIVE_STRUCTURER_VERSION,
+    is_active: true,
+    is_closed: false,
+  });
+  check(
+    's11_3_sync_keeps_current_version_when_unchanged',
+    keptCurrent.requirements_structured === undefined && keptCurrent.requirements_parser_version === undefined,
+    JSON.stringify(keptCurrent.requirements_parser_version),
+  );
 }
 
 console.log(`test-u8-10-education-extractor: ${checks}/${checks} checks passed`);

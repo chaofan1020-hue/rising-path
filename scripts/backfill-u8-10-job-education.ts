@@ -23,10 +23,15 @@ import { createClient } from '@supabase/supabase-js';
 import { jobHtmlToPlainText } from '../src/lib/job-content';
 import { detectPollutedDescription } from '../src/lib/job-description-quality';
 import { extractJobEducation } from '../src/lib/job-education-extractor';
+import {
+  mergeNativeStructuredRequirements,
+  NATIVE_STRUCTURER_VERSION,
+  structureJobNative,
+} from '../src/lib/job-native-structurer';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
-const TARGET_PARSER_VERSION = 'native-v2.2';
+const TARGET_PARSER_VERSION = NATIVE_STRUCTURER_VERSION;
 
 function loadEnv(): Record<string, string> {
   const file = process.env.ENV_FILE || path.join(repoRoot, '.env.local');
@@ -54,6 +59,7 @@ const args = new Map(
 
 const apply = args.get('apply') === 'true';
 const allowLocal = args.get('allow-local') === 'true';
+const legacyOnly = args.get('legacy-only') === 'true';
 const limit = Math.max(1, Number(args.get('limit') ?? 2000));
 const batchSize = Math.min(Math.max(50, Number(args.get('batch') ?? 1500)), 3000);
 const idMin = args.has('id-min') ? Number(args.get('id-min')) : 0;
@@ -164,18 +170,22 @@ async function main() {
           params.push(company);
           coClause = ` AND company = $${params.length}`;
         }
+        const legacyClause = legacyOnly
+          ? ` AND (requirements_parser_version IS NULL OR requirements_parser_version ~ '^v[0-9]+-rules')`
+          : ` AND (requirements_parser_version IS DISTINCT FROM '${TARGET_PARSER_VERSION}')`;
         const res = await pg.query<JobEduRow>(
           `SELECT id, title, company, description, requirements, nice_to_have,
                   requirements_structured->'sections'->'requirements' AS sec_req,
                   requirements_structured->'sections'->'preferred' AS sec_pref,
                   requirements_structured->'facets' AS old_facets,
+                  ${legacyOnly ? 'requirements_structured,' : ''}
                   requirements_parser_version
              FROM public.jobs_v3
             WHERE is_active = true
               AND is_closed = false
               AND id >= $1
               AND id < $2
-              AND (requirements_parser_version IS DISTINCT FROM '${TARGET_PARSER_VERSION}')
+              ${legacyClause}
               ${coClause}
             ORDER BY id DESC
             LIMIT $3`,
@@ -204,8 +214,65 @@ async function main() {
 
       const backups: Array<Record<string, unknown>> = [];
       const updates: Array<{ id: number; facets: Record<string, unknown> }> = [];
+      const fullUpdates: Array<{ id: number; structured: Record<string, unknown> | null }> = [];
 
       for (const row of rows) {
+        const isLegacyParser = !row.requirements_parser_version || /^v\d+-rules/i.test(row.requirements_parser_version);
+
+        if (legacyOnly && isLegacyParser) {
+          const oldFacets = (row.old_facets && typeof row.old_facets === 'object' && !Array.isArray(row.old_facets))
+            ? row.old_facets
+            : {};
+          const oldLevel = strOrNull(oldFacets.education_level);
+          const oldPref = strOrNull(oldFacets.education_preferred);
+          const oldField = strOrNull(oldFacets.education_field);
+
+          const computed = structureJobNative({
+            title: row.title,
+            company: row.company,
+            description: row.description,
+            requirements: row.requirements,
+            nice_to_have: row.nice_to_have,
+          });
+          const merged = computed
+            ? mergeNativeStructuredRequirements(row.requirements_structured, computed)
+            : null;
+          const nextFacets = (merged && typeof merged.facets === 'object' && merged.facets && !Array.isArray(merged.facets))
+            ? (merged.facets as Record<string, unknown>)
+            : {};
+          const newLevel = strOrNull(nextFacets.education_level);
+          const newPref = strOrNull(nextFacets.education_preferred);
+          const newField = strOrNull(nextFacets.education_field);
+
+          stats.changed += 1;
+          if (oldLevel !== newLevel) {
+            stats.level_changed += 1;
+            recordTransition(oldLevel, newLevel, newPref);
+          }
+          if (!oldPref && newPref) stats.pref_added += 1;
+          if (oldField !== newField) stats.field_changed += 1;
+          if (samples.length < 20 && oldLevel !== newLevel) {
+            samples.push({
+              id: Number(row.id),
+              company: row.company,
+              title: row.title,
+              from: { level: oldLevel, pref: oldPref, field: oldField },
+              to: { level: newLevel, pref: newPref, field: newField },
+            });
+          }
+          if (apply) {
+            backups.push({
+              id: Number(row.id),
+              old_parser_version: row.requirements_parser_version,
+              old_education_level: oldLevel,
+              old_education_preferred: oldPref,
+              old_education_field: oldField,
+            });
+            fullUpdates.push({ id: Number(row.id), structured: merged });
+          }
+          continue;
+        }
+
         if (!row.description && !row.requirements && !row.nice_to_have && !row.sec_req && !row.sec_pref && !row.requirements_structured) {
           stats.unchanged += 1;
           continue;
@@ -295,7 +362,7 @@ async function main() {
         }
       }
 
-      if (apply && updates.length > 0 && pg) {
+      if (apply && (updates.length > 0 || fullUpdates.length > 0) && pg) {
         await pg.query(
           `INSERT INTO public._u810_job_education_backup_20261229
              (id, old_parser_version, old_education_level, old_education_preferred, old_education_field)
@@ -312,25 +379,44 @@ async function main() {
         );
         stats.backed_up += backups.length;
 
-        const updRes = await pg.query(
-          `UPDATE public.jobs_v3 AS j
-              SET requirements_structured = jsonb_set(
-                    COALESCE(j.requirements_structured, '{"sections":{},"item_count":0,"section_count":0}'::jsonb),
-                    '{facets}',
-                    u.facets,
-                    true
-                  ),
-                  requirements_structured_at = $2::timestamptz,
-                  requirements_parser_version = $3::text
-             FROM jsonb_to_recordset($1::jsonb) AS u(
-               id bigint,
-               facets jsonb
-             )
-            WHERE j.id = u.id
-              AND j.is_active = true`,
-          [JSON.stringify(updates), now, TARGET_PARSER_VERSION],
-        );
-        stats.written += updRes.rowCount ?? updates.length;
+        if (fullUpdates.length > 0) {
+          const fullRes = await pg.query(
+            `UPDATE public.jobs_v3 AS j
+                SET requirements_structured = u.structured,
+                    requirements_structured_at = CASE WHEN u.structured IS NOT NULL THEN $2::timestamptz ELSE NULL END,
+                    requirements_parser_version = CASE WHEN u.structured IS NOT NULL THEN $3::text ELSE NULL END
+               FROM jsonb_to_recordset($1::jsonb) AS u(
+                 id bigint,
+                 structured jsonb
+               )
+              WHERE j.id = u.id
+                AND j.is_active = true`,
+            [JSON.stringify(fullUpdates), now, TARGET_PARSER_VERSION],
+          );
+          stats.written += fullRes.rowCount ?? fullUpdates.length;
+        }
+
+        if (updates.length > 0) {
+          const updRes = await pg.query(
+            `UPDATE public.jobs_v3 AS j
+                SET requirements_structured = jsonb_set(
+                      COALESCE(j.requirements_structured, '{"sections":{},"item_count":0,"section_count":0}'::jsonb),
+                      '{facets}',
+                      u.facets,
+                      true
+                    ),
+                    requirements_structured_at = $2::timestamptz,
+                    requirements_parser_version = $3::text
+               FROM jsonb_to_recordset($1::jsonb) AS u(
+                 id bigint,
+                 facets jsonb
+               )
+              WHERE j.id = u.id
+                AND j.is_active = true`,
+            [JSON.stringify(updates), now, TARGET_PARSER_VERSION],
+          );
+          stats.written += updRes.rowCount ?? updates.length;
+        }
       }
 
       if (stats.scanned % 30000 < rows.length) {

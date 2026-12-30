@@ -139,7 +139,7 @@ const BACHELOR_PATTERN = new RegExp(
 
 const ASSOCIATE_PATTERN = new RegExp(
   [
-    "\\b(?:associate['’]?s?\\s+degree|associates\\s+degree|a\\.a\\.s\\.?\\s*(?:degree)?|a\\.s\\.\\s+degree|a\\.a\\.\\s+degree|(?:2|two)[- ]year\\s+(?:college\\s+|post-?secondary\\s+|technical\\s+|associates?\\s+)?degree|(?:2|two)\\s+year\\s+post-?secondary\\/aa\\s+degree|college\\s+diploma\\s+in\\b)\\b",
+    "\\b(?:associate['’]?s?\\s+degree|associates\\s+degree|associate['’]?s?\\s*(?:\\+\\s*\\d+|with\\s+\\d+|or\\s+(?:bachelor|higher|above|equivalent)|and\\/or\\s+bachelor)|a\\.a\\.s\\.?\\s*(?:degree)?|a\\.s\\.\\s+degree|a\\.a\\.\\s+degree|(?:a\\.?s\\.?|a\\.?a\\.?)\\s*(?:\\/|\\bor\\b)\\s*(?:b\\.?s\\.?|b\\.?a\\.?)\\s+degree|(?:an?\\s+|with\\s+(?:an?\\s+)?|earning\\s+(?:an?\\s+)?)(?:as|aa)\\s+degree|(?:2|two)[- ]year\\s+(?:college\\s+|post-?secondary\\s+|technical\\s+|associates?\\s+)?degree|(?:2|two)\\s+year\\s+post-?secondary\\/aa\\s+degree|college\\s+diploma\\s+in\\b)\\b",
     '\\b(?:bac\\s*\\+\\s*2\\b|(?:dipl[ôo]me|niveau|formation)\\s+(?:bts|dut|but)\\b|bts\\s*\\/\\s*dut\\b)\\b',
     '(?:大专|大專|专科(?:及以上|以上|学历|學歷|毕业|畢業)|專科(?:及以上|以上|學歷|畢業)|副学士|副學士|高級文憑|高専(?:卒|以上)?|短大(?:卒|以上)?|専門(?:学校)?卒|초대졸|전문학사)',
   ].join('|'),
@@ -148,7 +148,8 @@ const ASSOCIATE_PATTERN = new RegExp(
 
 const HIGH_SCHOOL_PATTERN = new RegExp(
   [
-    '\\b(?:high\\s+school\\s+(?:diploma|degree|equivalen\\w*|graduate|or\\s+g\\.?e\\.?d\\.?|or\\s+equivalent|\\/?g\\.?e\\.?d\\.?)|g\\.?e\\.?d\\.?\\s+(?:required|preferred|equivalent|diploma|certificate)|secondary\\s+school\\s+(?:diploma|certificate|graduation))\\b',
+    '\\b(?:high\\s+school\\s*(?:diploma|degree|equivalen\\w*|graduate|or\\s+g\\.?e\\.?d\\.?|or\\s+equivalent|\\/\\s*(?:g\\.?e\\.?d\\.?|college|university|equivalent|diploma))|h\\.?s\\.?\\s+(?:diploma|degree|equivalen\\w*|graduate|or\\s+g\\.?e\\.?d\\.?)|h\\.?s\\.?\\s*\\/\\s*g\\.?e\\.?d\\.?|general\\s+education(?:al)?\\s+(?:development|degree|diploma)|(?:diploma\\s+or\\s+)?(?:\\(\\s*)?g\\.?e\\.?d\\.?(?:\\s*\\))?\\s*(?:required|preferred|equivalent|diploma|certificate|or\\s+(?:higher|above|equivalent)|\\+\\s*\\d+)|(?:currently\\s+)?(?:enrolled\\s+in|attending)\\s+high\\s+school|secondary\\s+school\\s*(?:diploma|certificate|graduation|degree|education|or\\s+(?:college|university|technical|equivalent|higher)))\\b',
+    '(?:^|;|\\bdegree\\b[^.;\\n]{0,140})\\s*(?:,\\s*)?\\bor\\s+high\\s+school\\b(?=\\s*(?:$|[.,;)]|\\+|(?:with|and)\\s+\\d+))',
     '(?:高中(?:及以上|以上|学历|學歷|毕业|畢業|文凭|文憑)|中专|中專|高卒(?:以上)?|高校卒(?:業)?(?:以上)?|고졸(?:\\s*이상)?)',
   ].join('|'),
   'i',
@@ -173,13 +174,13 @@ export function detectDegreesInClause(rawClause: string): CanonicalEducationLeve
 }
 
 const PREFERRED_CUE_RE =
-  /\b(?:preferred|desirable|desired|highly\s+desired|(?:is|are|would\s+be)\s+(?:a\s+)?(?:plus|bonus|advantage|asset)|a\s+plus\b|bonus(?:\s+points?)?\b|nice[- ]to[- ]have|good\s+to\s+have|great\s+to\s+have|not\s+required|optional|ideally|advantageous|w[üu]nschenswert|von\s+vorteil|souhait[ée]|atout)\b|(?:优先|優先|尤佳|加分|更佳|更好|尚可|歓迎|우대)/i;
+  /\b(?:preferred|recommended|desirable|desired|highly\s+desired|(?:is|are|would\s+be)\s+(?:a\s+)?(?:plus|bonus|advantage|asset)|a\s+plus\b|bonus(?:\s+points?)?\b|nice[- ]to[- ]have|good\s+to[- ]have|great\s+to[- ]have|not\s+required|optional|ideally|advantageous|w[üu]nschenswert|von\s+vorteil|souhait[ée]|atout)\b|(?:优先|優先|尤佳|加分|更佳|更好|尚可|歓迎|우대)/i;
 
 const EXPLICIT_REQUIRED_CUE_RE =
-  /\b(?:required|must\s+(?:have|hold|possess|be)|minimum\s+(?:of\s+)?(?:a|an|high\s+school|associate|bachelor|master|ph\.?d)|essential|mandatory)\b|(?:必须|必須|必备|必備|要求(?:具有|具备|拥有)|必須要件|필수)/i;
+  /\b(?:required|must\s+(?:have|hold|possess|be)|minimum\s+(?:of\s+)?(?:a|an|high\s+school|h\.?s\.?|associate|bachelor|master|ph\.?d)|essential|mandatory)\b|(?:必须|必須|必备|必備|要求(?:具有|具备|拥有)|必須要件|필수)/i;
 
 const PROSE_CANDIDATE_QUALIFICATION_CUE_RE =
-  /\b(?:must\s+(?:have|hold|possess|be\s+pursuing|be\s+enrolled)|candidates?\s+(?:must|should|will\s+have)|you\s+(?:have|bring|hold|possess|are\s+pursuing|are\s+completing)|requires?\s+(?:a|an)|required\s*:|qualifications?\s*:|education(?:\s*&\s*experience|\s+requirements?)?\s*:|minimum\s+of\s+(?:a|an)|hold(?:s|ing)?\s+(?:a|an)\s+(?:bachelor|master|ph\.?d|doctoral|university|college|associate|high\s+school)|(?:currently\s+)?(?:pursuing|completing|enrolled\s+in)\s+(?:a|an)|degree\s+(?:is\s+)?(?:required|preferred)|(?:bachelor['’]?s?|master['’]?s?|associate['’]?s?|doctoral|undergraduate|graduate|university|college)\s+degree\b|high\s+school\s+diploma\b)\b|(?:学历|學歷|学位|學位|科系|相关专业|相關專業|相關科系|応募資格|必須要件|歓迎要件|자격요건|지원자격|abgeschlossenes\s+(?:studium|hochschul)|dipl[ôo]m[ée]\s+d)/i;
+  /\b(?:must\s+(?:have|hold|possess|be\s+pursuing|be\s+enrolled)|candidates?\s+(?:must|should|will\s+have)|you\s+(?:have|bring|hold|possess|are\s+pursuing|are\s+completing)|requires?\s+(?:a|an)|required\s*:|qualifications?\s*:|education(?:\s*&\s*experience|\s+requirements?)?\s*:|minimum\s+of\s+(?:a|an)|hold(?:s|ing)?\s+(?:a|an)\s+(?:bachelor|master|ph\.?d|doctoral|university|college|associate|high\s+school)|(?:currently\s+)?(?:pursuing|completing|enrolled\s+in)\s+(?:a|an|high\s+school)|degree\s+(?:is\s+)?(?:required|preferred)|(?:bachelor['’]?s?|master['’]?s?|associate['’]?s?|doctoral|undergraduate|graduate|university|college)\s+degree\b|high\s+school\s*(?:diploma|degree|\/\s*g\.?e\.?d\.?|or\s+g\.?e\.?d\.?)|h\.?s\.?\s+diploma\b|general\s+education(?:al)?\s+(?:degree|development|diploma))\b|(?:学历|學歷|学位|學位|科系|相关专业|相關專業|相關科系|応募資格|必須要件|歓迎要件|자격요건|지원자격|abgeschlossenes\s+(?:studium|hochschul)|dipl[ôo]m[ée]\s+d)/i;
 
 interface ClauseAnalysis {
   intent: 'required' | 'preferred';
