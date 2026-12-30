@@ -19,7 +19,10 @@ import { jobsListCacheStaleMs, jobsListCacheTtlMs } from '@/lib/jobs-list-cache'
  *        - Near-instant (<5ms) page 2..50 turns from the shared block cache
  */
 
-export const DIVERSE_POOL_BLOCK_SIZE = 1_000;
+// Keep block size strictly below PostgREST's default `db-max-rows` (1,000) so
+// `.range(blockStart, blockStart + DIVERSE_POOL_BLOCK_SIZE)` can return 801
+// rows and unambiguously distinguish "more rows exist" from "exact end of list".
+export const DIVERSE_POOL_BLOCK_SIZE = 800;
 export const DIVERSE_POOL_MAX_OFFSET = 2_000;
 export const DIVERSE_POOL_UI_PAGE_SIZE = 20;
 const DIVERSE_POOL_CACHE_MAX = 32;
