@@ -67,6 +67,7 @@
     "test:job-anti-scrape": "tsx scripts/test-job-anti-scrape.ts",
     "test:job-employment-kind": "tsx scripts/test-job-employment-kind.ts",
     "test:job-work-taxonomy": "tsx scripts/test-job-work-taxonomy.ts",
+    "test:home-showcase": "tsx scripts/test-home-showcase.ts",
     "test:job-detail-payload": "tsx scripts/test-job-detail-payload.ts",
     "test:job-derived-fields": "tsx scripts/test-job-derived-fields.ts",
     "audit:jobs-fields": "tsx scripts/audit-jobs-fields.ts",
