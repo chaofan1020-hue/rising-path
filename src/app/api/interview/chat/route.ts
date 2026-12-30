@@ -877,8 +877,9 @@ export async function POST(request: NextRequest) {
 
       return new Response(readableStream, {
         headers: {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
           'Connection': 'keep-alive',
         },
       });
@@ -987,7 +988,14 @@ export async function POST(request: NextRequest) {
           closeSseController(controller, replayStreamState);
         },
       });
-      return new Response(replay, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' } });
+      return new Response(replay, {
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+          Connection: 'keep-alive',
+        },
+      });
     }
     const currentRevision = Number(session.revision || 0);
     if (requestedRevision !== undefined && requestedRevision !== currentRevision) {
@@ -1684,8 +1692,9 @@ export async function POST(request: NextRequest) {
 
     return new Response(readableStream, {
       headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no',
         'Connection': 'keep-alive',
       },
     });

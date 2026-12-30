@@ -131,6 +131,7 @@ done
 | **Nginx Supabase 配置** | `sudo cp -a /etc/nginx/sites-available/supabase.liorvix.com.conf.bak-20261225 /etc/nginx/sites-available/supabase.liorvix.com.conf && sudo nginx -t && sudo systemctl reload nginx` |
 | **Nginx gzip 配置** | `sudo cp -a /etc/nginx/conf.d/liorvix-gzip.conf.bak-20261225 /etc/nginx/conf.d/liorvix-gzip.conf && sudo nginx -t && sudo systemctl reload nginx` |
 | **Cloudflare 真实 IP 还原** | `sudo rm -f /etc/nginx/conf.d/cloudflare-realip.conf && sudo nginx -t && sudo systemctl reload nginx`（源文件留档在 `deploy/nginx/cloudflare-realip.conf`） |
+| **Cloudflare 源站防绕过锁死** | `sudo cp -a /etc/nginx/sites-available/liorvix.bak-p3-2-20261230 /etc/nginx/sites-available/liorvix && sudo rm -f /etc/nginx/conf.d/cloudflare-origin-allow.conf /etc/nginx/snippets/liorvix-cf-only.conf && sudo nginx -t && sudo systemctl reload nginx` |
 | **`/etc/hosts` 回环** | `sudo cp -a /etc/hosts.bak-20261225 /etc/hosts` |
 | **TCP BBR** | `sudo rm -f /etc/sysctl.d/99-liorvix-bbr.conf /etc/modules-load.d/bbr.conf && sudo sysctl -w net.core.default_qdisc=fq_codel net.ipv4.tcp_congestion_control=cubic` |
 | **前端 `/opt/liorvix-web`** | `sudo git -c safe.directory=/opt/liorvix-web -C /opt/liorvix-web reset --hard <commit> && sudo chown -R www-data:www-data /opt/liorvix-web` |

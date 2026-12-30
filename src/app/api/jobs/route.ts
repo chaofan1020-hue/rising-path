@@ -22,7 +22,12 @@ import {
   lookupCompanySponsorship,
   toCompanySponsorshipHistory,
 } from '@/lib/company-sponsorship-service';
-import { requireJobAccess } from '@/lib/job-access';
+import { resolveJobAccessIdentity } from '@/lib/job-access';
+import {
+  enforceAuthJobRateLimit,
+  extractRequestedListingOffset,
+  resolveMaxListingOffset,
+} from '@/lib/job-anti-scrape';
 import {
   enforceGuestJobRateLimit,
   isGuestJobBrowseEnabled,
@@ -1786,19 +1791,33 @@ function quotePostgrestInValues(names: ReadonlyArray<string>, maxCount: number):
 
 export async function GET(request: NextRequest) {
   try {
-    // 决策 D2：登录用户/管理员全量放行；未登录访客仅放行前 20 条真实岗位（按 IP 限流），
-    // 第 21 条起返回 401 AUTH_REQUIRED 引导登录。
-    const denied = await requireJobAccess(request);
+    // 决策 D2 + Stage P3-2：管理员全量放行；已登录普通用户施加宽松防拖库频控与 2,000 偏移上限；
+    // 未登录访客仅放行前 20 条真实岗位（按 IP 限流），第 21 条起返回 401 AUTH_REQUIRED 引导登录。
+    const access = await resolveJobAccessIdentity(request);
     let isGuestPreview = false;
     let effectiveParams = request.nextUrl.searchParams;
-    if (denied) {
-      if (!isGuestJobBrowseEnabled()) return denied;
+    if (access.kind === 'denied') {
+      if (!isGuestJobBrowseEnabled()) return access.response;
       const guestWindow = resolveGuestListWindow(request.nextUrl.searchParams);
-      if (!guestWindow.allowed) return denied;
+      if (!guestWindow.allowed) return access.response;
       const limited = await enforceGuestJobRateLimit(request, 'list');
       if (limited) return limited;
       isGuestPreview = true;
       effectiveParams = guestWindow.clampedParams;
+    } else if (access.kind === 'user') {
+      const maxUserOffset = resolveMaxListingOffset('user');
+      const requestedOffset = extractRequestedListingOffset(request.nextUrl.searchParams);
+      if (requestedOffset !== null && requestedOffset > maxUserOffset) {
+        return NextResponse.json(
+          {
+            error: `单次筛选最多浏览前 ${maxUserOffset.toLocaleString('en-US')} 条岗位，请使用国家、专精或关键词条件缩小范围`,
+            code: 'INVALID_PAGE',
+          },
+          { status: 400, headers: { 'Cache-Control': 'no-store' } },
+        );
+      }
+      const limited = await enforceAuthJobRateLimit(access.userId, 'list');
+      if (limited) return limited;
     }
 
     const searchParams = effectiveParams;

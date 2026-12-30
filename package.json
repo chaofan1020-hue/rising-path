@@ -64,6 +64,7 @@
     "test:phase4": "tsx scripts/test-phase4.ts",
     "test:requirements-structure": "tsx scripts/test-requirements-structure.ts",
     "test:job-card-v2": "tsx scripts/test-job-card-v2.ts",
+    "test:job-anti-scrape": "tsx scripts/test-job-anti-scrape.ts",
     "test:job-employment-kind": "tsx scripts/test-job-employment-kind.ts",
     "test:job-work-taxonomy": "tsx scripts/test-job-work-taxonomy.ts",
     "test:job-detail-payload": "tsx scripts/test-job-detail-payload.ts",

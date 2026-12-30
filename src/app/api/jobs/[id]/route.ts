@@ -7,7 +7,8 @@ import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audi
 import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
 import { classifyJobSpecialty } from '@/lib/job-specialty';
 import { classifyJobFunction } from '@/lib/job-function';
-import { requireJobAccess } from '@/lib/job-access';
+import { resolveJobAccessIdentity } from '@/lib/job-access';
+import { enforceAuthJobRateLimit } from '@/lib/job-anti-scrape';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
 import { enforcePublicJobRateLimit } from '@/lib/public-job-rate-limit';
@@ -265,12 +266,15 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // 岗位详情默认是登录后权益；决策 D2 批准后可用开关放开匿名只读，
-    // 放开时按 10 次/分钟/IP 限流（登录用户不占桶）。
-    const denied = await requireJobAccess(request);
-    if (denied) {
-      if (!isPublicJobDetailEnabled() && !isGuestJobBrowseEnabled()) return denied;
+    // 岗位详情默认是登录后权益；决策 D2 批准后可用开关放开匿名只读（按 10 次/分/IP 限流）；
+    // Stage P3-2：已登录普通用户增加宽松防批量拖库频控，管理员豁免。
+    const access = await resolveJobAccessIdentity(request);
+    if (access.kind === 'denied') {
+      if (!isPublicJobDetailEnabled() && !isGuestJobBrowseEnabled()) return access.response;
       const limited = await enforcePublicJobRateLimit(request);
+      if (limited) return limited;
+    } else if (access.kind === 'user') {
+      const limited = await enforceAuthJobRateLimit(access.userId, 'detail');
       if (limited) return limited;
     }
     const client = getSupabaseClient();

@@ -223,8 +223,9 @@ export async function POST(request: NextRequest) {
       });
       return new Response(skipped, {
         headers: {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
           'Connection': 'keep-alive',
         },
       });
@@ -284,8 +285,9 @@ export async function POST(request: NextRequest) {
       .filter((p): p is NonNullable<typeof p> => p !== null);
 
     const sseHeaders = {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
       'Connection': 'keep-alive',
     };
     const encoder = new TextEncoder();

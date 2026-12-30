@@ -14,9 +14,19 @@ import { hasValidAdminSession } from '@/lib/admin-auth';
  *   2) 有效管理员 cookie 会话（/admin/jobs 运营后台用普通 fetch 调同一批接口）。
  * 其余一律 401 + `code: AUTH_REQUIRED`，文案走英文，避免英文界面里蹦出中文提示。
  */
-export async function requireJobAccess(request: NextRequest | Request): Promise<NextResponse | null> {
+export type JobAccessIdentity =
+  | { kind: 'user'; userId: string }
+  | { kind: 'admin' }
+  | { kind: 'denied'; response: NextResponse };
+
+export async function resolveJobAccessIdentity(request: NextRequest | Request): Promise<JobAccessIdentity> {
   const auth = await getAuthContext(request as NextRequest);
-  if (auth) return null;
-  if (await hasValidAdminSession(request)) return null;
-  return unauthorizedResponse();
+  if (auth) return { kind: 'user', userId: auth.user.id };
+  if (await hasValidAdminSession(request)) return { kind: 'admin' };
+  return { kind: 'denied', response: unauthorizedResponse() };
+}
+
+export async function requireJobAccess(request: NextRequest | Request): Promise<NextResponse | null> {
+  const identity = await resolveJobAccessIdentity(request);
+  return identity.kind === 'denied' ? identity.response : null;
 }
