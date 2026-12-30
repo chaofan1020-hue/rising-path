@@ -491,8 +491,8 @@ const OTHER_RULES: TrackRule[] = [
     track: 'other_consulting',
     reason: 'consulting & strategy',
     corePattern:
-      /\b(?:management\s+consult(?:ant|ing)|strategy\s+consult(?:ant|ing)|strategic\s+consult(?:ant|ing)|business\s+consult(?:ant|ing)|associate\s+consultant|senior\s+consultant|principal\s+consultant|engagement\s+manager|corporate\s+strategy|business\s+strategy|strategy\s+(?:analyst|associate|manager|director|lead|intern)|chief\s+of\s+staff|transformation\s+(?:consultant|manager|lead|director)|advisory\s+(?:consultant|associate|manager)|deal\s+advisory|consulting\s+(?:analyst|associate|intern|practice))\b/i,
-    excludeCore: /\b(?:software|developer|engineer|sap|salesforce|workday|servicenow|erp|cloud|security|retail|beauty|fashion|bridal|store|sales|leasing|brokerage|loan|mortgage|recruiting)\b/i,
+      /\b(?:management\s+consult(?:ant|ing)|strategy\s+consult(?:ant|ing)|strategic\s+consult(?:ant|ing)|business\s+consult(?:ant|ing)|technical\s+consult(?:ant|ing)|technology\s+consult(?:ant|ing)|digital\s+consult(?:ant|ing)|implementation\s+consult(?:ant|ing)|associate\s+consultant|senior\s+consultant|principal\s+consultant|engagement\s+manager|corporate\s+strategy|business\s+strategy|strategy\s+(?:analyst|associate|manager|director|lead|intern)|chief\s+of\s+staff|transformation\s+(?:consultant|manager|lead|director)|advisory\s+(?:consultant|associate|manager)|deal\s+advisory|consulting\s+(?:analyst|associate|intern|practice))\b/i,
+    excludeCore: /\b(?:software|developer|engineer|sap|salesforce|workday|servicenow|erp|cloud|security|support|help\s?desk|service\s+desk|solutions?\s+consultant|pre-?sales|retail|beauty|fashion|bridal|store|sales|leasing|brokerage|loan|mortgage|recruiting|travel|fitness|wedding|dental|medical|clinical|nursing|immigration|visa|admissions|insurance|solar|roofing|automotive)\b/i,
   },
   {
     track: 'other_marketing',

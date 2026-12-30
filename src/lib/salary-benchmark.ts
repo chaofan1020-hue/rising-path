@@ -18,6 +18,44 @@ import { isCurrencyCompatibleWithCountry } from '@/lib/salary-currency';
 
 export type ExperienceBand = 'entry' | 'mid' | 'senior' | 'lead' | 'any';
 
+const INTERN_TITLE_RE = /\b(?:intern(?:ship)?|co-?op|summer\s+analyst|summer\s+associate|werkstudent|working\s+student|stagiaire)\b/i;
+const ENTRY_TITLE_RE = /\b(?:new\s+grad(?:uate)?|early\s+career|entry[- ]?level|junior|jr\.?|graduate\s+(?:engineer|developer|analyst|software|program|programme|scheme|role)|associate\s+(?:engineer|developer|analyst|consultant|product\s+manager)|(?:software|systems|data|ml|ai|hardware)\s+engineer\s+i\b|\bsde\s*1\b|\bswe\s*1\b|\bl3\b|\bic1\b)\b/i;
+const LEAD_TITLE_RE = /\b(?:staff|principal|distinguished|fellow|director|vp|vice\s+president|head\s+of|chief|architect|managing\s+director)\b/i;
+const SENIOR_TITLE_RE = /\b(?:senior|sr\.?|lead|manager)\b/i;
+
+export function isInternshipJob(input: {
+  employment_kind?: string | null;
+  title?: string | null;
+}): boolean {
+  const kind = (input.employment_kind ?? '').trim();
+  if (kind === '实习') return true;
+  const title = (input.title ?? '').trim();
+  return Boolean(title && INTERN_TITLE_RE.test(title));
+}
+
+export function resolveBenchmarkBand(input: {
+  experience_min_years?: unknown;
+  employment_kind?: string | null;
+  title?: string | null;
+}): ExperienceBand {
+  const fromYears = experienceBand(input.experience_min_years);
+  if (fromYears !== 'any') return fromYears;
+  const kind = (input.employment_kind ?? '').trim();
+  const title = (input.title ?? '').trim();
+  if (kind === '校招') return 'entry';
+  if (title) {
+    if (ENTRY_TITLE_RE.test(title)) return 'entry';
+    if (LEAD_TITLE_RE.test(title)) return 'lead';
+    if (SENIOR_TITLE_RE.test(title)) return 'senior';
+  }
+  return 'any';
+}
+
+export function companyBenchmarkPrefix(company: string | null | undefined): string {
+  const clean = (company ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return clean ? `co:${clean}` : '';
+}
+
 export interface SalaryBenchmark {
   sampleSize: number;
   currency: string;
@@ -273,26 +311,54 @@ export interface BenchmarkRow {
  *  1. Same country over `ANY` country (so a real UK/DE/JP function benchmark
  *     beats a global USD bucket)
  *  2. Native currency of the target country over foreign currencies
- *  3. Exact `direction` over `fn:<job_function>` fallback
- *  4. Exact `experience_band` over `'any'`
+ *  3. Exact `experience_band` over `'any'` when `desiredBand !== 'any'`
+ *     (prevents senior-skewed company `'any'` bands from inflating New Grad estimates)
+ *  4. Scope specificity: `co:<company>|tr:<track>` > `co:<company>|fn:<fn>` >
+ *     `tr:<track>` > exact `direction` > `fn:<job_function>`
  *  5. Larger `sample_size`
  */
 export function selectBestSalaryBenchmark(
   rows: ReadonlyArray<BenchmarkRow>,
-  opts: { country?: string | null; desiredBand: ExperienceBand; exactDirection?: string | null },
+  opts: {
+    country?: string | null;
+    desiredBand: ExperienceBand;
+    exactDirection?: string | null;
+    specialtyTracks?: readonly string[] | null;
+    companyName?: string | null;
+    requireCountryMatch?: boolean;
+  },
 ): SalaryBenchmark | null {
   if (!rows.length) return null;
   const country = (opts.country ?? '').trim().toUpperCase();
   const nativeCurrency = country ? (COUNTRY_NATIVE_CURRENCY[country] ?? '') : '';
   const exactDir = cleanScopeValue(opts.exactDirection);
+  const coPrefix = companyBenchmarkPrefix(opts.companyName);
+  const trackKeys = new Set((opts.specialtyTracks ?? []).map((t) => `tr:${t}`));
+  const coTrackKeys = coPrefix ? new Set((opts.specialtyTracks ?? []).map((t) => `${coPrefix}|tr:${t}`)) : new Set<string>();
 
-  const scored = rows.map((row) => {
+  const filtered = opts.requireCountryMatch
+    ? rows.filter((row) => {
+      if (!country || row.country_code.toUpperCase() !== country) return false;
+      const cur = (row.currency || 'USD').toUpperCase();
+      if (nativeCurrency && cur !== nativeCurrency) return false;
+      return isCurrencyCompatibleWithCountry(cur, country);
+    })
+    : rows;
+
+  if (!filtered.length) return null;
+
+  const scored = filtered.map((row) => {
     const isCountryMatch = Boolean(country && row.country_code.toUpperCase() === country);
     const cur = (row.currency || 'USD').toUpperCase();
     const isNativeCur = Boolean(nativeCurrency && cur === nativeCurrency);
-    const isExactDir = Boolean(exactDir && row.direction === exactDir);
+    const dir = row.direction;
+    const isCompanyTrack = Boolean(coPrefix && coTrackKeys.has(dir));
+    const isCompanyFn = Boolean(coPrefix && !isCompanyTrack && dir.startsWith(`${coPrefix}|fn:`));
+    const isCompanyScope = isCompanyTrack || isCompanyFn;
+    const isTrack = trackKeys.has(dir);
+    const isExactDir = Boolean(exactDir && dir === exactDir);
     const band = (row.experience_band || 'any') as ExperienceBand;
-    const isExactBand = band === opts.desiredBand;
+    const isExactBand = opts.desiredBand !== 'any' && band === opts.desiredBand;
     const isAnyBand = band === 'any';
     const samples = Number(row.sample_size) || 0;
 
@@ -300,11 +366,20 @@ export function selectBestSalaryBenchmark(
     if (isCountryMatch) score += 100_000;
     if (isCountryMatch && isNativeCur) score += 40_000;
     else if (!isCountryMatch && cur === (nativeCurrency || 'USD')) score += 10_000;
-    if (isExactDir) score += 4_000;
-    if (isExactBand) score += 1_500;
+
+    if (isExactBand) score += 15_000;
     else if (isAnyBand) score += 500;
 
-    return { row, scope: (isCountryMatch ? 'country' : 'any-country') as 'country' | 'any-country', band, score, samples };
+    if (isCompanyTrack) score += 12_000;
+    else if (isCompanyFn) score += 9_000;
+    else if (isTrack) score += 6_000;
+    else if (isExactDir) score += 4_000;
+
+    const scope: SalaryBenchmark['scope'] = isCompanyScope
+      ? 'company-direction'
+      : (isCountryMatch ? 'country' : 'any-country');
+
+    return { row, scope, isCompanyScope, band, score, samples };
   });
 
   scored.sort((a, b) => (b.score - a.score) || (b.samples - a.samples));
@@ -319,20 +394,167 @@ export function selectBestSalaryBenchmark(
     p75: Number(chosen.row.p75),
     scope: chosen.scope,
     band: chosen.band,
+    ...(chosen.isCompanyScope && opts.companyName ? { companyName: opts.companyName.trim() } : {}),
     ...(chosen.row.country_code && chosen.row.country_code !== 'ANY'
       ? { countryCode: chosen.row.country_code.toUpperCase() }
       : {}),
   };
 }
 
+export interface SalaryBenchmarkCatalog {
+  byKey: Map<string, BenchmarkRow[]>;
+  loadedAt: number;
+}
+
+const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000;
+let cachedCatalog: { expiresAt: number; value: SalaryBenchmarkCatalog } | null = null;
+let inflightCatalog: Promise<SalaryBenchmarkCatalog> | null = null;
+
+export function buildSalaryBenchmarkCatalog(rows: ReadonlyArray<BenchmarkRow>): SalaryBenchmarkCatalog {
+  const byKey = new Map<string, BenchmarkRow[]>();
+  for (const row of rows) {
+    const key = `${row.direction}::${(row.country_code || 'ANY').toUpperCase()}`;
+    const list = byKey.get(key);
+    if (list) list.push(row);
+    else byKey.set(key, [row]);
+  }
+  return { byKey, loadedAt: Date.now() };
+}
+
+async function fetchSalaryBenchmarkCatalog(client: SupabaseClient): Promise<SalaryBenchmarkCatalog> {
+  const allRows: BenchmarkRow[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; offset < 25_000; offset += pageSize) {
+    const { data, error } = await client
+      .from('job_salary_benchmarks')
+      .select('direction, country_code, experience_band, currency, sample_size, p25, p50, p75')
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error || !data || data.length === 0) break;
+    for (const row of data as BenchmarkRow[]) allRows.push(row);
+    if (data.length < pageSize) break;
+  }
+  return buildSalaryBenchmarkCatalog(allRows);
+}
+
+/**
+ * Loads the precomputed `job_salary_benchmarks` table into memory (15-min SWR
+ * cache) so `/api/jobs` list pages can attach estimated peer salary ranges to
+ * 40+ cards in <0.1ms with zero extra DB queries per request.
+ */
+export async function loadSalaryBenchmarkCatalog(
+  client: SupabaseClient,
+): Promise<SalaryBenchmarkCatalog> {
+  const now = Date.now();
+  if (cachedCatalog && cachedCatalog.expiresAt > now) {
+    return cachedCatalog.value;
+  }
+  if (cachedCatalog) {
+    if (!inflightCatalog) {
+      inflightCatalog = fetchSalaryBenchmarkCatalog(client)
+        .then((cat) => {
+          cachedCatalog = { value: cat, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+          return cat;
+        })
+        .catch(() => cachedCatalog!.value)
+        .finally(() => { inflightCatalog = null; });
+    }
+    return cachedCatalog.value;
+  }
+  if (!inflightCatalog) {
+    inflightCatalog = fetchSalaryBenchmarkCatalog(client)
+      .then((cat) => {
+        cachedCatalog = { value: cat, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+        return cat;
+      })
+      .catch(() => buildSalaryBenchmarkCatalog([]))
+      .finally(() => { inflightCatalog = null; });
+  }
+  return inflightCatalog;
+}
+
+export function resetSalaryBenchmarkCatalogCache(): void {
+  cachedCatalog = null;
+  inflightCatalog = null;
+}
+
+/**
+ * Synchronous O(1) lookup against the cached benchmark catalog for list cards.
+ * Skips internships (hourly/stipend roles should never display full-time annual
+ * salary estimates) and enforces same-country native-currency matching.
+ */
+export function lookupSalaryBenchmarkFromCatalog(
+  catalog: SalaryBenchmarkCatalog,
+  job: {
+    company?: string | null;
+    direction?: string | null;
+    job_function?: string | null;
+    specialty_tags?: readonly string[] | null;
+    country_code?: string | null;
+    experience_min_years?: unknown;
+    employment_kind?: string | null;
+    title?: string | null;
+  },
+  opts: { requireCountryMatch?: boolean } = {},
+): SalaryBenchmark | null {
+  if (isInternshipJob({ employment_kind: job.employment_kind, title: job.title })) {
+    return null;
+  }
+  const country = (job.country_code ?? '').trim().toUpperCase();
+  if (opts.requireCountryMatch !== false && !country) return null;
+
+  const direction = cleanScopeValue(job.direction);
+  const jobFunction = cleanScopeValue(job.job_function);
+  const tracks = (job.specialty_tags ?? []).filter((t): t is string => Boolean(t && t.trim()));
+  const coPrefix = companyBenchmarkPrefix(job.company);
+
+  const keys: string[] = [];
+  if (coPrefix) {
+    for (const tr of tracks) keys.push(`${coPrefix}|tr:${tr}`);
+    if (jobFunction) keys.push(`${coPrefix}|fn:${jobFunction}`);
+  }
+  for (const tr of tracks) keys.push(`tr:${tr}`);
+  if (direction) keys.push(direction);
+  if (jobFunction) keys.push(`fn:${jobFunction}`);
+  if (keys.length === 0) return null;
+
+  const countries = opts.requireCountryMatch !== false ? [country] : (country ? [country, 'ANY'] : ['ANY']);
+  const candidates: BenchmarkRow[] = [];
+  for (const k of keys) {
+    for (const cc of countries) {
+      const hit = catalog.byKey.get(`${k}::${cc}`);
+      if (hit) {
+        for (const row of hit) candidates.push(row);
+      }
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const desiredBand = resolveBenchmarkBand({
+    experience_min_years: job.experience_min_years,
+    employment_kind: job.employment_kind,
+    title: job.title,
+  });
+
+  return selectBestSalaryBenchmark(candidates, {
+    country: country || null,
+    desiredBand,
+    exactDirection: direction || null,
+    specialtyTracks: tracks,
+    companyName: job.company,
+    requireCountryMatch: opts.requireCountryMatch !== false,
+  });
+}
+
 /**
  * Look up the most specific benchmark for a job:
  * Tier 1: (company, direction/function, country) real published postings (>=3 samples)
- * Tier 2: `job_salary_benchmarks` across `direction` and `fn:<job_function>`,
- *         prioritizing same-country native currency & exact experience band.
+ * Tier 2: `job_salary_benchmarks` across `co:*`, `tr:<specialty_track>`,
+ *         `direction`, and `fn:<job_function>`, prioritizing same-country native
+ *         currency & exact experience band.
  *
- * Returns null when we have no bucket with enough samples — the UI then hides
- * the salary box rather than fabricating a range.
+ * Returns null when we have no bucket with enough samples or for internships —
+ * the UI then hides the salary box rather than fabricating a range.
  */
 export async function loadSalaryBenchmark(
   client: SupabaseClient,
@@ -340,37 +562,79 @@ export async function loadSalaryBenchmark(
     company?: string | null;
     direction?: string | null;
     job_function?: string | null;
+    specialty_tags?: readonly string[] | null;
     country_code?: string | null;
     experience_min_years?: unknown;
+    employment_kind?: string | null;
+    title?: string | null;
   },
 ): Promise<SalaryBenchmark | null> {
+  if (isInternshipJob({ employment_kind: job.employment_kind, title: job.title })) {
+    return null;
+  }
+
+  const desiredBand = resolveBenchmarkBand({
+    experience_min_years: job.experience_min_years,
+    employment_kind: job.employment_kind,
+    title: job.title,
+  });
+
+  const direction = cleanScopeValue(job.direction);
+  const jobFunction = cleanScopeValue(job.job_function);
+  const tracks = (job.specialty_tags ?? []).filter((t): t is string => Boolean(t && t.trim()));
+  const coPrefix = companyBenchmarkPrefix(job.company);
+
+  // When band is unspecified (`any`), Tier-1 live company query is directly comparable;
+  // when a specific band (`entry`/`senior`/etc.) is known, prefer exact-band benchmarks
+  // in `job_salary_benchmarks` first so senior-heavy company medians don't inflate New Grad roles.
+  if (job.company && desiredBand === 'any') {
+    const tier1 = await loadCompanyDirectionSalaryBenchmark(client, job);
+    if (tier1) return tier1;
+  }
+
+  const lookupKeys: string[] = [];
+  if (coPrefix) {
+    for (const tr of tracks) lookupKeys.push(`${coPrefix}|tr:${tr}`);
+    if (jobFunction) lookupKeys.push(`${coPrefix}|fn:${jobFunction}`);
+  }
+  for (const tr of tracks) lookupKeys.push(`tr:${tr}`);
+  if (direction) lookupKeys.push(direction);
+  if (jobFunction) lookupKeys.push(`fn:${jobFunction}`);
+
+  const country = (job.country_code ?? '').trim().toUpperCase();
+  const candidates = country ? [country, 'ANY'] : ['ANY'];
+
+  let tier2: SalaryBenchmark | null = null;
+  if (lookupKeys.length > 0) {
+    const { data, error } = await client
+      .from('job_salary_benchmarks')
+      .select('direction, country_code, experience_band, currency, sample_size, p25, p50, p75')
+      .in('direction', lookupKeys)
+      .in('country_code', candidates)
+      .in('experience_band', ['entry', 'mid', 'senior', 'lead', 'any']);
+
+    if (!error && data && data.length > 0) {
+      tier2 = selectBestSalaryBenchmark(data as BenchmarkRow[], {
+        country: country || null,
+        desiredBand,
+        exactDirection: direction || null,
+        specialtyTracks: tracks,
+        companyName: job.company,
+      });
+    }
+  }
+
+  if (tier2 && tier2.scope === 'company-direction') {
+    return tier2;
+  }
+  if (tier2 && desiredBand === 'entry' && tier2.band === 'entry') {
+    return tier2;
+  }
+
   if (job.company) {
     const tier1 = await loadCompanyDirectionSalaryBenchmark(client, job);
     if (tier1) return tier1;
   }
 
-  const direction = cleanScopeValue(job.direction);
-  const jobFunction = cleanScopeValue(job.job_function);
-  const lookupKeys: string[] = [];
-  if (direction) lookupKeys.push(direction);
-  if (jobFunction) lookupKeys.push(`fn:${jobFunction}`);
-  if (lookupKeys.length === 0) return null;
-
-  const country = (job.country_code ?? '').trim().toUpperCase();
-  const candidates = country ? [country, 'ANY'] : ['ANY'];
-
-  const { data, error } = await client
-    .from('job_salary_benchmarks')
-    .select('direction, country_code, experience_band, currency, sample_size, p25, p50, p75')
-    .in('direction', lookupKeys)
-    .in('country_code', candidates)
-    .in('experience_band', ['entry', 'mid', 'senior', 'lead', 'any']);
-
-  if (error || !data || data.length === 0) return null;
-
-  return selectBestSalaryBenchmark(data as BenchmarkRow[], {
-    country: country || null,
-    desiredBand: experienceBand(job.experience_min_years),
-    exactDirection: direction || null,
-  });
+  return tier2;
 }

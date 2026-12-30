@@ -253,6 +253,19 @@ function splitUnspacedCjkQuery(
   return null;
 }
 
+// Stage S10-1: Legal / corporate entity suffixes that users type as part of an
+// employer's formal name (e.g. "Apple Inc.", "Stripe LLC", "Amazon Technologies",
+// "Veeva Systems Inc.", "Meta Platforms"). Deliberately excludes "systems" on its
+// own so role queries like "Google Systems" still match Systems Engineer roles;
+// known "* Systems" employers (Veeva Systems, Cisco Systems, Adobe Systems, etc.)
+// are explicitly mapped in `CURATED_COMPANY_ALIASES`.
+const QUERY_CORPORATE_SUFFIX_RE =
+  /(?:,?\s+(?:inc\.?|incorporated|corp\.?|corporation|llc\.?|llp\.?|ltd\.?|limited|plc|gmbh|s\.a\.|b\.v\.|n\.v\.|co\.?|company|holdings|enterprises|technologies|technology|platforms|pharmaceuticals|therapeutics|biosciences|semiconductors?|bancorp))+$/i;
+
+function stripQueryCorporateSuffix(norm: string): string {
+  return norm.replace(QUERY_CORPORATE_SUFFIX_RE, '').trim();
+}
+
 function lookupExactCompany(
   phrase: string,
   directory: JobSearchDirectory,
@@ -265,6 +278,16 @@ function lookupExactCompany(
   if (exact && exact.length > 0) return exact;
   const aliased = directory.byAlias.get(norm);
   if (aliased && aliased.length > 0) return aliased;
+
+  // Retry after stripping corporate/legal entity suffixes (e.g. "Veeva Systems Inc." -> "veeva systems" -> Veeva)
+  const stripped = stripQueryCorporateSuffix(norm);
+  if (stripped && stripped !== norm) {
+    if (!allowAmbiguous && AMBIGUOUS_ROLE_OR_SKILL_WORDS.has(stripped)) return [];
+    const exactStripped = directory.byExactName.get(stripped);
+    if (exactStripped && exactStripped.length > 0) return exactStripped;
+    const aliasedStripped = directory.byAlias.get(stripped);
+    if (aliasedStripped && aliasedStripped.length > 0) return aliasedStripped;
+  }
   return [];
 }
 

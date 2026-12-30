@@ -22,13 +22,20 @@
 import pg from 'pg';
 
 import { parseSalaryRangeDetailed } from '@/lib/salary-parse';
-import { annualBoundsForCurrency } from '@/lib/salary-benchmark';
+import {
+  annualBoundsForCurrency,
+  companyBenchmarkPrefix,
+  COUNTRY_NATIVE_CURRENCY,
+  isInternshipJob,
+  resolveBenchmarkBand,
+} from '@/lib/salary-benchmark';
 import { isCurrencyCompatibleWithCountry } from '@/lib/salary-currency';
 
 const PAGE_SIZE = 10_000;
 const MIN_COUNTRY_BAND_BUCKET = 15;
 const MIN_COUNTRY_ANY_BUCKET = 20;
 const MIN_ANY_COUNTRY_BUCKET = 80;
+const MIN_COMPANY_BUCKET = 5;
 
 type Band = 'entry' | 'mid' | 'senior' | 'lead' | 'any';
 
@@ -38,15 +45,6 @@ interface Bucket {
   band: Band;
   currency: string;
   values: number[];
-}
-
-function bandOf(minYears: unknown): Band {
-  const value = typeof minYears === 'number' ? minYears : Number.parseFloat(String(minYears ?? ''));
-  if (!Number.isFinite(value)) return 'any';
-  if (value <= 1) return 'entry';
-  if (value <= 4) return 'mid';
-  if (value <= 7) return 'senior';
-  return 'lead';
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -98,15 +96,18 @@ async function main(): Promise<void> {
   const keyOf = (direction: string, country: string, band: Band, currency: string) =>
     `${direction}|${country}|${band}|${currency}`;
 
-  const add = (scopeKey: string, country: string | null, band: Band, currency: string, value: number) => {
+  const add = (scopeKey: string, country: string | null, band: Band, currency: string, value: number, countryOnly = false) => {
     const [minBound, maxBound] = annualBoundsForCurrency(currency);
     if (value < minBound || value > maxBound) return;
-    const targets: Array<[string, string, Band]> = [
-      [scopeKey, 'ANY', band],
-      [scopeKey, 'ANY', 'any'],
-    ];
+    const targets: Array<[string, string, Band]> = countryOnly
+      ? []
+      : [
+          [scopeKey, 'ANY', band],
+          [scopeKey, 'ANY', 'any'],
+        ];
     if (country && /^[A-Z]{2}$/.test(country)) {
-      targets.push([scopeKey, country, band], [scopeKey, country, 'any']);
+      if (band !== 'any') targets.push([scopeKey, country, band]);
+      targets.push([scopeKey, country, 'any']);
     }
     for (const [d, c, b] of targets) {
       const key = keyOf(d, c, b, currency);
@@ -123,14 +124,19 @@ async function main(): Promise<void> {
   let scanned = 0;
   let usable = 0;
   let nonAnnualSkipped = 0;
+  let internSkipped = 0;
   let unparsed = 0;
 
   for (;;) {
     const { rows } = await client.query<{
       id: string;
+      company: string | null;
+      title: string | null;
+      employment_kind: string | null;
       direction: string | null;
       direction_code: string | null;
       job_function: string | null;
+      specialty_tags: string[] | null;
       country_code: string | null;
       experience_min_years: number | string | null;
       salary_range: string | null;
@@ -140,12 +146,13 @@ async function main(): Promise<void> {
       salary_period: string | null;
       salary_period_guessed: boolean | null;
     }>(
-      `select id, direction, direction_code, job_function, country_code,
-              experience_min_years, salary_range,
+      `select id, company, title, employment_kind, direction, direction_code, job_function,
+              specialty_tags, country_code, experience_min_years, salary_range,
               salary_annual_min, salary_annual_max, salary_currency,
               salary_period, salary_period_guessed
          from public.jobs_v3
         where is_active
+          and coalesce(is_closed, false) = false
           and (salary_annual_min is not null or salary_range is not null)
           and id > $1
         order by id
@@ -157,6 +164,10 @@ async function main(): Promise<void> {
     scanned += rows.length;
 
     for (const row of rows) {
+      if (isInternshipJob({ employment_kind: row.employment_kind, title: row.title })) {
+        internSkipped += 1;
+        continue;
+      }
       let currency: string | null = null;
       let mid: number | null = null;
 
@@ -215,24 +226,49 @@ async function main(): Promise<void> {
       const direction = dirCode && dirCode !== 'unknown' ? (row.direction || '').trim() : '';
       const fn = (row.job_function || '').trim().toLowerCase();
       const validFn = fn && fn !== 'unknown' ? `fn:${fn}` : '';
-      if (!direction && !validFn) continue;
+      const tracks = Array.isArray(row.specialty_tags)
+        ? row.specialty_tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+      if (!direction && !validFn && tracks.length === 0) continue;
 
-      const band = bandOf(row.experience_min_years);
+      const band = resolveBenchmarkBand({
+        experience_min_years: row.experience_min_years,
+        employment_kind: row.employment_kind,
+        title: row.title,
+      });
 
       usable += 1;
       if (direction) add(direction, country, band, currency, mid);
       if (validFn) add(validFn, country, band, currency, mid);
+      for (const tr of tracks) {
+        add(`tr:${tr}`, country, band, currency, mid);
+      }
+
+      // Stage S10-1: Same-company native-currency benchmarks (only country-scoped)
+      const coPrefix = companyBenchmarkPrefix(row.company);
+      const nativeCur = country ? (COUNTRY_NATIVE_CURRENCY[country] ?? '') : '';
+      if (coPrefix && country && (!nativeCur || currency === nativeCur)) {
+        for (const tr of tracks) {
+          add(`${coPrefix}|tr:${tr}`, country, band, currency, mid, true);
+        }
+        if (validFn) {
+          add(`${coPrefix}|${validFn}`, country, band, currency, mid, true);
+        }
+      }
     }
   }
 
   const output: Array<{ bucket: Bucket; n: number; p25: number; p50: number; p75: number }> = [];
   for (const bucket of buckets.values()) {
     const n = bucket.values.length;
-    const threshold = bucket.country === 'ANY'
-      ? MIN_ANY_COUNTRY_BUCKET
-      : bucket.band === 'any'
-        ? MIN_COUNTRY_ANY_BUCKET
-        : MIN_COUNTRY_BAND_BUCKET;
+    const isCompany = bucket.direction.startsWith('co:');
+    const threshold = isCompany
+      ? MIN_COMPANY_BUCKET
+      : bucket.country === 'ANY'
+        ? MIN_ANY_COUNTRY_BUCKET
+        : bucket.band === 'any'
+          ? MIN_COUNTRY_ANY_BUCKET
+          : MIN_COUNTRY_BAND_BUCKET;
     if (n < threshold) continue;
     const sorted = [...bucket.values].sort((a, b) => a - b);
     output.push({
@@ -249,9 +285,11 @@ async function main(): Promise<void> {
   for (const r of output) {
     byCountry.set(r.bucket.country, (byCountry.get(r.bucket.country) ?? 0) + 1);
   }
-  console.log(`scanned ${scanned.toLocaleString()} postings with salary`);
+  const trackCount = output.filter((r) => r.bucket.direction.startsWith('tr:')).length;
+  const companyCount = output.filter((r) => r.bucket.direction.startsWith('co:')).length;
+  console.log(`scanned ${scanned.toLocaleString()} postings with salary (interns skipped: ${internSkipped.toLocaleString()})`);
   console.log(`annual samples ${usable.toLocaleString()}, non-annual skipped ${nonAnnualSkipped.toLocaleString()}, unparsed ${unparsed.toLocaleString()}`);
-  console.log(`buckets kept ${output.length.toLocaleString()} across ${byCountry.size} countries`);
+  console.log(`buckets kept ${output.length.toLocaleString()} (track=${trackCount}, company=${companyCount}) across ${byCountry.size} countries`);
   console.log('countries:', [...byCountry.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c}:${n}`).join(', '));
   console.log('top buckets (direction | country | band | cur | n | p25 - p50 - p75):');
   for (const row of output.slice(0, 15)) {

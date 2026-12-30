@@ -157,9 +157,29 @@ const CURATED_COMPANY_ALIASES: Record<string, string[]> = {
   '甲骨文': ['Oracle'],
   salesforce: ['Salesforce'],
   adobe: ['Adobe'],
+  'adobe systems': ['Adobe'],
   adbe: ['Adobe'],
   cisco: ['Cisco'],
+  'cisco systems': ['Cisco'],
   csco: ['Cisco'],
+  veeva: ['Veeva'],
+  'veeva systems': ['Veeva'],
+  'meta platforms': ['Meta'],
+  'amazon.com': ['Amazon'],
+  'amazon web services': ['Amazon'],
+  'nvidia corporation': ['NVIDIA'],
+  'salesforce.com': ['Salesforce'],
+  'epic systems': ['Epic'],
+  'bentley systems': ['Bentley Systems', 'Bentley'],
+  'cadence design systems': ['Cadence', 'Cadence Design Systems'],
+  'dell technologies': ['Dell Technologies', 'Dell'],
+  dell: ['Dell Technologies', 'Dell'],
+  built: ['Built Technologies'],
+  'jane street capital': ['Jane Street'],
+  'goldman sachs group': ['Goldman Sachs'],
+  'citadel securities': ['Citadel Securities', 'Citadel'],
+  'palantir technologies': ['Palantir', 'Palantir Technologies'],
+  'qualcomm incorporated': ['Qualcomm'],
   ibm: ['IBM'],
   rtx: ['RTX (Raytheon)', 'RTX'],
   raytheon: ['RTX (Raytheon)', 'RTX'],
@@ -313,8 +333,25 @@ function tokenizeCompanyName(name: string): string[] {
     .filter(Boolean);
 }
 
+// Generic words that must never be auto-registered as a short company alias
+// when stripping suffixes like "Technologies" / "Systems" from a DB employer name.
+const UNSAFE_STRIPPED_ALIAS_SET = new Set([
+  'ai', 'ml', 'data', 'cloud', 'design', 'product', 'sales', 'finance',
+  'marketing', 'digital', 'global', 'core', 'smart', 'open', 'next', 'first',
+  'united', 'american', 'national', 'international', 'general', 'advanced',
+  'applied', 'precision', 'integrated', 'standard', 'prime', 'apex', 'vertex',
+  'matrix', 'quantum', 'cyber', 'health', 'bio', 'med', 'fin', 'tech', 'info',
+  'micro', 'macro', 'modern', 'future', 'new', 'one', 'pro', 'net', 'web',
+]);
+
 export function buildSearchDirectoryFromEntries(
-  rawCompanies: Array<{ name: string; jobCount: number; logoUrl?: string | null; ticker?: string | null }>,
+  rawCompanies: Array<{
+    name: string;
+    displayName?: string | null;
+    jobCount: number;
+    logoUrl?: string | null;
+    ticker?: string | null;
+  }>,
 ): JobSearchDirectory {
   const companies: ActiveCompanyEntry[] = [];
   const byExactName = new Map<string, ActiveCompanyEntry[]>();
@@ -347,12 +384,33 @@ export function buildSearchDirectoryFromEntries(
     companies.push(entry);
     pushMap(byExactName, normalizedName, entry);
 
+    // Register alternate display_name when present in companies master
+    const disp = raw.displayName ? normalizeLookupKey(raw.displayName) : '';
+    if (disp && disp !== normalizedName && disp.length >= 2) {
+      pushMap(byAlias, disp, entry);
+    }
+
     // Register corporate-suffix-stripped form (e.g. "Databricks Inc." -> "databricks")
     const stripped = normalizedName
-      .replace(/,?\s+(?:inc\.?|llc\.?|ltd\.?|corp\.?|corporation|co\.?|company|plc|gmbh|s\.a\.|ag|bv|nv|limited)$/i, '')
+      .replace(/,?\s+(?:inc\.?|incorporated|llc\.?|llp\.?|ltd\.?|corp\.?|corporation|co\.?|company|plc|gmbh|s\.a\.|ag|bv|nv|limited|holdings)$/i, '')
       .trim();
     if (stripped && stripped !== normalizedName && stripped.length >= 2) {
       pushMap(byAlias, stripped, entry);
+    }
+
+    // Stage S10-1: Also strip business-descriptor suffixes (e.g. "Built Technologies" -> "built",
+    // "Palantir Technologies" -> "palantir") when the base brand is unambiguous (>= 3 chars).
+    const baseBrand = (stripped || normalizedName)
+      .replace(/,?\s+(?:technologies|technology|systems|platforms|pharmaceuticals|therapeutics|biosciences|semiconductors?|enterprises)$/i, '')
+      .trim();
+    if (
+      baseBrand
+      && baseBrand !== normalizedName
+      && baseBrand !== stripped
+      && baseBrand.length >= 3
+      && !UNSAFE_STRIPPED_ALIAS_SET.has(baseBrand)
+    ) {
+      pushMap(byAlias, baseBrand, entry);
     }
 
     // Register safe stock ticker (skip 1-char & common English/role collisions)
@@ -409,21 +467,22 @@ async function fetchActiveSearchDirectory(): Promise<JobSearchDirectory> {
   const [rpcRes, companiesRes] = await Promise.all([
     client.rpc('list_active_company_options'),
     (async () => {
-      const tickerMap = new Map<string, { name: string; ticker: string | null; logoUrl: string | null }>();
+      const tickerMap = new Map<string, { name: string; displayName: string | null; ticker: string | null; logoUrl: string | null }>();
       const pageSize = 1000;
       for (let offset = 0; offset < 12_000; offset += pageSize) {
         const { data, error } = await client
           .from('companies')
-          .select('name, ticker, logo_url')
+          .select('name, display_name, ticker, logo_url')
           .order('id', { ascending: true })
           .range(offset, offset + pageSize - 1);
         if (error || !data || data.length === 0) break;
-        for (const row of data as Array<{ name?: string | null; ticker?: string | null; logo_url?: string | null }>) {
+        for (const row of data as Array<{ name?: string | null; display_name?: string | null; ticker?: string | null; logo_url?: string | null }>) {
           if (!row.name) continue;
           const cleanName = row.name.trim();
           if (!cleanName) continue;
           tickerMap.set(normalizeLookupKey(cleanName), {
             name: cleanName,
+            displayName: row.display_name?.trim() || null,
             ticker: row.ticker?.trim() || null,
             logoUrl: row.logo_url?.trim() || null,
           });
@@ -465,6 +524,7 @@ async function fetchActiveSearchDirectory(): Promise<JobSearchDirectory> {
     const meta = companiesRes.get(key);
     return {
       name: row.name,
+      displayName: meta?.displayName || null,
       jobCount: row.jobCount,
       logoUrl: row.logoUrl || meta?.logoUrl || null,
       ticker: meta?.ticker || null,
@@ -478,6 +538,7 @@ async function fetchActiveSearchDirectory(): Promise<JobSearchDirectory> {
     if (seenKeys.has(key)) continue;
     merged.push({
       name: meta.name,
+      displayName: meta.displayName,
       jobCount: 0,
       logoUrl: meta.logoUrl,
       ticker: meta.ticker,

@@ -40,9 +40,15 @@ import {
   type DirectionCode,
 } from '@/lib/job-direction';
 import {
+  classifyJobSpecialty,
   expandDomainsToTracks,
   type SpecialtyTrack,
 } from '@/lib/job-specialty';
+import { classifyJobFunction } from '@/lib/job-function';
+import {
+  loadSalaryBenchmarkCatalog,
+  lookupSalaryBenchmarkFromCatalog,
+} from '@/lib/salary-benchmark';
 import { MAX_STATE_FILTERS, inspectStateFilters } from '@/lib/job-state-filter';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
@@ -713,7 +719,10 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const summaryOnly = searchParams.get('summary') === '1';
     const liteSummary = summaryOnly && searchParams.get('lite') === '1';
     const exactCompanies = searchParams.getAll('company_exact').map((value) => value.trim()).filter(Boolean);
-    const sponsorIndex = await loadCompanySponsorshipIndex();
+    const [sponsorIndex, salaryBenchmarkCatalog] = await Promise.all([
+      loadCompanySponsorshipIndex(),
+      loadSalaryBenchmarkCatalog(client),
+    ]);
     const diverseFeed = searchParams.get('diverse') === '1';
     const foldCrossLocation = searchParams.get('fold') === '1' || searchParams.get('fold') === 'true';
     const limit = searchParams.get('limit');
@@ -1664,6 +1673,35 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // to displaying raw foreign-currency text on the list card. Detail endpoint
       // (`/api/jobs/[id]`) retains `salary_range` with an explicit reference badge.
       const listSalaryRange = visibleSalary && cardV2.salary ? sanitizedJob.salary_range : null;
+      // Stage S10-1: When a posting publishes no official salary, attach a clearly
+      // separated peer statistical estimate (P25–P75) from our own catalogue so
+      // list cards can show an explicitly-labelled "Est." range without ever
+      // fabricating or mutating official `salary_range` / `card_v2.salary`.
+      let listSalaryBenchmark = null;
+      if (!listSalaryRange && salaryBenchmarkCatalog.byKey.size > 0) {
+        const rawTracks = (sanitizedJob as { specialty_tags?: unknown }).specialty_tags;
+        const specialtyTracks = Array.isArray(rawTracks) && rawTracks.length > 0
+          ? rawTracks.filter((t): t is string => typeof t === 'string')
+          : classifyJobSpecialty({ title: cardSource.title }).tracks;
+        const rawFn = (sanitizedJob as { job_function?: unknown }).job_function;
+        const resolvedFn = typeof rawFn === 'string' && rawFn.trim() && rawFn !== 'unknown'
+          ? rawFn
+          : classifyJobFunction(cardSource.title).jobFunction;
+        listSalaryBenchmark = lookupSalaryBenchmarkFromCatalog(
+          salaryBenchmarkCatalog,
+          {
+            company: cardSource.company,
+            direction: typeof job.direction === 'string' ? job.direction : null,
+            job_function: resolvedFn,
+            specialty_tags: specialtyTracks,
+            country_code: companyCountry,
+            experience_min_years: cardSource.experience_min_years,
+            employment_kind: cardV2.employment ?? null,
+            title: cardSource.title,
+          },
+          { requireCountryMatch: true },
+        );
+      }
       return {
         ...jobForResponse,
         // The legacy card model is superseded by card_v2 (the workspace reads
@@ -1677,6 +1715,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         // filter value; the card chip hides it since it has nothing to say.
         employment_kind: cardV2.employment ?? 'unknown',
         salary_range: listSalaryRange,
+        ...(listSalaryBenchmark ? { salary_benchmark: listSalaryBenchmark } : {}),
         valid_through: visibleDeadline ? sanitizedJob.valid_through : null,
         region: visibleLocation ? cleanedRegion : null,
         region_verified: visibleLocation,

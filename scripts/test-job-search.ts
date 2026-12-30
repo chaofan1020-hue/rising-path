@@ -24,6 +24,10 @@ const sampleDir = buildSearchDirectoryFromEntries([
   { name: 'Box', jobCount: 210, logoUrl: null, ticker: 'BOX' },
   { name: 'Amdocs', jobCount: 85, logoUrl: null, ticker: null },
   { name: 'Databricks Inc.', jobCount: 520, logoUrl: null, ticker: null },
+  { name: 'Veeva', jobCount: 793, logoUrl: null, ticker: 'VEEV' },
+  { name: 'Built Technologies', jobCount: 17, logoUrl: null, ticker: null },
+  { name: 'Apple', jobCount: 3637, logoUrl: null, ticker: 'AAPL' },
+  { name: 'Palantir', jobCount: 410, logoUrl: null, ticker: 'PLTR' },
 ]);
 
 // 1. Exact employer recognition (case-insensitive, alias, ticker, stripped corporate suffix)
@@ -54,6 +58,38 @@ assert.deepEqual(cnGooglePlan.companyNames, ['Google']);
 const strippedSuffixPlan = parseJobSearchQuery('databricks', sampleDir);
 assert.equal(strippedSuffixPlan.intent, 'exact_company');
 assert.deepEqual(strippedSuffixPlan.companyNames, ['Databricks Inc.']);
+
+// Stage S10-1: Corporate full-name / legal suffix compatibility
+const veevaFullPlan = parseJobSearchQuery('Veeva Systems', sampleDir);
+assert.equal(veevaFullPlan.intent, 'exact_company');
+assert.deepEqual(veevaFullPlan.companyNames, ['Veeva']);
+
+const veevaIncCompound = parseJobSearchQuery('Veeva Systems Inc. consultant', sampleDir);
+assert.equal(veevaIncCompound.intent, 'compound');
+assert.deepEqual(veevaIncCompound.companyNames, ['Veeva']);
+assert.deepEqual(veevaIncCompound.keywords, ['consultant']);
+
+const builtShortPlan = parseJobSearchQuery('Built', sampleDir);
+assert.equal(builtShortPlan.intent, 'exact_company');
+assert.deepEqual(builtShortPlan.companyNames, ['Built Technologies']);
+
+const appleIncPlan = parseJobSearchQuery('Apple Inc.', sampleDir);
+assert.equal(appleIncPlan.intent, 'exact_company');
+assert.deepEqual(appleIncPlan.companyNames, ['Apple']);
+
+const palantirTechPlan = parseJobSearchQuery('Palantir Technologies', sampleDir);
+assert.equal(palantirTechPlan.intent, 'exact_company');
+assert.deepEqual(palantirTechPlan.companyNames, ['Palantir']);
+
+const metaPlatformsPlan = parseJobSearchQuery('Meta Platforms', sampleDir);
+assert.equal(metaPlatformsPlan.intent, 'exact_company');
+assert.deepEqual(metaPlatformsPlan.companyNames, ['Meta']);
+
+// Guard: "Google Systems" must remain compound (Google + Systems role), NOT lock to exact_company
+const googleSystemsPlan = parseJobSearchQuery('Google Systems', sampleDir);
+assert.equal(googleSystemsPlan.intent, 'compound');
+assert.deepEqual(googleSystemsPlan.companyNames, ['Google']);
+assert.deepEqual(googleSystemsPlan.keywords, ['Systems']);
 
 // Unsafe tickers & ambiguous common words must NOT lock to a single company
 assert.equal(parseJobSearchQuery('c', sampleDir).intent, 'keyword');

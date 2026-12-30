@@ -5,6 +5,8 @@ import { sanitizeJobContent } from '@/lib/job-content';
 import { ADMIN_PERMISSIONS, requireAdminPermission } from '@/lib/admin-permissions';
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { loadSalaryBenchmark } from '@/lib/salary-benchmark';
+import { classifyJobSpecialty } from '@/lib/job-specialty';
+import { classifyJobFunction } from '@/lib/job-function';
 import { requireJobAccess } from '@/lib/job-access';
 import { isPublicJobDetailEnabled } from '@/lib/public-job-flag';
 import { isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
@@ -333,6 +335,12 @@ export async function GET(
     const company = typeof job.company === 'string' ? job.company : '';
     const configuredLogo = typeof companyInfo?.logo_url === 'string' ? companyInfo.logo_url : null;
 
+    const detailTitle = textOrNull(job.title);
+    const detailTracks = Array.isArray(job.specialty_tags) && job.specialty_tags.length > 0
+      ? (job.specialty_tags as unknown[]).filter((t): t is string => typeof t === 'string')
+      : classifyJobSpecialty({ title: detailTitle }).tracks;
+    const detailFn = textOrNull(job.job_function) || classifyJobFunction(detailTitle).jobFunction;
+
     // 主查询之后只剩一轮外部查询：logo / 公司档案 / 在招岗位数 / 参考薪资 / 官方签证索引 / 扩招景气度并行。
     const [storedLogo, companyRow, activeJobs, salaryBenchmark, sponsorIndex, companyMomentum] = await Promise.all([
       configuredLogo || !company ? Promise.resolve(null) : getStoredCompanyLogo(company),
@@ -341,9 +349,12 @@ export async function GET(
       loadSalaryBenchmark(client, {
         company,
         direction: textOrNull(job.direction),
-        job_function: textOrNull(job.job_function),
+        job_function: detailFn,
+        specialty_tags: detailTracks,
         country_code: textOrNull(job.country_code),
         experience_min_years: job.experience_min_years,
+        employment_kind: textOrNull(job.employment_kind),
+        title: detailTitle,
       }),
       loadCompanySponsorshipIndex(),
       company ? getCompanyHiringMomentum(company, null) : Promise.resolve(null),

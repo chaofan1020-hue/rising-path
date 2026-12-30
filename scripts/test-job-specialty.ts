@@ -207,6 +207,8 @@ check('cross-domain quant dev hits both cs_backend and fin_quant', () => {
 // 8. Collapsed other business tracks (6)
 const OTHER_POSITIVES: Array<[string, string[]]> = [
   ['Management Consultant - Strategy & Operations', ['other_consulting']],
+  ['Associate Technical Consultant - Entry-Level Consulting', ['other_consulting']],
+  ['Digital Consulting Analyst', ['other_consulting']],
   ['Product Marketing Manager', ['other_marketing']],
   ['Enterprise Account Executive', ['other_sales']],
   ['Supply Chain Manager', ['other_operations']],
@@ -219,6 +221,20 @@ for (const [title, expected] of OTHER_POSITIVES) {
     const res = classifyJobSpecialty({ title });
     assert.equal(res.domain, 'other', `Expected other domain for "${title}"`);
     assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res.tracks)}`);
+  });
+}
+
+// 8b. Guard: IT support / ERP / pre-sales / retail consultants must NOT enter other_consulting
+for (const noisyConsultant of [
+  'IT Support Technical Consultant',
+  'Salesforce Technical Consultant',
+  'SAP Technical Consultant',
+  'Solutions Consultant - Enterprise',
+  'Retail Beauty Consultant',
+]) {
+  check(`consulting guard excludes: ${noisyConsultant}`, () => {
+    const res = classifyJobSpecialty({ title: noisyConsultant });
+    assert.ok(!res.tracks.includes('other_consulting'), `Must not tag "${noisyConsultant}" as other_consulting`);
   });
 }
 
