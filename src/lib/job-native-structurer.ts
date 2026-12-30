@@ -839,6 +839,7 @@ function extractFacets(
   fullCleanText: string,
   title?: string | null,
   educationSections?: { requirements?: readonly string[]; preferred?: readonly string[] },
+  company?: string | null,
 ): RequirementFacets {
   const blob = items.join('\n');
   const out: RequirementFacets = {};
@@ -858,9 +859,17 @@ function extractFacets(
   if (edu.education_preferred) out.education_preferred = edu.education_preferred;
   if (edu.education_field) out.education_field = edu.education_field;
 
-  // Canonical zero-AI skill extraction over the structured blob (falls back to fullCleanText if blob had none)
-  const skills = extractSkillsFromDescription(blob, 10);
-  const resolvedSkills = skills.length > 0 ? skills : extractSkillsFromDescription(fullCleanText, 10);
+  // Stage S12-3: Merge title + structured qualifications/requirements + fullCleanText
+  // (no short-circuit when blob only had 1 skill), raise cap to 16, and suppress employer self-tagging.
+  const prioritySkillsText = [
+    ...(educationSections?.requirements ?? []),
+    ...(educationSections?.preferred ?? []),
+  ].filter(Boolean).join('\n');
+  const resolvedSkills = extractSkillsFromDescription(fullCleanText || blob, 16, {
+    title,
+    priorityText: prioritySkillsText,
+    company,
+  });
   if (resolvedSkills.length > 0) {
     out.skills = resolvedSkills;
   }
@@ -1028,6 +1037,7 @@ export function structureJobNative(input: NativeStructurerInput): NativeStructur
       fullCleanText,
       input.title,
       { requirements: eduRequirements, preferred: eduPreferred },
+      company,
     )
     : {};
 

@@ -222,4 +222,62 @@ assert.equal(extractWorkplaceFromDescription('Security practices for Azure-based
 assert.equal(extractWorkplaceFromDescription('Flight Computers and Remote Input/Output (RIOs).'), null);
 assert.deepEqual(extractSkillsFromDescription('Client outreach in Palo Alto on an epic journey at the helm.'), []);
 
+// 12. Stage S12-3 regressions: case-sensitive React/PLC, disambiguated dbt/AML/GCP/Spark,
+// QA frameworks, finance synonyms, title-priority ranking & employer self-tag suppression
+assert.deepEqual(
+  extractSkillsFromDescription('Traders must react quickly to market conditions at Barclays UK PLC.'),
+  [],
+);
+assert.ok(extractSkillsFromDescription('Build web apps with React, TypeScript, and Playwright.').includes('React'));
+assert.ok(extractSkillsFromDescription('Build web apps with React, TypeScript, and Playwright.').includes('Playwright'));
+assert.deepEqual(
+  extractSkillsFromDescription('Licensed Therapist specializing in DBT (Dialectical Behavior Therapy) and CBT.'),
+  [],
+);
+assert.ok(extractSkillsFromDescription('Data Engineer building Snowflake and dbt models in SQL.').includes('dbt'));
+assert.deepEqual(
+  extractSkillsFromDescription('Applied Machine Learning (AML) research team building multimodal LLMs.'),
+  ['Machine Learning', 'LLM'],
+);
+assert.ok(
+  extractSkillsFromDescription('Financial Crime & KYC Operations investigating AML alerts and sanctions.').includes('AML'),
+);
+assert.deepEqual(
+  extractSkillsFromDescription('Clinical Research Associate following ICH-GCP and Good Clinical Practice guidelines.'),
+  [],
+);
+assert.ok(
+  extractSkillsFromDescription('Deploy microservices on Google Cloud Platform with Kubernetes.').includes('GCP'),
+);
+const finSynonyms = extractSkillsFromDescription('Strong Financial Modelling, Discounted Cash Flow, CapIQ, ASC606, and Bloomberg Terminal skills.');
+assert.ok(finSynonyms.includes('Financial Modeling'));
+assert.ok(finSynonyms.includes('DCF'));
+assert.ok(finSynonyms.includes('Capital IQ'));
+assert.ok(finSynonyms.includes('ASC 606'));
+assert.ok(finSynonyms.includes('Bloomberg'));
+
+// Employer self-tagging suppressed in intro prose, kept when explicitly in qualifications/title
+assert.deepEqual(
+  extractSkillsFromDescription('ServiceNow is a cloud company transforming digital workflows.', 16, {
+    title: 'Social Media Manager',
+    company: 'ServiceNow',
+  }),
+  [],
+);
+assert.ok(
+  extractSkillsFromDescription('ServiceNow builds workflows.', 16, {
+    title: 'ServiceNow Developer',
+    company: 'ServiceNow',
+  }).includes('ServiceNow'),
+);
+// Title skills never truncated even when >16 skills appear in body intro
+const titlePrioritySkills = extractSkillsFromDescription(
+  'Python Java TypeScript JavaScript SQL PostgreSQL MySQL MongoDB Redis Docker Kubernetes Terraform AWS Azure GCP Airflow Kafka Spark Hadoop',
+  16,
+  { title: 'Senior Software Engineer .NET (C#)', company: 'Acme' },
+);
+assert.equal(titlePrioritySkills.length, 16);
+assert.ok(titlePrioritySkills.includes('.NET'));
+assert.ok(titlePrioritySkills.includes('C#'));
+
 console.log('job-text-extractor: all assertions passed');

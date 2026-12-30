@@ -447,31 +447,41 @@ export function extractWorkplaceFromDescription(
 interface SkillSpec {
   label: string;
   pattern: RegExp;
+  /** Optional whole-document context predicate (e.g., disambiguate dbt / AML / GCP / PLC / Spark). */
+  contextGuard?: (source: string) => boolean;
 }
 
 const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['Python'], ['TypeScript'], ['JavaScript'], ['Java'], ['C\\+\\+', 'C++'], ['C#'],
   ['SQL'], ['PostgreSQL'], ['MySQL'], ['MongoDB'], ['Redis'], ['Elasticsearch'],
-  ['Snowflake'], ['BigQuery'], ['Redshift'], ['Databricks'], ['Spark', 'Apache Spark'],
-  ['Kafka', 'Apache Kafka'], ['Airflow'], ['dbt'], ['Looker'], ['Tableau'], ['Power BI'],
-  ['VBA'], ['SAS'], ['MATLAB'], ['Stata'], ['SPSS'],  ['React'], ['Next\\.js', 'Next.js'], ['Vue\\.js', 'Vue.js'], ['Angular'], ['Node\\.js', 'Node.js'],
+  ['Snowflake'], ['BigQuery'], ['Redshift'], ['Databricks'], ['PySpark', 'Apache Spark'],
+  ['Apache Spark'], ['Kafka', 'Apache Kafka'], ['Airflow'], ['Looker'], ['Tableau'], ['Power BI'],
+  ['VBA'], ['SAS'], ['MATLAB'], ['Stata'], ['SPSS'],
+  ['Next\\.js', 'Next.js'], ['Vue\\.js', 'Vue.js'], ['Angular'], ['Node\\.js', 'Node.js'],
   ['GraphQL'], ['REST API'], ['gRPC'], ['HTML'], ['CSS'], ['Tailwind CSS'],
-  ['AWS'], ['GCP'], ['Google Cloud'], ['Azure'], ['Kubernetes'], ['Docker'],
+  ['AWS'], ['Google Cloud(?:\\s+Platform)?', 'GCP'], ['Azure'], ['Kubernetes'], ['Docker'],
   ['Terraform'], ['Ansible'], ['Jenkins'], ['GitHub Actions'], ['CI/CD'], ['Linux'],
-  ['PyTorch'], ['TensorFlow'], ['Scikit-learn'], ['Hugging Face'], ['LangChain'], ['LLM'],
+  ['PyTorch'], ['TensorFlow'], ['Scikit-learn'], ['Hugging Face'], ['LangChain'], ['LLMs?', 'LLM'],
   ['Machine Learning'], ['Deep Learning'], ['NLP'], ['Computer Vision'],
   ['Figma'], ['Adobe XD'], ['Photoshop'], ['Illustrator'],
-  ['SolidWorks'], ['AutoCAD'], ['CATIA'], ['Creo'], ['ANSYS'], ['GD&T'], ['PLC'],
+  ['SolidWorks'], ['AutoCAD'], ['CATIA'], ['Creo'], ['ANSYS'], ['GD&T'],
   ['Verilog'], ['SystemVerilog'], ['VHDL'], ['FPGA'], ['PCB'], ['Altium'],
   ['Salesforce'], ['HubSpot'], ['SAP'], ['NetSuite'], ['ServiceNow'],
   ['Jira'], ['Confluence'], ['Zendesk'],
-  ['GAAP'], ['IFRS'], ['FP&A'], ['Financial Modeling'], ['DCF'], ['M&A'],
-  ['Bloomberg'], ['Capital IQ'], ['QuickBooks'], ['Hyperion'], ['Anaplan'],
+  ['GAAP'], ['IFRS'], ['FP&A'], ['Financial Model(?:l)?ing', 'Financial Modeling'],
+  ['Three[- ]Statement\\s+Model(?:l)?ing', 'Financial Modeling'],
+  ['DCF'], ['Discounted\\s+Cash\\s+Flow', 'DCF'], ['LBO'], ['M&A'],
+  ['Bloomberg(?:\\s+Terminal)?', 'Bloomberg'],
+  ['Capital IQ'], ['CapIQ', 'Capital IQ'],
+  ['QuickBooks'], ['Hyperion'], ['Anaplan'],
   ['SEO'], ['SEM'], ['Google Analytics'], ['SQL Server'], ['Oracle'],
   ['Ruby'], ['Ruby on Rails'], ['PHP'], ['Laravel'], ['Kotlin'], ['Scala'],
   ['\\.NET', '.NET'], ['Spring Boot'], ['Django'], ['FastAPI'], ['Flask'],
   ['Hadoop'], ['Flink'], ['ClickHouse'], ['DuckDB'], ['Prometheus'], ['Grafana'],
   ['Datadog'], ['Splunk'], ['Git'], ['Pandas'], ['NumPy'],
+  // QA & Test Automation frameworks (Stage S12-3)
+  ['Playwright'], ['Selenium'], ['Cypress'], ['Pytest'], ['JUnit'], ['Jest'],
+  ['Postman'], ['Appium'], ['TestNG'], ['RestAssured'], ['JMeter'],
   // Q3.5-2 expanded cross-industry concrete skills (tech, security, finance, product, ops, healthcare)
   ['React Native'], ['Svelte'], ['Express\\.js', 'Express.js'], ['OpenAPI'], ['Microservices'],
   ['Istio'], ['ArgoCD'], ['CloudFormation'], ['Pulumi'], ['GitLab CI'], ['CircleCI'],
@@ -484,14 +494,26 @@ const RAW_CASE_INSENSITIVE_SKILLS: Array<[string, string?]> = [
   ['A/B Testing'], ['Amplitude'], ['Mixpanel'], ['Marketo'], ['Pardot'], ['Google Ads'],
   ['Meta Ads'], ['Braze'], ['Klaviyo'], ['Webflow'], ['WordPress'], ['Shopify'],
   ['InDesign'], ['After Effects'], ['Premiere Pro'], ['Blender'], ['Revit'], ['ArcGIS'],
-  ['PowerPoint'], ['SOX'], ['ASC 606'], ['SAP S/4HANA'], ['Workiva'], ['BlackLine'],
-  ['Coupa'], ['Ariba'], ['FactSet'], ['PitchBook'], ['Refinitiv'], ['KYC'], ['AML'],
+  ['PowerPoint'], ['SOX'], ['ASC\\s*606', 'ASC 606'], ['SAP S/4HANA'], ['Workiva'], ['BlackLine'],
+  ['Coupa'], ['Ariba'], ['FactSet'], ['PitchBook'], ['Refinitiv'], ['KYC'],
   ['FINRA'], ['SEC Reporting'], ['Transfer Pricing'], ['Credit Risk'], ['Market Risk'],
   ['Fixed Income'], ['Derivatives'], ['Contract Negotiation'],
   ['Six Sigma'], ['Lean Manufacturing'], ['Demand Planning'], ['S&OP'], ['WMS'], ['TMS'],
   ['SalesLoft'], ['CPQ'], ['Cerner'], ['HL7'], ['FHIR'],
   ['Clinical Trials'], ['GMP'], ['FDA'],
 ];
+
+const DATA_STACK_CONTEXT_RE =
+  /\b(?:sql|snowflake|bigquery|redshift|databricks|airflow|warehouse|etl|elt|analytics|data\s+(?:engineer|pipeline|model|stack|warehouse|platform)|looker|tableau|spark|fivetran|python|hadoop|kafka|scala)\b/i;
+const CLINICAL_DBT_RE = /\bdialectical\s+behavio(?:u)?r\s+therapy\b|\btherapist\b|\bcounselor\b|\bpsychotherap/i;
+const NON_FINANCE_AML_RE = /\bapplied\s+machine\s+learning\b|\baml[- ]ark\b|\bacute\s+myeloid\s+leukemia\b|\bleukemia\b/i;
+const FINANCE_AML_CONTEXT_RE =
+  /\b(?:kyc|anti[- ]money\s+laundering|money\s+laundering|financial\s+crime|sanctions|bsa\b|ofac\b|fincen|compliance|fraud|transaction\s+monitoring|due\s+diligence|cdd\b|edd\b|bank(?:ing)?|payment|fintech)\b/i;
+const CLOUD_CONTEXT_RE =
+  /\b(?:aws|azure|cloud|kubernetes|docker|terraform|bigquery|devops|sre|microservices|infrastructure|data\s+engineer|software\s+engineer|python|sql|ci\/cd)\b/i;
+const CLINICAL_GCP_RE = /\bgood\s+clinical\s+practice\b|\bich[- ]?gcp\b|\bclinical\s+trial/i;
+const INDUSTRIAL_PLC_CONTEXT_RE =
+  /\b(?:scada|hmi|siemens|allen[- ]bradley|rockwell|ladder\s+logic|automation|control\s+systems?|instrumentation|electrical|manufacturing|mechatronics|factory|robotics)\b/i;
 
 const SKILL_SPECS: SkillSpec[] = [
   ...RAW_CASE_INSENSITIVE_SKILLS.map(([raw, display]) => ({
@@ -500,6 +522,37 @@ const SKILL_SPECS: SkillSpec[] = [
     // dotted identifiers/domains ("Node.js", "foo.sql").
     pattern: new RegExp(`(?<![A-Za-z0-9_+#.])(?:${raw})(?![A-Za-z0-9_+#]|\\.[A-Za-z0-9])`, 'i'),
   })),
+  // Context-guarded / case-sensitive rules (Stage S12-3: eliminate English verbs,
+  // UK PLC corporate suffixes, clinical DBT/GCP, and ByteDance Applied Machine Learning AML)
+  {
+    label: 'React',
+    pattern: /(?<![A-Za-z0-9_+#.])React(?:\.?js)?(?![A-Za-z0-9_+#]|\.[A-Za-z0-9])(?!\s+(?:quickly|rapidly|fast|promptly|effectively|appropriately|to\b|with\b|under\b|when\b|in\b|by\b))/,
+  },
+  {
+    label: 'Apache Spark',
+    pattern: /\bSpark\b/,
+    contextGuard: (src) => DATA_STACK_CONTEXT_RE.test(src),
+  },
+  {
+    label: 'dbt',
+    pattern: /(?<![A-Za-z0-9_+#.])dbt(?![A-Za-z0-9_+#.])/i,
+    contextGuard: (src) => DATA_STACK_CONTEXT_RE.test(src) && !CLINICAL_DBT_RE.test(src),
+  },
+  {
+    label: 'AML',
+    pattern: /\bAML\b/,
+    contextGuard: (src) => FINANCE_AML_CONTEXT_RE.test(src) && !NON_FINANCE_AML_RE.test(src),
+  },
+  {
+    label: 'GCP',
+    pattern: /\bGCP\b/,
+    contextGuard: (src) => !CLINICAL_GCP_RE.test(src) || CLOUD_CONTEXT_RE.test(src),
+  },
+  {
+    label: 'PLC',
+    pattern: /(?<!(?:Group|Holdings|Bank|UK|Limited|Ltd|Company|Corp|International|Global|Services|Energy|Foods|Retail|Brands|Motors|Industries|Capital|Partners|Financial|Insurance|Airways|Systems|Technologies|Solutions|Pharma|Healthcare|Media|Communications|Properties|Estates|Mining|Resources|Logistics|Hotels|Resorts)\s+)(?<!,\s*)\bPLC\b/,
+    contextGuard: (src) => INDUSTRIAL_PLC_CONTEXT_RE.test(src),
+  },
   // Case-sensitive rules for short ambiguous English words
   { label: 'Go', pattern: /\bGolang\b|(?<![A-Za-z0-9_])Go(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Python|Java|Rust|C\+\+|TypeScript|Kubernetes)|\s+(?:services|backend|microservices|language))\b/ },
   { label: 'Rust', pattern: /\bRust\b(?=\s*[,/&|]|\s+(?:and|or)\s+(?:Go|C\+\+|Python|TypeScript|Java)|\s+(?:programming|developer|engineer|services))/ },
@@ -516,28 +569,120 @@ const SKILL_SPECS: SkillSpec[] = [
   { label: 'Notion', pattern: /\bNotion\b/ },
 ];
 
+export interface SkillExtractionOptions {
+  /** Job title: matched skills get highest priority (never truncated past limit). */
+  title?: string | null;
+  /** Structured qualifications / requirements text: ranked ahead of generic intro prose. */
+  priorityText?: string | null;
+  /** Employer name: suppresses self-tagging employer's own product name when only in company intro. */
+  company?: string | null;
+}
+
+const EMPLOYER_BRAND_SKILL_TOKENS: ReadonlySet<string> = new Set([
+  'oracle',
+  'salesforce',
+  'sap',
+  'databricks',
+  'snowflake',
+  'workday',
+  'servicenow',
+  'hubspot',
+  'crowdstrike',
+  'palo alto networks',
+  'okta',
+  'datadog',
+  'splunk',
+  'grafana',
+  'new relic',
+  'sentry',
+  'shopify',
+  'webflow',
+  'zendesk',
+  'braze',
+  'klaviyo',
+  'factset',
+  'bloomberg',
+  'anaplan',
+  'blackline',
+  'workiva',
+  'coupa',
+  'netsuite',
+  'mongodb',
+  'redis',
+  'elastic',
+  'figma',
+  'notion',
+  'tableau',
+  'looker',
+]);
+
+function isEmployerSelfBrand(label: string, company: string | null | undefined): boolean {
+  const co = String(company ?? '').trim().toLowerCase();
+  if (!co) return false;
+  const key = label.toLowerCase();
+  if (!EMPLOYER_BRAND_SKILL_TOKENS.has(key)) return false;
+  // Match exact or leading employer brand name (e.g. "Oracle", "Oracle Corporation", "SAP SE", "Salesforce, Inc.")
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\b)${escaped}(?:\\b|$)`).test(co);
+}
+
 /**
  * Extract concrete technical/functional skills from JD text using exact boundary matching.
+ * Supports title + qualifications priority ranking and employer self-tagging suppression (S12-3).
  */
-export function extractSkillsFromDescription(text: string, limit = 10): string[] {
+export function extractSkillsFromDescription(
+  text: string,
+  limit = 16,
+  options?: SkillExtractionOptions,
+): string[] {
   const source = String(text || '').trim();
-  if (!source || limit <= 0) return [];
+  const titleStr = String(options?.title || '').trim();
+  const priorityStr = String(options?.priorityText || '').trim();
+  if ((!source && !titleStr && !priorityStr) || limit <= 0) return [];
 
-  const matches: Array<{ index: number; label: string }> = [];
-  const seen = new Set<string>();
+  const fullContext = [titleStr, priorityStr, source].filter(Boolean).join('\n');
+  const matches = new Map<string, { tier: number; index: number; label: string }>();
 
   for (const spec of SKILL_SPECS) {
     if (isGenericNoiseSkill(spec.label)) continue;
-    const m = spec.pattern.exec(source);
-    if (!m) continue;
+    if (spec.contextGuard && !spec.contextGuard(fullContext)) continue;
+
+    const selfBrand = isEmployerSelfBrand(spec.label, options?.company);
+    let tier = -1;
+    let idx = -1;
+
+    const titleMatch = titleStr ? spec.pattern.exec(titleStr) : null;
+    if (titleMatch) {
+      tier = 0;
+      idx = titleMatch.index;
+    } else if (priorityStr) {
+      const prioMatch = spec.pattern.exec(priorityStr);
+      if (prioMatch) {
+        tier = 1;
+        idx = prioMatch.index;
+      }
+    }
+
+    if (tier === -1 && source && !selfBrand) {
+      const bodyMatch = spec.pattern.exec(source);
+      if (bodyMatch) {
+        tier = 2;
+        idx = bodyMatch.index;
+      }
+    }
+
+    if (tier === -1) continue;
     const key = spec.label.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    matches.push({ index: m.index, label: spec.label });
+    const prev = matches.get(key);
+    if (!prev || tier < prev.tier || (tier === prev.tier && idx < prev.index)) {
+      matches.set(key, { tier, index: idx, label: spec.label });
+    }
   }
 
-  matches.sort((a, b) => a.index - b.index);
-  return matches.slice(0, limit).map((item) => item.label);
+  return [...matches.values()]
+    .sort((a, b) => (a.tier - b.tier) || (a.index - b.index))
+    .slice(0, limit)
+    .map((item) => item.label);
 }
 
 export type ExtractedEmploymentType = 'Full-time' | 'Part-time' | 'Internship' | 'Contract' | 'Temporary';
@@ -625,6 +770,6 @@ export function extractFieldsFromDescription(
     experience: extractExperienceFromDescription(text),
     workplaceType: extractWorkplaceFromDescription(text, title, region),
     employmentType: extractEmploymentTypeFromText(text, title),
-    skills: extractSkillsFromDescription(text),
+    skills: extractSkillsFromDescription(text, 16, { title }),
   };
 }

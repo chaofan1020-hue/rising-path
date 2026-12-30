@@ -276,7 +276,81 @@ for (const [title, expected] of S11_ISOLATION_CASES) {
   });
 }
 
-// 9. Domain expansion helper
+// 9. Stage S12-3 regressions: smart multi-segment extraction, SWE black-hole elimination,
+// Finance rank-prefix preservation, and 29-bucket false-positive purges.
+const S12_3_CASES: Array<[string, string[]]> = [
+  // Rescued SWE suffix black holes & missing Tech roles
+  ['Software Engineer, Frontend', ['cs_frontend']],
+  ['Software Engineer, Security', ['cs_security']],
+  ['Software Engineer, Embedded', ['cs_embedded_chip']],
+  ['Software Engineer, Test', ['cs_qa_sdet']],
+  ['Software Engineer, Backend', ['cs_backend']],
+  ['Software Engineer, Infrastructure', ['cs_infra_cloud']],
+  ['Software Engineer, Systems', ['cs_swe']],
+  ['Forward Deployed Engineer', ['cs_swe']],
+  ['HR Applied AI Engineer', ['cs_ai_ml']],
+  ['Softwareentwickler Java (m/w/d)', ['cs_swe']],
+  ['AI Agent Abuse Prevention – Principal Security Engineer', ['cs_security']],
+  ['TikTok LIVE - Product Manager - Revenue Product', ['cs_pm_design']],
+  ['AIML Resident - Human Centered Machine Learning', ['cs_ai_ml']],
+  ['Staff UX Quantitative Researcher, Ad Sales and Marketing Agentic AI', ['cs_data_science']],
+  ['Physical Design AMS Engineer (Intern)', ['cs_embedded_chip']],
+  ['IT Auditor', ['cs_security']],
+  // Rescued Finance & Other-Biz roles
+  ['2026 Summer Analyst - Global Banking & Markets', ['fin_ibd_cm']],
+  ['2027 Summer Analyst - Capital Markets', ['fin_ibd_cm']],
+  ['Associate - Fixed Income', ['fin_st_trading']],
+  ['VP - Equities', ['fin_st_trading']],
+  ['Global Banking & Markets, Single Stock Exotic Trading, Associate/Vice President, Hong Kong', ['fin_st_trading']],
+  ['Platform Solutions - Richardson - Associate, Data Analytics & Reporting - 10256392', ['cs_data_analyst']],
+  ['Tax - Salt Lake City - Associate, Tax Processing - 10288397', ['fin_acct_audit_tax']],
+  ['Analyst - Global Fund Services Valuation Control Group', ['fin_am_research']],
+  ['FICC Structuring Associate', ['fin_st_trading']],
+  ['2027 Summer Analyst - Investment Management', ['fin_am_research']],
+  ['Financial Due Diligence (FDD) Senior Associate', ['fin_ibd_cm']],
+  ['Regional HR Leader - North America', ['other_hr']],
+  ['HR Operations Specialist - Graduate (HR Operations-AMS) - 2027 Start', ['other_hr']],
+  ['Talent Acquisition - Project Intern (Data) - 2027 Start', ['other_hr']],
+  ['Assistant Chief Counsel, Japan', ['other_legal']],
+  ['Strategy Senior Manager | Sales Reinvention | Comms & Media', ['other_consulting']],
+  ['Developer Relations Manager Intern, CSP Team – Summer 2027', ['other_marketing']],
+  // Purged 29-bucket false positives
+  ['HVAC Mobile Engineer', []],
+  ['L486 Union Mobile Engineer', []],
+  ['Mobile Engineer', []],
+  ['QA Specialist 2', []],
+  ['Pharmaceutical Affairs / QA specialist H/F', []],
+  ['Radar Research Scientist', []],
+  ['Security Manager (f/h) - CDI - Paris', []],
+  ['Senior Product Manager, CT', []],
+  ['Product Manager, Commercial Cards Market Management, Global Transaction Banking - Toronto', []],
+  ['VIE - QMS & ECM Coordinator', []],
+  ['Private Credit Reporter', []],
+  ['Asset Management Specialist', []],
+  ['Night Auditor', []],
+  ['Inbound QC Auditor - Nights', []],
+  ['Sterility Assurance Senior Manager', []],
+  ['Tech Risk Officer (Enterprise Computing) - Vice-president', []],
+  ['Senior Risk Manager, Counterfeit Crimes Unit', []],
+  ['Senior Compliance Specialist, Dangerous Goods', []],
+  ['Senior Credit Officer Swiss Mortgages', []],
+  ['VP, Lending Platform Technology Lead, Institutional Banking Group Technology', []],
+  ['Senior Consultant - Openshift (Red Hat)', []],
+  ['Microsoft Entra ID Senior Consultant', []],
+  ['Fire Project Manager', []],
+  ['Water-Wastewater Project Manager', []],
+  ['Retail Sales Manager, Grocery - OAK LAWN (IL)', []],
+  ['Catering Sales Manager - The Inn at Penn a Hilton Hotel', []],
+];
+
+for (const [title, expected] of S12_3_CASES) {
+  check(`S12-3 specialty: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res)}`);
+  });
+}
+
+// 10. Domain expansion helper
 check('expandDomainsToTracks expands domain cleanly without duplicates', () => {
   const expanded = expandDomainsToTracks(['finance'], ['cs_backend', 'fin_ibd_cm']);
   assert.equal(expanded.length, FINANCE_SPECIALTY_TRACKS.length + 1);

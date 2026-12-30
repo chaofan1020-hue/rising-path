@@ -34,8 +34,8 @@ import { extractSkillsFromDescription } from '../src/lib/job-text-extractor';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 
-const SKILLS_RULES = 'jd-rules-2026-12-10';
-const MAX_SKILLS = 10;
+const SKILLS_RULES = 'jd-rules-2026-12-30-s12-3';
+const MAX_SKILLS = 16;
 
 /**
  * Tokens the historical parser stored for healthcare / logistics / trade jobs
@@ -234,7 +234,10 @@ function evaluate(row: JobRow, now: string): Candidate | null {
     ? { ...(structured.facets as Record<string, unknown>) }
     : {};
   const oldSkills = Array.isArray(facetsIn.skills) ? (facetsIn.skills as unknown[]) : [];
-  const nextSkills = extractSkillsFromDescription(description, MAX_SKILLS);
+  const nextSkills = extractSkillsFromDescription(description, MAX_SKILLS, {
+    title: row.title,
+    company: row.company,
+  });
 
   const oldExact = oldSkills.map((value) => String(value));
 

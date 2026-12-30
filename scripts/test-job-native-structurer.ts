@@ -208,4 +208,26 @@ check('unchanged_sync_omits_structured', !('requirements_structured' in unchange
 const insertPayload = toJobPayload(feedRecord!);
 check('insert_includes_structured', insertPayload.requirements_parser_version === NATIVE_STRUCTURER_VERSION);
 
+// 16. Stage S12-3: no blob short-circuit (merges title + requirements + fullCleanText, cap=16, suppresses employer self-tag)
+const mergedSkillsRes = structureJobNative({
+  title: 'Senior Software Engineer .NET',
+  company: 'Oracle',
+  description:
+    'Oracle builds enterprise cloud software.\n\n'
+    + 'About the stack: You will work daily with C#, Python, SQL, Docker, Kubernetes, Terraform, AWS, Redis, PostgreSQL, Playwright, Selenium, and Kafka.\n\n'
+    + 'Requirements\n'
+    + '- Strong Machine Learning fundamentals and clean software design',
+});
+check(
+  's12_3_merges_title_and_full_skills',
+  Boolean(
+    mergedSkillsRes?.facets.skills?.includes('.NET')
+    && mergedSkillsRes?.facets.skills?.includes('Machine Learning')
+    && mergedSkillsRes?.facets.skills?.includes('C#')
+    && mergedSkillsRes?.facets.skills?.includes('Playwright')
+    && !mergedSkillsRes?.facets.skills?.includes('Oracle'),
+  ),
+  JSON.stringify(mergedSkillsRes?.facets.skills),
+);
+
 console.log(`job-native-structurer: ${checks}/${checks} checks passed`);

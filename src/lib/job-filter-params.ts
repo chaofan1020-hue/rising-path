@@ -221,9 +221,18 @@ const SKILL_FILTER_ALIASES: Record<string, string> = {
   k8s: 'kubernetes',
   cpp: 'c++',
   csharp: 'c#',
+  dotnet: '.net',
   postgres: 'postgresql',
   ml: 'machine learning',
   spark: 'apache spark',
+  kafka: 'apache kafka',
+  'google cloud': 'gcp',
+  'google cloud platform': 'gcp',
+  capiq: 'capital iq',
+  'financial modelling': 'financial modeling',
+  'discounted cash flow': 'dcf',
+  asc606: 'asc 606',
+  'bloomberg terminal': 'bloomberg',
   powerbi: 'power bi',
   nodejs: 'node.js',
   reactjs: 'react',
@@ -235,7 +244,7 @@ export function normalizeSkillFilterValue(raw: string): string | null {
   const lower = trimmed.toLowerCase();
   const mapped = SKILL_FILTER_ALIASES[lower] ?? lower;
   if (mapped.length < 1 || mapped.length > 48) return null;
-  if (!/^[a-z0-9][a-z0-9+#./&\s-]{0,47}$/.test(mapped)) return null;
+  if (!/^[a-z0-9.][a-z0-9+#./&\s-]{0,47}$/.test(mapped)) return null;
   return mapped;
 }
 
