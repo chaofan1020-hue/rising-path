@@ -39,6 +39,15 @@ function formatDurationSec(sec: number): string {
   return rem === 0 ? `${m}m` : `${m}m ${rem}s`;
 }
 
+function isJustArrivedSession(startedAt: string, activeSeconds: number, generatedAt: string): boolean {
+  if (activeSeconds > 0) return false;
+  const startMs = Date.parse(startedAt);
+  const refMs = Date.parse(generatedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(refMs)) return false;
+  const ageMs = refMs - startMs;
+  return ageMs >= -5_000 && ageMs < 25_000;
+}
+
 function msLabel(ms: number | null): string {
   if (ms === null || ms === undefined) return '—';
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
@@ -251,7 +260,7 @@ export function OpsTrafficSpeedAndSessionsSection({
       {/* Recent Sessions Detail Table */}
       <AdminSectionCard
         title="近期访问会话明细（最新 60 次完整进站记录）"
-        description="包含进站时刻、真实停留时长、浏览深度、入口→离站路径、时区与来源；点击已登录学员直达 360° 档案"
+        description="自动过滤搜索引擎爬虫与自动化抓取；包含进站时刻、真实停留时长、浏览深度、入口→离站路径与来源，点击已登录学员直达 360° 档案"
         noPadding
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -289,7 +298,9 @@ export function OpsTrafficSpeedAndSessionsSection({
                 </tr>
               </thead>
               <tbody>
-                {filteredSessions.slice(0, 40).map((s) => (
+                {filteredSessions.slice(0, 40).map((s) => {
+                  const justArrived = isJustArrivedSession(s.startedAt, s.activeSeconds, data.generatedAt);
+                  return (
                   <tr key={s.sessionId}>
                     <td className="font-mono text-xs whitespace-nowrap" style={{ color: 'var(--ops-muted)' }}>
                       {formatShanghaiShort(s.startedAt)}
@@ -300,9 +311,19 @@ export function OpsTrafficSpeedAndSessionsSection({
                       ) : null}
                     </td>
                     <td className="text-xs whitespace-nowrap tabular-nums">
-                      <span className="font-semibold">{formatDurationSec(s.activeSeconds)}</span>
+                      {justArrived ? (
+                        <span className="font-medium text-emerald-600 dark:text-emerald-400" title="进站不足 25 秒，等待首次停留心跳">
+                          刚进站
+                        </span>
+                      ) : s.activeSeconds === 0 ? (
+                        <span className="font-semibold" style={{ color: 'var(--ops-muted)' }} title="未收到停留心跳（可能秒关页面或浏览器拦截上报）">
+                          &lt; 2s
+                        </span>
+                      ) : (
+                        <span className="font-semibold">{formatDurationSec(s.activeSeconds)}</span>
+                      )}
                       <span className="ml-1.5" style={{ color: 'var(--ops-muted)' }}>{s.pageviews} 页</span>
-                      {s.isBounce ? <span className="ml-1.5 text-[10.5px] text-amber-600">跳出</span> : null}
+                      {s.isBounce && !justArrived ? <span className="ml-1.5 text-[10.5px] text-amber-600">跳出</span> : null}
                     </td>
                     <td className="max-w-[220px] truncate text-xs" title={`${s.entryPath} → ${s.exitPath}`}>
                       {formatPathLabel(s.entryPath)}
@@ -328,7 +349,8 @@ export function OpsTrafficSpeedAndSessionsSection({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

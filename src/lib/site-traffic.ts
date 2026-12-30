@@ -11,7 +11,12 @@ export interface SiteGeoInfo {
 }
 
 const BOT_UA_RE =
-  /\b(bot|crawler|spider|slurp|bingpreview|facebookexternalhit|whatsapp|telegrambot|discordbot|headlesschrome|phantomjs|puppeteer|playwright|selenium|python-requests|python-urllib|curl|wget|go-http-client|okhttp|scrapy|nikto|sqlmap|nmap|masscan|zgrab|censys|shodan|ahrefs|semrush|mj12bot|dotbot|petalbot|bytespider|gptbot|claudebot|yandexbot|baiduspider|sogou|360spider|duckduckbot|applebot|uptimerobot|pingdom|datadog|healthcheck)\b/i;
+  /(?:^|[^a-z])(?:(?!cubot\b)[a-z0-9_-]{0,24}(?:bot|crawler|spider|scraper)|slurp|bingpreview|facebookexternalhit|whatsapp|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|python-requests|python-urllib|aiohttp|httpx|curl|wget|go-http-client|okhttp|scrapy|nikto|sqlmap|nmap|masscan|zgrab|censys|shodan|ahrefs|semrush|sogou|uptimerobot|pingdom|datadog|statuscake|site24x7|lighthouse|pagespeed|healthcheck|prerender|meta-externalagent|anthropic-ai|chatgpt-user|claude-web)(?:[^a-z]|$)/i;
+
+// Extremely outdated Chromium engines (< v80, pre-2020) cannot execute modern
+// site bundles reliably and are overwhelmingly datacenter link previewers or
+// automated scanners (e.g., Chrome/48, Chrome/75).
+const LEGACY_SCRAPER_CHROME_RE = /\bChrome\/(?:[1-7]?\d)\.\d/i;
 
 const PRIVATE_IPV4_RE =
   /^(?:10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
@@ -31,7 +36,7 @@ export function getShanghaiDateString(nowMs = Date.now()): string {
 export function isBotUserAgent(ua: string | null | undefined): boolean {
   const value = (ua || '').trim();
   if (!value || value.length < 8) return true;
-  return BOT_UA_RE.test(value);
+  return BOT_UA_RE.test(value) || LEGACY_SCRAPER_CHROME_RE.test(value);
 }
 
 export function normalizeClientIp(raw: string | null | undefined): string {

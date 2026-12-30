@@ -47,11 +47,44 @@ runTest('filters common bots, crawlers, and empty user agents', () => {
   assert.equal(isBotUserAgent(''), true);
   assert.equal(isBotUserAgent('short'), true);
   assert.equal(isBotUserAgent('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'), true);
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/136.0.0.0 Safari/537.36',
+    ),
+    true,
+  );
+  assert.equal(isBotUserAgent('Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)'), true);
+  assert.equal(isBotUserAgent('Mozilla/5.0 (compatible; Amazonbot/0.1)'), true);
+  assert.equal(isBotUserAgent('Mozilla/5.0 (compatible; meta-externalagent/1.1)'), true);
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/48.0.2564.116 Safari/537.36',
+    ),
+    true,
+  );
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 (Linux; Android 10; HD1900) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/75.0.3770.156 Mobile Safari/537.36 BytedanceWebview',
+    ),
+    true,
+  );
   assert.equal(isBotUserAgent('curl/8.5.0'), true);
   assert.equal(isBotUserAgent('Mozilla/5.0 HeadlessChrome/124.0.0.0 Safari/537.36'), true);
   assert.equal(
     isBotUserAgent(
+      'Mozilla/5.0 (Linux; Android 13; CUBOT X70) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    ),
+    false,
+  );
+  assert.equal(
+    isBotUserAgent(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    ),
+    false,
+  );
+  assert.equal(
+    isBotUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0',
     ),
     false,
   );
