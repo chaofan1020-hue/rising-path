@@ -115,8 +115,13 @@ export interface ParsedExperience {
   text: string | null;
 }
 
-const EXPERIENCE_NUMBER = '(?:\\d+(?:\\.\\d+)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\\s*\\(\\d+\\))?)';
-const EXPERIENCE_UNIT = '(?:years?|yrs?\\.?|yr\\.?|months?|mos?\\.?|mths?\\.?|jahre?n?|ans?|年|个月|月)';
+const EXPERIENCE_NUMBER = '(?<![\\d,$£€¥.])(?:\\d+(?:\\.\\d+)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\\s*\\(\\d+\\))?)';
+const EXPERIENCE_UNIT = '(?:(?:years?|yrs?\\.?|yr\\.?|months?|mos?\\.?|mths?\\.?|jahre?n?|ans?|a[ñn]os?|lat(?:a|ach)?)(?!\\w)|年|个月|月)';
+
+// Upper-bound prefixes ("fewer than 2 years", "within the past two to three years", "up to 1 year"):
+// these describe a maximum cap for interns/recent grads, NEVER a minimum experience floor.
+const EXPERIENCE_UPPER_BOUND_PREFIX_RE =
+  /\b(?:fewer\s+than|less\s+than|under|no\s+more\s+than|up\s+to|maximum(?:\s+of)?|max(?:\s+of)?|within\s+(?:the\s+)?(?:past|last))\s*$/i;
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1,
@@ -196,8 +201,10 @@ function isCompanyHistoryExperienceContext(window: string): boolean {
   if (/\binnovating\b.{0,80}\bfor\s+\d+(?:\.\d+)?\s+years?\b/i.test(local)) return true;
   if (/\bfor\s+\d+(?:\.\d+)?\s+years?\s+to\s+(?:create|build|deliver|help|power|serve|bring|transform)\b/i.test(local)) return true;
   if (/\b(?:more\s+than|over)\s+\d+(?:\.\d+)?\s+years?\s+of\s+(?:investing|investment|operating|industry|company|firm|business|financial|innovation|history)\s+(?:experience|excellence)?\b/i.test(local)) return true;
-  if (/\b(?:founded|celebrating|in\s+business|serving\s+customers)\b.{0,60}\d+(?:\.\d+)?\s+years?\b/i.test(local)) return true;
-  if (/\b\d+(?:\.\d+)?\s+years?\s+(?:of\s+)?(?:history|innovation|excellence|heritage)\b/i.test(local)) return true;
+  if (/\b(?:founded|celebrating|in\s+business|serving\s+customers|trusted\s+for)\b.{0,60}\d+(?:\.\d+)?\s+years?\b/i.test(local)) return true;
+  if (/\b\d+(?:\.\d+)?\s+years?\s+(?:of\s+)?(?:history|innovation|excellence|heritage|legacy|leadership)\b/i.test(local)) return true;
+  if (/\b\d+(?:\.\d+)?(?:\s*[-–—~to]+\s*\d+(?:\.\d+)?)?\s+years?\s+(?:strategic|product\s+vision|roadmap|horizon|outlook|lease|warranty|guarantee|contract\s+term)\b/i.test(local)) return true;
+  if (/\b(?:with\s+(?:more\s+than|over)|mit\s+(?:rund|mehr\s+als|über))\s+(?:[2-9]\d|\d{3,})\s+(?:years?|jahren?)\s+(?:of\s+)?(?:experience|erfahrung)\b/i.test(local)) return true;
   return false;
 }
 
@@ -232,6 +239,8 @@ function standaloneMatchHasExperienceContext(body: string, index: number): boole
 
 function experienceMatchAllowed(body: string, index: number | undefined, requireStandaloneContext = false): boolean {
   if (index == null) return false;
+  const before = body.slice(Math.max(0, index - 36), index);
+  if (EXPERIENCE_UPPER_BOUND_PREFIX_RE.test(before)) return false;
   const window = experienceSentence(body, index);
   if (/\b\d+(?:\.\d+)?\s+years?\s+(?:old|of\s+age)\b/i.test(window)) return false;
   if (isCompanyHistoryExperienceContext(window)) return false;
@@ -259,12 +268,40 @@ function parseExperienceUnbounded(values: unknown[], explicitLevel?: unknown): P
   const noExperience = /\b(?:no|without)\s+(?:prior\s+)?experience\b|无经验|无需经验/i.exec(body);
   if (noExperience) return { min: 0, max: 0, text: experienceSnippet(body, noExperience.index, noExperience[0]) || 'No experience required' };
 
+  // Degree-experience ladders ("5 Years with Bachelors; 3 Years with Masters; 1 Year with PhD",
+  // "Bachelor's + 5 years or Master's + 3 years"): resolve to the LOWEST qualified entry floor
+  // across the ladder instead of blindly picking the first (highest) tier.
+  const ladderRe = new RegExp(
+    `(${EXPERIENCE_NUMBER})\\s*\\+?\\s*(${EXPERIENCE_UNIT})\\s+(?:(?:of\\s+)?(?:relevant\\s+|related\\s+|professional\\s+)?experience\\s+)?(?:with|and)\\s+(?:a\\s+|an\\s+)?(?:bachelor'?s?|master'?s?|m\\.?s\\.?|mba|ph\\.?d\\.?|advanced\\s+degree|doctorate)`,
+    'gi',
+  );
+  const ladderHits: Array<{ years: number; index: number; raw: string }> = [];
+  for (const m of body.matchAll(ladderRe)) {
+    if (m.index == null) continue;
+    if (!experienceMatchAllowed(body, m.index)) continue;
+    const yrs = experienceYears(m[1], m[2]);
+    if (yrs != null && yrs >= 0 && yrs <= MAX_REALISTIC_EXPERIENCE_YEARS) {
+      ladderHits.push({ years: yrs, index: m.index, raw: m[0] });
+    }
+  }
+  if (ladderHits.length >= 2) {
+    ladderHits.sort((a, b) => a.years - b.years);
+    const lowest = ladderHits[0];
+    return { min: lowest.years, max: null, text: experienceSnippet(body, lowest.index, lowest.raw) };
+  }
+
   const range = firstAllowedMatch(
     body,
-    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(?:(${EXPERIENCE_UNIT})\\s*)?(?:-|to|–|—)\\s*(${EXPERIENCE_NUMBER})\\s*(\\+)?\\s*(${EXPERIENCE_UNIT})`, 'i'),
+    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(?:(${EXPERIENCE_UNIT})\\s*)?(?:-|to|–|—|~|à|a)\\s*(${EXPERIENCE_NUMBER})\\s*(\\+)?\\s*(${EXPERIENCE_UNIT})`, 'i'),
     (match) => {
-      if (/months?|mos?\\.?|mths?\\.?|个月|月/i.test(`${match[2] || ''} ${match[5]}`)
+      const unitStr = `${match[2] || ''} ${match[5]}`;
+      if (/months?|mos?\.?|mths?\.?|个月|月/i.test(unitStr)
         && !monthMatchHasExperienceContext(body, match.index)) {
+        return false;
+      }
+      const lo = experienceYears(match[1], match[2] || match[5]);
+      const hi = experienceYears(match[3], match[5]);
+      if (lo == null || hi == null || lo > hi || lo > MAX_REALISTIC_EXPERIENCE_YEARS || hi > MAX_REALISTIC_EXPERIENCE_YEARS) {
         return false;
       }
       return experienceMatchAllowed(body, match.index);
@@ -280,16 +317,37 @@ function parseExperienceUnbounded(values: unknown[], explicitLevel?: unknown): P
     body,
     new RegExp(`(${EXPERIENCE_NUMBER})\\s*\\+\\s*(${EXPERIENCE_UNIT})`, 'i'),
     (match) => {
-      if (/months?|mos?\\.?|mths?\\.?|个月|月/i.test(match[2])
+      if (/months?|mos?\.?|mths?\.?|个月|月/i.test(match[2])
         && !monthMatchHasExperienceContext(body, match.index)) {
         return false;
       }
+      const yrs = experienceYears(match[1], match[2]);
+      if (yrs == null || yrs > MAX_REALISTIC_EXPERIENCE_YEARS) return false;
       return experienceMatchAllowed(body, match.index);
     },
   );
   if (plus) {
     const min = experienceYears(plus[1], plus[2]);
     if (min != null) return { min, max: null, text: experienceSnippet(body, plus.index, plus[0]) };
+  }
+
+  // "<N> or more years" / "<N> years or more" (Visa, Verizon, BNY Mellon)
+  const orMore = firstAllowedMatch(
+    body,
+    new RegExp(`(${EXPERIENCE_NUMBER})\\s+(?:or\\s+more\\s+(${EXPERIENCE_UNIT})|(${EXPERIENCE_UNIT})\\s+or\\s+more\\b)`, 'i'),
+    (match) => {
+      const unit = match[2] || match[3];
+      if (/months?|mos?\.?|mths?\.?|个月|月/i.test(unit) && !monthMatchHasExperienceContext(body, match.index)) {
+        return false;
+      }
+      const yrs = experienceYears(match[1], unit);
+      if (yrs == null || yrs > MAX_REALISTIC_EXPERIENCE_YEARS) return false;
+      return experienceMatchAllowed(body, match.index);
+    },
+  );
+  if (orMore) {
+    const min = experienceYears(orMore[1], orMore[2] || orMore[3]);
+    if (min != null) return { min, max: null, text: experienceSnippet(body, orMore.index, orMore[0]) };
   }
   const degreePlusGap = firstAllowedMatch(
     body,
@@ -337,16 +395,36 @@ function parseExperienceUnbounded(values: unknown[], explicitLevel?: unknown): P
 
   const single = firstAllowedMatch(
     body,
-    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(${EXPERIENCE_UNIT})\\s*(?:(?:of\\s+)?(?:relevant\\s+|related\\s+|professional\\s+|prior\\s+|work(?:ing)?\\s+)?experience\\b|(?:berufs)?erfahrung\\b|d['’]exp[ée]rience\\b)`, 'i'),
-    (match) => experienceMatchAllowed(body, match.index),
+    new RegExp(`(${EXPERIENCE_NUMBER})\\s*(${EXPERIENCE_UNIT})\\s*(?:(?:of\\s+)?(?:relevant\\s+|related\\s+|professional\\s+|prior\\s+|work(?:ing)?\\s+)?experience\\b|(?:berufs)?erfahrung\\b|d['’]exp[ée]rience\\b|de\\s+experiencia\\b|do[śs]wiadczeni\\w*)`, 'i'),
+    (match) => {
+      const yrs = experienceYears(match[1], match[2]);
+      if (yrs == null || yrs > MAX_REALISTIC_EXPERIENCE_YEARS) return false;
+      return experienceMatchAllowed(body, match.index);
+    },
   );
   if (single) {
     const min = experienceYears(single[1], single[2]);
     if (min != null) return { min, max: null, text: experienceSnippet(body, single.index, single[0]) };
   }
+  const frenchNounFirst = firstAllowedMatch(
+    body,
+    new RegExp(`exp[ée]rience\\s+(?:professionnelle\\s+)?(?:d['’]au\\s+moins\\s+|minimale\\s+de\\s+|minimum\\s+de\\s+|de\\s+)(${EXPERIENCE_NUMBER})(?:\\s*(?:[àa]|-)\\s*(${EXPERIENCE_NUMBER}))?\\s*ans?(?!\\w)`, 'i'),
+    (match) => {
+      const lo = experienceYears(match[1], 'ans');
+      const hi = match[2] ? experienceYears(match[2], 'ans') : null;
+      if (lo == null || lo > MAX_REALISTIC_EXPERIENCE_YEARS) return false;
+      if (hi != null && (hi < lo || hi > MAX_REALISTIC_EXPERIENCE_YEARS)) return false;
+      return experienceMatchAllowed(body, match.index);
+    },
+  );
+  if (frenchNounFirst) {
+    const min = experienceYears(frenchNounFirst[1], 'ans');
+    const max = frenchNounFirst[2] ? experienceYears(frenchNounFirst[2], 'ans') : null;
+    if (min != null) return { min, max, text: experienceSnippet(body, frenchNounFirst.index, frenchNounFirst[0]) };
+  }
   const cjkExp = firstAllowedMatch(
     body,
-    /(?:実務経験|経験|工作经验|相关经验)\s*(\d+(?:\.\d+)?)\s*年(?:以上|\+)/i,
+    /(?:実務経験|経験|工作经验|相关经验)[（(\s]*(\d+(?:\.\d+)?)\s*年(?:以上|\+)/i,
     (match) => experienceMatchAllowed(body, match.index),
   );
   if (cjkExp) {
@@ -405,21 +483,23 @@ function parseExperienceUnbounded(values: unknown[], explicitLevel?: unknown): P
   return { min: null, max: null, text: null };
 }
 
-// `jobs.experience_*` is numeric(4,1). A malformed upstream value such as
-// "1000 years" must not reject an otherwise valid feed page. Keep the raw
-// requirement out of the standard numeric fields and let a later official
-// detail pass retry it with better evidence.
-const MAX_STORED_EXPERIENCE_YEARS = 999.9;
+// Stage S12-4: Real job postings never require > 20 years of experience.
+// Values above 20 (e.g. "NIST SP 800-171", "$75,500+ annually", "60 years of company history")
+// are always non-experience artifacts and must be rejected cleanly.
+const MAX_REALISTIC_EXPERIENCE_YEARS = 20;
 
 export function parseExperience(values: unknown[], explicitLevel?: unknown): ParsedExperience {
   const parsed = parseExperienceUnbounded(values, explicitLevel);
   const numbers = [parsed.min, parsed.max].filter((value): value is number => value != null);
-  if (numbers.some((value) => !Number.isFinite(value) || value < 0 || value > MAX_STORED_EXPERIENCE_YEARS)) {
+  if (numbers.some((value) => !Number.isFinite(value) || value < 0 || value > MAX_REALISTIC_EXPERIENCE_YEARS)) {
+    return { min: null, max: null, text: null };
+  }
+  if (parsed.min != null && parsed.max != null && parsed.min > parsed.max) {
     return { min: null, max: null, text: null };
   }
   // Intern/new-grad titles can mention intern programs in passing, but a
   // short title that itself says Intern/Co-op/New Grad should never inherit
-  // an employer history number such as "40 years".
+  // an employer history number such as "10 years".
   if (hasCampusTitleSignal(values) && numbers.some((value) => value >= 8)) {
     return { min: null, max: null, text: null };
   }

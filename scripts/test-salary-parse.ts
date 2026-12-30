@@ -98,8 +98,26 @@ for (const raw of ['', '   ', 'Competitive', 'DOE', 'Negotiable', 'Level 4', 'Gr
   });
 }
 
-check('zero floor is not a floor', () => {
-  assert.equal(parseSalaryRange('0.00 - $157,450.00')?.annualMin, 157450);
+check('zero floor is not a floor (S12-4: min stays null, max preserved)', () => {
+  const parsed = parseSalaryRange('0.00 - $157,450.00');
+  assert.ok(parsed);
+  assert.equal(parsed.min, null);
+  assert.equal(parsed.annualMin, null);
+  assert.equal(parsed.max, 157450);
+  assert.equal(parsed.annualMax, 157450);
+});
+
+check('S12-4: European dot-thousands + comma-decimal (€ 3.802,93)', () => {
+  const parsed = parseSalaryRange('€ 3.802,93 / month');
+  assert.ok(parsed);
+  assert.equal(parsed.currency, 'EUR');
+  assert.equal(parsed.min, 3802.93);
+  assert.equal(parsed.annualMin, Math.round(3802.93 * 12));
+});
+
+check('S12-4: Polish monthly PLN without period does not masquerade as annual', () => {
+  const parsed = parseSalaryRange('19,075 - 35,425 PLN');
+  assert.equal(parsed, null);
 });
 
 // --- the inference switch ---------------------------------------------------

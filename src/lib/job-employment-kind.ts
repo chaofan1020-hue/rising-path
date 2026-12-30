@@ -87,6 +87,8 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   'campus hire': '校招',
   'new grad': '校招',
   'new graduate': '校招',
+  'new college grad': '校招',
+  'new college graduate': '校招',
   newgraduate: '校招',
   graduate: '校招',
   'graduate program': '校招',
@@ -119,6 +121,9 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   'regular employee': '社招',
   permanent: '社招',
   indefinite: '社招',
+  cdi: '社招',
+  vollzeit: '社招',
+  unbefristet: '社招',
   employee: '社招',
   'full time employee': '社招',
 
@@ -141,8 +146,8 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   temp: '合同',
   locum: '合同',
   freelance: '合同',
-  consultant: '合同',
-  agency: '合同',
+  ftc: '合同',
+  cdd: '合同',
   '1099': '合同',
   prn: '合同',
   seasonal: '合同',
@@ -160,11 +165,11 @@ const EXACT_MAPPING: Record<string, EmploymentKindCode> = {
   other: 'unknown',
 };
 
-const PART_TIME = /part[ _-]?time|teilzeit/;
-const CONTRACT = /contract|temporar|locum|freelance|1099|prn|seasonal|fixed[ _-]?term/;
-const INTERN = /intern|trainee|apprentice|working student|co[ _-]?op|werkstudent|praktik|ausbildung|duales studium|stagiaire|alternan|apprenti|インターン|인턴|實習/;
-const NEW_GRAD = /new[ _-]?grad|graduate|campus|entry[ _-]?level|early career|traineeprogramm|berufseinsteiger|新卒|신입|應屆/;
-const FULL_TIME = /full[ _-]?time/;
+const PART_TIME = /\b(?:part[ _-]?time|teilzeit|temps\s+partiel)\b/;
+const CONTRACT = /\b(?:contractor|contracting|temporar\w*|locum|freelance|1099|prn|seasonal|fixed[ _-]?term|ftc|cdd)\b|\bcontract\b(?!\s+(?:manager|specialist|administrator|negotiator|analyst|counsel|attorney|director|lead|coordinator|officer|accounting))/;
+const INTERN = /\b(?:intern(?:ship)?|trainee|apprentice|working\s+student|co[ _-]?op|werkstudent\w*|praktik\w*|ausbildung|duales\s+studium|stagiaire|alternan\w*|apprenti\w*)\b|インターン|인턴|實習/;
+const NEW_GRAD = /\b(?:new[ _-]?(?:college[ _-]?)?grad|graduate|campus|entry[ _-]?level|early\s+career|traineeprogramm|berufseinsteiger)\b|新卒|신입|應屆/;
+const FULL_TIME = /\b(?:full[ _-]?time|cdi|vollzeit|unbefristet)\b/;
 
 /**
  * Fold one raw upstream spelling into a canonical code.
@@ -234,13 +239,15 @@ const TITLE_NEW_GRAD_EXCLUDE_RE =
   /\b(?:senior|sr\.?|principal|staff|director|vp|vice\s+president|chief|head\s+of|postgraduate|undergraduate|graduate\s+(?:school|studies|admissions|coordinator|advisor|director|recruiter|manager|faculty))\b/i;
 
 const TITLE_NEW_GRAD_STRONG_RE =
-  /\b(?:new\s+grad(?:uate)?|campus\s+hire|university\s+grad(?:uate)?|early\s+career|entry[- ]level|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|consultant|trainee|associate|software|data|scientist|accountant|auditor|architect|nurse|pharmacist|rotational|role|opportunity|track|cohort)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
+  /\b(?:new\s+(?:college\s+)?grad(?:uate)?|campus\s+hire|university\s+grad(?:uate)?|early\s+career|entry[- ]level|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|consultant|trainee|associate|software|data|scientist|accountant|auditor|architect|nurse|pharmacist|rotational|role|opportunity|track|cohort)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
 
-// Stage S11-1: Guard against experienced/senior postings being misclassified as `校招`
-// when an upstream collector tags any "Analyst"/"Associate" as entry-level or copies
-// "Campus" from a facility/hospital/employer name.
+// Stage S11-1 / S12-4: Guard against experienced/senior OR retail/blue-collar hourly postings
+// being misclassified as `校招` when an upstream collector tags any "Entry Level" as new grad.
 const EXPLICIT_CAMPUS_GRAD_PROGRAM_RE =
-  /\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|early\s+career|campus\s+(?:hire|recruiting|program(?:me)?)|graduate\s+(?:program(?:me)?|scheme|cohort|track|role|engineer|analyst|developer|consultant|trainee|software|data|scientist|associate)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|202[6-9]\s+start|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
+  /\b(?:new\s+(?:college\s+)?grad(?:uate)?|university\s+grad(?:uate)?|early\s+career|campus\s+(?:hire|recruiting|program(?:me)?)|graduate\s+(?:program(?:me)?|scheme|cohort|track|role|engineer|analyst|developer|consultant|trainee|software|data|scientist|associate)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|202[6-9]\s+start|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
+
+const BLUE_COLLAR_OR_RETAIL_ENTRY_RE =
+  /\b(?:detailer|lot\s+attendant|sales\s+advisor|store\s+associate|retail\s+associate|sales\s+associate|cashier|wastewater|forklift|warehouse\s+(?:associate|worker|operator|clerk)|material\s+handler|driver|delivery|janitor|custodian|housekeeper|cleaner|cook|chef|barista|bartender|dishwasher|technician|mechanic|welder|electrician|plumber|hvac|assembler|packer|picker|sorter|stocker|crew\s+member|front\s+desk|receptionist|workplace\s+support|call\s+center|customer\s+service\s+rep|operator\s+[i1]\b)\b/i;
 
 const HARD_SENIOR_TITLE_RE =
   /\b(?:senior|sr\.?|staff|principal|distinguished|director|vp|vice\s+president|svp|evp|avp|managing\s+director|head\s+of|chief)\b/i;
@@ -249,11 +256,12 @@ const MID_LEVEL_EXPERIENCED_TITLE_RE =
   /\b(?:manager|supervisor|lead|partner|(?:analyst|engineer|scientist|specialist|associate|developer|officer|consultant)\s+(?:ii|iii|iv|v|[2-5]))\b/i;
 
 /**
- * Returns true when a posting tagged `校招` is clearly an experienced role
- * (`社招`) — e.g. `Sr. Financial Analyst`, `Senior Officer`, `Sr Fraud Analyst II`,
- * `Senior Quantitative Analyst`, or any non-campus-program role requiring >= 3
+ * Returns true when a posting tagged `校招` is clearly an experienced or non-campus
+ * hourly/retail/blue-collar role (`社招`) — e.g. `Sr. Financial Analyst`,
+ * `Automotive Detailer / Lot Attendant - Entry Level`, `Sales Advisor`,
+ * `Entry Level Wastewater Technician`, or any non-campus-program role requiring >= 3
  * years of experience. Preserves genuine early-career programs such as
- * `2027 New Grad Product Manager` or `Area Manager, Early Career (2027)`.
+ * `2027 New Grad Product Manager`, `2026 New College Graduate`, or `Area Manager, Early Career (2027)`.
  */
 export function shouldDemoteFalseNewGrad(input: {
   title?: string | null;
@@ -266,10 +274,7 @@ export function shouldDemoteFalseNewGrad(input: {
   const hasExplicitGradProgram = Boolean(title && EXPLICIT_CAMPUS_GRAD_PROGRAM_RE.test(title));
 
   if (title && HARD_SENIOR_TITLE_RE.test(title)) {
-    // Even if an upstream feed claims entry-level, Senior/Sr./Director/VP/Principal
-    // roles are experienced hires unless it is explicitly a rare "Entry Level" clinical
-    // staff pharmacist role with 0 years experience.
-    if (!/\b(?:new\s+grad(?:uate)?|early\s+career|202[6-9]\s+start)\b|新卒|校招/i.test(title)) {
+    if (!/\b(?:new\s+(?:college\s+)?grad(?:uate)?|early\s+career|202[6-9]\s+start)\b|新卒|校招/i.test(title)) {
       return true;
     }
     if (minYears !== null && minYears >= 3) return true;
@@ -277,7 +282,8 @@ export function shouldDemoteFalseNewGrad(input: {
 
   if (!hasExplicitGradProgram) {
     if (title && MID_LEVEL_EXPERIENCED_TITLE_RE.test(title)) return true;
-    if (minYears !== null && minYears >= 3) return true;
+    if (title && BLUE_COLLAR_OR_RETAIL_ENTRY_RE.test(title)) return true;
+    if (minYears !== null && minYears >= 2) return true;
   }
 
   return false;
@@ -309,7 +315,7 @@ const TITLE_PART_TIME_RE =
   /\b(?:part[- ]?time|teilzeit|temps\s+partiel|deeltijd|deltid|tiempo\s+parcial|minijob|aushilfe|per\s+diem|prn)\b|パート|アルバイト/i;
 
 const TITLE_CONTRACT_RE =
-  /\b(?:contract(?:or)?|freelance(?:r)?|fixed[- ]?term|temporary|temp\b|cdd\b|befristet|interim|locum|seasonal|maternity\s+cover|parental\s+leave\s+cover|\d+[- ]?(?:month|mo)\s+(?:contract|ftc|fixed[- ]term))\b|契約社員|業務委託|派遣社員/i;
+  /\b(?:contractor|freelance(?:r)?|fixed[- ]?term|\bftc\b|\b1099\b|temporary|temp\b|cdd\b|befristet|interim|locum|seasonal|maternity\s+cover|parental\s+leave\s+cover|\d+[- ]?(?:month|mo)\s+(?:contract|ftc|fixed[- ]term))\b|\(\s*contract\s*\)|[-–—]\s*contract\s*$|契約社員|業務委託|派遣社員/i;
 
 const TITLE_FULL_TIME_RE =
   /\b(?:full[- ]?time|vollzeit|temps\s+plein|cdi\b|unbefristet|permanent|voltijd|heltid|tiempo\s+completo|tempo\s+indeterminato|pe[łl]ny\s+etat)\b|正社員|정규직/i;
@@ -321,7 +327,7 @@ const JD_EXPLICIT_INTERN_RE =
   /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:internship|intern\b|werkstudent\w*|praktikum|stage|alternance|apprentissage|co-?op|インターン)/i;
 
 const JD_EXPLICIT_CONTRACT_RE =
-  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:contract(?:or)?|fixed[- ]?term|temporary|cdd\b|befristet|freelance|contingent|契約社員|業務委託)|\b(?:this\s+is\s+a\s+(?:\d+[- ]?(?:month|year)\s+)?(?:fixed[- ]?term|contract|temporary|interim)\s+(?:position|role|contract|opportunity)|fixed[- ]?term\s+contract\b|contrat\s+[àa]\s+dur[ée]e\s+d[ée]termin[ée]e|\bcdd\b\s+de\s+\d+|befristeter\s+arbeitsvertrag)\b|雇用形態[：:\s]+(?:契約社員|業務委託|派遣)/i;
+  /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:contract(?:or)?|fixed[- ]?term|ftc\b|1099\b|temporary|cdd\b|befristet|freelance|contingent|契約社員|業務委託)|\b(?:this\s+is\s+a\s+(?:\d+[- ]?(?:month|year)\s+)?(?:fixed[- ]?term|contract|ftc|1099|temporary|interim)\s+(?:position|role|contract|opportunity)|fixed[- ]?term\s+contract\b|contrat\s+[àa]\s+dur[ée]e\s+d[ée]termin[ée]e|\bcdd\b\s+de\s+\d+|befristeter\s+arbeitsvertrag)\b|雇用形態[：:\s]+(?:契約社員|業務委託|派遣)/i;
 
 const JD_EXPLICIT_PART_TIME_RE =
   /(?:(?:employment|contract|position|job|work)\s+type|type\s+de\s+contrat|anstellungsart|vertragsart|雇用形態)\s*[:：\-]\s*(?:part[- ]?time|teilzeit|temps\s+partiel|deeltijd|deltid|パート|アルバイト)|\b(?:this\s+is\s+a\s+part[- ]?time\s+(?:position|role|opportunity)|in\s+teilzeit\b|poste\s+[àa]\s+temps\s+partiel)\b/i;

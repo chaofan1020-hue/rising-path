@@ -15,6 +15,9 @@ import {
 import { hasMatchingPhenomDetailPayload, isRegisteredPhenomJobUrl } from '@/lib/job-connectors';
 import { parseFeedPostedAt } from '@/lib/jobs-feed';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
+import { extractWorkplaceFromDescription } from '@/lib/job-text-extractor';
+import { parseSalaryRange } from '@/lib/salary-parse';
+import { inferCountryCodeFromLocation } from '@/lib/salary-currency';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { recordJobSyncRunProgress } from '@/lib/job-sync-dashboard';
 
@@ -259,11 +262,12 @@ function preparePatch(
     fieldSources.location = standardSource;
   }
 
-  const workplaceType = officialWorkplace(text(details.workplaceType) || null);
+  const workplaceType = officialWorkplace(text(details.workplaceType) || null)
+    ?? extractWorkplaceFromDescription(details.description || job.description || '', job.title, location || job.region);
   if (canBackfill(job, 'workplace_type', workplaceType)) {
     patch.workplace_type = workplaceType;
     fields.push('workplace_type');
-    fieldSources.workplace_type = standardSource;
+    fieldSources.workplace_type = details.workplaceType ? standardSource : 'official_link_description';
   }
 
   const employmentCategory = normalizeEmploymentCategory([details.employmentType, job.title]);
@@ -287,6 +291,20 @@ function preparePatch(
   if (canBackfill(job, 'salary', salary)) {
     patch.salary_range = salary;
     patch.salary_source = standardSource;
+    const parsedSal = parseSalaryRange(salary, {
+      inferHourly: true,
+      countryCode: inferCountryCodeFromLocation(location || job.region),
+    });
+    if (parsedSal) {
+      patch.salary_min = parsedSal.min;
+      patch.salary_max = parsedSal.max;
+      patch.salary_currency = parsedSal.currency;
+      patch.salary_period = parsedSal.period;
+      patch.salary_annual_min = parsedSal.annualMin;
+      patch.salary_annual_max = parsedSal.annualMax;
+      patch.salary_period_guessed = parsedSal.periodGuessed;
+      patch.salary_period_inferred = parsedSal.periodInferred;
+    }
     fields.push('salary');
     fieldSources.salary = standardSource;
   }

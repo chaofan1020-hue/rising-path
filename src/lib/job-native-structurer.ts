@@ -458,7 +458,7 @@ const SENT_SPLIT_RE = /(?<=[.!?。！？])\s+(?=[A-Z\u4e00-\u9fff\u3040-\u30ff\u
 const NUMBERED_RE = /(?:^|[\s;:])\d{1,2}[.)]\s+[A-Z0-9\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
 
 const RUNON_RE =
-  /(?<=[a-z0-9).])\s+(?=(?:Experience|Experienced|Ability|Able to|Knowledge|Strong|Excellent|Proven|Demonstrated|Must|Minimum|Bachelor|Master|Ph\.?D|You have|You will|At least|Familiarity|Familiar with|Proficien|Prior|Previous|Advanced|Solid|Working knowledge|Skilled|Certified|Current|Valid|Outstanding|Effective|Willing|Comfortable|Understanding|Background|Degree|Track record|Hands-on|Deep|Good|\d{1,2}\+?\s*years|BA\/BS|B\.?A\.?\/B\.?S\.?|BS\/BA|Bachelor'?s?|Master'?s?|MBA|Ph\.?D)\b)/;
+  /(?<=[a-z0-9).])(?<!\b(?:and|or|a|an|the|of|to|for|with|in|on|at|by|as|from|than|into|such|including|either|neither|both|between|pursuing|holding|having|completed|earned))\s+(?=(?:Experience|Experienced|Ability|Able to|Knowledge|Strong|Excellent|Proven|Demonstrated|Must|Minimum|Bachelor|Master|Ph\.?D|You have|You will|At least|Familiarity|Familiar with|Proficien|Prior|Previous|Advanced|Solid|Working knowledge|Skilled|Certified|Current|Valid|Outstanding|Effective|Willing|Comfortable|Understanding|Background|Degree|Track record|Hands-on|Deep|Good|\d{1,2}\+?\s*years|BA\/BS|B\.?A\.?\/B\.?S\.?|BS\/BA|Bachelor'?s?|Master'?s?|MBA|Ph\.?D)\b)/;
 
 const NOISE_RE =
   /(?:we'?d love to hear|please apply|apply today|click here|equal opportunit|if you'?re looking for|we are an equal|all qualified applicants|no agencies|this job description represents|we value moving quickly|job application for|are you (?:a|an|looking)|do you (?:have|want)|want to (?:join|be part)|ready to (?:join|apply))/i;

@@ -123,13 +123,18 @@ export function extractEntries(text: string): AmountEntry[] {
   const pattern = /(\d+(?:[.,]\d+)*)\s*(万|萬|千|k|K|m|M|million|billion)?(?![a-zA-Z])/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
-    const europeanThousands = !/,/.test(text) && /^\d{1,3}\.\d{3}$/.test(match[1]);
+    // Stage S12-4: European full format with dot-thousands AND comma-decimal
+    // (e.g. "€ 3.802,93" -> 3802.93) must be detected BEFORE stripping commas.
+    const europeanFull = /^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(match[1]);
+    const europeanThousands = !/,/.test(text) && /^\d{1,3}(?:\.\d{3})+$/.test(match[1]);
     const decimalComma = /^\d+,\d{1,2}$/.test(match[1]);
-    const digits = europeanThousands
-      ? match[1].replace(/\./g, '')
-      : decimalComma
-        ? match[1].replace(',', '.')
-        : match[1].replace(/,/g, '');
+    const digits = europeanFull
+      ? match[1].replace(/\./g, '').replace(',', '.')
+      : europeanThousands
+        ? match[1].replace(/\./g, '')
+        : decimalComma
+          ? match[1].replace(',', '.')
+          : match[1].replace(/,/g, '');
     const base = Number.parseFloat(digits);
     if (!Number.isFinite(base)) continue;
     const suffix = match[2];

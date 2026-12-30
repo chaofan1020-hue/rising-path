@@ -114,7 +114,7 @@ const EXPLICIT_NO_PATTERNS: RegExp[] = [
 ];
 
 const EXPLICIT_YES_PATTERNS: RegExp[] = [
-  /\b(?:(?:we\s+)?(?:will|do|can|gladly|proudly)\s+(?:provide\s+|offer\s+|support\s+)?(?:skilled\s+worker\s+(?:visa\s+)?|critical\s+skills\s+(?:employment\s+permit\s+)?|employment\s+pass\s+|ep\s+|482\s+(?:visa\s+)?|subclass\s+482\s+(?:visa\s+)?|skills\s+in\s+demand\s+(?:visa\s+)?|aewv\s+|eu\s+blue\s+card\s+|visa\s+(?:and\s+relocation\s+)?|work\s+visa\s+|work\s+permit\s+|h-?1b\s+|h1b\s+)?sponsor(?:ship)?|(?:we|company|employer)\s+(?:offer|offers|provide|provides|support|supports)\s+(?:skilled\s+worker\s+(?:visa\s+)?|highly\s+skilled\s+migrant\s+|eu\s+blue\s+card\s+|critical\s+skills\s+(?:employment\s+permit\s+)?|employment\s+pass\s+|ep\s+|482\s+(?:visa\s+)?|subclass\s+482\s+(?:visa\s+)?|skills\s+in\s+demand\s+(?:visa\s+)?|aewv\s+|passeport\s+talent\s+|visa\s+(?:and\s+relocation\s+)?|work\s+visa\s+|work\s+permit\s+|h-?1b\s+|h1b\s+|immigration\s+)?sponsor(?:ship)?|(?:visa(?:\s+and\s+relocation)?|work\s+visa|work\s+permit|h-?1b|h1b|immigration|skilled\s+worker(?:\s+visa)?|highly\s+skilled\s+migrant|eu\s+blue\s+card|critical\s+skills(?:\s+employment\s+permit)?|employment\s+pass|ep|482(?:\s+visa)?|subclass\s+482(?:\s+visa)?|skills\s+in\s+demand(?:\s+visa)?|aewv|accredited\s+employer\s+work\s+visa)\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided|supported)|eligible\s+for\s+(?:visa|h-?1b|h1b|work\s+visa|work\s+permit|skilled\s+worker(?:\s+visa)?|ep|employment\s+pass|482(?:\s+visa)?|subclass\s+482)\s+sponsorship|sponsorship\s+(?:is\s+)?(?:available|offered|provided|supported)\s+for\s+this\s+(?:role|position)|open\s+to\s+(?:skilled\s+worker\s+(?:visa\s+)?|visa\s+|h-?1b\s+|h1b\s+|work\s+visa\s+|work\s+permit\s+|ep\s+|employment\s+pass\s+|482\s+|immigration\s+)?sponsor(?:ing|ship)|sponsor(?:s|ing)?\s+(?:h-?1b|h1b|work\s+visas?|work\s+permits?|visa\s+transfers?|skilled\s+worker\s+visas?|employment\s+pass(?:es)?|482\s+visas?|subclass\s+482|critical\s+skills\s+(?:employment\s+)?permits?|eu\s+blue\s+cards?)|welcome\s+(?:candidates|applicants)\s+who\s+(?:will\s+)?(?:require|need)\s+(?:visa\s+)?sponsorship|(?:full\s+)?visa\s+(?:&|and)\s+relocation\s+(?:support|assistance|package)\s+(?:is\s+)?(?:provided|offered|available|included)|we\s+(?:offer|provide|support)\s+(?:full\s+)?(?:visa\s+(?:&|and)\s+relocation|relocation\s+(?:&|and)\s+visa)\s+(?:support|assistance|packages?)|(?:accredited\s+sponsor|registered\s+sponsor)\s+(?:able|willing)\s+to\s+sponsor)\b/gi,
+  /\b(?:(?:we\s+)?(?:will|do|can|gladly|proudly)\s+(?:provide\s+|offer\s+|support\s+)?(?:skilled\s+worker\s+(?:visa\s+)?|critical\s+skills\s+(?:employment\s+permit\s+)?|employment\s+pass\s+|ep\s+|482\s+(?:visa\s+)?|subclass\s+482\s+(?:visa\s+)?|skills\s+in\s+demand\s+(?:visa\s+)?|aewv\s+|eu\s+blue\s+card\s+|visa\s+(?:and\s+relocation\s+)?|work\s+visa\s+|work\s+permit\s+|h-?1b\s+|h1b\s+)?sponsor(?:ship)?|(?:we\s+)?will\s+consider\s+(?:visa\s+|work\s+visa\s+|immigration\s+|h-?1b\s+|h1b\s+)?sponsor(?:ing|ship)|(?:available\s+for\s+)?(?:work\s+)?visa\s+sponsorship\s*[:：]\s*(?:yes|available|offered|provided)\b|(?:we|company|employer)\s+(?:offer|offers|provide|provides|support|supports)\s+(?:skilled\s+worker\s+(?:visa\s+)?|highly\s+skilled\s+migrant\s+|eu\s+blue\s+card\s+|critical\s+skills\s+(?:employment\s+permit\s+)?|employment\s+pass\s+|ep\s+|482\s+(?:visa\s+)?|subclass\s+482\s+(?:visa\s+)?|skills\s+in\s+demand\s+(?:visa\s+)?|aewv\s+|passeport\s+talent\s+|visa\s+(?:and\s+relocation\s+)?|work\s+visa\s+|work\s+permit\s+|h-?1b\s+|h1b\s+|immigration\s+)?sponsor(?:ship)?|(?:visa(?:\s+and\s+relocation)?|work\s+visa|work\s+permit|h-?1b|h1b|immigration|skilled\s+worker(?:\s+visa)?|highly\s+skilled\s+migrant|eu\s+blue\s+card|critical\s+skills(?:\s+employment\s+permit)?|employment\s+pass|ep|482(?:\s+visa)?|subclass\s+482(?:\s+visa)?|skills\s+in\s+demand(?:\s+visa)?|aewv|accredited\s+employer\s+work\s+visa)\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided|supported)|eligible\s+for\s+(?:visa|h-?1b|h1b|work\s+visa|work\s+permit|skilled\s+worker(?:\s+visa)?|ep|employment\s+pass|482(?:\s+visa)?|subclass\s+482)\s+sponsorship|sponsorship\s+(?:is\s+)?(?:available|offered|provided|supported)\s+for\s+this\s+(?:role|position)|open\s+to\s+(?:skilled\s+worker\s+(?:visa\s+)?|visa\s+|h-?1b\s+|h1b\s+|work\s+visa\s+|work\s+permit\s+|ep\s+|employment\s+pass\s+|482\s+|immigration\s+)?sponsor(?:ing|ship)|sponsor(?:s|ing)?\s+(?:h-?1b|h1b|work\s+visas?|work\s+permits?|visa\s+transfers?|skilled\s+worker\s+visas?|employment\s+pass(?:es)?|482\s+visas?|subclass\s+482|critical\s+skills\s+(?:employment\s+)?permits?|eu\s+blue\s+cards?)|welcome\s+(?:candidates|applicants)\s+who\s+(?:will\s+)?(?:require|need)\s+(?:visa\s+)?sponsorship|(?:full\s+)?visa\s+(?:&|and)\s+relocation\s+(?:support|assistance|package)\s+(?:is\s+)?(?:provided|offered|available|included)|we\s+(?:offer|provide|support)\s+(?:full\s+)?(?:visa\s+(?:&|and)\s+relocation|relocation\s+(?:&|and)\s+visa)\s+(?:support|assistance|packages?)|(?:accredited\s+sponsor|registered\s+sponsor)\s+(?:able|willing)\s+to\s+sponsor)\b/gi,
   // German explicit positive visa / Blue Card support
   /(?:(?:wir\s+)?(?:bieten|unterstützen|übernehmen|helfen\s+bei)\s+(?:dir\s+|ihnen\s+)?(?:gerne\s+)?(?:(?:ein(?:e)?|voll(?:e|ständige)?|umfassende|aktive)\s+)?(?:visums?(?:unterstützung|beantragung|sponsoring|support)|relocation\s*(?:&|und)\s*visum|blaue\s+karte\s+eu|eu\s+blue\s+card)|visums?(?:unterstützung|sponsoring|support)\s+(?:wird\s+)?(?:angeboten|bereitgestellt|möglich)|(?:unterstützung|hilfe)\s+bei(?:m)?\s+(?:visums?antrag|visums?prozess|beantragen\s+(?:eines\s+visums|der\s+arbeitserlaubnis|der\s+blauen\s+karte)|der\s+blauen\s+karte))/gi,
   // French explicit positive visa / Passeport Talent support
@@ -127,9 +127,9 @@ const PRE_MATCH_NEGATION_RE =
   /\b(?:no|not|never|unable|cannot|can't|can\s+not|won't|will\s+not|without|don't|do\s+not|doesn't|does\s+not|neither|nor|whether|if\s+you|kein|keine|nicht|pas\s+de|ne\s+pas|sans)\b|なし|不可|対象外|行っておりません/i;
 
 const RULES: RulePattern[] = [
-  { reason: 'export_control_itar', state: 'no', regex: EXPORT_CONTROL_RE },
-  { reason: 'security_clearance', state: 'no', regex: SECURITY_CLEARANCE_RE },
-  { reason: 'citizenship_required', state: 'no', regex: CITIZENSHIP_REQUIRED_RE },
+  { reason: 'export_control_itar', state: 'no', regex: EXPORT_CONTROL_RE, negationGuard: true },
+  { reason: 'security_clearance', state: 'no', regex: SECURITY_CLEARANCE_RE, negationGuard: true },
+  { reason: 'citizenship_required', state: 'no', regex: CITIZENSHIP_REQUIRED_RE, negationGuard: true },
   ...EXPLICIT_NO_PATTERNS.map((regex): RulePattern => ({ reason: 'explicit_no', state: 'no', regex })),
   ...EXPLICIT_YES_PATTERNS.map((regex): RulePattern => ({
     reason: 'explicit_yes',
@@ -139,7 +139,15 @@ const RULES: RulePattern[] = [
   })),
 ];
 
-function findRuleMatch(text: string, rule: RulePattern): RegExpExecArray | null {
+const STRICT_ITAR_OR_US_PERSON_RE =
+  /\b(?:itar|international\s+traffic\s+in\s+arms|u\.?s\.?\s+persons?\s+(?:only|status|required|eligibility|is\s+required)|(?:requires?|must\s+be|restricted\s+to|limited\s+to)\s+(?:a\s+|an\s+)?u\.?s\.?\s+persons?|22\s+c\.?f\.?r\.?\s*(?:§\s*)?120\.15)\b/i;
+
+export interface ParseSponsorshipOptions {
+  /** Optional ISO-2 country code (e.g. `US`, `GB`, `TW`, `JP`, `PL`). */
+  countryCode?: string | null;
+}
+
+function findRuleMatch(text: string, rule: RulePattern, countryCode: string | null): RegExpExecArray | null {
   rule.regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = rule.regex.exec(text)) !== null) {
@@ -149,6 +157,20 @@ function findRuleMatch(text: string, rule: RulePattern): RegExpExecArray | null 
       const lineCut = Math.max(rawWindow.lastIndexOf('\n'), rawWindow.lastIndexOf('. '), rawWindow.lastIndexOf(';'));
       const clausePrefix = lineCut >= 0 ? rawWindow.slice(lineCut + 1) : rawWindow;
       if (PRE_MATCH_NEGATION_RE.test(clausePrefix)) {
+        continue;
+      }
+    }
+    // Stage S12-4: Non-US postings frequently carry generic US multinational EAR
+    // compliance footers ("subject to U.S. Export Administration Regulations").
+    // Never mark a non-US role as `no` from a generic EAR footer unless ITAR or
+    // explicit U.S. Person restriction is stated in that sentence.
+    if (
+      rule.reason === 'export_control_itar'
+      && countryCode
+      && countryCode !== 'US'
+    ) {
+      const quote = extractQuote(text, match.index, match[0].length, 260);
+      if (!STRICT_ITAR_OR_US_PERSON_RE.test(quote)) {
         continue;
       }
     }
@@ -162,14 +184,18 @@ function findRuleMatch(text: string, rule: RulePattern): RegExpExecArray | null 
  * official job description text. Never guesses from EEO boilerplate or employer
  * names; returns a verbatim `quote` whenever `state !== 'unknown'`.
  */
-export function parseSponsorshipFromText(rawText: string | null | undefined): ParsedSponsorship {
+export function parseSponsorshipFromText(
+  rawText: string | null | undefined,
+  options?: ParseSponsorshipOptions,
+): ParsedSponsorship {
   const text = normalizeTextForSponsorship(rawText);
   if (!text) {
     return { state: 'unknown', reason: 'not_stated', quote: null };
   }
+  const cc = options?.countryCode ? String(options.countryCode).trim().toUpperCase() : null;
 
   for (const rule of RULES) {
-    const match = findRuleMatch(text, rule);
+    const match = findRuleMatch(text, rule, cc);
     if (match) {
       return {
         state: rule.state,

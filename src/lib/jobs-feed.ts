@@ -566,21 +566,23 @@ function canonicalEmploymentType(raw: string): 'Full-time' | 'Part-time' | 'Inte
 function inferJobType(
   item: JobsFeedItem,
   experienceMinYears: number | null = null,
+  trustedEmploymentType: string | null = null,
 ): '实习' | '校招' | '社招' | '兼职' | '合同' | '未知' {
-  const employmentText = text(item.employment_type).toLowerCase();
+  // Stage S12-4: Only consume `item.employment_type` when its provenance was trusted
+  // (blocking untrusted upstream Contract/Part-time defaults that caused 77.8% fake `合同`).
+  const employmentText = text(trustedEmploymentType).toLowerCase();
   const titleText = text(item.title).toLowerCase();
   const levelText = text(item.level).toLowerCase();
   const value = `${titleText} ${employmentText} ${levelText}`;
   // Do not match the "intern" substring in international/internal.
   if (
     /\b(?:intern|internship|co-?op|werkstudent(?:in)?|praktikum|praktikant(?:in)?|stagiaire|alternance|working\s+student|apprentice(?:ship)?)\b|\bsummer\s+(?:analyst|associate|intern)\b|インターン|인턴|实习/.test(value)
-    || /\bstage\b(?:\s+(?:de\s+fin|h\/f|f\/h|m\/f|\d))/.test(titleText)
+    || /(?:^|[\s(\-\/])stage(?:\s+(?:de\s+fin|h\/f|f\/h|m\/f|\d)|\s*[-–—:])/.test(titleText)
   ) return '实习';
-  // Stage S11-1: Never match bare "graduate" (hits undergraduate/postgraduate/graduate school)
-  // or bare "campus" (hits "Campus Facilities", "San Francisco Campus for Jewish Living"),
-  // and demote experienced/senior postings (`Sr. Financial Analyst`, `>= 3 yrs`) to `社招`.
+  // Stage S11-1 / S12-4: Never match bare "graduate" or bare "campus";
+  // include "New College Grad(uate)"; demote experienced/senior & retail/blue-collar entry-level roles to `社招`.
   const newGradSignal =
-    /\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|trainee|associate|software|data|scientist|consultant|role|track|cohort)|entry[- ]?level|campus\s+(?:hire|recruiting|program(?:me)?)|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b|新卒|신입|校招/.test(value);
+    /\b(?:new\s+(?:college\s+)?grad(?:uate)?|university\s+grad(?:uate)?|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|trainee|associate|software|data|scientist|consultant|role|track|cohort)|entry[- ]?level|campus\s+(?:hire|recruiting|program(?:me)?)|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b|新卒|신입|校招/.test(value);
   if (newGradSignal) {
     if (shouldDemoteFalseNewGrad({ title: text(item.title), experienceMinYears })) {
       return '社招';
@@ -589,8 +591,8 @@ function inferJobType(
   }
   if (/\b(?:part[- _]?time|prn|teilzeit|deeltijd|temps\s+partiel)\b/.test(`${employmentText} ${titleText}`)) return '兼职';
   if (
-    /\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal|cdd|zeitarbeit|befristet)\b/.test(employmentText)
-    || /(?:\(\s*contract(?:or)?\s*\)|[-–—]\s*contract(?:or)?\s*$|\bcdd\b)/.test(titleText)
+    /\b(?:contract(?:or)?|temporary|fixed[- ]?term|ftc|1099|freelance|contingent|seasonal|cdd|zeitarbeit|befristet)\b/.test(employmentText)
+    || /(?:\(\s*contract(?:or)?\s*\)|[-–—]\s*contract(?:or)?\s*$|\b(?:ftc|1099|cdd)\b)/.test(titleText)
   ) {
     return '合同';
   }
@@ -599,14 +601,15 @@ function inferJobType(
 }
 
 function extractExperience(item: JobsFeedItem): { min: number | null; max: number | null; text: string | null } {
+  // Stage S12-4: Enforce realistic <= 20 years bound & min <= max on upstream numeric fields.
   const storageSafeNumber = (value: unknown): number | null => {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
     const rounded = Number(value.toFixed(1));
-    return rounded <= 999.9 ? rounded : null;
+    return rounded <= 20 ? rounded : null;
   };
   const min = storageSafeNumber(item.experience_min_years);
   const max = storageSafeNumber(item.experience_max_years);
-  if (min != null || max != null) {
+  if ((min != null || max != null) && !(min != null && max != null && min > max)) {
     return {
       min,
       max,
@@ -772,7 +775,11 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
         inferHourly: true,
         countryCode: inferredCountryCode,
       }).parsed;
-      if (currentParsed?.currency && !isCurrencyCompatibleWithCountry(currentParsed.currency, inferredCountryCode)) {
+      const needsPlaceholderFloorRescue = Boolean(currentParsed && currentParsed.min == null && currentParsed.max != null);
+      const needsLocalCurrencyRescue = Boolean(
+        currentParsed?.currency && !isCurrencyCompatibleWithCountry(currentParsed.currency, inferredCountryCode),
+      );
+      if (needsLocalCurrencyRescue || needsPlaceholderFloorRescue) {
         const extractedSalary = extractSalaryFromDescription(description, {
           countryCode: inferredCountryCode,
           region: location,
@@ -780,6 +787,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
         if (
           extractedSalary?.parsed.currency
           && isCurrencyCompatibleWithCountry(extractedSalary.parsed.currency, inferredCountryCode)
+          && (!needsPlaceholderFloorRescue || extractedSalary.parsed.min != null)
         ) {
           salary = { value: extractedSalary.rawText, source: 'official_description' };
         }
@@ -799,7 +807,7 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     }
   }
   const experience = extractExperience(item);
-  const rawEmploymentCategory = inferJobType(item, experience.min);
+  const rawEmploymentCategory = inferJobType(item, experience.min, employmentType);
   const resolvedEmploymentCategory =
     rawEmploymentCategory !== '未知'
       ? rawEmploymentCategory
@@ -823,12 +831,17 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
     : hasOfficialCompanyHost(company, sourceUrl) && (rawLocation || rawCountry)
       ? 'official_payload'
       : null;
+  // Stage S12-4: Explicit workplace marker in title or official region beats dirty upstream workplace_type.
+  const explicitTitleOrRegionWorkplace = extractWorkplaceFromDescription('', title, rawLocation);
   const inferredWorkplace = normalizeWorkplace([item.workplace_type, item.location, item.official_location]);
-  let workplaceSource = sourceForField(item, 'workplace_type')
-    || (inferredWorkplace.workplaceType && locationSource === 'official_payload' ? 'official_payload' : null);
-  let workplaceType: 'Remote' | 'Hybrid' | 'On-site' | null = isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
-    ? (normalizeWorkplace([item.workplace_type]).workplaceType ?? inferredWorkplace.workplaceType)
-    : null;
+  let workplaceSource = explicitTitleOrRegionWorkplace
+    ? 'official_payload'
+    : sourceForField(item, 'workplace_type')
+      || (inferredWorkplace.workplaceType && locationSource === 'official_payload' ? 'official_payload' : null);
+  let workplaceType: 'Remote' | 'Hybrid' | 'On-site' | null = explicitTitleOrRegionWorkplace
+    ?? (isCompanyFieldEvidenceTrusted(company, sourceUrl, workplaceSource)
+      ? (normalizeWorkplace([item.workplace_type]).workplaceType ?? inferredWorkplace.workplaceType)
+      : null);
   if (!workplaceType && officialDescriptionTrusted) {
     const extractedWorkplace = extractWorkplaceFromDescription(description, title, rawLocation);
     if (extractedWorkplace) {
@@ -855,12 +868,18 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       display_status: 'listed',
     }
     : {};
-  const parsedSponsorship = item.visa_sponsorship === true
-    ? { state: 'yes' as const, reason: 'explicit_yes' as const, quote: null }
-    : item.visa_sponsorship === false
-      ? { state: 'no' as const, reason: 'explicit_no' as const, quote: null }
-      : parseSponsorshipFromText(description);
-  const sponsorshipSource = item.visa_sponsorship === true || item.visa_sponsorship === false
+  // Stage S12-4: Never blindly trust untrusted upstream `visa_sponsorship: false`
+  // (which caused ~21.6k false `no` suppressing official H-1B/UK sponsor records).
+  const rawSponsorshipSource = sourceForField(item, 'sponsorship') || sourceForField(item, 'visa_sponsorship');
+  const trustedUpstreamSponsorship =
+    (item.visa_sponsorship === true || item.visa_sponsorship === false)
+    && isCompanyFieldEvidenceTrusted(company, sourceUrl, rawSponsorshipSource);
+  const parsedSponsorship = trustedUpstreamSponsorship
+    ? (item.visa_sponsorship === true
+      ? { state: 'yes' as const, reason: 'explicit_yes' as const, quote: null }
+      : { state: 'no' as const, reason: 'explicit_no' as const, quote: null })
+    : parseSponsorshipFromText(description, { countryCode: inferredCountryCode });
+  const sponsorshipSource = trustedUpstreamSponsorship
     ? 'official_payload'
     : parsedSponsorship.state !== 'unknown'
       ? 'official_description'

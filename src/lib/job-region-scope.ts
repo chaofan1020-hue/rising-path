@@ -152,18 +152,18 @@ const AU_STATE_COMMA_RE = /,\s*(?:NSW|VIC|QLD|SA|TAS|ACT|NT)(?:\b|$)/;
 const NON_TARGET_MARKET_TEXT_RE = new RegExp(
   `\\b(`
   // India
-  + `india|ind-blr|ind-hyd|ind-pun|ind-maa|ind-bom|ind-del|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|dehradun|lucknow|perungalathur|bhoruka tech park|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|shivaji gardens|`
+  + `india|ind-blr|ind-hyd|ind-pun|ind-maa|ind-bom|ind-del|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|bombay|gurugram|gurgaon|noida|kolkata|calcutta|new delhi|delhi|ahmedabad|kochi|cochin|jaipur|chandigarh|coimbatore|indore|thiruvananthapuram|trivandrum|vadodara|mysuru|mysore|nagpur|visakhapatnam|dehradun|lucknow|perungalathur|bhoruka tech park|tamil nadu|karnataka|maharashtra|telangana|uttar pradesh|haryana|west bengal|gujarat|kerala|dlf cybercity|dlf it park|shivaji gardens|`
   // Brazil & Latin America
   + `brazil|brasil|sao paulo|rio de janeiro|belo horizonte|curitiba|porto alegre|florianopolis|campinas|recife|salvador|fortaleza|brasilia|resende|blumenau|goiania|barueri|macae|niteroi|rio branco|rio claro|rio verde|manaus|ilheus|campo grande|cajamar|br-rj-|bra barueri|`
-  + `latin america|latam|south america|mexico|mexico city|ciudad de mexico|cdmx|guadalajara|monterrey|tijuana|queretaro|puebla|cancun|boca del rio|tecate|apodaca|cabo san lucas|baja california|nayarit|ixtlan del rio|chiapas|zapopan|zacualtipan|ciudad del carmen|campeche|tabasco|cunduacan|`
+  + `latin america|latam|south america|mexico|mexico city|ciudad de mexico|cdmx|guadalajara|monterrey|tijuana|queretaro|puebla|cancun|boca del rio|tecate|apodaca|cabo san lucas|baja california|sonora|nayarit|ixtlan del rio|chiapas|zapopan|zacualtipan|ciudad del carmen|campeche|tabasco|cunduacan|`
   + `colombia|bogota|medellin|cali|barranquilla|valle del cauca|`
   + `argentina|buenos aires|cordoba|rosario|mendoza|`
   + `chile|santiago|valparaiso|las condes|providencia|concepcion|peru|lima|arequipa|costa rica|san jose,? costa rica|heredia|uruguay|montevideo|ecuador|quito|guayaquil|francisco de orellana|orellana|panama|guatemala|dominican republic|santo domingo|haina,? dom|el salvador|honduras|nicaragua|bolivia|paraguay|asuncion|venezuela|caracas|guyana|trinidad and tobago|port of spain|bahamas|nassau|cuba|guantanamo|`
   // Mainland China & Macau (explicitly excluded per D11; HK & TW are allowed)
   + `mainland china|p\\.r\\.c\\.?|prc|china|beijing|shanghai|shenzhen|guangzhou|hangzhou|chengdu|suzhou|nanjing|wuhan|xi'an|xian|chongqing|tianjin|dalian|qingdao|xiamen|ningbo|hefei|changsha|zhengzhou|fuzhou|zhuhai|dongguan|foshan|wuxi|kunshan|jinan|jining|shenyang|harbin|taicang|pinghu|anting|yinchuan|xiangtan|changchun|nantong|changzhou|jiaxing|shaoxing|wuhu|taizhou|yangzhou|zhenjiang|yantai|weifang|huizhou|zhongshan|jiangmen|langfang|baoding|shijiazhuang|taiyuan|kunming|guiyang|nanning|haikou|urumqi|lanzhou|nanchang|pingxiang|zunyi|quzhou|shaoguan|pingdingshan|yancheng|wenzhou|quanzhou|zhangjiagang|changshu|jiangyin|yiwu|macau|macao|`
   // Other Asia & Middle East
-  + `malaysia|bukit jalil|kuala lumpur|penang|pulau pinang|bayan lepas|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|bangsar south|senai|,\\s*mys\\b|`
-  + `philippines|manila|makati|taguig|bgc|cebu|pasig|pasay city|quezon city|davao|manulife chinabank|cagayan|zamboanga|leyte|bulacan|olongapo|pagadian|bataan|tanauan|calamba|laguna|phl remote|phl site|`
+  + `malaysia|bukit jalil|kuala lumpur|kl eco city|penang|pulau pinang|bayan lepas|melaka|malacca|kulim|johor|petaling jaya|cyberjaya|selangor|putrajaya|bangsar south|senai|,\\s*mys\\b|`
+  + `philippines|manila|makati|taguig|bgc|cebu|lapu[- ]?lapu|pasig|pasay city|quezon city|davao|manulife chinabank|cagayan|zamboanga|leyte|bulacan|olongapo|pagadian|bataan|tanauan|calamba|laguna|phl remote|phl site|`
   + `vietnam|ho chi minh|hanoi|da nang|`
   + `thailand|bangkok|chonburi|chon buri|rayong|ayutthaya|pathum thani|samut prakan|chiang mai|phuket|laos|vientiane|myanmar|yangon|brunei|papua new guinea|port moresby|diego garcia|`
   + `indonesia|jakarta|bandung|surabaya|bali|pasuruan|kejayan|nongsa|batam|medan|tangerang|south tangerang|`
@@ -372,7 +372,18 @@ export function detectMarketDecision(input: MarketDecisionInput): 'allow' | 'rej
   if (hasNonTarget) {
     if (hasExplicitTargetCountry) {
       const onlyCollidingTown = /\b(?:albania,\s*colombia|montenegro,\s*rio grande do sul,\s*brazil|santiago,\s*chile)\b/i.test(combined);
-      if (!onlyCollidingTown) return 'allow';
+      // Stage S12-4: Reject upstream country-appended corruptions like
+      // "Tel Aviv, 05, IL, United States" (IL collided with Illinois) or
+      // "Chennai, DLF IT Park, Italy" (IT collided with Italy) when no real
+      // second site separated by ';' or '|' exists in the target country.
+      const isSingleSiteCorruptedCountry =
+        !combined.includes(';')
+        && !combined.includes('|')
+        && (
+          (/\btel\s+aviv\b/i.test(asciiCombined) && /,\s*IL\s*,\s*United\s+States\b/i.test(asciiCombined))
+          || (/\bchennai\b/i.test(asciiCombined) && /\b(?:dlf\s+it\s+park|it\s+park)\b[^;]*\bitaly\b/i.test(asciiCombined))
+        );
+      if (!onlyCollidingTown && !isSingleSiteCorruptedCountry) return 'allow';
     }
     return 'reject';
   }

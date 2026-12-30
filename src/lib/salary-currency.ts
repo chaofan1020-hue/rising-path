@@ -131,7 +131,7 @@ export const CURRENCY_MIN_GUESSED_ANNUAL: Readonly<Record<string, number>> = {
   SEK: 20_000,
   NOK: 20_000,
   DKK: 15_000,
-  PLN: 5_000,
+  PLN: 45_000,
   CZK: 25_000,
   HUF: 300_000,
   RON: 4_000,

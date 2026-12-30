@@ -223,13 +223,15 @@ function parseSingleRange(
   const plausible = entries.map((entry) => entry.value).filter((value) => value > 0 && value <= ceiling);
   if (plausible.length === 0) return { parsed: null, refusal: 'out_of_range' };
 
-  // Placeholder zeros ("0.00 - $157,450.00") are dropped above, so a missing
-  // floor stays null instead of becoming 0.
-  const min = Math.min(...plausible);
+  // Placeholder zeros ("0.00 - $157,450.00") represent an omitted floor, NOT a
+  // floor equal to the ceiling: keep `min = null` so "$237,350 max" never inflates
+  // `salary_annual_min` to $237,350 (Stage S12-4).
+  const hasPlaceholderZeroFloor = entries.length >= 2 && entries[0].value === 0 && plausible.length >= 1;
+  const min = hasPlaceholderZeroFloor ? null : Math.min(...plausible);
   const max = Math.max(...plausible);
 
   // Guard extreme placeholder / truncated ranges on structured `min: 1; max: 250000` forms too.
-  if (min > 0 && max / min >= 10) {
+  if (min != null && min > 0 && max / min >= 10) {
     return { parsed: null, refusal: 'truncated' };
   }
 
@@ -242,7 +244,7 @@ function parseSingleRange(
     const explicitCurrency = EXPLICIT_CURRENCY.test(text) || EXPLICIT_CURRENCY.test(context);
     const hasDecimal = entries.some((entry) => !Number.isInteger(entry.value));
     const hourlyFloor = Math.max(HOURLY_FLOOR, minHourlyForCurrency(currency));
-    const hourlyShaped = max <= HOURLY_CEILING && min >= hourlyFloor;
+    const hourlyShaped = max <= HOURLY_CEILING && (min ?? max) >= hourlyFloor;
     const allowed =
       explicitCurrency && hasDecimal ? hourlyShaped : options.inferHourly === true && hourlyShaped;
     if (!allowed) return { parsed: null, refusal: 'unstated_period' };
@@ -255,7 +257,7 @@ function parseSingleRange(
         period: 'hour',
         periodGuessed: false,
         periodInferred: true,
-        annualMin: Math.round(min * PERIOD_TO_ANNUAL.hour),
+        annualMin: min == null ? null : Math.round(min * PERIOD_TO_ANNUAL.hour),
         annualMax: Math.round(max * PERIOD_TO_ANNUAL.hour),
       },
       refusal: null,
@@ -263,11 +265,11 @@ function parseSingleRange(
   }
 
   // Guard truncated / sub-legal hourly rates ("0.70 to $28.00 per hour", "$3.95/hr").
-  if (period === 'hour' && min < minHourlyForCurrency(currency)) {
+  if (period === 'hour' && (min ?? max) < minHourlyForCurrency(currency)) {
     return { parsed: null, refusal: 'out_of_range' };
   }
 
-  const annualMin = Math.round(min * PERIOD_TO_ANNUAL[assumed]);
+  const annualMin = min == null ? null : Math.round(min * PERIOD_TO_ANNUAL[assumed]);
   const annualMax = Math.round(max * PERIOD_TO_ANNUAL[assumed]);
   if (annualMax > maxAnnual) return { parsed: null, refusal: 'out_of_range' };
 

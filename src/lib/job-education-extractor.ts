@@ -65,7 +65,7 @@ const RANK_TO_DEGREE: Record<number, CanonicalEducationLevel> = {
 };
 
 const NO_DEGREE_REQUIRED_RE =
-  /\b(?:no\s+(?:college\s+|university\s+|formal\s+|academic\s+)?degree\s+(?:is\s+)?(?:required|necessary|needed)|degree\s+(?:is\s+)?not\s+required|without\s+a\s+(?:college\s+|university\s+)?degree)\b|(?:学历不限|學歷不限|學歷不拘|不限学历|不限學歷|学歴不問|학력\s*무관)/i;
+  /\b(?:no\s+(?:college\s+|university\s+|formal\s+|academic\s+)?degree\s+(?:is\s+)?(?:required|necessary|needed)|degree\s+(?:is\s+)?not\s+required|without\s+a\s+(?:college\s+|university\s+)?degree(?!\s*,?\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:additional\s+|more\s+)?years?))\b|(?:学历不限|學歷不限|學歷不拘|不限学历|不限學歷|学歴不問|학력\s*무관)/i;
 
 // Sentences describing tuition perks, working alongside PhDs, teaching students, or university catalogs.
 const NON_CANDIDATE_CONTEXT_RE =
@@ -180,7 +180,7 @@ const EXPLICIT_REQUIRED_CUE_RE =
   /\b(?:required|must\s+(?:have|hold|possess|be)|minimum\s+(?:of\s+)?(?:a|an|high\s+school|h\.?s\.?|associate|bachelor|master|ph\.?d)|essential|mandatory)\b|(?:必须|必須|必备|必備|要求(?:具有|具备|拥有)|必須要件|필수)/i;
 
 const PROSE_CANDIDATE_QUALIFICATION_CUE_RE =
-  /\b(?:must\s+(?:have|hold|possess|be\s+pursuing|be\s+enrolled)|candidates?\s+(?:must|should|will\s+have)|you\s+(?:have|bring|hold|possess|are\s+pursuing|are\s+completing)|requires?\s+(?:a|an)|required\s*:|qualifications?\s*:|education(?:\s*&\s*experience|\s+requirements?)?\s*:|minimum\s+of\s+(?:a|an)|hold(?:s|ing)?\s+(?:a|an)\s+(?:bachelor|master|ph\.?d|doctoral|university|college|associate|high\s+school)|(?:currently\s+)?(?:pursuing|completing|enrolled\s+in)\s+(?:a|an|high\s+school)|degree\s+(?:is\s+)?(?:required|preferred)|(?:bachelor['’]?s?|master['’]?s?|associate['’]?s?|doctoral|undergraduate|graduate|university|college)\s+degree\b|high\s+school\s*(?:diploma|degree|\/\s*g\.?e\.?d\.?|or\s+g\.?e\.?d\.?)|h\.?s\.?\s+diploma\b|general\s+education(?:al)?\s+(?:degree|development|diploma))\b|(?:学历|學歷|学位|學位|科系|相关专业|相關專業|相關科系|応募資格|必須要件|歓迎要件|자격요건|지원자격|abgeschlossenes\s+(?:studium|hochschul)|dipl[ôo]m[ée]\s+d)/i;
+  /\b(?:must\s+(?:have|hold|possess|be\s+pursuing|be\s+enrolled)|candidates?\s+(?:must|should|will\s+have)|you\s+(?:have|bring|hold|possess|are\s+pursuing|are\s+completing)|requires?\s+(?:a|an)|required\s*:|qualifications?\s*:|education(?:\s*&\s*experience|\s+requirements?)?\s*:|minimum\s+of\s+(?:a|an)|hold(?:s|ing)?\s+(?:a|an)\s+(?:bachelor|master|ph\.?d|doctoral|university|college|associate|high\s+school)|(?:currently\s+)?(?:pursuing|completing|enrolled\s+in)\s+(?:a|an|high\s+school)|degree\s+(?:is\s+)?(?:required|preferred)|(?:bachelor['’]?s?|master['’]?s?|associate['’]?s?|doctoral|undergraduate|graduate|university|college)\s+degree\b|high\s+school\s*(?:diploma|degree|\/\s*g\.?e\.?d\.?|or\s+g\.?e\.?d\.?)|h\.?s\.?\s+diploma\b|general\s+education(?:al)?\s+(?:degree|development|diploma)|(?:bs|ba|b\.s\.|b\.a\.)\s*\/\s*(?:ba|bs|ms|ma|b\.s\.|b\.a\.|m\.s\.|m\.a\.)\b|(?:formation\s+|niveau\s+)?bac\s*\+\s*[2345]\b)\b|(?:学历|學歷|学位|學位|科系|相关专业|相關專業|相關科系|応募資格|必須要件|歓迎要件|자격요건|지원자격|abgeschlossenes\s+(?:studium|hochschul)|dipl[ôo]m[ée]\s+d)/i;
 
 interface ClauseAnalysis {
   intent: 'required' | 'preferred';

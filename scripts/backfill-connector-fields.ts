@@ -2,6 +2,8 @@ import { config as loadDotenv } from 'dotenv';
 import { getCompanySourceProfile, fetchConnectorBoard } from '@/lib/job-connectors';
 import { isTrustedJobFieldSource } from '@/lib/job-field-provenance';
 import { normalizeFeedItem } from '@/lib/jobs-feed';
+import { parseSalaryRange } from '@/lib/salary-parse';
+import { inferCountryCodeFromLocation } from '@/lib/salary-currency';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import type { JobSyncRecord } from '@/lib/job-sync';
 import { recordJobSyncRunProgress } from '@/lib/job-sync-dashboard';
@@ -119,10 +121,25 @@ function applyField(patch: Record<string, unknown>, official: JobSyncRecord, fie
       patch.experience_max_years = official.experience_max_years;
       patch.experience_text = official.experience_text;
       break;
-    case 'salary':
+    case 'salary': {
       patch.salary_range = official.salary_range;
       patch.salary_source = sourceFor(official, field);
+      const parsedSal = parseSalaryRange(official.salary_range, {
+        inferHourly: true,
+        countryCode: inferCountryCodeFromLocation(official.region),
+      });
+      if (parsedSal) {
+        patch.salary_min = parsedSal.min;
+        patch.salary_max = parsedSal.max;
+        patch.salary_currency = parsedSal.currency;
+        patch.salary_period = parsedSal.period;
+        patch.salary_annual_min = parsedSal.annualMin;
+        patch.salary_annual_max = parsedSal.annualMax;
+        patch.salary_period_guessed = parsedSal.periodGuessed;
+        patch.salary_period_inferred = parsedSal.periodInferred;
+      }
       break;
+    }
     case 'deadline':
       patch.valid_through = official.valid_through;
       patch.deadline_source = sourceFor(official, field);

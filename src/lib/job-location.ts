@@ -404,6 +404,21 @@ export function cleanJobLocation(value: string | null | undefined): string {
   return out.join('; ');
 }
 
+const SINGLE_ADDR_LEADING_ISO2_RE = /^(?:US|CA|GB|UK|DE|FR|NL|ES|IT|SE|PL|IE|CH|AT|BE|NO|DK|FI|PT|CZ|HU|RO|AU|NZ|JP|KR|SG|HK|TW)$/i;
+const SINGLE_ADDR_FULL_COUNTRY_RE =
+  /^(?:united\s+states(?:\s+of\s+america)?|usa|canada|united\s+kingdom|england|scotland|wales|germany|deutschland|france|netherlands|spain|italy|sweden|poland|ireland|switzerland|austria|belgium|norway|denmark|finland|portugal|czech\s+republic|czechia|hungary|romania|australia|new\s+zealand|japan|south\s+korea|singapore|hong\s+kong|taiwan|china|india|mexico|brazil)$/i;
+
+function looksLikeSingleHierarchicalAddress(segments: string[]): boolean {
+  if (segments.length !== 4) return false;
+  // Pattern 1: "JP, 13, Tokyo, Japan" or "US, FL, Temple Terrace, United States"
+  if (SINGLE_ADDR_LEADING_ISO2_RE.test(segments[0])) return true;
+  // Pattern 2: "Toronto, ON, CA, Canada" or "123 Main St, Austin, TX, United States"
+  if (SINGLE_ADDR_FULL_COUNTRY_RE.test(segments[3])) return true;
+  // Pattern 3: "City, NumericPrefecture/Postal, City, Country"
+  if (/^\d{1,6}$/.test(segments[1])) return true;
+  return false;
+}
+
 /**
  * Split multi-site job locations ("Seattle, WA; Bellevue, WA" or paired comma lists),
  * cleaning each item so card lists never keep "Melbourne, Melbourne" or "未注明".
@@ -415,7 +430,7 @@ export function parseJobLocations(raw: string | null | undefined): string[] {
   let parts = text.split(MULTI_SITE_SPLIT_RE).map((part) => part.trim()).filter(Boolean);
   if (parts.length === 1 && !parts[0].includes('~') && !WORKDAY_CODED_PREFIX_RE.test(parts[0].split(',')[0].trim()) && (text.match(/,/g)?.length ?? 0) >= 3) {
     const segments = text.split(',').map((part) => part.trim()).filter(Boolean);
-    if (segments.length % 2 === 0) {
+    if (segments.length % 2 === 0 && !looksLikeSingleHierarchicalAddress(segments)) {
       const paired: string[] = [];
       for (let index = 0; index < segments.length; index += 2) {
         paired.push(`${segments[index]}, ${segments[index + 1]}`);
