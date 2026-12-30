@@ -32,6 +32,9 @@ export const MANAGED_PARAMS = [
   'q',
   'search',
   'function',
+  'domain',
+  'track',
+  'skill',
   'kind',
   'job_type',
   'mode',
@@ -52,6 +55,9 @@ export const MANAGED_PARAMS = [
 export type BrowseState = {
   q: string;
   functions: string[];
+  domains?: string[];
+  tracks?: string[];
+  skills?: string[];
   kinds: string[];
   modes: string[];
   bands: string[];
@@ -99,6 +105,9 @@ export function readBrowseState(input: QueryInput): BrowseState {
   return {
     q: filters.q,
     functions: filters.functions,
+    ...(filters.domains.length ? { domains: filters.domains } : {}),
+    ...(filters.tracks.length ? { tracks: filters.tracks } : {}),
+    ...(filters.skills.length ? { skills: filters.skills } : {}),
     kinds: filters.kinds,
     modes: filters.modes,
     bands: filters.bands,
@@ -122,6 +131,9 @@ export function browseStateToFilters(state: BrowseStateInput, base: JobFilters =
     ...base,
     q: state.q.trim(),
     functions: state.functions as JobFilters['functions'],
+    domains: (state.domains ?? base.domains) as JobFilters['domains'],
+    tracks: (state.tracks ?? base.tracks) as JobFilters['tracks'],
+    skills: state.skills ?? base.skills,
     kinds: state.kinds as EmploymentKind[],
     modes: (state.modes ?? base.modes) as WorkplaceMode[],
     bands: (state.bands ?? base.bands) as ExperienceBand[],

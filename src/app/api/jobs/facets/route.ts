@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseClient } from '@/storage/database/supabase-client';
 import { requireJobAccess } from '@/lib/job-access';
 import { enforceGuestJobRateLimit, isGuestJobBrowseEnabled } from '@/lib/guest-job-access';
-import { BAND_VALUES, FUNCTION_VALUES, KIND_VALUES, MODE_VALUES, SPONSOR_VALUES } from '@/lib/job-filter-params';
+import { BAND_VALUES, DOMAIN_VALUES, FUNCTION_VALUES, KIND_VALUES, MODE_VALUES, SPONSOR_VALUES, TRACK_VALUES } from '@/lib/job-filter-params';
 import { DIRECTION_CODES } from '@/lib/job-direction';
 
 export const dynamic = 'force-dynamic';
@@ -41,6 +41,8 @@ const ORDER: Record<string, readonly string[]> = {
   sponsorship: SPONSOR_VALUES,
   job_function: FUNCTION_VALUES,
   direction_code: DIRECTION_CODES,
+  specialty_domain: DOMAIN_VALUES,
+  specialty_track: TRACK_VALUES,
 };
 
 function sortValues(dimension: string, rows: FacetRow[]): FacetDimension[] {

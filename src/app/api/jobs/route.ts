@@ -39,6 +39,10 @@ import {
   normalizeDirectionCode,
   type DirectionCode,
 } from '@/lib/job-direction';
+import {
+  expandDomainsToTracks,
+  type SpecialtyTrack,
+} from '@/lib/job-specialty';
 import { MAX_STATE_FILTERS, inspectStateFilters } from '@/lib/job-state-filter';
 import { jobListingReadTable, jobReadTable } from '@/lib/job-read-source';
 import { jobWriteTable } from '@/lib/job-write-source';
@@ -140,6 +144,7 @@ let cityColumnRetryAt = 0;
 let qualityTierRetryAt = 0;
 let effectivePostedRetryAt = 0;
 let facetArraysRetryAt = 0;
+let specialtyColumnsRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
@@ -326,6 +331,8 @@ type ListingSort = 'relevance' | 'new' | 'latest' | 'posted' | 'salary';
 const LISTING_SORTS = new Set<ListingSort>(['relevance', 'new', 'latest', 'posted', 'salary']);
 const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
   function: 'INVALID_FUNCTION',
+  domain: 'INVALID_DOMAIN',
+  track: 'INVALID_TRACK',
   kind: 'INVALID_KIND',
   job_type: 'INVALID_KIND',
   mode: 'INVALID_MODE',
@@ -596,14 +603,18 @@ type ListingQueryOptions = {
   qualityTier: boolean;
   effectivePosted: boolean;
   facetArrays: boolean;
+  specialtyColumns: boolean;
   broadSearchFallback?: boolean;
   excludeCompanies?: string[];
   rangeEndOverride?: number;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | 'facetArrays' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | 'facetArrays' | 'specialty' | null {
   const code = error.code || '';
   const message = error.message || '';
+  if ((code === '42703' || code === 'PGRST204') && /\b(specialty_tags|specialty_domain)\b/i.test(message)) {
+    return 'specialty';
+  }
   if ((code === '42703' || code === 'PGRST204') && /\b(skill_tags|perk_tags|language_tags|cohort_tags)\b/i.test(message)) {
     return 'facetArrays';
   }
@@ -764,6 +775,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       : canonicalDirectionEnabled
         ? resolveDirectionCodes(directions)
         : [];
+    const effectiveSpecialtyTracks: SpecialtyTrack[] = expandDomainsToTracks(
+      canonical.domains,
+      canonical.tracks,
+    );
+    const hasSpecialtyFilters = effectiveSpecialtyTracks.length > 0;
     const hasFacetArrayFilters = canonical.skills.length > 0
       || canonical.perks.length > 0
       || canonical.languages.length > 0
@@ -771,6 +787,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     const wantsCanonical = canonicalKinds.length > 0
       || directionCodesForFilter.length > 0
       || canonical.functions.length > 0
+      || hasSpecialtyFilters
       || canonical.modes.length > 0
       || canonical.bands.length > 0
       || canonical.hasSalary
@@ -848,7 +865,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || sponsors.includes('perm')
       || sponsors.includes('cap_exempt')
       || sponsors.includes('everify');
-    const wideFacetArrayScan = facetArrayFiltersEnabled && hasFacetArrayFilters;
+    const wideFacetArrayScan = (facetArrayFiltersEnabled && hasFacetArrayFilters) || hasSpecialtyFilters;
     const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan && !wideFacetArrayScan;
 
     // Keep the public listing usable while a deployment is applying the target
@@ -1004,6 +1021,28 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       // for country+kind versus 312 ms for the old ILIKE form.
       if (useCanonical) {
         if (canonical.functions.length > 0) query = query.in('job_function', canonical.functions);
+        if (hasSpecialtyFilters) {
+          if (options.specialtyColumns) {
+            query = query.overlaps('specialty_tags', effectiveSpecialtyTracks);
+          } else {
+            // Rolling-deploy fallback before migration 0218 lands: map requested
+            // specialty tracks to their closest legacy job_function values so
+            // queries never fail with 500 or silently return the entire catalog.
+            const fallbackFns = new Set<string>();
+            for (const track of effectiveSpecialtyTracks) {
+              if (track.startsWith('cs_data_') || track === 'cs_ai_ml') fallbackFns.add('data');
+              else if (track === 'cs_pm_design') fallbackFns.add('product_design');
+              else if (track.startsWith('cs_')) fallbackFns.add('engineering');
+              else if (track.startsWith('fin_')) fallbackFns.add('finance');
+              else if (track === 'other_marketing') fallbackFns.add('marketing');
+              else if (track === 'other_sales') fallbackFns.add('sales');
+              else if (track === 'other_legal') fallbackFns.add('legal');
+              else if (track === 'other_hr') fallbackFns.add('hr');
+              else fallbackFns.add('operations');
+            }
+            if (fallbackFns.size > 0) query = query.in('job_function', [...fallbackFns]);
+          }
+        }
         if (canonicalKinds.length > 0) query = query.in('employment_kind', canonicalKinds);
         if (canonical.modes.length > 0) query = query.in('workplace_mode', canonical.modes);
         if (canonical.bands.length > 0) query = query.in('experience_band', canonical.bands);
@@ -1123,6 +1162,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       qualityTier: qualityRankingEnabled() && Date.now() >= qualityTierRetryAt,
       effectivePosted: Date.now() >= effectivePostedRetryAt,
       facetArrays: facetArrayFiltersEnabled && Date.now() >= facetArraysRetryAt,
+      specialtyColumns: Date.now() >= specialtyColumnsRetryAt,
     };
     let result = await buildQuery(options);
 
@@ -1141,6 +1181,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         continue;
       }
       const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+      if (missing === 'specialty' && options.specialtyColumns) {
+        specialtyColumnsRetryAt = retryAt;
+        options.specialtyColumns = false;
+        result = await buildQuery(options);
+        continue;
+      }
       if (missing === 'facetArrays' && options.facetArrays) {
         facetArraysRetryAt = retryAt;
         options.facetArrays = false;
@@ -1211,6 +1257,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       if (options.qualityTier) qualityTierRetryAt = 0;
       if (options.effectivePosted) effectivePostedRetryAt = 0;
       if (options.facetArrays && hasFacetArrayFilters) facetArraysRetryAt = 0;
+      if (options.specialtyColumns && hasSpecialtyFilters) specialtyColumnsRetryAt = 0;
     }
 
     // If the canonical view is missing (rollback / rolling deploy), `sort=salary`

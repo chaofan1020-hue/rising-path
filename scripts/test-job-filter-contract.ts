@@ -206,7 +206,32 @@ assert.match(routeSource, /query = query\.is\('country_code', null\)/);
 assert.match(routeSource, /INVALID_MODE/);
 assert.match(routeSource, /INVALID_BAND/);
 assert.match(routeSource, /INVALID_FUNCTION/);
+assert.match(routeSource, /INVALID_DOMAIN/);
+assert.match(routeSource, /INVALID_TRACK/);
 assert.match(routeSource, /INVALID_COUNTRY/);
+assert.match(routeSource, /query = query\.overlaps\('specialty_tags', effectiveSpecialtyTracks\)/);
+
+// S9 specialty domain + track filter contract & cache key isolation
+const specOk = inspectJobFilterParams(new URLSearchParams('domain=Tech&track=cs_backend,fin_ibd_cm&skill=Python,go'));
+assert.deepEqual(specOk.invalid, []);
+assert.deepEqual(specOk.filters.domains, ['tech']);
+assert.deepEqual(specOk.filters.tracks, ['cs_backend', 'fin_ibd_cm']);
+assert.deepEqual(specOk.filters.skills, ['python', 'go']);
+const specDescs = toFilterDescriptors(specOk.filters);
+assert.ok(specDescs.some((d) => d.op === 'overlaps' && d.column === 'specialty_tags' && d.values.includes('fin_ibd_cm') && d.values.includes('cs_swe')));
+assert.ok(specDescs.some((d) => d.op === 'overlaps' && d.column === 'skill_tags' && d.values.includes('python')));
+const specBadDomain = inspectJobFilterParams(new URLSearchParams('domain=alchemy'));
+assert.equal(specBadDomain.invalid[0]?.param, 'domain');
+const specBadTrack = inspectJobFilterParams(new URLSearchParams('track=cs_nonexistent'));
+assert.equal(specBadTrack.invalid[0]?.param, 'track');
+assert.notEqual(
+  buildJobsListCacheKey(new URLSearchParams('track=cs_backend')),
+  buildJobsListCacheKey(new URLSearchParams('track=fin_ibd_cm')),
+);
+assert.equal(
+  buildJobsListCacheKey(new URLSearchParams('track=fin_ibd_cm,cs_backend&domain=finance,tech')),
+  buildJobsListCacheKey(new URLSearchParams('track=cs_backend,fin_ibd_cm&domain=tech,finance')),
+);
 // Subdivision filter: parser wired in, ILIKE clauses OR-ed, country narrowing
 // only when the request did not pick a country itself.
 assert.match(routeSource, /inspectStateFilters\(searchParams\)/);

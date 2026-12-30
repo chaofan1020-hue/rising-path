@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import {
+  classifyJobSpecialty,
+  expandDomainsToTracks,
+  extractTitleParts,
+  FINANCE_SPECIALTY_TRACKS,
+  OTHER_SPECIALTY_TRACKS,
+  SPECIALTY_TRACK_VALUES,
+  TECH_SPECIALTY_TRACKS,
+  TRACK_POPULAR_SKILLS,
+} from '../src/lib/job-specialty';
+
+let passed = 0;
+function check(name: string, fn: () => void) {
+  fn();
+  passed += 1;
+}
+
+// 1. Catalog completeness
+check('catalog has 14 tech + 9 finance + 6 other = 29 tracks', () => {
+  assert.equal(TECH_SPECIALTY_TRACKS.length, 14);
+  assert.equal(FINANCE_SPECIALTY_TRACKS.length, 9);
+  assert.equal(OTHER_SPECIALTY_TRACKS.length, 6);
+  assert.equal(SPECIALTY_TRACK_VALUES.length, 29);
+  for (const track of SPECIALTY_TRACK_VALUES) {
+    assert.ok(TRACK_POPULAR_SKILLS[track]?.length >= 4, `popular skills missing for ${track}`);
+  }
+});
+
+// 2. Title splitter unwraps rank/cohort prefixes and isolates department suffixes
+check('extractTitleParts handles rank/cohort prefixes & department suffixes', () => {
+  assert.equal(extractTitleParts('Vice President; Software Engineer').coreTitle, 'Software Engineer');
+  assert.equal(extractTitleParts('VP – Markets Trading (Securitized Products)').coreTitle, 'Markets Trading (Securitized Products)');
+  assert.equal(extractTitleParts('Stage 2027 - Data Scientist F/H').coreTitle, 'Data Scientist F/H');
+  assert.equal(
+    extractTitleParts('Management Accounting Analyst - AI & Data Division General Management Office (AIGMO)').coreTitle,
+    'Management Accounting Analyst',
+  );
+  assert.equal(
+    extractTitleParts('2028 Global Investment Banking Summer Analyst Program – Calgary').coreTitle,
+    '2028 Global Investment Banking Summer Analyst Program',
+  );
+  assert.equal(extractTitleParts('Associate: Global Research, Commodity Analyst').coreTitle, 'Global Research, Commodity Analyst');
+});
+
+// 3. Real-world production NOISE rejections (must NOT enter Tech or Finance!)
+const NO_TECH_OR_FINANCE_CASES: Array<[string, string[]]> = [
+  ['Senior Engineer- STP', []],
+  ['M&E Engineer', []],
+  ['Lead Customer Quality Engineer', []],
+  ['Director Analyst - Semiconductor Foundry and Advanced Packaging', []],
+  ['Senior CAD Drafter – Lunar Permanence', []],
+  ['Structural Analyst III', []],
+  ['Fluid System Engineer II', []],
+  ['Engineer – Fluid Systems II', []],
+  ['Testing and Commissioning Engineer Intern', []],
+  ['Field Service Engineer Apprentice', []],
+  ['GTO Manufacturing Engineering Co-op, Summer 2027', []],
+  ['Process Engineering Intern', []],
+  ['Associate, Application Support', []],
+  ['Workday Associate Analyst, Data Integrity', []],
+  ['Banking Center Manager, Middletown, RI', []],
+  ['Financial Center Manager- San Fernando Valley East area', []],
+  ['Business Banking Sales Leader', []],
+  ['Property Claims Adjuster - Final Mile Home Delivery', []],
+  ['Regional Brokerage Consultant', []],
+  ['Personal Banking Associate, Summer 2027 (Co-op/Internship)', []],
+  ['Senior Clinical Research Associate', []],
+  ['Postdoctoral Fellow - Robotics Institute', []],
+  ['Call Center Training Specialist II - Tolling Operations', []],
+  ['Training Specialist, Last Mile - Training Team', []],
+  ['Deposit Product Management - AVP', []],
+  ['Associate Global Product Manager, Photon-Counting CT (PCCT)', []],
+  ['Director; Sr Securities/ Product Slsprsn', []],
+  // Additional real-world leaks caught in 40k live purity audit
+  ['Principal Design Engineer- Signal/ Power Integrity', []],
+  ['Technician, Frontend Process Engineering', []],
+  ['Principal Data Center Design Engineer', []],
+  ['Unilever Engineering Manager (d/f/m)', []],
+  ['Manager, Regional Security Operations', []],
+  ['Security Operations Specialist, DCS', []],
+  ['Consultant, Private Equity Administration', []],
+  ['Managing Director, Strategic Asset Management', []],
+  ['Customer Portfolio Manager', []],
+  ['Singapore Manager, Workforce and Portfolio Management', []],
+  ['Treasures ARM, Consumer Banking Group & Wealth Management', []],
+  ['Integrated Risk Management FS - ServiceNow', []],
+];
+
+for (const [title, expected] of NO_TECH_OR_FINANCE_CASES) {
+  check(`rejects noise from tech/finance: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.deepEqual(res.tracks, expected, `Expected ${JSON.stringify(expected)} for "${title}", got ${JSON.stringify(res.tracks)}`);
+  });
+}
+
+// 4. Department-leak isolation (must classify by core role, NOT department suffix)
+const DEPT_ISOLATION_CASES: Array<[string, string[]]> = [
+  ['Product Solution Architect – Quote to Cash (Salesforce CPQ & CLM)', ['other_sales']],
+  ['Physical AI Technical Marketing Engineering Intern', ['other_marketing']],
+  ['Management Accounting Analyst - AI & Data Division General Management Office (AIGMO)', ['fin_acct_audit_tax']],
+  ['Customer Success Manager - Store AI Solution Section, Incubation Office (INCO)', ['other_sales']],
+  ['VP, Colleague Engagement & Programs', ['other_hr']],
+  ['Legal Engineer- Corporate Legal', ['other_legal']],
+  ['UX Researcher', ['cs_pm_design']],
+  ['Senior AI Product Manager, MarTech', ['cs_pm_design']],
+  ['Auditor/a Jr Ciberseguridad', ['cs_security']],
+  ['Financial Crimes Reporting & Intelligence Analyst', ['fin_risk_actuary']],
+  ['Lead Software Engineer -.NET/React (Capital Markets | Counterparty Credit Risk)', ['cs_fullstack']],
+  ['Asset & Wealth Management, Wealth Management Operations – Trade Management and Settlement, Analyst', ['other_operations']],
+  ['Quantitative Research Intern', ['fin_quant']],
+  ['Sr. Technical Program Manager, M&A Security', ['cs_pm_design']],
+  ['M&A Accounting and Integration Manager', ['fin_acct_audit_tax']],
+  ['Senior Global M&A Tax Manager', ['fin_acct_audit_tax']],
+  ['Senior AI Engineering Lead , Asset Wealth Management Private Bank - Vice President', ['cs_ai_ml']],
+  ['Technology Internal Audit Lead (Global Technology Audit)', ['cs_security']],
+  ['TPU RTL Design Engineer', ['cs_embedded_chip']],
+];
+
+for (const [title, expected] of DEPT_ISOLATION_CASES) {
+  check(`department isolation: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res)}`);
+  });
+}
+
+// 5. All 14 Tech & CS sub-tracks positive coverage
+const TECH_POSITIVES: Array<[string, string[]]> = [
+  ['Vice President; Software Engineer', ['cs_swe']],
+  ['Software Development Engineer', ['cs_swe']],
+  ['Backend Software Engineer (SRE) Intern (Technical Infrastructure)', ['cs_backend', 'cs_infra_cloud']],
+  ['Senior Java Software Engineer', ['cs_backend']],
+  ['Frontend Engineer (React / TypeScript)', ['cs_frontend']],
+  ['Full-Stack Software Engineer', ['cs_fullstack']],
+  ['Senior iOS Engineer', ['cs_mobile']],
+  ['Android Mobile Developer', ['cs_mobile']],
+  ['Enterprise Software Test Development Engineer (RDSS Intern)', ['cs_qa_sdet']],
+  ['Software Development Engineer in Test, Evisort AI', ['cs_qa_sdet']],
+  ['Member of Technical Staff (AI Software Engineer, Agent Engine)', ['cs_swe', 'cs_ai_ml']],
+  ['Machine Learning Engineer - LLM Post-Training', ['cs_ai_ml']],
+  ['Student Researcher - (Seed Model - AI Foundation Model Infrastructure)', ['cs_ai_ml']],
+  ['Stage - 6 mois - Data Scientist F/H', ['cs_data_science']],
+  ['Senior Specialist, Data Science (AI/ML Spatial Omics), Quantitative Biosciences', ['cs_data_science']],
+  ['Data Engineer – Streaming & Data Integration', ['cs_data_eng']],
+  ['Analytics Engineer (dbt / Snowflake)', ['cs_data_eng']],
+  ['Senior Data Analyst', ['cs_data_analyst']],
+  ['Business Intelligence Analyst', ['cs_data_analyst']],
+  ['Site Reliability Engineer (Kubernetes)', ['cs_infra_cloud']],
+  ['Cloud Security Engineer', ['cs_security']],
+  ['CryoCMOS Analog IC Designer, Quantum', ['cs_embedded_chip']],
+  ['Quantum CryoCMOS Device Modeling Engineer', ['cs_embedded_chip']],
+  ['Embedded Firmware Engineer', ['cs_embedded_chip']],
+  ['Senior Product Manager', ['cs_pm_design']],
+  ['UX Designer (1 Year Fixed Term)', ['cs_pm_design']],
+  ['Technical Program Manager, Core Infra', ['cs_pm_design']],
+];
+
+for (const [title, expected] of TECH_POSITIVES) {
+  check(`tech positive: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.equal(res.domain, 'tech', `Expected tech domain for "${title}"`);
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res.tracks)}`);
+  });
+}
+
+// 6. All 9 Finance sub-tracks positive coverage & genuine cross-specialty bridges
+const FINANCE_POSITIVES: Array<[string, string[]]> = [
+  ['2028 Global Investment Banking Summer Analyst Program – Calgary', ['fin_ibd_cm']],
+  ['Investment Banking Division - Vice President, Media & Communications', ['fin_ibd_cm']],
+  ['Private Equity Associate', ['fin_pe_vc']],
+  ['Corporate Development Manager - M&A Strategy', ['fin_pe_vc']],
+  ['Associate - Quant', ['fin_quant']],
+  ['Rates Vol Desk Quantitative Analyst', ['fin_quant']],
+  ['VP – Markets Trading (Securitized Products / Residential Finance)', ['fin_st_trading']],
+  ['Exotic Rates Trader', ['fin_st_trading']],
+  ['Equity Research Analyst/ Associate - Medical Technology & Devices', ['fin_am_research']],
+  ['Associate: Global Research, Commodity Analyst', ['fin_am_research']],
+  ['Senior Vice President, Portfolio Management', ['fin_am_research']],
+  ['Manager, FP&A', ['fin_corp_fpa']],
+  ['Finance Intern', ['fin_corp_fpa']],
+  ['Operational Risk Manager (AVP)', ['fin_risk_actuary']],
+  ['AML Operations Control Analyst-KYC', ['fin_risk_actuary']],
+  ['Global Corporate Banking Intern', ['fin_corp_banking']],
+  ['Japan Tax Project Intern (Country Tax BP - Global) - 2027 Start', ['fin_acct_audit_tax']],
+  ['Stage 2027 - Qualité : Audit interne (h/f)', ['fin_acct_audit_tax']],
+  ['Senior Technical Accountant', ['fin_acct_audit_tax']],
+];
+
+for (const [title, expected] of FINANCE_POSITIVES) {
+  check(`finance positive: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.equal(res.domain, 'finance', `Expected finance domain for "${title}"`);
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res.tracks)}`);
+  });
+}
+
+// 7. Cross-domain Quant Developer bridge hits both Tech & Finance
+check('cross-domain quant dev hits both cs_backend and fin_quant', () => {
+  const r1 = classifyJobSpecialty({ title: 'Senior C++ Software Engineer – Real Time Trading' });
+  assert.deepEqual(r1.tracks, ['cs_backend', 'fin_quant']);
+
+  const r2 = classifyJobSpecialty({ title: 'Front Office Fixed Income Quantitative Developer' });
+  assert.ok(r2.tracks.includes('fin_quant'));
+  assert.equal(r2.domain, 'finance');
+});
+
+// 8. Collapsed other business tracks (6)
+const OTHER_POSITIVES: Array<[string, string[]]> = [
+  ['Management Consultant - Strategy & Operations', ['other_consulting']],
+  ['Product Marketing Manager', ['other_marketing']],
+  ['Enterprise Account Executive', ['other_sales']],
+  ['Supply Chain Manager', ['other_operations']],
+  ['Senior Corporate Counsel', ['other_legal']],
+  ['Technical Recruiter', ['other_hr']],
+];
+
+for (const [title, expected] of OTHER_POSITIVES) {
+  check(`other business positive: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.equal(res.domain, 'other', `Expected other domain for "${title}"`);
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res.tracks)}`);
+  });
+}
+
+// 9. Domain expansion helper
+check('expandDomainsToTracks expands domain cleanly without duplicates', () => {
+  const expanded = expandDomainsToTracks(['finance'], ['cs_backend', 'fin_ibd_cm']);
+  assert.equal(expanded.length, FINANCE_SPECIALTY_TRACKS.length + 1);
+  assert.ok(expanded.includes('cs_backend'));
+  assert.ok(expanded.includes('fin_ibd_cm'));
+  assert.ok(expanded.includes('fin_quant'));
+});
+
+console.log(`PASS: test-job-specialty (${passed} assertions)`);

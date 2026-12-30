@@ -61,6 +61,8 @@ const COMMA_LIST_KEYS = new Set([
   'continent',
   'kind',
   'function',
+  'domain',
+  'track',
   'mode',
   'band',
   'direction_code',

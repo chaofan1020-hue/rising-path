@@ -15,19 +15,27 @@
  */
 
 import { classifyJobFunction } from './job-function';
+import { classifyJobSpecialty } from './job-specialty';
 import { parseSalaryRange } from './salary-parse';
 import { inferCountryCodeFromLocation, normalizeCountryCode } from './salary-currency';
 
 export const DERIVE_FIELDS_FLAG = 'JOBS_DERIVE_FIELDS';
+export const DERIVE_SPECIALTY_FLAG = 'JOBS_DERIVE_SPECIALTY';
 
 export function deriveFieldsEnabled(env: Record<string, string | undefined> = process.env): boolean {
   const raw = (env[DERIVE_FIELDS_FLAG] ?? '').trim().toLowerCase();
   return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
 }
 
+export function deriveSpecialtyFieldsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = (env[DERIVE_SPECIALTY_FLAG] ?? '').trim().toLowerCase();
+  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
+}
+
 export interface DerivableJob {
   title?: string | null;
   department?: string | null;
+  company?: string | null;
   salary_range?: string | null;
   country_code?: string | null;
   region?: string | null;
@@ -37,6 +45,8 @@ export type DerivedJobFields = {
   job_function?: string;
   job_function_confidence?: string;
   job_function_reason?: string | null;
+  specialty_domain?: string | null;
+  specialty_tags?: string[];
   salary_min?: number | null;
   salary_max?: number | null;
   salary_currency?: string | null;
@@ -55,7 +65,7 @@ export type DerivedJobFields = {
  */
 export function deriveJobFields(
   job: DerivableJob,
-  options: { inferHourly?: boolean } = { inferHourly: true },
+  options: { inferHourly?: boolean; includeSpecialty?: boolean } = { inferHourly: true },
 ): DerivedJobFields {
   const out: DerivedJobFields = {};
 
@@ -63,6 +73,17 @@ export function deriveJobFields(
   out.job_function = classified.jobFunction;
   out.job_function_confidence = classified.confidence;
   out.job_function_reason = classified.reason;
+
+  const shouldDeriveSpecialty = options.includeSpecialty ?? deriveSpecialtyFieldsEnabled();
+  if (shouldDeriveSpecialty) {
+    const specialty = classifyJobSpecialty({
+      title: job.title ?? '',
+      department: job.department,
+      company: job.company,
+    });
+    out.specialty_domain = specialty.domain;
+    out.specialty_tags = specialty.tracks;
+  }
 
   const countryCode =
     normalizeCountryCode(job.country_code)

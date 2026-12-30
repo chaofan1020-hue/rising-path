@@ -23,8 +23,17 @@ import {
   normalizeEmploymentKind,
   type EmploymentKindCode,
 } from './job-employment-kind';
+import {
+  SPECIALTY_DOMAINS,
+  SPECIALTY_TRACK_VALUES,
+  expandDomainsToTracks,
+  type SpecialtyDomain,
+  type SpecialtyTrack,
+} from './job-specialty';
 
 export const KIND_VALUES = EMPLOYMENT_KIND_CODES;
+export const DOMAIN_VALUES = SPECIALTY_DOMAINS;
+export const TRACK_VALUES = SPECIALTY_TRACK_VALUES;
 export const MODE_VALUES = ['remote', 'hybrid', 'onsite', 'unknown'] as const;
 export const BAND_VALUES = ['0-1', '2', '3-4', '5-7', '8+', 'unknown'] as const;
 export const SPONSOR_VALUES = ['yes', 'no', 'unknown', 'supported', 'explicit', 'exclude_no', 'perm', 'cap_exempt', 'everify'] as const;
@@ -116,10 +125,13 @@ export type JobFunction = (typeof FUNCTION_VALUES)[number];
 export type JobPerkFilter = (typeof PERK_VALUES)[number];
 export type JobLanguageFilter = (typeof LANGUAGE_FILTER_VALUES)[number];
 export type JobCohortFilter = (typeof COHORT_FILTER_VALUES)[number];
+export type { SpecialtyDomain, SpecialtyTrack };
 
 export interface JobFilters {
   q: string;
   functions: JobFunction[];
+  domains: SpecialtyDomain[];
+  tracks: SpecialtyTrack[];
   kinds: EmploymentKind[];
   modes: WorkplaceMode[];
   bands: ExperienceBand[];
@@ -146,6 +158,8 @@ const MAX_MULTI = 20;
 export const EMPTY_JOB_FILTERS: JobFilters = {
   q: '',
   functions: [],
+  domains: [],
+  tracks: [],
   kinds: [],
   modes: [],
   bands: [],
@@ -261,6 +275,8 @@ function clampInt(value: string | undefined, fallback: number, min: number, max:
 
 export type FilterEnumParamName =
   | 'function'
+  | 'domain'
+  | 'track'
   | 'kind'
   | 'job_type'
   | 'mode'
@@ -304,6 +320,8 @@ function parseSalaryBound(raw: string | undefined): { value: number | null; inva
   return { value: parsed === 0 ? null : parsed, invalid: false };
 }
 const normalizeFunction = makeAllowListNormalizer(FUNCTION_VALUES);
+const normalizeDomain = makeAllowListNormalizer(DOMAIN_VALUES);
+const normalizeTrack = makeAllowListNormalizer(TRACK_VALUES);
 const normalizeMode = makeAllowListNormalizer(MODE_VALUES);
 const normalizeBand = makeAllowListNormalizer(BAND_VALUES);
 const normalizeContinent = makeAllowListNormalizer(CONTINENT_VALUES);
@@ -325,6 +343,16 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
   const functionsResult = pickNormalized(readAll(input, 'function'), normalizeFunction);
   if (functionsResult.invalid.length > 0) {
     invalid.push({ param: 'function', values: functionsResult.invalid, allowed: FUNCTION_VALUES });
+  }
+
+  const domainsResult = pickNormalized(readAll(input, 'domain'), normalizeDomain);
+  if (domainsResult.invalid.length > 0) {
+    invalid.push({ param: 'domain', values: domainsResult.invalid, allowed: DOMAIN_VALUES });
+  }
+
+  const tracksResult = pickNormalized(readAll(input, 'track'), normalizeTrack);
+  if (tracksResult.invalid.length > 0) {
+    invalid.push({ param: 'track', values: tracksResult.invalid, allowed: TRACK_VALUES });
   }
 
   // `kind` wins when both are present; `job_type` is kept as the legacy alias.
@@ -430,6 +458,8 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
     filters: {
       q,
       functions: functionsResult.accepted,
+      domains: domainsResult.accepted,
+      tracks: tracksResult.accepted,
       kinds: kindsResult.accepted,
       modes: modesResult.accepted,
       bands: bandsResult.accepted,
@@ -461,6 +491,8 @@ export function serializeJobFilters(filters: JobFilters): URLSearchParams {
   const params = new URLSearchParams();
   if (filters.q) params.set('q', filters.q);
   if (filters.functions.length) params.set('function', filters.functions.join(','));
+  if (filters.domains.length) params.set('domain', filters.domains.join(','));
+  if (filters.tracks.length) params.set('track', filters.tracks.join(','));
   if (filters.kinds.length) params.set('kind', filters.kinds.join(','));
   if (filters.modes.length) params.set('mode', filters.modes.join(','));
   if (filters.bands.length) params.set('band', filters.bands.join(','));
@@ -515,6 +547,8 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
   const out: FilterDescriptor[] = [];
   if (filters.q) out.push({ op: 'text', columns: ['title', 'company'], value: filters.q });
   if (filters.functions.length) out.push({ op: 'in', column: 'job_function', values: filters.functions });
+  const effectiveTracks = expandDomainsToTracks(filters.domains, filters.tracks);
+  if (effectiveTracks.length) out.push({ op: 'overlaps', column: 'specialty_tags', values: effectiveTracks });
   if (filters.kinds.length) out.push({ op: 'in', column: 'employment_kind', values: filters.kinds });
   if (filters.modes.length) out.push({ op: 'in', column: 'workplace_mode', values: filters.modes });
   if (filters.bands.length) out.push({ op: 'in', column: 'experience_band', values: filters.bands });
@@ -572,6 +606,8 @@ export function hasActiveFilters(filters: JobFilters): boolean {
   return Boolean(
     filters.q ||
       filters.functions.length ||
+      filters.domains.length ||
+      filters.tracks.length ||
       filters.kinds.length ||
       filters.modes.length ||
       filters.bands.length ||

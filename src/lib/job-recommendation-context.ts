@@ -14,6 +14,7 @@
 import { canonicalDirectionFilterEnabled } from '@/lib/job-direction';
 import type { EmploymentKind, ExperienceBand, JobFunction } from '@/lib/job-filter-params';
 import { classifyJobFunction } from '@/lib/job-function';
+import { classifyJobSpecialty, type SpecialtyTrack } from '@/lib/job-specialty';
 import { roleFamilyFromText, type RoleFamily } from '@/lib/ai-match-role-aliases';
 import { resolveRegionKey, type RegionKey } from '@/lib/region-dna';
 import type { CareerStage, ResumeProfile, UserSegmentation } from '@/lib/resume-types';
@@ -47,6 +48,8 @@ export interface RecommendationContextResponse {
   /** Canonical markets (`us`, `uk`, `sg`, `china`, ...) for downstream checks. */
   markets: string[];
   filters: RecommendationPrefillFilters;
+  /** High-precision S9 specialty tracks derived from resume target roles. */
+  specialtyTracks: SpecialtyTrack[];
   /** Retrieval directions used internally by R-2b v8_light (not auto-applied to UI filters). */
   retrievalDirections: string[];
   unmapped: UnmappedFilterDimension[];
@@ -195,6 +198,7 @@ export function buildRecommendationContext(
       processingStatus: null,
       markets: [],
       filters: emptyRecommendationPrefillFilters(),
+      specialtyTracks: [],
       retrievalDirections: [],
       unmapped: [],
     };
@@ -215,6 +219,7 @@ export function buildRecommendationContext(
       processingStatus,
       markets: [],
       filters: emptyRecommendationPrefillFilters(),
+      specialtyTracks: [],
       retrievalDirections: [],
       unmapped: [],
     };
@@ -265,13 +270,19 @@ export function buildRecommendationContext(
     });
   }
 
-  // 3. Function & internal retrievalDirections from targetRole / intention.roles
+  // 3. Function, S9 specialtyTracks & internal retrievalDirections from targetRole / intention.roles
   const rawRoles = collectRawRoles(profile, segmentation);
   const functions: JobFunction[] = [];
+  const specialtyTracks: SpecialtyTrack[] = [];
   const retrievalDirections: string[] = [];
   const unmappedRoles: string[] = [];
 
   for (const role of rawRoles) {
+    const spec = classifyJobSpecialty({ title: role });
+    for (const track of spec.tracks) {
+      if (!specialtyTracks.includes(track)) specialtyTracks.push(track);
+    }
+
     const family = roleFamilyFromText(role);
     let mappedFn: JobFunction | null = ROLE_FAMILY_TO_FUNCTION[family] ?? null;
     if (!mappedFn) {
@@ -336,6 +347,7 @@ export function buildRecommendationContext(
     processingStatus,
     markets,
     filters,
+    specialtyTracks,
     retrievalDirections,
     unmapped,
   };
