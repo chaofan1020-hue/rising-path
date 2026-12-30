@@ -7,6 +7,15 @@ import { TARGET_REGION_KEYWORDS, configuredRegionListingFilter, targetRegionPost
 import { recordAdminAuditEvent, recordAdminAuditFailure } from '@/lib/admin-audit';
 import { diversifyPageByCompany, qualityRankingEnabled } from '@/lib/company-quality-tier';
 import {
+  buildDiversityPoolKey,
+  DIVERSE_POOL_BLOCK_SIZE,
+  DIVERSE_POOL_MAX_OFFSET,
+  DIVERSE_POOL_UI_PAGE_SIZE,
+  findDominantCompaniesInBlock,
+  getDiversifiedPoolCached,
+  interleavePagesByCompany,
+} from '@/lib/job-page-diversity';
+import {
   type CrossLocationGroup,
   foldCrossLocationJobs,
 } from '@/lib/job-cross-location-fold';
@@ -617,6 +626,7 @@ type ListingQueryOptions = {
   specialtyColumns: boolean;
   broadSearchFallback?: boolean;
   excludeCompanies?: string[];
+  rangeStartOverride?: number;
   rangeEndOverride?: number;
 };
 
@@ -831,8 +841,11 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       && !search
       && !company
       && exactCompanies.length === 0
-      && offset === 0;
-    const qualityDiversityTarget = applyQualityDiversity ? Math.min(Math.max(pageLimit * 10, 200), 240) : 0;
+      && offset < DIVERSE_POOL_MAX_OFFSET;
+    const useSegmentedDiversityPool = applyQualityDiversity && summaryOnly;
+    const qualityDiversityTarget = applyQualityDiversity && !useSegmentedDiversityPool
+      ? Math.min(Math.max(pageLimit * 10, 200), 240)
+      : 0;
     const needsRelevanceWindow = Boolean(
       searchPlan
       && sort === 'relevance'
@@ -1160,7 +1173,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         query = query.in('direction', expandDirectionValues(directionCodesForFilter));
       }
 
-      const queryOffset = offset;
+      const queryOffset = options.rangeStartOverride ?? offset;
       return query.range(queryOffset, options.rangeEndOverride ?? rangeEnd);
     };
 
@@ -1178,160 +1191,87 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       facetArrays: facetArrayFiltersEnabled && Date.now() >= facetArraysRetryAt,
       specialtyColumns: Date.now() >= specialtyColumnsRetryAt,
     };
-    let result = await buildQuery(options);
+    const runQueryWithDowngrade = async (baseOptions: ListingQueryOptions) => {
+      const opts: ListingQueryOptions = { ...baseOptions };
+      let res = await buildQuery(opts);
+      let schemaCacheRetried = false;
+      for (let attempt = 0; attempt < 5 && res.error; attempt += 1) {
+        const missing = detectMissingStructure(res.error);
+        if (!missing) break;
+        const isSchemaCache = res.error.code === 'PGRST204' || res.error.code === 'PGRST205';
+        if (isSchemaCache && !schemaCacheRetried) {
+          schemaCacheRetried = true;
+          res = await buildQuery(opts);
+          continue;
+        }
+        const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+        if (missing === 'specialty' && opts.specialtyColumns) {
+          specialtyColumnsRetryAt = retryAt;
+          opts.specialtyColumns = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (missing === 'facetArrays' && opts.facetArrays) {
+          facetArraysRetryAt = retryAt;
+          opts.facetArrays = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (missing === 'effectivePosted' && opts.effectivePosted) {
+          effectivePostedRetryAt = retryAt;
+          opts.effectivePosted = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (missing === 'qualityTier' && opts.qualityTier) {
+          qualityTierRetryAt = retryAt;
+          opts.qualityTier = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (missing === 'city' && opts.city) {
+          cityColumnRetryAt = retryAt;
+          opts.city = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (opts.canonical) {
+          opts.canonical = false;
+          res = await buildQuery(opts);
+          continue;
+        }
+        if (missing === 'view' && opts.listingView) {
+          listingViewRetryAt = retryAt;
+          opts.listingView = false;
+        } else if (missing === 'region' && opts.regionIndex) {
+          regionListingRetryAt = retryAt;
+          opts.regionIndex = false;
+        } else if (missing === 'target' && opts.targetIndex) {
+          targetRegionRetryAt = retryAt;
+          opts.targetIndex = false;
+        } else if (missing === 'country' && opts.countryIndex) {
+          countryIndexRetryAt = retryAt;
+          opts.countryIndex = false;
+        } else {
+          break;
+        }
+        res = await buildQuery(opts);
+      }
+      if (!res.error) {
+        if (opts.listingView) listingViewRetryAt = 0;
+        if (opts.regionIndex && regionListingFilter) regionListingRetryAt = 0;
+        if (opts.targetIndex && targetScopeRequested) targetRegionRetryAt = 0;
+        if (opts.countryIndex && explicitGeo) countryIndexRetryAt = 0;
+        if (opts.city) cityColumnRetryAt = 0;
+        if (opts.qualityTier) qualityTierRetryAt = 0;
+        if (opts.effectivePosted) effectivePostedRetryAt = 0;
+        if (opts.facetArrays && hasFacetArrayFilters) facetArraysRetryAt = 0;
+        if (opts.specialtyColumns && hasSpecialtyFilters) specialtyColumnsRetryAt = 0;
+      }
+      return { res, opts };
+    };
 
-    // Downgrade one structure at a time when the matching migration has not
-    // landed yet, instead of failing the whole request. A schema-cache miss is
-    // retried against the same structure once, because PostgREST only needs a
-    // moment to reload after a migration's `notify pgrst`.
-    let schemaCacheRetried = false;
-    for (let attempt = 0; attempt < 5 && result.error; attempt += 1) {
-      const missing = detectMissingStructure(result.error);
-      if (!missing) break;
-      const isSchemaCache = result.error.code === 'PGRST204' || result.error.code === 'PGRST205';
-      if (isSchemaCache && !schemaCacheRetried) {
-        schemaCacheRetried = true;
-        result = await buildQuery(options);
-        continue;
-      }
-      const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
-      if (missing === 'specialty' && options.specialtyColumns) {
-        specialtyColumnsRetryAt = retryAt;
-        options.specialtyColumns = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      if (missing === 'facetArrays' && options.facetArrays) {
-        facetArraysRetryAt = retryAt;
-        options.facetArrays = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      if (missing === 'effectivePosted' && options.effectivePosted) {
-        effectivePostedRetryAt = retryAt;
-        options.effectivePosted = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      if (missing === 'qualityTier' && options.qualityTier) {
-        qualityTierRetryAt = retryAt;
-        options.qualityTier = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      // The canonical view may not carry the 0191 `city` column yet. Since every
-      // row on such a schema has city = NULL, retry without the column instead
-      // of downgrading canonical filtering (which would change the result set).
-      if (missing === 'city' && options.city) {
-        cityColumnRetryAt = retryAt;
-        options.city = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      // Before giving up on the listing view, drop only the canonical predicates:
-      // a rollback of 0174 should degrade to legacy filtering, not to an error.
-      if (options.canonical) {
-        options.canonical = false;
-        result = await buildQuery(options);
-        continue;
-      }
-      if (missing === 'view' && options.listingView) {
-        listingViewRetryAt = retryAt;
-        options.listingView = false;
-      } else if (missing === 'region' && options.regionIndex) {
-        regionListingRetryAt = retryAt;
-        options.regionIndex = false;
-      } else if (missing === 'target' && options.targetIndex) {
-        targetRegionRetryAt = retryAt;
-        options.targetIndex = false;
-      } else if (missing === 'country' && options.countryIndex) {
-        countryIndexRetryAt = retryAt;
-        options.countryIndex = false;
-      } else {
-        break;
-      }
-      result = await buildQuery(options);
-    }
-
-    if (!result.error && searchPlan && searchPlan.allowBroadFallback && offset === 0 && (result.data?.length ?? 0) === 0) {
-      // If a strict word-boundary or compound search yielded 0 rows (e.g., partial
-      // spelling like "micros"), retry once with a broader substring pass.
-      const fallbackResult = await buildQuery({ ...options, broadSearchFallback: true });
-      if (!fallbackResult.error && (fallbackResult.data?.length ?? 0) > 0) {
-        result = fallbackResult;
-      }
-    }
-
-    if (!result.error) {
-      if (options.listingView) listingViewRetryAt = 0;
-      if (options.regionIndex && regionListingFilter) regionListingRetryAt = 0;
-      if (options.targetIndex && targetScopeRequested) targetRegionRetryAt = 0;
-      if (options.countryIndex && explicitGeo) countryIndexRetryAt = 0;
-      if (options.city) cityColumnRetryAt = 0;
-      if (options.qualityTier) qualityTierRetryAt = 0;
-      if (options.effectivePosted) effectivePostedRetryAt = 0;
-      if (options.facetArrays && hasFacetArrayFilters) facetArraysRetryAt = 0;
-      if (options.specialtyColumns && hasSpecialtyFilters) specialtyColumnsRetryAt = 0;
-    }
-
-    // If the canonical view is missing (rollback / rolling deploy), `sort=salary`
-    // has no `has_salary` column to sort by. Say so instead of quietly falling
-    // back to relevance and calling it success.
-    if (!result.error && sort === 'salary' && !options.canonical) {
-      return badRequest(
-        'sort=salary 暂不可用：分类视图尚未就绪，请改用 sort=posted 或 sort=relevance',
-        'SORT_UNAVAILABLE',
-      );
-    }
-
-    const { data, error, count } = result;
-
-    if (error) {
-      console.error('Jobs listing query failed', {
-        code: error.code,
-        message: error.message,
-        filters: { regions, directions, functions: canonical.functions, jobType: searchParams.get('job_type'), sponsorship, status, countries, continents, states: stateFilters.map((state) => `${state.country}:${state.token}`), hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
-        canonical: options.canonical,
-        indexes: {
-          listingView: options.listingView,
-          regionIndex: options.regionIndex,
-          targetIndex: options.targetIndex,
-          countryIndex: options.countryIndex,
-        },
-      });
-      if (error.message.includes('Requested range not satisfiable')) {
-        const detailsText = typeof error.details === 'string' ? error.details : '';
-        const match = /only\s+(\d+)\s+rows?/i.exec(detailsText);
-        const parsedTotal = typeof count === 'number' && Number.isFinite(count)
-          ? count
-          : match
-            ? Number.parseInt(match[1], 10)
-            : null;
-        return {
-          ok: true,
-          body: {
-            jobs: [],
-            pagination: {
-              offset,
-              limit: pageLimit,
-              returned: 0,
-              total: parsedTotal ?? 0,
-              total_is_estimate: parsedTotal === null,
-              has_more: false,
-            },
-          },
-        };
-      }
-      if (isStatementTimeout(error)) {
-        // Surface a retryable condition instead of a generic 500 so the client
-        // can offer "try again" rather than an empty result list. Not cached:
-        // the next request should hit the database again.
-        return listingFailure({ error: '岗位查询超时，请稍后重试', retryable: true }, 503);
-      }
-      throw new Error(`查询岗位失败: ${error.message}`);
-    }
-
-    const rawJobRows = (data ?? []) as unknown as Array<{
+    type ListingRawRow = {
       id?: number | string;
       region: string;
       direction: string;
@@ -1341,129 +1281,316 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       apply_url?: string | null;
       source_key?: string | null;
       [key: string]: unknown;
-    }>;
+    };
 
-    // Stage U4-4: when a large batch sync saturates the top-240 window with only
-    // 5-6 companies, pull up to 2 lightweight supplemental slices excluding the
-    // already-capped companies so Page 1 strictly honors cap=2 across >=10
-    // distinct Tier-S/A employers without slowing normal queries.
-    if (applyQualityDiversity && !error && rawJobRows.length > 0) {
-      const seenIds = new Set<string>(rawJobRows.map((row) => String(row.id ?? '')));
-      const countByCompany = new Map<string, number>();
-      const distinctDisplayByLower = new Map<string, string>();
-      for (const row of rawJobRows) {
-        const name = String(row.company ?? '').trim();
-        if (!name) continue;
-        const key = name.toLowerCase();
-        countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
-        if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
-      }
-      const strictSlots = () => {
-        let slots = 0;
-        for (const cnt of countByCompany.values()) slots += Math.min(cnt, 2);
-        return slots;
-      };
-      for (let round = 0; round < 2 && strictSlots() < pageLimit; round += 1) {
-        const saturated: string[] = [];
-        for (const [key, cnt] of countByCompany.entries()) {
-          if (cnt >= 2) {
-            const disp = distinctDisplayByLower.get(key);
-            if (disp) saturated.push(disp);
-          }
-        }
-        if (saturated.length === 0) break;
-        const extraRes = await buildQuery({
-          ...options,
-          excludeCompanies: saturated,
-          rangeEndOverride: Math.max(pageLimit * 5, 120),
-        });
-        if (extraRes.error || !extraRes.data || extraRes.data.length === 0) break;
-        const extraRows = extraRes.data as unknown as typeof rawJobRows;
-        let added = 0;
-        for (const row of extraRows) {
-          const idKey = String(row.id ?? '');
-          if (idKey && seenIds.has(idKey)) continue;
-          if (idKey) seenIds.add(idKey);
-          rawJobRows.push(row);
-          added += 1;
-          const name = String(row.company ?? '').trim();
-          if (name) {
-            const key = name.toLowerCase();
-            countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
-            if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
-          }
-        }
-        if (added === 0) break;
-      }
-    }
-    const jobRows = excludeAggregators
-      ? rawJobRows.filter((row) => !isBlockedAggregatorSource({
-        company: row.company,
-        sourceUrl: row.source_url,
-        jobUrl: row.job_url,
-        applyUrl: row.apply_url,
-        sourceKey: row.source_key,
-      }))
-      : rawJobRows;
-    const droppedAggregators = rawJobRows.length - jobRows.length;
-    // Kick off the heavy summary fields now so they overlap the logo and
-    // employer-metadata reads below; they are attached just before rendering.
-    const summaryHeavyPromise = summaryLightProjection
-      ? (liteSummary
-        ? fetchSummarySkillChips(
-          client,
-          jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
-        )
-        : fetchSummaryHeavyFields(
-          client,
-          jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
-        ))
-      : null;
-    let heavyFieldsCache: Map<number, SummaryHeavyFields> | null = null;
-    if (applyReadyFirst && summaryHeavyPromise) {
-      heavyFieldsCache = await summaryHeavyPromise;
-      if (heavyFieldsCache) {
-        for (const job of jobRows) {
-          const extra = heavyFieldsCache.get(Number(job.id));
-          if (extra) Object.assign(job, extra);
-        }
-      }
-    }
-    const rankedRows = searchPlan
-      ? rankJobSearchRows(jobRows, searchPlan, sort)
-      : jobRows;
-    const orderedBase = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
-      ? demoteIncompleteJobs(rankedRows)
-      : rankedRows;
-    const orderedRows = applyQualityDiversity
-      ? diversifyPageByCompany(orderedBase, 2)
-      : orderedBase;
-    const locationGroupByPrimaryId = new Map<number, CrossLocationGroup>();
+    type DiversifiedPoolPayload = {
+      ok: true;
+      rows: ListingRawRow[];
+      locationGroups: Map<number, CrossLocationGroup>;
+      totalFolded: number;
+      count: number | null;
+      rawLength: number;
+      unfoldedLength: number;
+      droppedAggregators: number;
+    } | {
+      ok: false;
+      error: { code?: string; message?: string; details?: unknown };
+      count: number | null;
+      opts: ListingQueryOptions;
+    };
+
+    let filteredJobs: ListingRawRow[] = [];
+    let locationGroupByPrimaryId = new Map<number, CrossLocationGroup>();
     let foldedCount = 0;
-    let finalOrderedRows = orderedRows;
-    if (foldCrossLocation) {
-      const folded = foldCrossLocationJobs(orderedRows);
-      finalOrderedRows = folded.map((entry) => {
-        const pid = Number(entry.primary.id);
-        if (entry.locationGroup && Number.isFinite(pid)) {
-          locationGroupByPrimaryId.set(pid, entry.locationGroup);
-        }
-        foldedCount += entry.collapsedCount;
-        return entry.primary;
-      });
-    }
-    const hasMore = finalOrderedRows.length > pageLimit
-      || jobRows.length > pageLimit
-      || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
-    const filteredJobs = finalOrderedRows.slice(0, pageLimit);
+    let hasMore = false;
+    let exactTotal: number | null = null;
+    let fallbackCount: number | null = null;
+    let returnedJobRowsLen = 0;
+    let summaryHeavyPromise: Promise<Map<number, SummaryHeavyFields> | null> | null = null;
+    let poolHandled = false;
 
-    // A short page proves the exact total without a COUNT(*) over the whole
-    // index. Otherwise an indexable query already carries the exact count from
-    // PostgREST; only the scan-prone queries keep the planner estimate.
-    const shortPageTotal = rawJobRows.length <= fetchLimit && droppedAggregators === 0
-      ? offset + jobRows.length
-      : null;
-    const exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
+    if (useSegmentedDiversityPool) {
+      const poolBlockIndex = Math.floor(offset / DIVERSE_POOL_BLOCK_SIZE);
+      const poolBlockStart = poolBlockIndex * DIVERSE_POOL_BLOCK_SIZE;
+      const poolRelOffset = offset - poolBlockStart;
+      const poolKey = buildDiversityPoolKey(searchParams, poolBlockIndex);
+
+      const pool = await getDiversifiedPoolCached<DiversifiedPoolPayload>(
+        poolKey,
+        async () => {
+          const { res, opts } = await runQueryWithDowngrade({
+            ...options,
+            rangeStartOverride: poolBlockStart,
+            rangeEndOverride: poolBlockStart + DIVERSE_POOL_BLOCK_SIZE,
+          });
+          if (res.error) {
+            return { ok: false, error: res.error, count: res.count ?? null, opts };
+          }
+          const rawRows = [...((res.data ?? []) as unknown as ListingRawRow[])];
+          const rawLength = rawRows.length;
+          const dominant = findDominantCompaniesInBlock(rawRows, 12, 15);
+          if (dominant.length > 0) {
+            const extraRes = await buildQuery({
+              ...opts,
+              excludeCompanies: dominant,
+              rangeStartOverride: 0,
+              rangeEndOverride: 200,
+            });
+            if (!extraRes.error && Array.isArray(extraRes.data) && extraRes.data.length > 0) {
+              const seenIds = new Set<string>(rawRows.map((row) => String(row.id ?? '')));
+              for (const row of extraRes.data as unknown as ListingRawRow[]) {
+                const idKey = String(row.id ?? '');
+                if (idKey && seenIds.has(idKey)) continue;
+                if (idKey) seenIds.add(idKey);
+                rawRows.push(row);
+              }
+            }
+          }
+          const cleanRows = excludeAggregators
+            ? rawRows.filter((row) => !isBlockedAggregatorSource({
+              company: row.company,
+              sourceUrl: row.source_url,
+              jobUrl: row.job_url,
+              applyUrl: row.apply_url,
+              sourceKey: row.source_key,
+            }))
+            : rawRows;
+          const dropped = rawRows.length - cleanRows.length;
+          const locMap = new Map<number, CrossLocationGroup>();
+          let foldedTotal = 0;
+          let preInterleave: ListingRawRow[] = cleanRows;
+          if (foldCrossLocation) {
+            const folded = foldCrossLocationJobs(cleanRows);
+            preInterleave = folded.map((entry) => {
+              const pid = Number(entry.primary.id);
+              if (entry.locationGroup && Number.isFinite(pid)) locMap.set(pid, entry.locationGroup);
+              foldedTotal += entry.collapsedCount;
+              return entry.primary;
+            });
+          }
+          const interleaved = interleavePagesByCompany(preInterleave, DIVERSE_POOL_UI_PAGE_SIZE, 2);
+          return {
+            ok: true,
+            rows: interleaved,
+            locationGroups: locMap,
+            totalFolded: foldedTotal,
+            count: res.count ?? null,
+            rawLength,
+            unfoldedLength: cleanRows.length,
+            droppedAggregators: dropped,
+          };
+        },
+        (val) => val.ok,
+      );
+
+      if (pool.ok) {
+        const blockCoversSlice = poolRelOffset < pool.rows.length
+          || pool.rawLength <= DIVERSE_POOL_BLOCK_SIZE;
+        if (blockCoversSlice) {
+          poolHandled = true;
+          filteredJobs = pool.rows.slice(poolRelOffset, poolRelOffset + pageLimit).map((row) => ({ ...row }));
+          locationGroupByPrimaryId = pool.locationGroups;
+          foldedCount = pool.totalFolded;
+          hasMore = poolRelOffset + pageLimit < pool.rows.length
+            || pool.rawLength > DIVERSE_POOL_BLOCK_SIZE;
+          const shortBlockTotal = pool.rawLength <= DIVERSE_POOL_BLOCK_SIZE && pool.droppedAggregators === 0
+            ? poolBlockStart + pool.unfoldedLength
+            : null;
+          exactTotal = shortBlockTotal ?? (exactCountSafe && typeof pool.count === 'number' ? pool.count : null);
+          fallbackCount = pool.count;
+          returnedJobRowsLen = filteredJobs.length;
+          summaryHeavyPromise = summaryLightProjection && filteredJobs.length > 0
+            ? (liteSummary
+              ? fetchSummarySkillChips(
+                client,
+                filteredJobs.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+              )
+              : fetchSummaryHeavyFields(
+                client,
+                filteredJobs.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+              ))
+            : null;
+        }
+      }
+    }
+
+    if (!poolHandled) {
+      const { res: initialRes, opts: resolvedOptions } = await runQueryWithDowngrade(options);
+      let result = initialRes;
+
+      if (!result.error && searchPlan && searchPlan.allowBroadFallback && offset === 0 && (result.data?.length ?? 0) === 0) {
+        const fallbackResult = await buildQuery({ ...resolvedOptions, broadSearchFallback: true });
+        if (!fallbackResult.error && (fallbackResult.data?.length ?? 0) > 0) {
+          result = fallbackResult;
+        }
+      }
+
+      if (!result.error && sort === 'salary' && !resolvedOptions.canonical) {
+        return badRequest(
+          'sort=salary 暂不可用：分类视图尚未就绪，请改用 sort=posted 或 sort=relevance',
+          'SORT_UNAVAILABLE',
+        );
+      }
+
+      const { data, error, count } = result;
+
+      if (error) {
+        console.error('Jobs listing query failed', {
+          code: error.code,
+          message: error.message,
+          filters: { regions, directions, functions: canonical.functions, jobType: searchParams.get('job_type'), sponsorship, status, countries, continents, states: stateFilters.map((state) => `${state.country}:${state.token}`), hasSearch: Boolean(search), offset, canonicalKinds, modes: canonical.modes, bands: canonical.bands },
+          canonical: resolvedOptions.canonical,
+          indexes: {
+            listingView: resolvedOptions.listingView,
+            regionIndex: resolvedOptions.regionIndex,
+            targetIndex: resolvedOptions.targetIndex,
+            countryIndex: resolvedOptions.countryIndex,
+          },
+        });
+        if (error.message.includes('Requested range not satisfiable')) {
+          const detailsText = typeof error.details === 'string' ? error.details : '';
+          const match = /only\s+(\d+)\s+rows?/i.exec(detailsText);
+          const parsedTotal = typeof count === 'number' && Number.isFinite(count)
+            ? count
+            : match
+              ? Number.parseInt(match[1], 10)
+              : null;
+          return {
+            ok: true,
+            body: {
+              jobs: [],
+              pagination: {
+                offset,
+                limit: pageLimit,
+                returned: 0,
+                total: parsedTotal ?? 0,
+                total_is_estimate: parsedTotal === null,
+                has_more: false,
+              },
+            },
+          };
+        }
+        if (isStatementTimeout(error)) {
+          return listingFailure({ error: '岗位查询超时，请稍后重试', retryable: true }, 503);
+        }
+        throw new Error(`查询岗位失败: ${error.message}`);
+      }
+
+      const rawJobRows = (data ?? []) as unknown as ListingRawRow[];
+
+      if (applyQualityDiversity && !error && rawJobRows.length > 0) {
+        const seenIds = new Set<string>(rawJobRows.map((row) => String(row.id ?? '')));
+        const countByCompany = new Map<string, number>();
+        const distinctDisplayByLower = new Map<string, string>();
+        for (const row of rawJobRows) {
+          const name = String(row.company ?? '').trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
+          if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
+        }
+        const strictSlots = () => {
+          let slots = 0;
+          for (const cnt of countByCompany.values()) slots += Math.min(cnt, 2);
+          return slots;
+        };
+        for (let round = 0; round < 2 && strictSlots() < pageLimit; round += 1) {
+          const saturated: string[] = [];
+          for (const [key, cnt] of countByCompany.entries()) {
+            if (cnt >= 2) {
+              const disp = distinctDisplayByLower.get(key);
+              if (disp) saturated.push(disp);
+            }
+          }
+          if (saturated.length === 0) break;
+          const extraRes = await buildQuery({
+            ...resolvedOptions,
+            excludeCompanies: saturated,
+            rangeEndOverride: offset + Math.max(pageLimit * 5, 120),
+          });
+          if (extraRes.error || !extraRes.data || extraRes.data.length === 0) break;
+          const extraRows = extraRes.data as unknown as ListingRawRow[];
+          let added = 0;
+          for (const row of extraRows) {
+            const idKey = String(row.id ?? '');
+            if (idKey && seenIds.has(idKey)) continue;
+            if (idKey) seenIds.add(idKey);
+            rawJobRows.push(row);
+            added += 1;
+            const name = String(row.company ?? '').trim();
+            if (name) {
+              const key = name.toLowerCase();
+              countByCompany.set(key, (countByCompany.get(key) ?? 0) + 1);
+              if (!distinctDisplayByLower.has(key)) distinctDisplayByLower.set(key, name);
+            }
+          }
+          if (added === 0) break;
+        }
+      }
+      const jobRows = excludeAggregators
+        ? rawJobRows.filter((row) => !isBlockedAggregatorSource({
+          company: row.company,
+          sourceUrl: row.source_url,
+          jobUrl: row.job_url,
+          applyUrl: row.apply_url,
+          sourceKey: row.source_key,
+        }))
+        : rawJobRows;
+      const droppedAggregators = rawJobRows.length - jobRows.length;
+      summaryHeavyPromise = summaryLightProjection
+        ? (liteSummary
+          ? fetchSummarySkillChips(
+            client,
+            jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+          )
+          : fetchSummaryHeavyFields(
+            client,
+            jobRows.map((job) => Number(job.id)).filter((id) => Number.isFinite(id)),
+          ))
+        : null;
+      let heavyFieldsCache: Map<number, SummaryHeavyFields> | null = null;
+      if (applyReadyFirst && summaryHeavyPromise) {
+        heavyFieldsCache = await summaryHeavyPromise;
+        if (heavyFieldsCache) {
+          for (const job of jobRows) {
+            const extra = heavyFieldsCache.get(Number(job.id));
+            if (extra) Object.assign(job, extra);
+          }
+        }
+      }
+      const rankedRows = searchPlan
+        ? rankJobSearchRows(jobRows, searchPlan, sort)
+        : jobRows;
+      const orderedBase = applyReadyFirst && (!summaryLightProjection || Boolean(heavyFieldsCache))
+        ? demoteIncompleteJobs(rankedRows)
+        : rankedRows;
+      const orderedRows = applyQualityDiversity
+        ? diversifyPageByCompany(orderedBase, 2)
+        : orderedBase;
+      let finalOrderedRows = orderedRows;
+      if (foldCrossLocation) {
+        const folded = foldCrossLocationJobs(orderedRows);
+        finalOrderedRows = folded.map((entry) => {
+          const pid = Number(entry.primary.id);
+          if (entry.locationGroup && Number.isFinite(pid)) {
+            locationGroupByPrimaryId.set(pid, entry.locationGroup);
+          }
+          foldedCount += entry.collapsedCount;
+          return entry.primary;
+        });
+      }
+      hasMore = finalOrderedRows.length > pageLimit
+        || jobRows.length > pageLimit
+        || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
+      filteredJobs = finalOrderedRows.slice(0, pageLimit);
+
+      const shortPageTotal = rawJobRows.length <= fetchLimit && droppedAggregators === 0
+        ? offset + jobRows.length
+        : null;
+      exactTotal = shortPageTotal ?? (exactCountSafe && typeof count === 'number' ? count : null);
+      fallbackCount = count ?? null;
+      returnedJobRowsLen = jobRows.length;
+    }
 
     // 为每个岗位添加分类信息和 logo，以及企业画像（带 10 分钟内存缓存并并行查询）
     const companies = [...new Set(filteredJobs.map((job) => String((job as { company?: unknown }).company || '')).filter(Boolean))];
@@ -1536,7 +1663,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       }
     }
 
-    if (!applyReadyFirst && summaryHeavyPromise) {
+    if ((!applyReadyFirst || poolHandled) && summaryHeavyPromise) {
       const heavyFields = await summaryHeavyPromise;
       if (heavyFields) {
         for (const job of filteredJobs) {
@@ -1744,7 +1871,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           limit: pageLimit,
           returned: jobsWithLogo.length,
           ...(foldCrossLocation ? { folded_count: foldedCount } : {}),
-          total: Math.max(exactTotal ?? count ?? 0, offset + jobRows.length),
+          total: Math.max(exactTotal ?? fallbackCount ?? 0, offset + returnedJobRowsLen),
           total_is_estimate: exactTotal === null,
           // The planner has no statistics for the derived market column, so its
           // estimate for a market filter is unreliable (it falls back to the
@@ -1812,6 +1939,8 @@ export async function GET(request: NextRequest) {
           {
             error: `单次筛选最多浏览前 ${maxUserOffset.toLocaleString('en-US')} 条岗位，请使用国家、专精或关键词条件缩小范围`,
             code: 'INVALID_PAGE',
+            max_offset: maxUserOffset,
+            max_browsable: maxUserOffset,
           },
           { status: 400, headers: { 'Cache-Control': 'no-store' } },
         );
@@ -1856,12 +1985,21 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const responseBody = isGuestPreview && outcome.body && typeof outcome.body === 'object' && 'pagination' in outcome.body
+    const maxBrowsableForIdentity = isGuestPreview
+      ? 20
+      : access.kind === 'user'
+        ? resolveMaxListingOffset('user')
+        : resolveMaxListingOffset('admin');
+    const maxOffsetForIdentity = isGuestPreview ? 0 : maxBrowsableForIdentity;
+
+    const responseBody = outcome.body && typeof outcome.body === 'object' && 'pagination' in outcome.body
       ? {
           ...outcome.body,
           pagination: {
             ...(outcome.body as { pagination: Record<string, unknown> }).pagination,
-            has_more: false,
+            ...(isGuestPreview ? { has_more: false } : {}),
+            max_offset: maxOffsetForIdentity,
+            max_browsable: maxBrowsableForIdentity,
           },
         }
       : outcome.body;
