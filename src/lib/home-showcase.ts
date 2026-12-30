@@ -79,11 +79,11 @@ interface CompanyLookupRow {
   listed_status: string | null;
   ticker: string | null;
   exchange: string | null;
-  employee_range: string | null;
+  size_band: string | null;
   employees: number | null;
-  headquarters: string | null;
+  hq_country: string | null;
   website: string | null;
-  short_desc: string | null;
+  description: string | null;
   domain: string | null;
 }
 
@@ -127,12 +127,16 @@ async function computeHomeShowcase(limit: number): Promise<HomeShowcasePayload> 
   const [companiesRes, totalActive, sponsorIndex] = await Promise.all([
     client
       .from('companies')
-      .select('id,name,logo_url,logo_status,industry,listed_status,ticker,exchange,employee_range,employees,headquarters,website,short_desc,domain')
+      .select('id,name,logo_url,logo_status,industry,listed_status,ticker,exchange,size_band,employees,hq_country,website,description,domain')
       .in('name', allBrands)
       .eq('logo_status', 'ok'),
     fetchActiveTotalCount(client),
     loadCompanySponsorshipIndex().catch(() => null),
   ]);
+
+  if (companiesRes.error) {
+    console.error('[home-showcase] companies query failed:', companiesRes.error.message);
+  }
 
   const matchedCompanies = ((companiesRes.data ?? []) as CompanyLookupRow[]).filter((c) => Boolean(c.logo_url));
   const techCompanies = matchedCompanies
@@ -161,7 +165,10 @@ async function computeHomeShowcase(limit: number): Promise<HomeShowcasePayload> 
           .in('specialty_domain', ['tech', 'finance'])
           .order('id', { ascending: false })
           .limit(ROWS_PER_COMPANY_QUERY);
-        if (res.error || !Array.isArray(res.data)) return [] as ShowcaseCandidateRow[];
+        if (res.error || !Array.isArray(res.data)) {
+          if (res.error) console.error('[home-showcase] jobs query failed:', co.name, res.error.message);
+          return [] as ShowcaseCandidateRow[];
+        }
         return (res.data as unknown as ShowcaseCandidateRow[]).map((row) => ({
           ...row,
           company: co.name,
@@ -170,11 +177,11 @@ async function computeHomeShowcase(limit: number): Promise<HomeShowcasePayload> 
           listed_status: co.listed_status,
           ticker: co.ticker,
           exchange: co.exchange,
-          employee_range: co.employee_range,
+          employee_range: co.size_band,
           employees: co.employees,
-          headquarters: co.headquarters,
+          headquarters: co.hq_country,
           website: co.website,
-          short_desc: co.short_desc,
+          short_desc: co.description,
           domain: co.domain,
         }));
       }),
@@ -233,14 +240,14 @@ async function computeHomeShowcase(limit: number): Promise<HomeShowcasePayload> 
             logo_url: logos.logo_url,
             logo_fallback_url: logos.logo_fallback_url,
             industry: co.industry,
-            headquarters: co.headquarters,
-            employee_range: co.employee_range,
+            headquarters: co.hq_country,
+            employee_range: co.size_band,
             listed_status: co.listed_status,
             ticker: co.ticker,
             exchange: co.exchange,
             website: co.website,
             employees: co.employees,
-            short_desc: co.short_desc,
+            short_desc: co.description,
           }
         : null,
     });
@@ -307,12 +314,14 @@ export async function loadHomeShowcase(rawLimit = 24): Promise<HomeShowcasePaylo
     if (!pending) {
       pending = computeHomeShowcase(limit)
         .then((value) => {
-          const doneAt = Date.now();
-          showcaseCache.set(limit, {
-            value,
-            freshUntil: doneAt + CACHE_TTL_MS,
-            staleUntil: doneAt + STALE_TTL_MS,
-          });
+          if (value.jobs.length > 0) {
+            const doneAt = Date.now();
+            showcaseCache.set(limit, {
+              value,
+              freshUntil: doneAt + CACHE_TTL_MS,
+              staleUntil: doneAt + STALE_TTL_MS,
+            });
+          }
           return value;
         })
         .finally(() => {
