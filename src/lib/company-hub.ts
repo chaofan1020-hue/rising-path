@@ -6,6 +6,8 @@
  * job rows. Zero LLM calls, zero fabricated metrics.
  */
 
+import { readWorkModel } from './job-card-v2';
+
 export interface CompanyFacetCount {
   code: string;
   count: number;
@@ -25,7 +27,9 @@ export interface CompanyJobStats {
 export interface CompanyJobStatRow {
   country_code?: string | null;
   employment_kind?: string | null;
+  workplace_mode?: string | null;
   workplace_type?: string | null;
+  region?: string | null;
   direction_code?: string | null;
   direction?: string | null;
 }
@@ -77,8 +81,10 @@ export function aggregateCompanyJobStats(
       if (kind === '校招') newgradJobs += 1;
     }
 
-    const mode = typeof row.workplace_type === 'string' ? row.workplace_type.trim().toLowerCase() : '';
-    if (mode === 'remote') remoteJobs += 1;
+    const rawMode = typeof row.workplace_mode === 'string' && row.workplace_mode.trim() && row.workplace_mode !== 'unknown'
+      ? row.workplace_mode.trim().toLowerCase()
+      : readWorkModel(row.workplace_type, row.region);
+    if (rawMode === 'remote') remoteJobs += 1;
 
     const dir = (typeof row.direction_code === 'string' && row.direction_code.trim())
       || (typeof row.direction === 'string' && row.direction.trim())

@@ -42,7 +42,34 @@ const AMBIGUOUS_ROLE_OR_SKILL_WORDS = new Set([
   'mle', 'llm', 'genai', 'nlp', 'cv', 'ds', 'da', 'de', 'ba', 'bi',
   'tpm', 'apm', 'fe', 'be', 'fs', 'sdet', 'ib', 'ibd', 'pe', 'vc',
   's&t', 'fpa', 'fp&a', 'ux', 'ui', 'ng', 'newgrad', 'asic', 'rtl', 'fpga',
+  // S12-2: Ubiquitous cloud/platform skill keywords that must never hijack exact_company
+  'aws', 'gcp', 'azure', 'sap', 'kubernetes', 'k8s', 'docker', 'terraform', 'kafka', 'spark',
 ]);
+
+// S12-2: Employers whose name is also a widely-hired enterprise tech stack / platform.
+// When paired with a role/skill modifier (e.g. "salesforce developer", "workday analyst",
+// "snowflake data engineer", "servicenow admin", "oracle dba"), treat as skill-keyword
+// search (boosting the vendor) instead of locking `company IN (...)` and dropping 90% of matches.
+const DUAL_SKILL_PLATFORM_WORDS = new Set([
+  'aws', 'salesforce', 'sap', 'workday', 'servicenow', 'oracle', 'snowflake',
+  'tableau', 'splunk', 'mulesoft', 'pega', 'netsuite', 'shopify', 'hubspot',
+  'adobe', 'cisco', 'vmware', 'okta', 'crowdstrike', 'fortinet', 'mongodb',
+  'elastic', 'cloudflare', 'twilio', 'datadog', 'figma', 'redhat',
+]);
+
+const ROLE_MODIFIER_WORDS = new Set([
+  'developer', 'dev', 'engineer', 'engineering', 'architect', 'consultant', 'consulting',
+  'admin', 'administrator', 'analyst', 'analytics', 'specialist', 'manager', 'lead',
+  'dba', 'support', 'implementation', 'integration', 'migration', 'platform', 'cloud',
+  'devops', 'sre', 'data', 'security', 'intern', 'internship', 'senior', 'staff',
+  'principal', 'junior', 'associate', 'programmer', 'designer', 'scientist', 'qa',
+  'tester', 'sdet', 'operations', 'ops', 'functional', 'technical', 'solutions',
+]);
+
+export interface ParseJobSearchOptions {
+  /** True when the caller already applied an explicit `company` / `company_exact` filter. */
+  hasExactCompanyFilter?: boolean;
+}
 
 interface RoleSynonymSpec {
   /** PostgreSQL POSIX regex (`~*`, `\m` / `\M` word boundaries). */
@@ -383,9 +410,11 @@ function extractCitySpan(
 export function parseJobSearchQuery(
   rawQuery: string,
   directory: JobSearchDirectory,
+  options: ParseJobSearchOptions = {},
 ): ParsedJobSearchPlan {
   const raw = rawQuery.trim();
   const normalized = normalizeLookupKey(raw);
+  const skipCompanyLock = Boolean(options.hasExactCompanyFilter);
   if (!normalized) {
     return {
       raw: '',
@@ -400,19 +429,22 @@ export function parseJobSearchQuery(
   }
 
   // 1. Whole query is an unambiguous employer name / alias / ticker (e.g. "amd", "meta", "nvda", "jpm")
-  const exactCompanies = lookupExactCompany(normalized, directory, false);
-  if (exactCompanies.length > 0) {
-    const names = exactCompanies.map((c) => c.name);
-    return {
-      raw,
-      normalized,
-      intent: 'exact_company',
-      companyNames: names,
-      boostCompanyNames: names,
-      cityMatch: null,
-      keywords: [],
-      allowBroadFallback: false,
-    };
+  // Skipped when the caller already pinned `company_exact`/`company` (e.g. searching "salesforce" inside Barclays).
+  if (!skipCompanyLock) {
+    const exactCompanies = lookupExactCompany(normalized, directory, false);
+    if (exactCompanies.length > 0) {
+      const names = exactCompanies.map((c) => c.name);
+      return {
+        raw,
+        normalized,
+        intent: 'exact_company',
+        companyNames: names,
+        boostCompanyNames: names,
+        cityMatch: null,
+        keywords: [],
+        allowBroadFallback: false,
+      };
+    }
   }
 
   // 2. Whole query is a known job hub city (e.g. "san francisco", "london", "nyc", "旧金山")
@@ -436,12 +468,31 @@ export function parseJobSearchQuery(
   if (tokens.length >= 2) {
     let remaining = [...tokens];
     let companyNames: string[] = [];
+    let boostCompanyNames: string[] = [];
     let cityMatch: CityEntry | null = null;
 
-    const peeledCompany = extractCompanySpan(remaining, directory);
-    if (peeledCompany) {
-      companyNames = peeledCompany.companies.map((c) => c.name);
-      remaining = peeledCompany.remaining;
+    if (!skipCompanyLock) {
+      const peeledCompany = extractCompanySpan(remaining, directory);
+      if (peeledCompany) {
+        const peeledTokenCount = remaining.length - peeledCompany.remaining.length;
+        const peeledHead = peeledTokenCount === 1
+          ? normalizeLookupKey(
+            remaining.find((tok) => !peeledCompany.remaining.includes(tok)) || '',
+          )
+          : '';
+        const remainingHasRoleModifier = peeledCompany.remaining.some((tok) =>
+          ROLE_MODIFIER_WORDS.has(normalizeLookupKey(tok)),
+        );
+        if (peeledTokenCount === 1 && DUAL_SKILL_PLATFORM_WORDS.has(peeledHead) && remainingHasRoleModifier) {
+          // Tech-stack platform + role query (e.g. "salesforce developer", "workday analyst"):
+          // boost the platform vendor without excluding all other employers hiring that stack.
+          boostCompanyNames = peeledCompany.companies.map((c) => c.name);
+        } else {
+          companyNames = peeledCompany.companies.map((c) => c.name);
+          boostCompanyNames = companyNames;
+          remaining = peeledCompany.remaining;
+        }
+      }
     }
 
     // If remaining still has >=2 tokens, or remaining itself is a city (e.g. "amd austin" / "google london")
@@ -465,20 +516,30 @@ export function parseJobSearchQuery(
         normalized,
         intent: 'compound',
         companyNames,
-        boostCompanyNames: companyNames,
+        boostCompanyNames,
         cityMatch,
         keywords: remaining.slice(0, 5),
         allowBroadFallback: remaining.length > 0,
       };
     }
 
-    // Pure multi-word role query (e.g. "senior backend engineer", "software engineer intern")
+    // Pure multi-word role query (e.g. "senior backend engineer", "salesforce developer", "sap consultant")
+    const fallbackBoost = boostCompanyNames.length > 0
+      ? boostCompanyNames
+      : (() => {
+        const whole = lookupPrefixCompanies(normalized, directory, 4);
+        if (whole.length > 0) return whole;
+        if (!skipCompanyLock && DUAL_SKILL_PLATFORM_WORDS.has(normalizeLookupKey(tokens[0] || ''))) {
+          return lookupPrefixCompanies(tokens[0], directory, 4);
+        }
+        return [];
+      })();
     return {
       raw,
       normalized,
       intent: 'compound',
       companyNames: [],
-      boostCompanyNames: lookupPrefixCompanies(normalized, directory, 4),
+      boostCompanyNames: fallbackBoost,
       cityMatch: null,
       keywords: tokens.slice(0, 5),
       allowBroadFallback: true,
@@ -488,7 +549,7 @@ export function parseJobSearchQuery(
   // 3b. Unspaced CJK compound query (e.g. "谷歌后端", "高盛量化", "伦敦数据分析", "纽约投行实习")
   if (tokens.length === 1) {
     const cjkSplit = splitUnspacedCjkQuery(raw, directory);
-    if (cjkSplit) {
+    if (cjkSplit && (!skipCompanyLock || cjkSplit.companyNames.length === 0)) {
       return {
         raw,
         normalized,
@@ -504,7 +565,7 @@ export function parseJobSearchQuery(
 
   // 4. Single-token general keyword / ambiguous word / partial company prefix
   const token = tokens[0] || raw;
-  const boostCompanies = lookupPrefixCompanies(normalized, directory, 8);
+  const boostCompanies = skipCompanyLock ? [] : lookupPrefixCompanies(normalized, directory, 8);
   const wordRegex = buildPostgresWordRegex(token);
 
   return {
@@ -515,8 +576,8 @@ export function parseJobSearchQuery(
     boostCompanyNames: boostCompanies,
     cityMatch: null,
     keywords: [token],
-    // Short ambiguous tokens (`go`, `ai`, `quant`, `pm`) must stay clean instead
-    // of falling back to garbage substring matches (`MongoDB`, `Quantity Surveyor`).
+    // Short ambiguous tokens (`go`, `ai`, `quant`, `pm`, `aws`) stay word-bounded instead
+    // of falling back to garbage substring matches (`MongoDB`, `Quantity Surveyor`, `Laws`).
     allowBroadFallback: !wordRegex,
   };
 }
@@ -524,6 +585,8 @@ export function parseJobSearchQuery(
 export interface SearchQueryApplyOptions {
   hasCityColumn: boolean;
   broadFallback?: boolean;
+  /** True when the request already filtered `country` explicitly (do not override with city.countryCode). */
+  hasExplicitCountryFilter?: boolean;
 }
 
 interface PostgrestFilterableQuery {
@@ -537,17 +600,28 @@ function applyCityFilter<T extends PostgrestFilterableQuery>(
   query: T,
   city: CityEntry,
   hasCityColumn: boolean,
+  hasExplicitCountryFilter?: boolean,
 ): T {
+  let next = query;
+  // S12-2: Bind city.countryCode when no explicit country filter was set so "London" never
+  // returns London, Ontario (CA) and "Boston" (including Cambridge) never returns Cambridge, UK.
+  if (city.countryCode && !hasExplicitCountryFilter) {
+    next = next.in('country_code', [city.countryCode]);
+  }
   if (hasCityColumn && city.cities.length > 0) {
-    return query.in('city', city.cities);
+    return next.in('city', city.cities);
   }
   const regionParts = city.regionTerms.map(
     (term) => `region.ilike.${quotePostgrestValue(`%${escapeIlikePattern(term)}%`)}`,
   );
-  return regionParts.length > 0 ? query.or(regionParts.join(',')) : query;
+  return regionParts.length > 0 ? next.or(regionParts.join(',')) : next;
 }
 
-function buildTokenTitleOrCompanyClause(token: string, broadFallback: boolean): string {
+function buildTokenTitleOrCompanyClause(
+  token: string,
+  broadFallback: boolean,
+  includeCityFallback = false,
+): string {
   const wordRegex = !broadFallback ? buildPostgresWordRegex(token) : null;
   if (wordRegex) {
     const quotedRegex = quotePostgrestValue(wordRegex);
@@ -557,6 +631,9 @@ function buildTokenTitleOrCompanyClause(token: string, broadFallback: boolean): 
     return `title.imatch.${quotedRegex},company.imatch.${quotedRegex}`;
   }
   const quotedPattern = quotePostgrestValue(`%${escapeIlikePattern(token)}%`);
+  if (includeCityFallback) {
+    return `title.ilike.${quotedPattern},company.ilike.${quotedPattern},city.ilike.${quotedPattern}`;
+  }
   return `title.ilike.${quotedPattern},company.ilike.${quotedPattern}`;
 }
 
@@ -590,7 +667,7 @@ export function applyJobSearchPlanToQuery<T extends PostgrestFilterableQuery>(
   }
 
   if (plan.intent === 'exact_city' && plan.cityMatch) {
-    return applyCityFilter(query, plan.cityMatch, options.hasCityColumn);
+    return applyCityFilter(query, plan.cityMatch, options.hasCityColumn, options.hasExplicitCountryFilter);
   }
 
   let next = query;
@@ -598,7 +675,7 @@ export function applyJobSearchPlanToQuery<T extends PostgrestFilterableQuery>(
     next = next.in('company', plan.companyNames);
   }
   if (plan.cityMatch) {
-    next = applyCityFilter(next, plan.cityMatch, options.hasCityColumn);
+    next = applyCityFilter(next, plan.cityMatch, options.hasCityColumn, options.hasExplicitCountryFilter);
   }
 
   if (plan.keywords.length > 0) {
@@ -613,7 +690,11 @@ export function applyJobSearchPlanToQuery<T extends PostgrestFilterableQuery>(
         next = next.or(buildTokenTitleOrCompanyClause(token, broad));
       }
     } else if (plan.keywords.length === 1) {
-      next = next.or(buildTokenTitleOrCompanyClause(plan.keywords[0], broad));
+      const includeCityFallback = broad
+        && options.hasCityColumn
+        && plan.keywords[0].length >= 4
+        && !isTitleOnlySynonym(plan.keywords[0]);
+      next = next.or(buildTokenTitleOrCompanyClause(plan.keywords[0], broad, includeCityFallback));
     } else {
       // Multi-word free query (e.g. "senior backend engineer"): every token must
       // appear in either title or company (AND across tokens, order-independent).

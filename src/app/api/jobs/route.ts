@@ -165,23 +165,28 @@ let qualityTierRetryAt = 0;
 let effectivePostedRetryAt = 0;
 let facetArraysRetryAt = 0;
 let specialtyColumnsRetryAt = 0;
+let s12ColumnsRetryAt = 0;
 const STRUCTURE_RETRY_MS = 10 * 60 * 1000;
 const SCHEMA_CACHE_RETRY_MS = 60 * 1000;
 
 const GEO_INDEX_COLUMNS = ',country_code,continent';
-const SUMMARY_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SPECIALTY_EXTRA_COLUMNS = ',specialty_domain,specialty_tags,job_function';
+const S12_EXTRA_COLUMNS = ',company_id,salary_usd_min,salary_usd_max,est_salary_usd_min,est_salary_usd_max';
+const SUMMARY_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,source_key,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 // The card projection without the three heavy columns (JD text, structured
 // requirements, field provenance). They are ~0.6 MB for 100 rows and the
 // gateway serves each large column slowly, so summary=1 fetches them in a
 // second round trip keyed by the page's ids instead (see GET below).
-const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
-const DETAIL_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+const SUMMARY_COLUMNS_LIGHT = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,source_key,first_seen_at,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,is_active,is_closed,posted_at,created_at,updated_at';
+const DETAIL_COLUMNS = 'id,title,company,region,city,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,description,requirements,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,source_key,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
 function listingColumns(
   summaryOnly: boolean,
   summaryLightProjection: boolean,
   includeCountryColumns: boolean,
   includeCity: boolean,
+  includeSpecialtyColumns = false,
+  includeS12Columns = false,
 ): string {
   const base = summaryOnly
     ? (summaryLightProjection ? SUMMARY_COLUMNS_LIGHT : SUMMARY_COLUMNS)
@@ -190,7 +195,10 @@ function listingColumns(
   // 0191 added `city` to jobs_v3 but the listing/search views can lag behind a
   // deployment. Drop only that column when the view rejects it; the data is
   // null on a schema that predates it, so cards are unaffected.
-  return includeCity ? withGeo : withGeo.replace(',city,', ',');
+  let out = includeCity ? withGeo : withGeo.replace(',city,', ',');
+  if (includeSpecialtyColumns) out += SPECIALTY_EXTRA_COLUMNS;
+  if (includeS12Columns) out += S12_EXTRA_COLUMNS;
+  return out;
 }
 
 // 地区映射：将具体地区映射到所属大地区
@@ -369,6 +377,7 @@ const FILTER_ENUM_ERROR_CODES: Record<FilterEnumParamName, string> = {
   salary: 'INVALID_SALARY',
   salary_min: 'INVALID_SALARY',
   salary_max: 'INVALID_SALARY',
+  salary_include_est: 'INVALID_SALARY',
 };
 
 /**
@@ -396,6 +405,10 @@ function withoutSummaryNoise(job: Record<string, unknown>, lite = false): Record
     delete rest.workplace_type;
     delete rest.apply_url;
     delete rest.source_url;
+    delete rest.source_key;
+    delete rest.company_id;
+    delete rest.est_salary_usd_min;
+    delete rest.est_salary_usd_max;
     delete rest.is_active;
     delete rest.is_closed;
     delete rest.created_at;
@@ -624,16 +637,23 @@ type ListingQueryOptions = {
   effectivePosted: boolean;
   facetArrays: boolean;
   specialtyColumns: boolean;
+  s12Columns: boolean;
   broadSearchFallback?: boolean;
   excludeCompanies?: string[];
   rangeStartOverride?: number;
   rangeEndOverride?: number;
 };
 
-function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | 'facetArrays' | 'specialty' | null {
+function detectMissingStructure(error: { code?: string; message?: string }): 'view' | 'region' | 'target' | 'country' | 'city' | 'qualityTier' | 'effectivePosted' | 'facetArrays' | 'specialty' | 's12Columns' | null {
   const code = error.code || '';
   const message = error.message || '';
-  if ((code === '42703' || code === 'PGRST204') && /\b(specialty_tags|specialty_domain)\b/i.test(message)) {
+  if (
+    (code === '42703' || code === 'PGRST204')
+    && /\b(salary_usd_min|salary_usd_max|est_salary_usd_min|est_salary_usd_max|eff_salary_usd_min|eff_salary_usd_max|sponsor_supported|sponsor_programs|company_id)\b/i.test(message)
+  ) {
+    return 's12Columns';
+  }
+  if ((code === '42703' || code === 'PGRST204') && /\b(specialty_tags|specialty_domain|job_function)\b/i.test(message)) {
     return 'specialty';
   }
   if ((code === '42703' || code === 'PGRST204') && /\b(skill_tags|perk_tags|language_tags|cohort_tags)\b/i.test(message)) {
@@ -793,7 +813,23 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       ? true
       : canonicalDirectionFilterEnabled();
     const facetArrayFiltersEnabled = (process.env.JOBS_FACET_ARRAY_FILTERS ?? 'true').toLowerCase() !== 'false';
-    const requestedDirectionCodes = resolveDirectionCodes(searchParams.getAll('direction_code'));
+    const rawDirectionCodeParams = searchParams.getAll('direction_code');
+    const invalidDirectionCodes: string[] = [];
+    for (const raw of rawDirectionCodeParams) {
+      for (const part of raw.split(',')) {
+        const trimmed = part.trim();
+        if (!trimmed || trimmed === '全部') continue;
+        if (!normalizeDirectionCode(trimmed)) invalidDirectionCodes.push(trimmed);
+      }
+    }
+    if (invalidDirectionCodes.length > 0) {
+      return badRequest(
+        `direction_code 参数无效（收到 "${invalidDirectionCodes.join(', ')}"）`,
+        'INVALID_DIRECTION_CODE',
+        { param: 'direction_code', invalid_values: invalidDirectionCodes },
+      );
+    }
+    const requestedDirectionCodes = resolveDirectionCodes(rawDirectionCodeParams);
     const directionCodesForFilter = requestedDirectionCodes.length > 0
       ? requestedDirectionCodes
       : canonicalDirectionEnabled
@@ -817,12 +853,19 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || canonical.hasSalary
       || canonical.salaryMin !== null
       || canonical.salaryMax !== null
+      || canonical.salaryIncludeEst
       || canonical.posted !== null
+      || sponsors.includes('supported')
+      || sponsors.includes('perm')
+      || sponsors.includes('cap_exempt')
+      || sponsors.includes('everify')
       || (facetArrayFiltersEnabled && hasFacetArrayFilters);
 
     const company = searchParams.get('company')?.trim() || '';
     const searchPlan: ParsedJobSearchPlan | null = search
-      ? parseJobSearchQuery(search, await loadJobSearchDirectory())
+      ? parseJobSearchQuery(search, await loadJobSearchDirectory(), {
+        hasExactCompanyFilter: exactCompanies.length > 0 || Boolean(company),
+      })
       : null;
     const targetScopeRequested = regions.length === 0 && !explicitGeo && regionScope !== 'all';
     const excludeAggregators = blockAggregatorsEnabled() && status !== 'all' && status !== 'closed';
@@ -886,12 +929,15 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // company IN lists; `exclude_no` is a NOT-EQ predicate across 590k+ rows)
     // also force heavy buffer scans under COUNT(*), so keep their count planned.
     const regionTextScan = stateFilters.length > 0 || (regions.length > 0 && !regionListingFilter);
+    const s12ColumnsReady = Date.now() >= s12ColumnsRetryAt;
     const wideSponsorScan =
-      sponsors.includes('supported')
-      || sponsors.includes('exclude_no')
-      || sponsors.includes('perm')
-      || sponsors.includes('cap_exempt')
-      || sponsors.includes('everify');
+      sponsors.includes('exclude_no')
+      || (!s12ColumnsReady && (
+        sponsors.includes('supported')
+        || sponsors.includes('perm')
+        || sponsors.includes('cap_exempt')
+        || sponsors.includes('everify')
+      ));
     const wideFacetArrayScan = facetArrayFiltersEnabled && hasFacetArrayFilters && !hasSpecialtyFilters;
     const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan && !wideFacetArrayScan;
 
@@ -900,28 +946,20 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
     // uses the older schema and is only triggered when the response proves the
     // structure is missing.
     const buildQuery = (options: ListingQueryOptions) => {
-      // Supabase's generated select parser requires a literal column string;
-      // the route intentionally chooses one of two fixed projections here.
-      // A planner count avoids scanning the whole jobs table on every filter
-      // change, which is what pushed filtered requests over Supabase's
-      // statement timeout. It is sufficient for pagination and is marked as
-      // estimated in the response. Widen the projection to `string` so the
-      // generated parser does not instantiate a union of both row shapes.
-      const columns: string = listingColumns(summaryOnly, summaryLightProjection, options.countryIndex, options.city);
-      // C2 (0163) backfilled the ~99k historical closed rows into jobs_v3 and made
-      // the two tables dual-write, so the archive no longer needs to bypass the
-      // read switch. Until 0163 landed this branch read public.jobs directly;
-      // keeping it would now split the catalogue across two tables again.
-      // Canonical predicates only exist on jobs_search_v1 (0174), so that view
-      // replaces the listing projection whenever one of them is requested.
-      // `sort=salary` also forces it: `has_salary` is a derived column that only
-      // exists on the same view.
       const useCanonical = options.canonical && (wantsCanonical || sort === 'salary');
       const source = useCanonical
         ? 'jobs_search_v1'
         : options.listingView
           ? jobListingReadTable()
           : jobReadTable();
+      const columns: string = listingColumns(
+        summaryOnly,
+        summaryLightProjection,
+        options.countryIndex,
+        options.city,
+        useCanonical && options.specialtyColumns,
+        useCanonical && options.s12Columns,
+      );
       let query = client
         .from(source)
         .select(columns, { count: exactCountSafe ? 'exact' : 'planned' });
@@ -954,11 +992,21 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           .order(recencyCol, { ascending: false, nullsFirst: false })
           .order('id', { ascending: false });
       } else if (sort === 'salary' && useCanonical) {
-        // Rows without a salary must not outrank rows with one.
-        query = query
-          .order('has_salary', { ascending: false, nullsFirst: false })
-          .order(recencyCol, { ascending: false, nullsFirst: false })
-          .order('id', { ascending: false });
+        if (options.s12Columns) {
+          // Stage S12-2: True normalized annual USD salary descending sort (official only by default,
+          // or official + statistical Est. when salary_include_est=1).
+          const salSortCol = canonical.salaryIncludeEst ? 'eff_salary_usd_max' : 'salary_usd_max';
+          query = query
+            .order(salSortCol, { ascending: false, nullsFirst: false })
+            .order(recencyCol, { ascending: false, nullsFirst: false })
+            .order('id', { ascending: false });
+        } else {
+          // Rolling-deploy fallback before 0220 lands.
+          query = query
+            .order('has_salary', { ascending: false, nullsFirst: false })
+            .order(recencyCol, { ascending: false, nullsFirst: false })
+            .order('id', { ascending: false });
+        }
       } else {
         query = query
           .order('created_at', { ascending: false })
@@ -997,40 +1045,52 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       }
       if (sponsors.length > 0) {
         if (sponsors.includes('supported')) {
-          const targetCountries = countries.filter((code) => code !== 'unknown' && code.length === 2);
-          const candidateCountries = targetCountries.length > 0 ? targetCountries : ['US', 'GB', 'NL', 'CA'];
-          const scopeCountries = candidateCountries.filter(
-            (cc) => (sponsorIndex.qualifiedCompanyNamesByCountry.get(cc)?.length ?? 0) > 0,
-          );
-          const perCountryCap = scopeCountries.length > 0 ? Math.max(40, Math.floor(160 / scopeCountries.length)) : 80;
-          const countryClauses: string[] = [];
-          for (const cc of scopeCountries) {
-            const names = sponsorIndex.qualifiedCompanyNamesByCountry.get(cc) ?? [];
-            const quoted = quotePostgrestInValues(names, perCountryCap);
-            if (quoted.length > 0) {
-              countryClauses.push(`and(country_code.eq.${cc},company.in.(${quoted.join(',')}))`);
-            }
-          }
-          if (countryClauses.length > 0 && options.countryIndex) {
-            query = query
-              .or('sponsorship.is.null,sponsorship.neq.no')
-              .or(['sponsorship.eq.yes', ...countryClauses].join(','));
+          if (useCanonical && options.s12Columns) {
+            // Stage S12-2: Full-recall indexed SQL flag covering explicit JD sponsorship + all 7
+            // official government sponsor registries (US/GB/NL/CA/IE/AU/NZ) with zero truncation.
+            query = query.eq('sponsor_supported', true);
           } else {
-            query = query.eq('sponsorship', 'yes');
+            const targetCountries = countries.filter((code) => code !== 'unknown' && code.length === 2);
+            const candidateCountries = targetCountries.length > 0
+              ? targetCountries
+              : ['US', 'GB', 'NL', 'CA', 'AU', 'NZ', 'IE'];
+            const scopeCountries = candidateCountries.filter(
+              (cc) => (sponsorIndex.qualifiedCompanyNamesByCountry.get(cc)?.length ?? 0) > 0,
+            );
+            const perCountryCap = scopeCountries.length > 0 ? Math.max(40, Math.floor(160 / scopeCountries.length)) : 80;
+            const countryClauses: string[] = [];
+            for (const cc of scopeCountries) {
+              const names = sponsorIndex.qualifiedCompanyNamesByCountry.get(cc) ?? [];
+              const quoted = quotePostgrestInValues(names, perCountryCap);
+              if (quoted.length > 0) {
+                countryClauses.push(`and(country_code.eq.${cc},company.in.(${quoted.join(',')}))`);
+              }
+            }
+            if (countryClauses.length > 0 && options.countryIndex) {
+              query = query
+                .or('sponsorship.is.null,sponsorship.neq.no')
+                .or(['sponsorship.eq.yes', ...countryClauses].join(','));
+            } else {
+              query = query.eq('sponsorship', 'yes');
+            }
           }
         } else if (sponsors.includes('perm') || sponsors.includes('cap_exempt') || sponsors.includes('everify')) {
           const prog = sponsors.includes('cap_exempt')
             ? 'us_cap_exempt'
             : (sponsors.includes('perm') ? 'us_perm' : 'us_everify');
-          const names = sponsorIndex.qualifiedCompanyNamesByProgram.get(prog) ?? [];
-          const quoted = quotePostgrestInValues(names, 180);
-          if (quoted.length > 0 && options.countryIndex) {
-            query = query
-              .eq('country_code', 'US')
-              .or('sponsorship.is.null,sponsorship.neq.no')
-              .or(`company.in.(${quoted.join(',')})`);
+          if (useCanonical && options.s12Columns) {
+            query = query.contains('sponsor_programs', [prog]);
           } else {
-            query = query.eq('id', -1);
+            const names = sponsorIndex.qualifiedCompanyNamesByProgram.get(prog) ?? [];
+            const quoted = quotePostgrestInValues(names, 180);
+            if (quoted.length > 0 && options.countryIndex) {
+              query = query
+                .eq('country_code', 'US')
+                .or('sponsorship.is.null,sponsorship.neq.no')
+                .or(`company.in.(${quoted.join(',')})`);
+            } else {
+              query = query.eq('id', -1);
+            }
           }
         } else if (sponsors.includes('explicit')) {
           query = query.eq('sponsorship', 'yes');
@@ -1075,12 +1135,23 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (canonical.bands.length > 0) query = query.in('experience_band', canonical.bands);
         if (canonical.hasSalary) query = query.eq('has_salary', true);
         if (canonical.salaryMin !== null || canonical.salaryMax !== null) {
-          query = query.not('salary_annual_min', 'is', null);
-          if (canonical.salaryMin !== null) query = query.gte('salary_annual_min', canonical.salaryMin);
-          if (canonical.salaryMax !== null) query = query.lte('salary_annual_min', canonical.salaryMax);
-          const hasHighUnitCountry = countries.some((cc) => cc === 'JP' || cc === 'KR' || cc === 'TW' || cc === 'HK');
-          if (!hasHighUnitCountry) {
-            query = query.in('salary_currency', ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'SGD', 'CHF', 'NZD']);
+          if (options.s12Columns) {
+            // Stage S12-2: Multi-currency USD interval overlap matching (`max >= min AND min <= max`).
+            // Official local-currency salaries only by default; optional Est. statistical benchmarks
+            // included when `salary_include_est=1`.
+            const minCol = canonical.salaryIncludeEst ? 'eff_salary_usd_min' : 'salary_usd_min';
+            const maxCol = canonical.salaryIncludeEst ? 'eff_salary_usd_max' : 'salary_usd_max';
+            query = query.not(minCol, 'is', null);
+            if (canonical.salaryMin !== null) query = query.gte(maxCol, canonical.salaryMin);
+            if (canonical.salaryMax !== null) query = query.lte(minCol, canonical.salaryMax);
+          } else {
+            query = query.not('salary_annual_min', 'is', null);
+            if (canonical.salaryMin !== null) query = query.gte('salary_annual_min', canonical.salaryMin);
+            if (canonical.salaryMax !== null) query = query.lte('salary_annual_min', canonical.salaryMax);
+            const hasHighUnitCountry = countries.some((cc) => cc === 'JP' || cc === 'KR' || cc === 'TW' || cc === 'HK');
+            if (!hasHighUnitCountry) {
+              query = query.in('salary_currency', ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'SGD', 'CHF', 'NZD']);
+            }
           }
         }
         if (canonical.posted) {
@@ -1105,6 +1176,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         query = applyJobSearchPlanToQuery(query, searchPlan, {
           hasCityColumn: options.city,
           broadFallback: options.broadSearchFallback,
+          hasExplicitCountryFilter: countries.length > 0,
         });
       }
 
@@ -1190,12 +1262,13 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       effectivePosted: Date.now() >= effectivePostedRetryAt,
       facetArrays: facetArrayFiltersEnabled && Date.now() >= facetArraysRetryAt,
       specialtyColumns: Date.now() >= specialtyColumnsRetryAt,
+      s12Columns: s12ColumnsReady,
     };
     const runQueryWithDowngrade = async (baseOptions: ListingQueryOptions) => {
       const opts: ListingQueryOptions = { ...baseOptions };
       let res = await buildQuery(opts);
       let schemaCacheRetried = false;
-      for (let attempt = 0; attempt < 5 && res.error; attempt += 1) {
+      for (let attempt = 0; attempt < 6 && res.error; attempt += 1) {
         const missing = detectMissingStructure(res.error);
         if (!missing) break;
         const isSchemaCache = res.error.code === 'PGRST204' || res.error.code === 'PGRST205';
@@ -1205,6 +1278,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           continue;
         }
         const retryAt = Date.now() + (isSchemaCache ? SCHEMA_CACHE_RETRY_MS : STRUCTURE_RETRY_MS);
+        if (missing === 's12Columns' && opts.s12Columns) {
+          s12ColumnsRetryAt = retryAt;
+          opts.s12Columns = false;
+          res = await buildQuery(opts);
+          continue;
+        }
         if (missing === 'specialty' && opts.specialtyColumns) {
           specialtyColumnsRetryAt = retryAt;
           opts.specialtyColumns = false;
@@ -1267,6 +1346,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         if (opts.effectivePosted) effectivePostedRetryAt = 0;
         if (opts.facetArrays && hasFacetArrayFilters) facetArraysRetryAt = 0;
         if (opts.specialtyColumns && hasSpecialtyFilters) specialtyColumnsRetryAt = 0;
+        if (opts.s12Columns) s12ColumnsRetryAt = 0;
       }
       return { res, opts };
     };
@@ -1328,6 +1408,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           }
           const rawRows = [...((res.data ?? []) as unknown as ListingRawRow[])];
           const rawLength = rawRows.length;
+          // If one or two batch-synced employers flooded the entire 1,000-row
+          // slice, pull one supplemental 200-row slice excluding them so every
+          // page in this block still surfaces diverse employers.
           const dominant = findDominantCompaniesInBlock(rawRows, 12, 15);
           if (dominant.length > 0) {
             const extraRes = await buildQuery({
@@ -1418,13 +1501,24 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       const { res: initialRes, opts: resolvedOptions } = await runQueryWithDowngrade(options);
       let result = initialRes;
 
-      if (!result.error && searchPlan && searchPlan.allowBroadFallback && offset === 0 && (result.data?.length ?? 0) === 0) {
+      if (
+        !result.error
+        && searchPlan
+        && searchPlan.allowBroadFallback
+        && (result.data?.length ?? 0) === 0
+        && (offset === 0 || (result.count ?? 0) === 0)
+      ) {
+        // If a strict word-boundary or compound search yielded 0 rows (e.g., partial
+        // spelling like "micros" or an unlisted city name), retry once with a broader pass.
         const fallbackResult = await buildQuery({ ...resolvedOptions, broadSearchFallback: true });
         if (!fallbackResult.error && (fallbackResult.data?.length ?? 0) > 0) {
           result = fallbackResult;
         }
       }
 
+      // If the canonical view is missing (rollback / rolling deploy), `sort=salary`
+      // has no `has_salary` column to sort by. Say so instead of quietly falling
+      // back to relevance and calling it success.
       if (!result.error && sort === 'salary' && !resolvedOptions.canonical) {
         return badRequest(
           'sort=salary 暂不可用：分类视图尚未就绪，请改用 sort=posted 或 sort=relevance',
@@ -1471,6 +1565,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
           };
         }
         if (isStatementTimeout(error)) {
+          // Surface a retryable condition instead of a generic 500 so the client
+          // can offer "try again" rather than an empty result list. Not cached:
+          // the next request should hit the database again.
           return listingFailure({ error: '岗位查询超时，请稍后重试', retryable: true }, 503);
         }
         throw new Error(`查询岗位失败: ${error.message}`);
@@ -1478,6 +1575,9 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
 
       const rawJobRows = (data ?? []) as unknown as ListingRawRow[];
 
+      // Stage U4-4: when a large batch sync saturates the window with only
+      // 5-6 companies, pull up to 2 lightweight supplemental slices excluding the
+      // already-capped companies so the page honors cap=2 across >=10 distinct employers.
       if (applyQualityDiversity && !error && rawJobRows.length > 0) {
         const seenIds = new Set<string>(rawJobRows.map((row) => String(row.id ?? '')));
         const countByCompany = new Map<string, number>();
@@ -1537,6 +1637,8 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         }))
         : rawJobRows;
       const droppedAggregators = rawJobRows.length - jobRows.length;
+      // Kick off the heavy summary fields now so they overlap the logo and
+      // employer-metadata reads below; they are attached just before rendering.
       summaryHeavyPromise = summaryLightProjection
         ? (liteSummary
           ? fetchSummarySkillChips(
@@ -1580,10 +1682,12 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
         });
       }
       hasMore = finalOrderedRows.length > pageLimit
-        || jobRows.length > pageLimit
-        || (rawJobRows.length > fetchLimit && jobRows.length >= pageLimit);
+        || rawJobRows.length > fetchLimit;
       filteredJobs = finalOrderedRows.slice(0, pageLimit);
 
+      // A short page proves the exact total without a COUNT(*) over the whole
+      // index. Otherwise an indexable query already carries the exact count from
+      // PostgREST; only the scan-prone queries keep the planner estimate.
       const shortPageTotal = rawJobRows.length <= fetchLimit && droppedAggregators === 0
         ? offset + jobRows.length
         : null;

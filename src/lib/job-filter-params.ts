@@ -145,6 +145,7 @@ export interface JobFilters {
   hasSalary: boolean;
   salaryMin: number | null;
   salaryMax: number | null;
+  salaryIncludeEst: boolean;
   posted: PostedWindow | null;
   sort: JobSort;
   page: number;
@@ -173,6 +174,7 @@ export const EMPTY_JOB_FILTERS: JobFilters = {
   hasSalary: false,
   salaryMin: null,
   salaryMax: null,
+  salaryIncludeEst: false,
   posted: null,
   sort: 'relevance',
   page: 1,
@@ -292,7 +294,8 @@ export type FilterEnumParamName =
   | 'posted'
   | 'salary'
   | 'salary_min'
-  | 'salary_max';
+  | 'salary_max'
+  | 'salary_include_est';
 
 export type InvalidJobFilterParam = {
   param: FilterEnumParamName;
@@ -445,6 +448,18 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
     salaryMax = null;
   }
 
+  const salaryIncludeEstRaw = (readOne(input, 'salary_include_est') ?? '').trim();
+  const salaryIncludeEstLower = salaryIncludeEstRaw.toLowerCase();
+  const salaryIncludeEst = SALARY_TRUE_VALUES.has(salaryIncludeEstLower);
+  if (
+    salaryIncludeEstRaw
+    && salaryIncludeEstRaw !== '全部'
+    && !salaryIncludeEst
+    && !SALARY_FALSE_VALUES.has(salaryIncludeEstLower)
+  ) {
+    invalid.push({ param: 'salary_include_est', values: [salaryIncludeEstRaw], allowed: ['1', '0', 'true', 'false'] });
+  }
+
   const postedRaw = (readOne(input, 'posted') ?? '').trim();
   const posted = !isAllSentinel(postedRaw) ? normalizePosted(postedRaw) : null;
   if (!isAllSentinel(postedRaw) && posted === null) {
@@ -473,6 +488,7 @@ export function inspectJobFilterParams(input: QueryInput): InspectedJobFilters {
       hasSalary,
       salaryMin,
       salaryMax,
+      salaryIncludeEst,
       posted,
       sort,
       page: clampInt(readOne(input, 'page'), 1, 1, 501),
@@ -506,6 +522,7 @@ export function serializeJobFilters(filters: JobFilters): URLSearchParams {
   if (filters.hasSalary) params.set('salary', '1');
   if (filters.salaryMin !== null) params.set('salary_min', String(filters.salaryMin));
   if (filters.salaryMax !== null) params.set('salary_max', String(filters.salaryMax));
+  if (filters.salaryIncludeEst) params.set('salary_include_est', '1');
   if (filters.posted) params.set('posted', filters.posted);
   if (filters.sort !== 'relevance') params.set('sort', filters.sort);
   if (filters.page > 1) params.set('page', String(filters.page));
@@ -579,9 +596,11 @@ export function toFilterDescriptors(filters: JobFilters, now: Date = new Date())
   if (filters.cohorts.length) out.push({ op: 'overlaps', column: 'cohort_tags', values: filters.cohorts });
   if (filters.hasSalary) out.push({ op: 'eq', column: 'has_salary', value: true });
   if (filters.salaryMin !== null || filters.salaryMax !== null) {
-    out.push({ op: 'not_null', column: 'salary_annual_min' });
-    if (filters.salaryMin !== null) out.push({ op: 'gte', column: 'salary_annual_min', value: filters.salaryMin });
-    if (filters.salaryMax !== null) out.push({ op: 'lte', column: 'salary_annual_min', value: filters.salaryMax });
+    const minCol = filters.salaryIncludeEst ? 'eff_salary_usd_min' : 'salary_usd_min';
+    const maxCol = filters.salaryIncludeEst ? 'eff_salary_usd_max' : 'salary_usd_max';
+    out.push({ op: 'not_null', column: minCol });
+    if (filters.salaryMin !== null) out.push({ op: 'gte', column: maxCol, value: filters.salaryMin });
+    if (filters.salaryMax !== null) out.push({ op: 'lte', column: minCol, value: filters.salaryMax });
   }
   if (filters.posted) {
     const since = new Date(now.getTime() - POSTED_INTERVAL_MS[filters.posted]);
@@ -595,8 +614,8 @@ export function sortClause(sort: JobSort): { column: string; ascending: boolean;
     case 'posted':
       return { column: 'posted_at', ascending: false, nullsFirst: false };
     case 'salary':
-      // Rows without a salary must not outrank rows with one.
-      return { column: 'has_salary', ascending: false, nullsFirst: false };
+      // Order by actual normalized annual USD salary descending, with NULLs last.
+      return { column: 'salary_usd_max', ascending: false, nullsFirst: false };
     default:
       return { column: 'posted_at', ascending: false, nullsFirst: false };
   }

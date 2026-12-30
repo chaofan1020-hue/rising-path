@@ -145,6 +145,7 @@ async function fetchExactCategoryCounts(
         .from('jobs_search_v1')
         .select('id', { count: 'exact', head: true })
         .eq('is_active', true)
+        .or('is_closed.is.null,is_closed.eq.false')
         .eq('company', canonicalName)
         .eq(col, val);
       if (!error && typeof count === 'number') return count;
@@ -175,8 +176,10 @@ async function fetchCompanyStatRows(
       const to = from + STAT_PAGE_SIZE - 1;
       return client
         .from(jobReadTable())
-        .select('country_code,employment_kind,workplace_type,direction_code,direction')
+        .select('country_code,employment_kind,workplace_type,region,direction_code,direction')
         .eq('is_active', true)
+        .or('is_closed.is.null,is_closed.eq.false')
+        .in('display_status', ['listed', 'enriched'])
         .eq('company', canonicalName)
         .range(from, to);
     });
@@ -193,8 +196,10 @@ async function fetchCompanyStatRows(
     // Fallback without direction_code if running against pre-0181 schema
     const fallback = await client
       .from(jobReadTable())
-      .select('country_code,employment_kind,workplace_type,direction')
+      .select('country_code,employment_kind,workplace_type,region,direction')
       .eq('is_active', true)
+      .or('is_closed.is.null,is_closed.eq.false')
+      .in('display_status', ['listed', 'enriched'])
       .eq('company', canonicalName)
       .range(0, STAT_PAGE_SIZE - 1);
     return !fallback.error && Array.isArray(fallback.data)

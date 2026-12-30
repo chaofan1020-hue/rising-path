@@ -60,6 +60,7 @@ const COMMA_LIST_KEYS = new Set([
   'country',
   'continent',
   'kind',
+  'job_type',
   'function',
   'domain',
   'track',
@@ -87,7 +88,6 @@ const MULTI_KEYS = new Set(['region', 'direction', 'company_exact']);
  */
 const SCALAR_KEYS = [
   'audience',
-  'job_type',
   'status',
   'region_scope',
   'summary',
@@ -101,6 +101,7 @@ const SCALAR_KEYS = [
   'salary',
   'salary_min',
   'salary_max',
+  'salary_include_est',
   'posted',
   'fold',
 ] as const;
@@ -246,6 +247,8 @@ function normalizeCommaList(key: string, values: string[]): string[] {
         || key === 'mode'
         || key === 'band'
         || key === 'function'
+        || key === 'domain'
+        || key === 'track'
         || key === 'direction_code'
         || key === 'skill'
         || key === 'perk'
