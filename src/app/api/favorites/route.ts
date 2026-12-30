@@ -23,7 +23,7 @@ const FAVORITE_LIST_LIMIT = 200;
 const FAVORITE_JOB_BATCH_SIZE = 100;
 
 const FAVORITE_JOB_COLUMNS =
-  'id,title,company,company_id,region,city,country_code,continent,direction,audience,job_type,employment_kind,employment_category,experience_min_years,experience_max_years,experience_text,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
+  'id,title,company,company_id,region,city,country_code,continent,direction,audience,job_type,employment_kind,employment_category,specialty_domain,specialty_tags,job_function,experience_min_years,experience_max_years,experience_text,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';
 
 const FAVORITE_JOB_COLUMNS_FALLBACK =
   'id,title,company,region,country_code,continent,direction,audience,job_type,employment_category,experience_min_years,experience_max_years,experience_text,salary_range,employment_type,workplace_type,job_url,apply_url,source_url,first_seen_at,requirements_structured,sponsorship,valid_through,deadline_time_zone,deadline_source,salary_source,location_source,field_evidence,is_active,is_closed,posted_at,created_at,updated_at';

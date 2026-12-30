@@ -50,6 +50,12 @@ assert.equal(readWorkModel(null, null, 'On-site'), 'onsite');
 assert.equal(readWorkModel('深圳'), null);
 // Field order is precedence: an explicit workplace_type wins over location text.
 assert.equal(readWorkModel('Hybrid', 'Remote'), 'hybrid');
+// S12-1: Hybrid beats remote in mixed strings; negated remote resolves to onsite, never remote.
+assert.equal(readWorkModel('Hybrid / Remote'), 'hybrid');
+assert.equal(readWorkModel('Hybrid (2 days remote)'), 'hybrid');
+assert.equal(readWorkModel('Not remote'), 'onsite');
+assert.equal(readWorkModel('Remote work available: No'), 'onsite');
+assert.equal(readWorkModel('Home-Office'), 'remote');
 
 /* ------------------------------------------------------------- seniority */
 
@@ -57,6 +63,22 @@ assert.equal(readSeniority('Software Engineering Intern (Summer 2027)'), 'intern
 assert.equal(readSeniority('New Grad Software Engineer'), 'entry');
 assert.equal(readSeniority('Principal Backend Engineer'), 'lead');
 assert.equal(readSeniority('Senior Software Engineer, Developer Platform'), 'senior');
+// S12-1: Lead/Senior beat Associate; MBA/experienced Associate must not be labeled entry.
+assert.equal(readSeniority('Associate Director, Quantitative Research'), 'lead');
+assert.equal(readSeniority('Associate Vice President, Risk'), 'lead');
+assert.equal(readSeniority('Associate Partner'), 'lead');
+assert.equal(readSeniority('Senior Associate, Private Equity'), 'senior');
+assert.equal(readSeniority('Investment Banking Associate', 4, 6), 'mid');
+assert.equal(readSeniority('Associate Software Engineer'), 'entry');
+assert.equal(readSeniority('Associate Product Manager', 0, 2), 'entry');
+assert.equal(readSeniority('Associate Software Engineer', 4, 6), 'mid');
+// S12-1: Weekly/daily/biweekly pay normalizes to annual figures when interval='year'.
+assert.deepEqual(readSalaryView('$1,200 - $1,500 per week'), {
+  min: 62400, max: 78000, currency: 'USD', interval: 'year',
+});
+assert.deepEqual(readSalaryView('$500 per day'), {
+  min: 130000, max: null, currency: 'USD', interval: 'year',
+});
 // Title wins over years.
 assert.equal(readSeniority('Senior Analyst', 2, 4), 'senior');
 // No title signal: fall back to the stated years.

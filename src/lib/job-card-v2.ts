@@ -215,9 +215,10 @@ function toFinite(value: unknown): number | null {
 
 /* -------------------------------------------------------------- work model */
 
-const REMOTE_PATTERN = /\bremote\b|\bwork\s*from\s*home\b|\bwfh\b|\banywhere\b|远程|遠端|居家/i;
+const NOT_REMOTE_PATTERN = /\b(?:not|no|non)[\s-]+(?:a\s+)?(?:remote|work\s*from\s*home|wfh|telecommut\w*)\b|\bremote(?:\s+work)?(?:\s+available|\s+eligible|\s+option)?\s*[:=-]\s*(?:no|false|n\/a|none|not\s+available)\b|\bunable\s+to\s+support\s+remote\b/i;
 const HYBRID_PATTERN = /\bhybrid\b|\bpartially\s+remote\b|\bflex(ible)?\s+(office|work)\b|混合|弹性办公/i;
-const ONSITE_PATTERN = /\bon[\s-]?site\b|\bin[\s-]?office\b|\boffice[\s-]based\b|\bin[\s-]?person\b|坐班|现场办公/i;
+const REMOTE_PATTERN = /\bremote\b|\bwork\s*from\s*home\b|\bwfh\b|\bhome[\s-]?office\b|\banywhere\b|远程|遠端|居家/i;
+const ONSITE_PATTERN = /\bon[\s-]?site\b|\bin[\s-]?office\b|\boffice[\s-]based\b|\bin[\s-]?person\b|\bfield[\s-]?based\b|坐班|现场办公/i;
 
 /**
  * Work arrangement is stated in whichever field the source happened to fill:
@@ -230,9 +231,11 @@ export function readWorkModel(
   for (const value of values) {
     const text = (value ?? '').trim();
     if (!text) continue;
-    if (REMOTE_PATTERN.test(text)) return 'remote';
+    // Hybrid always takes precedence over remote ("Hybrid / Remote", "Hybrid (2 days remote)").
     if (HYBRID_PATTERN.test(text)) return 'hybrid';
-    if (ONSITE_PATTERN.test(text)) return 'onsite';
+    const remoteNegated = NOT_REMOTE_PATTERN.test(text);
+    if (!remoteNegated && REMOTE_PATTERN.test(text)) return 'remote';
+    if (ONSITE_PATTERN.test(text) || remoteNegated) return 'onsite';
   }
   return null;
 }
@@ -241,10 +244,13 @@ export function readWorkModel(
 
 const TITLE_RULES: Array<[SeniorityLevel, RegExp]> = [
   ['intern', /\bintern(ship)?\b|\bco-?op\b|\bplacement\b|实习|實習/i],
-  ['entry', /\bnew\s*grad(uate)?\b|\bgraduate\b|\bentry[\s-]?level\b|\bjunior\b|\bassociate\b|校招|应届|應屆/i],
-  ['lead', /\bprincipal\b|\bstaff\b|\blead\b|\bhead\s+of\b|\bdirector\b|\bvp\b|\bchief\b|负责人|負責人/i],
+  ['lead', /\bprincipal\b|\bstaff\b|\blead\b|\bhead\s+of\b|\bdirector\b|\bvp\b|\bvice\s+president\b|\bpartner\b|\bchief\b|\bgeneral\s+counsel\b|负责人|負責人/i],
   ['senior', /\bsenior\b|\bsr\.?\b|-iii\b|\biii\b|\biv\b|高级|高級/i],
+  ['entry', /\bnew\s*grad(uate)?\b|\bgraduate\b|\bentry[\s-]?level\b|\bjunior\b|\bjr\.?\b|校招|应届|應屆/i],
 ];
+
+const ENTRY_ASSOCIATE_ROLE_RE = /\bassociate\s+(?:software|product|data|research|systems?|network|security|qa|test|support|operations?|marketing|sales|retail|store|analyst|engineer|developer|designer|scientist|consultant|accountant)\b|\b(?:sales|retail|store|research|operations?)\s+associate\b/i;
+const SENIOR_ASSOCIATE_GUARD_RE = /\b(?:director|vp|vice\s+president|partner|counsel|manager|principal|staff|lead|senior|sr\.?|executive)\b/i;
 
 /**
  * Title beats years: postings routinely say "Senior" while the body asks for
@@ -256,13 +262,21 @@ export function readSeniority(
   maxYears?: number | string | null,
 ): SeniorityLevel | null {
   const text = (title ?? '').trim();
+  const min = toFinite(minYears);
+  const max = toFinite(maxYears);
   if (text) {
     for (const [level, pattern] of TITLE_RULES) {
       if (pattern.test(text)) return level;
     }
+    if (
+      /\bassociate\b/i.test(text)
+      && !SENIOR_ASSOCIATE_GUARD_RE.test(text)
+      && ENTRY_ASSOCIATE_ROLE_RE.test(text)
+      && (min === null || min < 3)
+    ) {
+      return 'entry';
+    }
   }
-  const min = toFinite(minYears);
-  const max = toFinite(maxYears);
   if (min === null && max === null) return null;
   const floor = min ?? max ?? 0;
   if (floor >= 8) return 'lead';
@@ -298,8 +312,10 @@ export function readSalaryView(
   }
   const interval: SalaryInterval =
     parsed.period === 'hour' ? 'hour' : parsed.period === 'month' ? 'month' : 'year';
-  const lo = parsed.min;
-  const hi = parsed.max != null && parsed.max > lo ? parsed.max : null;
+  const needsAnnual = interval === 'year' && parsed.period !== null && parsed.period !== 'year';
+  const lo = needsAnnual ? (parsed.annualMin ?? parsed.min) : parsed.min;
+  const rawHi = needsAnnual ? (parsed.annualMax ?? parsed.max) : parsed.max;
+  const hi = rawHi != null && rawHi > lo ? rawHi : null;
   return {
     min: lo,
     max: hi,
