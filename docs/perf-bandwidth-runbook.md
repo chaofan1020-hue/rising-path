@@ -130,6 +130,7 @@ done
 | **Nginx 主站配置** | `sudo cp -a /etc/nginx/sites-available/liorvix.bak-20261225 /etc/nginx/sites-available/liorvix && sudo nginx -t && sudo systemctl reload nginx`（仅回退 P2 `/media/logos/` 用 `.bak-p2-20261225`） |
 | **Nginx Supabase 配置** | `sudo cp -a /etc/nginx/sites-available/supabase.liorvix.com.conf.bak-20261225 /etc/nginx/sites-available/supabase.liorvix.com.conf && sudo nginx -t && sudo systemctl reload nginx` |
 | **Nginx gzip 配置** | `sudo cp -a /etc/nginx/conf.d/liorvix-gzip.conf.bak-20261225 /etc/nginx/conf.d/liorvix-gzip.conf && sudo nginx -t && sudo systemctl reload nginx` |
+| **Cloudflare 真实 IP 还原** | `sudo rm -f /etc/nginx/conf.d/cloudflare-realip.conf && sudo nginx -t && sudo systemctl reload nginx`（源文件留档在 `deploy/nginx/cloudflare-realip.conf`） |
 | **`/etc/hosts` 回环** | `sudo cp -a /etc/hosts.bak-20261225 /etc/hosts` |
 | **TCP BBR** | `sudo rm -f /etc/sysctl.d/99-liorvix-bbr.conf /etc/modules-load.d/bbr.conf && sudo sysctl -w net.core.default_qdisc=fq_codel net.ipv4.tcp_congestion_control=cubic` |
 | **前端 `/opt/liorvix-web`** | `sudo git -c safe.directory=/opt/liorvix-web -C /opt/liorvix-web reset --hard <commit> && sudo chown -R www-data:www-data /opt/liorvix-web` |
