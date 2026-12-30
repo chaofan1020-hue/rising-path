@@ -236,6 +236,53 @@ const TITLE_NEW_GRAD_EXCLUDE_RE =
 const TITLE_NEW_GRAD_STRONG_RE =
   /\b(?:new\s+grad(?:uate)?|campus\s+hire|university\s+grad(?:uate)?|early\s+career|entry[- ]level|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|consultant|trainee|associate|software|data|scientist|accountant|auditor|architect|nurse|pharmacist|rotational|role|opportunity|track|cohort)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
 
+// Stage S11-1: Guard against experienced/senior postings being misclassified as `校招`
+// when an upstream collector tags any "Analyst"/"Associate" as entry-level or copies
+// "Campus" from a facility/hospital/employer name.
+const EXPLICIT_CAMPUS_GRAD_PROGRAM_RE =
+  /\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|early\s+career|campus\s+(?:hire|recruiting|program(?:me)?)|graduate\s+(?:program(?:me)?|scheme|cohort|track|role|engineer|analyst|developer|consultant|trainee|software|data|scientist|associate)|rotational\s+(?:program(?:me)?|analyst|engineer|associate)|202[6-9]\s+start|traineeprogramm|berufseinsteiger(?:in)?)\b|新卒|第二新卒|신입|應屆|应届|校招/i;
+
+const HARD_SENIOR_TITLE_RE =
+  /\b(?:senior|sr\.?|staff|principal|distinguished|director|vp|vice\s+president|svp|evp|avp|managing\s+director|head\s+of|chief)\b/i;
+
+const MID_LEVEL_EXPERIENCED_TITLE_RE =
+  /\b(?:manager|supervisor|lead|partner|(?:analyst|engineer|scientist|specialist|associate|developer|officer|consultant)\s+(?:ii|iii|iv|v|[2-5]))\b/i;
+
+/**
+ * Returns true when a posting tagged `校招` is clearly an experienced role
+ * (`社招`) — e.g. `Sr. Financial Analyst`, `Senior Officer`, `Sr Fraud Analyst II`,
+ * `Senior Quantitative Analyst`, or any non-campus-program role requiring >= 3
+ * years of experience. Preserves genuine early-career programs such as
+ * `2027 New Grad Product Manager` or `Area Manager, Early Career (2027)`.
+ */
+export function shouldDemoteFalseNewGrad(input: {
+  title?: string | null;
+  experienceMinYears?: number | null;
+}): boolean {
+  const title = (input.title ?? '').trim();
+  const minYears = typeof input.experienceMinYears === 'number' && Number.isFinite(input.experienceMinYears)
+    ? input.experienceMinYears
+    : null;
+  const hasExplicitGradProgram = Boolean(title && EXPLICIT_CAMPUS_GRAD_PROGRAM_RE.test(title));
+
+  if (title && HARD_SENIOR_TITLE_RE.test(title)) {
+    // Even if an upstream feed claims entry-level, Senior/Sr./Director/VP/Principal
+    // roles are experienced hires unless it is explicitly a rare "Entry Level" clinical
+    // staff pharmacist role with 0 years experience.
+    if (!/\b(?:new\s+grad(?:uate)?|early\s+career|202[6-9]\s+start)\b|新卒|校招/i.test(title)) {
+      return true;
+    }
+    if (minYears !== null && minYears >= 3) return true;
+  }
+
+  if (!hasExplicitGradProgram) {
+    if (title && MID_LEVEL_EXPERIENCED_TITLE_RE.test(title)) return true;
+    if (minYears !== null && minYears >= 3) return true;
+  }
+
+  return false;
+}
+
 /**
  * Deterministic title-only early-career classifier (Stage U6-3).
  * Rescues multilingual internships (`Werkstudent`, `Praktikum`, `Ausbildung`,

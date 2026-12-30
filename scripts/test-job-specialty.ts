@@ -238,6 +238,44 @@ for (const noisyConsultant of [
   });
 }
 
+// 8c. Stage S11-1 regression: ByteDance Applied Machine Learning (AML), Trust & Safety,
+// Security Risk, ERP, PM, and Solutions Architect must NEVER leak into Finance;
+// Financial Analysts in tech departments and Credit Research Interns must NEVER leak into Tech.
+const S11_ISOLATION_CASES: Array<[string, string[]]> = [
+  ['Applied Machine Learning Orchestration Graduate (AML) - 2027 Start', ['cs_ai_ml']],
+  ['Agent Evaluation & Evolution Researcher Graduate (AML-Ark-US) - 2027 Start (PhD)', ['cs_ai_ml']],
+  ['Visual Generation & Multimodal Evaluation Researcher Graduate (AML-Ark-US) - 2027 Start (PhD)', ['cs_ai_ml']],
+  ['KYC Compliance Product Manager - Global Payment', ['cs_pm_design']],
+  ['Machine Learning Engineering Manager, Credit & Underwriting', ['cs_ai_ml']],
+  ['Applied Scientist, Internal Audit', ['cs_ai_ml']],
+  ['Senior Product Manager, Account Lifecycle, Segmentation, and KYC, ASCS Shipping and Freight', ['cs_pm_design']],
+  ['AWS Security Risk Specialist, AWS Security, Risk, and Compliance', []],
+  ['Audit Specialist, US ADC Security', []],
+  ['Sr Supply Chain Risk Manager, AWS Public Sector Supply Chain', ['other_operations']],
+  ['Senior Strategic Risk Manager - Account Security', []],
+  ['Model Frontier Risk Analyst', []],
+  ['Data Infra & Automation, Risk Analyst - Trust and Safety', []],
+  ['Product Risk Manager, AI & Enterprise - Internal Product Risk Review', []],
+  ['Global, Private Equity Sr. SA, Global Private Equity Solution Architects', []],
+  ['SAP Finance Contract Accounting (FI-CA) Manager – Utilities', []],
+  ['Supply Chain Quality Assurance Manager', ['other_operations']],
+  ['KYC/CDD/AML Specialist - AI Trainer - Freelance - 8-20 hrs/week - Remote', []],
+  ['Credit Research Intern', ['fin_am_research']],
+  ['Senior Financial Analyst, Technical Infrastructure (Mandarin, English)', ['fin_corp_fpa']],
+  ['Senior Financial Analyst, Advertising Finance, Measurement, Ad Tech, and Data Science', ['fin_corp_fpa']],
+  // Genuine ByteDance / Bank AML & Financial Crime roles MUST still match fin_risk_actuary
+  ['AML Operation Analyst Intern (Global Payment) - 2027 Start', ['fin_risk_actuary']],
+  ['Senior AML Manager, MLRO Office (APAC) - Global Payment', ['fin_risk_actuary']],
+  ['AML Operations Control Analyst-KYC', ['fin_risk_actuary']],
+];
+
+for (const [title, expected] of S11_ISOLATION_CASES) {
+  check(`S11 isolation: ${title}`, () => {
+    const res = classifyJobSpecialty({ title });
+    assert.deepEqual(res.tracks, expected, `For "${title}", got ${JSON.stringify(res)}`);
+  });
+}
+
 // 9. Domain expansion helper
 check('expandDomainsToTracks expands domain cleanly without duplicates', () => {
   const expanded = expandDomainsToTracks(['finance'], ['cs_backend', 'fin_ibd_cm']);

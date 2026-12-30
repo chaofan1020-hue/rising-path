@@ -232,15 +232,19 @@ const EXPLICIT_CS_OVERRIDE =
 
 /** Non-R&D IT support / ERP functional / corporate non-tech roles in coreTitle. */
 const NON_TECH_ROLE_CORE =
-  /\b(?:customer\s+success|account\s+executive|account\s+manager|account\s+director|sales\s+(?:rep|representative|director|manager|lead|leader|specialist|executive|development)|\bsdr\b|\bbdr\b|business\s+development|recruiter|recruiting|talent\s+acquisition|human\s+resources|\bhrbp\b|\bhr\b|people\s+partner|colleague\s+engagement|help\s?desk|service\s+desk|desktop\s+support|application\s+support|it\s+support|technical\s+support|support\s+(?:specialist|representative|agent|associate|coordinator)|data\s+entry|administrative|executive\s+assistant|office\s+manager|receptionist|marketing|brand\s+manager|copywriter|content\s+(?:writer|manager|strategist|creator|editor)|social\s+media|public\s+relations|accountant|accounting|auditor(?!.*(?:cyber|ciberseguridad|security))|tax\s+(?:manager|analyst|associate|intern|specialist|director|project)|attorney|lawyer|counsel|paralegal|banking\s+center|financial\s+center|branch\s+manager|claims\s+adjuster|teller|loan\s+officer|workday\s+associate|salesforce\s+(?:cpq|clm|admin)|sap\s+functional|product\s+solution\s+architect|solutions?\s+architect|solutions?\s+consultant|technical\s+marketing|customer\s+experience|store\s+manager)\b/i;
+  /\b(?:customer\s+success|account\s+executive|account\s+manager|account\s+director|sales\s+(?:rep|representative|director|manager|lead|leader|specialist|executive|development)|\bsdr\b|\bbdr\b|business\s+development|recruiter|recruiting|talent\s+acquisition|human\s+resources|\bhrbp\b|\bhr\b|people\s+partner|colleague\s+engagement|help\s?desk|service\s+desk|desktop\s+support|application\s+support|it\s+support|technical\s+support|support\s+(?:specialist|representative|agent|associate|coordinator)|data\s+entry|administrative|executive\s+assistant|office\s+manager|receptionist|marketing|brand\s+manager|copywriter|content\s+(?:writer|manager|strategist|creator|editor)|social\s+media|public\s+relations|accountant|accounting|auditor(?!.*(?:cyber|ciberseguridad|security))|tax\s+(?:manager|analyst|associate|intern|specialist|director|project)|financial\s+analyst|finance\s+(?:manager|director|associate|intern|lead|specialist)|fp&a|investment\s+(?:analyst|associate|banker)|equity\s+research|credit\s+research|portfolio\s+manager|treasury\s+(?:analyst|manager)|actuar\w*|underwrit\w*|attorney|lawyer|counsel|paralegal|banking\s+center|financial\s+center|branch\s+manager|claims\s+adjuster|teller|loan\s+officer|workday\s+associate|salesforce\s+(?:cpq|clm|admin)|sap\s+functional|product\s+solution\s+architect|solutions?\s+architect|solutions?\s+consultant|technical\s+marketing|customer\s+experience|store\s+manager|ai\s+trainer|ai\s+research\s+contributor)\b/i;
 
-/** Retail bank branch, claims, estimator, payroll/AP/AR, IT-cyber audit: never Finance. */
+/** Primary role (before first comma) that is unambiguously corporate finance, blocking Tech dept leakage (e.g. "Senior Financial Analyst, Technical Infrastructure"). */
+const PRIMARY_FINANCE_ROLE_HEAD =
+  /\b(?:financial\s+analyst|finance\s+(?:manager|director|associate|intern|lead|specialist)|fp&a|accountant|accounting|internal\s+auditor|tax\s+(?:manager|analyst|associate|intern|specialist|director)|equity\s+research|credit\s+research|investment\s+bank(?:er|ing)|underwrit\w*|actuar\w*|treasury\s+(?:analyst|manager|specialist))\b/i;
+
+/** Retail bank branch, claims, estimator, payroll/AP/AR, IT-cyber/security/ERP/Trust&Safety: never Finance. */
 const NON_FINANCE_ROLE_CORE =
-  /\b(?:banking\s+center|financial\s+center|branch\s+(?:manager|leader|supervisor|administrator|associate)|personal\s+bank(?:er|ing)|relationship\s+banker|retail\s+bank(?:er|ing)|teller|claims\s+(?:adjuster|specialist|representative|handler)|property\s+claims|auto\s+claims|loan\s+(?:processor|officer|originator|consultant)|mortgage\s+(?:loan|originator|processor|advisor|consultant)|collections?\s+(?:specialist|agent|representative|analyst)|billing\s+(?:specialist|clerk|coordinator|analyst)|cost\s+estimator|quantity\s+surveyor|\bestimator\b|ciberseguridad|cybersecurity|cyber\s+security|information\s+security|it\s+audit|quality\s+audit|safety\s+audit|energy\s+audit|supplier\s+audit|clinical|ehs\b|environmental\s+health|payroll\s+(?:specialist|clerk|coordinator|administrator)|accounts\s+payable|accounts\s+receivable|bookkeep\w*|insurance\s+agent|financial\s+advisor|wealth\s+relationship|regional\s+brokerage\s+consultant|brokerage\s+consultant|business\s+banking\s+sales|colleague\s+engagement|director\s+analyst)\b/i;
+  /\b(?:banking\s+center|financial\s+center|branch\s+(?:manager|leader|supervisor|administrator|associate)|personal\s+bank(?:er|ing)|relationship\s+banker|retail\s+bank(?:er|ing)|teller|claims\s+(?:adjuster|specialist|representative|handler)|property\s+claims|auto\s+claims|loan\s+(?:processor|officer|originator|consultant)|mortgage\s+(?:loan|originator|processor|advisor|consultant)|collections?\s+(?:specialist|agent|representative|analyst)|billing\s+(?:specialist|clerk|coordinator|analyst)|cost\s+estimator|quantity\s+surveyor|\bestimator\b|ciberseguridad|cybersecurity|cyber\s+security|information\s+security|it\s+audit|quality\s+audit|safety\s+audit|energy\s+audit|supplier\s+audit|health\s+and\s+safety\s+audit|supply\s+chain\s+(?:risk|audit|quality)|security\s+(?:risk|assurance|audit|analyst|industry)|account\s+security|adc\s+security|studios?\s+risk|production\s+risk|quality\s+assurance|trust\s+(?:&|and)\s+safety|platform\s+responsibility|frontier\s+risk|product\s+risk|solutions?\s+architect|\bsr\.?\s+sa\b|erp\s+controls|sap\s+(?:finance|fi-|analytics|group\s+reporting|transformation|functional)|workday\s+financials|ibm\s+maximo|sustaining\s+engineering|ai\s+trainer|ai\s+research\s+contributor|clinical|ehs\b|environmental\s+health|payroll\s+(?:specialist|clerk|coordinator|administrator)|accounts\s+payable|accounts\s+receivable|bookkeep\w*|insurance\s+agent|financial\s+advisor|wealth\s+relationship|regional\s+brokerage\s+consultant|brokerage\s+consultant|business\s+banking\s+sales|colleague\s+engagement|director\s+analyst)\b/i;
 
-/** Pure software/IT developer titles should stay in Tech unless explicitly Quant/Algo/Trading Dev. */
+/** Pure software/AI/PM/Security/Infra roles stay in Tech unless explicitly Quant/Algo/Trading Dev. */
 const PURE_SOFTWARE_ROLE_CORE =
-  /\b(?:software\s+engineer|software\s+developer|software\s+development\s+engineer|\bswe\b|\bsde\b|full[- ]?stack|front[- ]?end|back[- ]?end|devops|site\s+reliability|\bsre\b|cloud\s+engineer|infrastructure\s+engineer|platform\s+engineer|security\s+engineer|mobile\s+engineer|ios\s+engineer|android\s+engineer|qa\s+engineer|\bsdet\b|data\s+engineer|data\s+scientist|data\s+architect|database\s+administrator|\bdba\b|ux\s+designer|product\s+designer|ai\s+engineer(?:ing)?|ml\s+engineer(?:ing)?|machine\s+learning\s+engineer|software\s+engineering\s+(?:lead|manager|director))\b/i;
+  /\b(?:software\s+engineer|software\s+developer|software\s+development\s+engineer|\bswe\b|\bsde\b|full[- ]?stack|front[- ]?end|back[- ]?end|devops|site\s+reliability|\bsre\b|cloud\s+engineer|infrastructure\s+engineer|platform\s+engineer|security\s+(?:engineer|analyst|architect|specialist|manager|director|lead)|cloud\s+security|appsec|cyber\/?technology|it\s+security|mobile\s+engineer|ios\s+engineer|android\s+engineer|qa\s+engineer|\bsdet\b|data\s+engineer|data\s+scientist|data\s+architect|data\s+architecture|data\s+infra|database\s+administrator|\bdba\b|ux\s+designer|product\s+designer|product\s+manager|product\s+mgr|product\s+owner|technical\s+program\s+manager|technical\s+infrastructure|technical\s+architecture|solutions?\s+architect|applied\s+machine\s+learning|machine\s+learning|deep\s+learning|applied\s+scientist|research\s+scientist|computer\s+vision|natural\s+language\s+processing|\bllm\b|visual\s+generation|multimodal\s+(?:evaluation|generation|model)|agent\s+evaluation|ai\s+engineer(?:ing)?|ml\s+engineer(?:ing)?|engineering\s+(?:lead|manager|director))\b/i;
 
 const EXPLICIT_QUANT_DEV_BRIDGE =
   /\b(?:quant(?:itative)?\s+(?:developer|engineer|software|programmer|c\+\+|python|research)|real[- ]?time\s+trading|low[- ]?latency\s+trading|electronic\s+trading|algorithmic\s+trading|algo\s+trading|high[- ]?frequency\s+trading|\bhft\b|systematic\s+trading|strats?\s+(?:developer|engineer))\b/i;
@@ -308,12 +312,12 @@ const TECH_SPECIFIC_RULES: TrackRule[] = [
     track: 'cs_ai_ml',
     reason: 'ai/ml role',
     corePattern:
-      /\b(?:machine\s+learning|ml\s+(?:engineer|scientist|researcher|architect|developer|intern|infra)|ai\s+(?:engineer(?:ing)?|software\s+engineer|scientist|researcher|research\s+engineer|architect|platform\s+engineer|infrastructure\s+engineer|systems?\s+engineer|agent\s+(?:engineer|project\s+intern)|automation\s+engineer|developer)|deep\s+learning|computer\s+vision|\bnlp\b|natural\s+language\s+processing|\bllm\b\s+(?:engineer|scientist|researcher|intern|infra)|generative\s+ai\s+(?:engineer|scientist|developer|architect)|genai\s+(?:engineer|scientist|developer)|research\s+scientist|applied\s+scientist|applied\s+science|ai\s+research|mlops|aiops|foundation\s+model|reinforcement\s+learning|student\s+researcher|research\s+intern)\b/i,
+      /\b(?:applied\s+machine\s+learning|machine\s+learning|ml\s+(?:engineer|scientist|researcher|architect|developer|intern|infra)|ai\s+(?:engineer(?:ing)?|software\s+engineer|scientist|researcher|research\s+engineer|research\s+intern|architect|platform\s+engineer|infrastructure\s+engineer|systems?\s+engineer|agent\s+(?:engineer|project\s+intern)|automation\s+engineer|developer)|deep\s+learning|computer\s+vision|\bnlp\b|natural\s+language\s+processing|\bllm\b\s+(?:engineer|scientist|researcher|intern|infra)|generative\s+ai\s+(?:engineer|scientist|developer|architect)|genai\s+(?:engineer|scientist|developer)|visual\s+generation|multimodal\s+(?:evaluation|generation|model)|agent\s+evaluation|research\s+scientist|applied\s+scientist|applied\s+science|ai\s+research(?!\s+contributor)|mlops|aiops|foundation\s+model|reinforcement\s+learning|student\s+researcher|(?:ml|machine\s+learning|deep\s+learning|nlp|llm|computer\s+vision|robotics|multimodal)\s+research\s+intern)\b/i,
     fullPattern:
       /\b(?:member\s+of\s+technical\s+staff|mts\s*\d*|software\s+(?:systems?\s+)?engineer|research\s+intern|student\s+researcher)\b.*\b(?:ai\s+software|ai\s+platform|ai\s+frameworks?|agentic\s+ai|agent\s+engine|foundation\s+model|multimodal|machine\s+learning|deep\s+learning|llm|computer\s+vision|nlp)\b/i,
     excludeCore:
-      /\b(?:quant(?:itative)?\s+research|product\s+manager|product\s+owner|program\s+manager|customer\s+success|sales|account|marketing|accounting|recruiter|hr|legal|counsel|clinical|biology|chemist|biochemist|pharmac|investigator|ux\s+researcher|market\s+research|equity\s+research|commodity|solutions?\s+architect|consulting\s+practice)\b/i,
-    excludeFull: /\b(?:quant(?:itative)?\s+research|clinical\s+research|drug\s+discovery\s+chemist|wet\s+lab|ux\s+research|market\s+research)\b/i,
+      /\b(?:quant(?:itative)?\s+research|product\s+manager|product\s+owner|program\s+manager|customer\s+success|sales|account|marketing|accounting|recruiter|hr|legal|counsel|clinical|biology|chemist|biochemist|pharmac|investigator|ux\s+researcher|market\s+research|equity\s+research|credit\s+research|investment\s+research|macro\s+research|fixed\s+income\s+research|commodity|solutions?\s+architect|consulting\s+practice|ai\s+research\s+contributor|ai\s+trainer)\b/i,
+    excludeFull: /\b(?:quant(?:itative)?\s+research|clinical\s+research|drug\s+discovery\s+chemist|wet\s+lab|ux\s+research|market\s+research|credit\s+research|equity\s+research|investment\s+research|ai\s+research\s+contributor|ai\s+trainer)\b/i,
   },
   // 7. Data Science
   {
@@ -410,8 +414,8 @@ const FINANCE_RULES: TrackRule[] = [
     reason: 'private equity / vc / corp dev',
     corePattern:
       /\b(?:private\s+equity|venture\s+capital|corporate\s+development|corp\s+dev|growth\s+equity|buyout|principal\s+investments?|direct\s+lending|private\s+credit|infrastructure\s+investments?|real\s+estate\s+(?:private\s+equity|investments?)|associate,?\s+investments?|investment\s+team\s+(?:analyst|associate))\b/i,
-    excludeCore: /\b(?:software|developer|engineer|accountant|accounting|fund\s+accountant|administration|fund\s+admin|operations|legal|counsel|recruiter|hr|admin|executive\s+assistant|investor\s+relations\s+coordinator)\b/i,
-    excludeFull: /\b(?:private\s+equity\s+administration|fund\s+administration)\b/i,
+    excludeCore: /\b(?:software|developer|engineer|accountant|accounting|fund\s+accountant|administration|fund\s+admin|operations|legal|counsel|recruiter|hr|admin|executive\s+assistant|investor\s+relations\s+coordinator|solutions?\s+architect|\bsr\.?\s+sa\b)\b/i,
+    excludeFull: /\b(?:private\s+equity\s+administration|fund\s+administration|solution(?:s)?\s+architect|\bsr\.?\s+sa\b)\b/i,
   },
   // 3. Quant Finance
   {
@@ -439,9 +443,9 @@ const FINANCE_RULES: TrackRule[] = [
     corePattern:
       /\b(?:asset\s+management|(?<!customer\s)(?<!workforce\s)(?<!project\s)(?<!product\s)(?<!program\s)(?<!it\s)(?<!sales\s)(?<!account\s)portfolio\s+(?:manager|analyst|strategist|specialist|associate|management)|equity\s+research|credit\s+research|fixed\s+income\s+research|macro\s+research|commodity\s+(?:research|analyst)|global\s+research.*analyst|investment\s+(?:analyst|associate|strategist|officer|director|manager)|fund\s+manager|hedge\s+fund|buy[- ]?side|multi[- ]?asset\s+(?:analyst|strategist|portfolio)|private\s+wealth\s+(?:analyst|associate|advisor|manager|management)|wealth\s+(?:management|planner|strategist)|wealth\s+manager|investment\s+research)\b/i,
     excludeCore:
-      /\b(?:software|developer|engineer|ai\s+engineering|ml\s+engineering|operations|settlement|trade\s+management|fund\s+accountant|fund\s+accounting|administrator|client\s+service|customer\s+service|branch|banking\s+center|financial\s+center|premier\s+manager|retail|teller|brokerage\s+consultant|marketing|recruiter|workforce|customer\s+portfolio|project\s+portfolio|it\s+portfolio|strategic\s+asset\s+management|physical\s+asset|infrastructure\s+asset|consumer\s+banking|treasures\s+arm|subject\s+matter\s+expert|transformation\s+&\s+advisory)\b/i,
+      /\b(?:software|developer|engineer|ai\s+engineering|ml\s+engineering|solutions?\s+architect|product\s+manager|product\s+owner|operations|settlement|trade\s+management|fund\s+accountant|fund\s+accounting|administrator|client\s+service|customer\s+service|branch|banking\s+center|financial\s+center|premier\s+manager|retail|teller|brokerage\s+consultant|marketing|recruiter|workforce|customer\s+portfolio|project\s+portfolio|it\s+portfolio|strategic\s+asset\s+management|physical\s+asset|infrastructure\s+asset|consumer\s+banking|treasures\s+arm|subject\s+matter\s+expert|transformation\s+&\s+advisory|sustaining\s+engineering)\b/i,
     excludeFull:
-      /\b(?:wealth\s+management\s+operations|trade\s+management\s+and\s+settlement|registered\s+wealth\s+management\s+client\s+associate|investments?\s+services?\s+platforms?|consumer\s+banking\s+group|workforce\s+and\s+portfolio|strategic\s+asset\s+management|ai\s+engineering\s+lead|transformation\s+&\s+advisory|capability\s+portfolio|enterprise\s+portfolio)\b/i,
+      /\b(?:wealth\s+management\s+operations|trade\s+management\s+and\s+settlement|registered\s+wealth\s+management\s+client\s+associate|investments?\s+services?\s+platforms?|consumer\s+banking\s+group|workforce\s+and\s+portfolio|strategic\s+asset\s+management|ai\s+engineering\s+lead|transformation\s+&\s+advisory|capability\s+portfolio|enterprise\s+portfolio|solutions?\s+architect|ibm\s+maximo|sustaining\s+engineering|product\s*&\s*portfolio|sap\s+transformation|portfolio\s+management\s+engineering|product\s+manager)\b/i,
   },
   // 6. Corporate Finance / FP&A / Treasury / Strategic Finance
   {
@@ -450,7 +454,9 @@ const FINANCE_RULES: TrackRule[] = [
     corePattern:
       /\b(?:fp&a|financial\s+planning\s*(?:&|and)\s*analysis|financial\s+planning|corporate\s+finance|strategic\s+finance|commercial\s+finance|finance\s+business\s+partner|\bfbp\b|financial\s+analyst|corporate\s+treasury|treasury\s+(?:analyst|manager|associate|director|specialist)|treasurer|investor\s+relations|capital\s+planning|finance\s+(?:manager|director|associate|intern|lead|specialist)|financial\s+services\s+project\s+intern)\b/i,
     excludeCore:
-      /\b(?:branch|banking\s+center|financial\s+center|personal\s+bank|retail|advisor|sales|software|developer|engineer|accounting|accountant|audit|tax|payroll|billing|collections)\b/i,
+      /\b(?:branch|banking\s+center|financial\s+center|personal\s+bank|retail|advisor|sales|software|developer|engineer|solutions?\s+architect|architect|accounting|accountant|audit|tax|payroll|billing|collections|\bsap\b|\bworkday\b|ai\s+research\s+contributor)\b/i,
+    excludeFull:
+      /\b(?:\bsap\b|\bworkday\b|oracle\s+fusion|solution(?:s)?\s+architect|ai\s+research\s+contributor|ai\s+trainer)\b/i,
   },
   // 7. Financial Risk / Actuary / AML-KYC / Compliance
   {
@@ -459,8 +465,9 @@ const FINANCE_RULES: TrackRule[] = [
     corePattern:
       /\b(?:credit\s+risk|market\s+risk|operational\s+risk|liquidity\s+risk|model\s+risk|enterprise\s+risk|counterparty\s+(?:credit\s+)?risk|quantitative\s+risk|risk\s+(?:analyst|manager|officer|director|lead|specialist|management|reporting|modelling|modeling)|actuar\w*|underwrit\w*|fraud\s+(?:analyst|risk|strategy|investigator|operations)|financial\s+crimes?|\baml\b|\bkyc\b|anti[- ]money\s+laundering|sanctions\s+(?:analyst|officer|specialist|manager)|regulatory\s+compliance\s+(?:officer|manager|analyst|specialist))\b/i,
     excludeCore:
-      /\b(?:software|developer|engineer|product\s+owner|clinical|safety|ehs|environmental|security\s+guard|cyber|information\s+security|it\s+risk|technology\s+risk|third[- ]party\s+it|qa\s+compliance|shift\s+\d|corporate\s+responsibility|servicenow|sap\b|workday\b|salesforce\b)\b/i,
-    excludeFull: /\b(?:servicenow|integrated\s+risk\s+management.*servicenow)\b/i,
+      /\b(?:software|developer|engineer|product\s+manager|product\s+owner|engineering\s+lead|engineering\s+manager|clinical|safety|ehs|environmental|security\s+guard|security\s+risk|security\s+assurance|security\s+analyst|account\s+security|cyber|information\s+security|it\s+risk|technology\s+risk|third[- ]party\s+it|supply\s+chain\s+risk|production\s+risk|studios?\s+risk|product\s+risk|frontier\s+risk|trust\s+(?:&|and)\s+safety|platform\s+responsibility|data\s+infra|data\s+architecture|technical\s+architecture|applied\s+machine\s+learning|machine\s+learning|deep\s+learning|visual\s+generation|multimodal|agent\s+evaluation|orchestration|ai\s+trainer|qa\s+compliance|shift\s+\d|corporate\s+responsibility|servicenow|sap\b|workday\b|salesforce\b)\b/i,
+    excludeFull:
+      /\b(?:applied\s+machine\s+learning|\baml[- ]ark\b|machine\s+learning|deep\s+learning|artificial\s+intelligence|visual\s+generation|multimodal|agent\s+evaluation|orchestration|ai\s+trainer|security\s+risk|account\s+security|information\s+security|cloud\s+security|cyber|aws\s+security|adc\s+security|supply\s+chain\s+risk|production\s+risk|studios?\s+risk|eng(?:ineering)?\s+risk|trust\s+(?:&|and)\s+safety|platform\s+responsibility|frontier\s+risk|product\s+risk|internal\s+product\s+risk|technical\s+architecture|data\s+architecture|data\s+infra|product\s+manager|product\s+owner|engineering\s+lead|engineering\s+manager|servicenow|integrated\s+risk\s+management.*servicenow|\bsap\b|\bworkday\b|\bsalesforce\b)\b/i,
   },
   // 8. Corporate & Commercial Banking / Institutional Credit
   {
@@ -468,17 +475,18 @@ const FINANCE_RULES: TrackRule[] = [
     reason: 'corporate / commercial banking',
     corePattern:
       /\b(?:corporate\s+bank(?:ing|er)|commercial\s+bank(?:ing|er)|institutional\s+bank(?:ing|er)|transaction\s+bank(?:ing|er)|credit\s+(?:analyst|officer|underwriter|associate|manager)|leveraged\s+lending|syndicated\s+(?:loans?|lending|finance)|project\s+finance|trade\s+finance|structured\s+finance|cash\s+management\s+(?:sales|banker|analyst|associate)|relationship\s+manager.*(?:corporate|commercial|institutional|middle\s+market)|wholesale\s+banking)\b/i,
-    excludeCore: /\b(?:branch|personal\s+bank|retail|consumer|teller|mortgage|software|developer|engineer|collections|business\s+banking\s+sales\s+leader)\b/i,
+    excludeCore: /\b(?:branch|personal\s+bank|retail|consumer|teller|mortgage|software|developer|engineer|product\s+manager|product\s+owner|collections|business\s+banking\s+sales\s+leader)\b/i,
   },
   // 9. Accounting / Audit / Tax
   {
     track: 'fin_acct_audit_tax',
     reason: 'accounting / audit / tax',
     corePattern:
-      /\b(?:accountant|accounting|external\s+audit|internal\s+audit|financial\s+audit|audit\s+(?:analyst|associate|senior|manager|director|intern|specialist|interne)|auditor|tax\s+(?:analyst|associate|senior|manager|director|specialist|consultant|intern|project|advisor)|taxation|transfer\s+pricing|financial\s+controller|assistant\s+controller|business\s+controller|corporate\s+controller|fund\s+controller|fund\s+accountant|technical\s+accounting|financial\s+reporting|sec\s+reporting|financial\s+controls?|assurance\s+(?:associate|senior|manager|intern)|cpa\b|buchhalter\w*|bilanzbuchhalter\w*|steuerberater\w*|wirtschaftspr[üu]fer\w*|comptable|contr[ôo]leur\s+(?:de\s+gestion|financier)|経理|会計|監査)\b/i,
+      /\b(?:accountant|accounting|external\s+audit|internal\s+audit|financial\s+audit|audit\s+(?:analyst|associate|senior|manager|director|intern|specialist|interne)|auditor|tax\s+(?:analyst|associate|senior|manager|director|specialist|consultant|intern|project|advisor)|taxation|transfer\s+pricing|financial\s+controller|assistant\s+controller|business\s+controller|corporate\s+controller|fund\s+controller|fund\s+accountant|technical\s+accounting|financial\s+reporting|sec\s+reporting|financial\s+controls?|financial\s+assurance|audit\s*(?:&|and)\s*assurance|assurance\s+(?:associate|senior|intern|staff|partner)|cpa\b|buchhalter\w*|bilanzbuchhalter\w*|steuerberater\w*|wirtschaftspr[üu]fer\w*|comptable|contr[ôo]leur\s+(?:de\s+gestion|financier)|経理|会計|監査)\b/i,
     excludeCore:
-      /\b(?:cybersecurity|ciberseguridad|information\s+security|it\s+audit|technology\s+(?:internal\s+)?audit|security\s+audit|quality\s+audit|clinical|energy\s+audit|safety\s+audit|supplier\s+audit|software|developer|engineer|payroll\s+clerk|accounts\s+payable\s+clerk|accounts\s+receivable\s+clerk|bookkeep)\b/i,
-    excludeFull: /\b(?:global\s+technology\s+audit|it\s+internal\s+audit)\b/i,
+      /\b(?:cybersecurity|ciberseguridad|information\s+security|cloud\s+security|security\s+assurance|quality\s+assurance|it\s+audit|technology\s+(?:internal\s+)?audit|cyber\/?technology|security\s+audit|quality\s+audit|safety\s+audit|health\s+and\s+safety|supply\s+chain\s+audit|energy\s+audit|supplier\s+audit|erp\s+controls|\bsap\b|\bworkday\b|software|developer|engineer|product\s+manager|applied\s+scientist|ai\s+research\s+contributor|payroll\s+clerk|accounts\s+payable\s+clerk|accounts\s+receivable\s+clerk|bookkeep)\b/i,
+    excludeFull:
+      /\b(?:global\s+technology\s+audit|it\s+internal\s+audit|adc\s+security|cyber|information\s+security|cloud\s+security|security\s+assurance|quality\s+assurance|health\s+and\s+safety|supply\s+chain\s+audit|erp\s+controls|\bsap\b|\bworkday\b|ai\s+technology|genai\s+engineering|technology\s+auditor|technology\s+risk|ai\s+assurance|ai\s+research\s+contributor|ai\s+trainer)\b/i,
   },
 ];
 
@@ -565,9 +573,11 @@ export function classifyJobSpecialty(input: JobSpecialtyInput): JobSpecialtyResu
     }
   };
 
-  // --- 1. Tech & CS evaluation (strictly guarded against physical eng & non-tech roles)
+  // --- 1. Tech & CS evaluation (strictly guarded against physical eng, non-tech & primary finance roles)
+  const primaryRoleHead = parts.coreTitle.split(',')[0]?.trim() ?? parts.coreTitle;
+  const isPrimaryFinanceHead = PRIMARY_FINANCE_ROLE_HEAD.test(primaryRoleHead) && !EXPLICIT_CS_OVERRIDE.test(primaryRoleHead);
   const blockedPhysicalEng = PHYSICAL_ENG_CORE.test(parts.coreTitle) && !EXPLICIT_CS_OVERRIDE.test(parts.coreTitle);
-  const blockedNonTechRole = NON_TECH_ROLE_CORE.test(parts.coreTitle) && !EXPLICIT_CS_OVERRIDE.test(parts.coreTitle);
+  const blockedNonTechRole = (NON_TECH_ROLE_CORE.test(parts.coreTitle) && !EXPLICIT_CS_OVERRIDE.test(parts.coreTitle)) || isPrimaryFinanceHead;
   const allowTech = !blockedPhysicalEng && !blockedNonTechRole;
 
   if (allowTech) {
@@ -595,16 +605,18 @@ export function classifyJobSpecialty(input: JobSpecialtyInput): JobSpecialtyResu
     }
   }
 
-  // --- 2. Finance evaluation (strictly guarded against retail branch/claims/IT-audit & pure SWE)
+  // --- 2. Finance evaluation (strictly guarded against retail branch/claims/IT-audit & pure SWE/AI/PM)
   const blockedNonFinance = NON_FINANCE_ROLE_CORE.test(parts.coreTitle);
-  const isPureSoftwareRole = PURE_SOFTWARE_ROLE_CORE.test(parts.coreTitle) && !EXPLICIT_QUANT_DEV_BRIDGE.test(parts.fullTitle);
+  const isPureSoftwareRole = !isPrimaryFinanceHead
+    && PURE_SOFTWARE_ROLE_CORE.test(parts.coreTitle)
+    && !EXPLICIT_QUANT_DEV_BRIDGE.test(parts.fullTitle);
   const allowFinance = !blockedNonFinance && !isPureSoftwareRole;
 
   if (allowFinance) {
     for (const rule of FINANCE_RULES) {
       // If title is a Software Engineer bridged via Quant Dev, ONLY allow `fin_quant`
       // so "C++ Software Engineer – Fixed Income Electronic Trading" does not spill into IBD/S&T.
-      if (PURE_SOFTWARE_ROLE_CORE.test(parts.coreTitle) && rule.track !== 'fin_quant') {
+      if (!isPrimaryFinanceHead && PURE_SOFTWARE_ROLE_CORE.test(parts.coreTitle) && rule.track !== 'fin_quant') {
         continue;
       }
       if (ruleMatches(rule, parts)) {

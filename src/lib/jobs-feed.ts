@@ -38,7 +38,7 @@ import {
   isCurrencyCompatibleWithCountry,
 } from '@/lib/salary-currency';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
-import { inferEmploymentKindFromText } from '@/lib/job-employment-kind';
+import { inferEmploymentKindFromText, shouldDemoteFalseNewGrad } from '@/lib/job-employment-kind';
 import { blockAggregatorsEnabled, isBlockedAggregatorSource } from '@/lib/job-aggregator-filter';
 import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 import {
@@ -563,16 +563,30 @@ function canonicalEmploymentType(raw: string): 'Full-time' | 'Part-time' | 'Inte
   return null;
 }
 
-function inferJobType(item: JobsFeedItem): '实习' | '校招' | '社招' | '兼职' | '合同' | '未知' {
+function inferJobType(
+  item: JobsFeedItem,
+  experienceMinYears: number | null = null,
+): '实习' | '校招' | '社招' | '兼职' | '合同' | '未知' {
   const employmentText = text(item.employment_type).toLowerCase();
   const titleText = text(item.title).toLowerCase();
-  const value = `${titleText} ${employmentText} ${text(item.level).toLowerCase()}`;
+  const levelText = text(item.level).toLowerCase();
+  const value = `${titleText} ${employmentText} ${levelText}`;
   // Do not match the "intern" substring in international/internal.
   if (
     /\b(?:intern|internship|co-?op|werkstudent(?:in)?|praktikum|praktikant(?:in)?|stagiaire|alternance|working\s+student|apprentice(?:ship)?)\b|\bsummer\s+(?:analyst|associate|intern)\b|インターン|인턴|实习/.test(value)
     || /\bstage\b(?:\s+(?:de\s+fin|h\/f|f\/h|m\/f|\d))/.test(titleText)
   ) return '实习';
-  if (/\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|trainee|associate|software|role)|graduate|entry[- ]?level|campus|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b|新卒|신입|校招/.test(value)) return '校招';
+  // Stage S11-1: Never match bare "graduate" (hits undergraduate/postgraduate/graduate school)
+  // or bare "campus" (hits "Campus Facilities", "San Francisco Campus for Jewish Living"),
+  // and demote experienced/senior postings (`Sr. Financial Analyst`, `>= 3 yrs`) to `社招`.
+  const newGradSignal =
+    /\b(?:new\s+grad(?:uate)?|university\s+grad(?:uate)?|graduate\s+(?:program(?:me)?|scheme|engineer|analyst|developer|trainee|associate|software|data|scientist|consultant|role|track|cohort)|entry[- ]?level|campus\s+(?:hire|recruiting|program(?:me)?)|early\s+career|full[- ]?time\s+analyst(?:\s+program)?)\b|新卒|신입|校招/.test(value);
+  if (newGradSignal) {
+    if (shouldDemoteFalseNewGrad({ title: text(item.title), experienceMinYears })) {
+      return '社招';
+    }
+    return '校招';
+  }
   if (/\b(?:part[- _]?time|prn|teilzeit|deeltijd|temps\s+partiel)\b/.test(`${employmentText} ${titleText}`)) return '兼职';
   if (
     /\b(?:contract(?:or)?|temporary|fixed[- ]?term|freelance|contingent|seasonal|cdd|zeitarbeit|befristet)\b/.test(employmentText)
@@ -784,12 +798,17 @@ export function normalizeFeedItem(item: JobsFeedItem): JobSyncRecord | null {
       employmentSource = 'official_description';
     }
   }
-  const rawEmploymentCategory = inferJobType(item);
-  const employmentCategory =
+  const experience = extractExperience(item);
+  const rawEmploymentCategory = inferJobType(item, experience.min);
+  const resolvedEmploymentCategory =
     rawEmploymentCategory !== '未知'
       ? rawEmploymentCategory
       : (inferEmploymentKindFromText(title, description) ?? '未知');
-  const experience = extractExperience(item);
+  const employmentCategory =
+    resolvedEmploymentCategory === '校招'
+      && shouldDemoteFalseNewGrad({ title, experienceMinYears: experience.min })
+      ? '社招'
+      : resolvedEmploymentCategory;
   const rawLocationSource = sourceForField(item, 'official_location')
     || sourceForField(item, 'location')
     || sourceForField(item, 'offices')

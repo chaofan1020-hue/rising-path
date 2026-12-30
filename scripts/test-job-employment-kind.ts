@@ -10,6 +10,7 @@ import {
   formatEmploymentKind,
   normalizeEmploymentKind,
   resolveEmploymentKindForDisplay,
+  shouldDemoteFalseNewGrad,
 } from '../src/lib/job-employment-kind';
 import { KIND_VALUES, parseJobFilters } from '../src/lib/job-filter-params';
 import { browseStateToFilters, buildBrowseSearch, readBrowseState } from '../src/lib/job-filter-url';
@@ -108,5 +109,20 @@ assert.equal(formatEmploymentKind(listCard.employment, t), formatEmploymentKind(
 // column still holds a stale spelling.
 const backfilled = buildJobCardV2({ ...row, job_type: 'Contract', employment_kind: '实习' });
 assert.equal(backfilled.employment, '实习');
+
+// Stage S11-1: Demote Senior/Sr./II-V/3+yr experienced roles falsely tagged 校招,
+// while preserving genuine New Grad / Early Career / Graduate Scheme postings.
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Sr. Analyst, Strategic FP&A', experienceMinYears: 3 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Senior Officer, ALM and Portfolio Management, Investment', experienceMinYears: 3 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Sr. Financial Analyst', experienceMinYears: 0 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Sr Fraud Analyst II - Global Payment Operations', experienceMinYears: 1 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Senior Quantitative Analyst, Model Quantification', experienceMinYears: null }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'IT Operations Manager', experienceMinYears: 7 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Demand Planning Analyst', experienceMinYears: 8 }), true);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Software Engineer, New Grad (2027)', experienceMinYears: 0 }), false);
+assert.equal(shouldDemoteFalseNewGrad({ title: '2027 New Grad Product Manager', experienceMinYears: null }), false);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Area Manager, Early Career (2027) – Georgia', experienceMinYears: null }), false);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Category Manager Graduate (TikTok Shop) - 2027 Start (MBA)', experienceMinYears: null }), false);
+assert.equal(shouldDemoteFalseNewGrad({ title: 'Entry-Level Floor Trader', experienceMinYears: 0 }), false);
 
 console.log('job employment-kind tests passed');
