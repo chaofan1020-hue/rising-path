@@ -865,7 +865,7 @@ async function computeJobsList(searchParams: URLSearchParams): Promise<JobsListO
       || sponsors.includes('perm')
       || sponsors.includes('cap_exempt')
       || sponsors.includes('everify');
-    const wideFacetArrayScan = (facetArrayFiltersEnabled && hasFacetArrayFilters) || hasSpecialtyFilters;
+    const wideFacetArrayScan = facetArrayFiltersEnabled && hasFacetArrayFilters && !hasSpecialtyFilters;
     const exactCountSafe = !textFiltered && !regionTextScan && !wideSponsorScan && !wideFacetArrayScan;
 
     // Keep the public listing usable while a deployment is applying the target
