@@ -7,7 +7,7 @@ import { deriveFieldsEnabled, deriveJobFields } from '@/lib/job-derived-fields';
 import { deriveDirectionFieldsEnabled } from '@/lib/job-direction';
 import { isMissingLocationText } from '@/lib/job-location';
 import { parseSponsorshipFromText } from '@/lib/job-sponsorship-parser';
-import { NATIVE_STRUCTURER_VERSION } from '@/lib/job-native-structurer';
+import { NATIVE_STRUCTURER_VERSION, structureJobNative } from '@/lib/job-native-structurer';
 
 type Sponsorship = 'yes' | 'no' | 'unknown';
 const EXISTING_JOB_LOOKUP_BATCH_SIZE = 20;
@@ -603,9 +603,33 @@ export function toJobPayload(job: JobSyncRecord, existing?: ExistingJob): Omit<J
     && existing.requirements_parser_version === NATIVE_STRUCTURER_VERSION
   ) {
     // Routine sync where description did not change and row is already on the
-    // current native structurer version: keep existing stored requirements_structured.
-    // Rows on stale/legacy parser versions (e.g. v6-rules-*, native-v2.1/v2.2)
-    // automatically upgrade to NATIVE_STRUCTURER_VERSION.
+    // current native structurer version: omit these 3 keys so the update batch
+    // (partitioned by key shape below) preserves existing requirements_structured.
+    delete (payload as Record<string, unknown>).requirements_structured;
+    delete (payload as Record<string, unknown>).requirements_structured_at;
+    delete (payload as Record<string, unknown>).requirements_parser_version;
+  } else if (!payload.requirements_structured && isDisplayableJobDescription(payload.description)) {
+    // List-only feed sync restored `payload.description` from `existing`, while
+    // `existing` is missing or on a legacy parser version: structure immediately
+    // so the row upgrades cleanly to NATIVE_STRUCTURER_VERSION.
+    const computed = structureJobNative({
+      title: payload.title,
+      company: payload.company,
+      description: payload.description,
+      requirements: payload.requirements,
+      responsibilities: payload.responsibilities,
+      nice_to_have: payload.nice_to_have,
+    });
+    if (computed) {
+      payload.requirements_structured = computed as unknown as Record<string, unknown>;
+      payload.requirements_structured_at = new Date().toISOString();
+      payload.requirements_parser_version = NATIVE_STRUCTURER_VERSION;
+    } else {
+      delete (payload as Record<string, unknown>).requirements_structured;
+      delete (payload as Record<string, unknown>).requirements_structured_at;
+      delete (payload as Record<string, unknown>).requirements_parser_version;
+    }
+  } else if (!payload.requirements_structured) {
     delete (payload as Record<string, unknown>).requirements_structured;
     delete (payload as Record<string, unknown>).requirements_structured_at;
     delete (payload as Record<string, unknown>).requirements_parser_version;
@@ -933,51 +957,69 @@ export async function syncJobRecords(
     }
   }
 
-  for (const batch of chunks(dedupedUpdates, writePolicy.batchSize)) {
-    writeMetrics.batches += 1;
-    const { error } = await retryDatabaseOperation(
-      () => client.from(jobWriteTable()).upsert(
-        batch.map((pending) => ({
-          id: pending.id,
-          ...toJobPayload(pending.job, pending.existing),
-          updated_at: timestamp,
-        })),
-        { onConflict: 'id' },
-      ),
-      '更新岗位批次',
-    );
-    if (!error) {
-      for (const pending of batch) {
-        result.updated += 1;
-        savedSyncRecords.push(makeSyncRecord(pending.id, pending.job, pending.contentHash, timestamp, existingSyncRecords.get(pending.id)));
-      }
-      continue;
-    }
+  // PostgREST batch `.upsert(rows)` takes the UNION of keys across all objects in
+  // the batch and pads missing keys with NULL (silently wiping preserved columns
+  // such as `requirements_structured` on unchanged rows). Partition update rows
+  // by exact key shape so every `.upsert()` call only writes keys every row in
+  // that batch intentionally provides.
+  const updateBuckets = new Map<string, Array<{ pending: PendingJobUpdate; row: Record<string, unknown> }>>();
+  for (const pending of dedupedUpdates) {
+    const row: Record<string, unknown> = {
+      id: pending.id,
+      ...toJobPayload(pending.job, pending.existing),
+      updated_at: timestamp,
+    };
+    const shapeKey = Object.keys(row).sort().join(',');
+    const list = updateBuckets.get(shapeKey);
+    if (list) list.push({ pending, row });
+    else updateBuckets.set(shapeKey, [{ pending, row }]);
+  }
 
-    writeMetrics.batchFailures += 1;
-    writeMetrics.fallbackRows += batch.length;
-    const rowOutcomes = await mapWithConcurrency(batch, writePolicy.fallbackConcurrency, async (pending) => {
-      try {
-        const single = await retryDatabaseOperation(
-          () => client
-            .from(jobWriteTable())
-            .update({ ...toJobPayload(pending.job, pending.existing), updated_at: timestamp })
-            .eq('id', pending.id),
-          '更新岗位（单条降级）',
-        );
-        return { pending, error: single.error ? new Error(errorMessage(single.error)) : null };
-      } catch (rowError) {
-        return { pending, error: new Error(errorMessage(rowError)) };
+  for (const bucket of updateBuckets.values()) {
+    for (const batch of chunks(bucket, writePolicy.batchSize)) {
+      writeMetrics.batches += 1;
+      const { error } = await retryDatabaseOperation(
+        () => client.from(jobWriteTable()).upsert(
+          batch.map((item) => item.row),
+          { onConflict: 'id' },
+        ),
+        '更新岗位批次',
+      );
+      if (!error) {
+        for (const { pending } of batch) {
+          result.updated += 1;
+          savedSyncRecords.push(makeSyncRecord(pending.id, pending.job, pending.contentHash, timestamp, existingSyncRecords.get(pending.id)));
+        }
+        continue;
       }
-    });
-    for (const { pending, error: rowError } of rowOutcomes) {
-      if (rowError) {
-        result.failed += 1;
-        failures.push(failureInput(pending.job, 'update', rowError));
-        result.invalidJobs.push({ index: result.invalidJobs.length + 1, reason: `更新岗位失败: ${rowError.message}`, data: {} });
-      } else {
-        result.updated += 1;
-        savedSyncRecords.push(makeSyncRecord(pending.id, pending.job, pending.contentHash, timestamp, existingSyncRecords.get(pending.id)));
+
+      writeMetrics.batchFailures += 1;
+      writeMetrics.fallbackRows += batch.length;
+      const rowOutcomes = await mapWithConcurrency(batch, writePolicy.fallbackConcurrency, async ({ pending, row }) => {
+        try {
+          const { id: _rowId, ...updateFields } = row;
+          void _rowId;
+          const single = await retryDatabaseOperation(
+            () => client
+              .from(jobWriteTable())
+              .update(updateFields)
+              .eq('id', pending.id),
+            '更新岗位（单条降级）',
+          );
+          return { pending, error: single.error ? new Error(errorMessage(single.error)) : null };
+        } catch (rowError) {
+          return { pending, error: new Error(errorMessage(rowError)) };
+        }
+      });
+      for (const { pending, error: rowError } of rowOutcomes) {
+        if (rowError) {
+          result.failed += 1;
+          failures.push(failureInput(pending.job, 'update', rowError));
+          result.invalidJobs.push({ index: result.invalidJobs.length + 1, reason: `更新岗位失败: ${rowError.message}`, data: {} });
+        } else {
+          result.updated += 1;
+          savedSyncRecords.push(makeSyncRecord(pending.id, pending.job, pending.contentHash, timestamp, existingSyncRecords.get(pending.id)));
+        }
       }
     }
   }

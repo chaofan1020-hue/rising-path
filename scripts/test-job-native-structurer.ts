@@ -17,7 +17,7 @@ import {
   structureJobNative,
 } from '../src/lib/job-native-structurer';
 import { normalizeFeedItem } from '../src/lib/jobs-feed';
-import { toJobPayload } from '../src/lib/job-sync';
+import { syncJobRecords, toJobPayload } from '../src/lib/job-sync';
 
 let checks = 0;
 function check(name: string, condition: unknown, detail = ''): void {
@@ -230,4 +230,101 @@ check(
   JSON.stringify(mergedSkillsRes?.facets.skills),
 );
 
-console.log(`job-native-structurer: ${checks}/${checks} checks passed`);
+// 17. List-only re-sync & mixed-shape `syncJobRecords` update batch partitioning:
+//     PostgREST batch `.upsert()` pads missing keys with NULL; partitioning by exact
+//     key shape prevents wiping `requirements_structured` on unchanged rows.
+const listOnlyJob = {
+  ...feedRecord!,
+  description: null,
+  requirements: null,
+  nice_to_have: null,
+  requirements_structured: undefined,
+  requirements_structured_at: undefined,
+  requirements_parser_version: undefined,
+};
+const listOnlyKeepCurrent = toJobPayload(listOnlyJob, {
+  id: 2,
+  job_url: 'https://stripe.com/jobs/999',
+  company: 'Stripe',
+  source_system: 'collector_feed',
+  external_job_id: 'greenhouse:stripe:999',
+  description: feedRecord!.description,
+  requirements_parser_version: NATIVE_STRUCTURER_VERSION,
+  is_active: true,
+  is_closed: false,
+});
+check('list_only_preserves_current_structured', !('requirements_structured' in listOnlyKeepCurrent));
+const listOnlyHealNull = toJobPayload(listOnlyJob, {
+  id: 2,
+  job_url: 'https://stripe.com/jobs/999',
+  company: 'Stripe',
+  source_system: 'collector_feed',
+  external_job_id: 'greenhouse:stripe:999',
+  description: feedRecord!.description,
+  requirements_parser_version: null,
+  is_active: true,
+  is_closed: false,
+});
+check('list_only_heals_null_structured', listOnlyHealNull.requirements_parser_version === NATIVE_STRUCTURER_VERSION && Boolean(listOnlyHealNull.requirements_structured));
+
+async function testBatchKeyShapePartitioning() {
+  const upsertCalls: Array<Array<Record<string, unknown>>> = [];
+  const existingRows = [
+    {
+      id: 101,
+      job_url: 'https://stripe.com/jobs/101',
+      company: 'Stripe',
+      source_system: 'collector_feed',
+      external_job_id: 'greenhouse:stripe:101',
+      description: feedRecord!.description,
+      requirements_parser_version: NATIVE_STRUCTURER_VERSION,
+      is_active: true,
+      is_closed: false,
+    },
+    {
+      id: 102,
+      job_url: 'https://stripe.com/jobs/102',
+      company: 'Stripe',
+      source_system: 'collector_feed',
+      external_job_id: 'greenhouse:stripe:102',
+      description: feedRecord!.description,
+      requirements_parser_version: 'v6-rules-2026-12-10',
+      is_active: true,
+      is_closed: false,
+    },
+  ];
+  const fakeClient = {
+    from(table: string) {
+      if (table === 'job_sync_records') {
+        return {
+          select: () => ({ in: async () => ({ data: [], error: null }) }),
+          upsert: async () => ({ data: null, error: null }),
+        };
+      }
+      return {
+        select: () => ({
+          in: async (_col: string, vals: string[]) => ({
+            data: existingRows.filter((r) => vals.includes(r.external_job_id) || vals.includes(r.job_url)),
+            error: null,
+          }),
+        }),
+        upsert: async (rows: Array<Record<string, unknown>>) => {
+          upsertCalls.push(rows);
+          return { data: rows, error: null };
+        },
+      };
+    },
+  };
+  const job101 = { ...feedRecord!, external_job_id: 'greenhouse:stripe:101', job_url: 'https://stripe.com/jobs/101', source_url: 'https://stripe.com/jobs/101' };
+  const job102 = { ...feedRecord!, external_job_id: 'greenhouse:stripe:102', job_url: 'https://stripe.com/jobs/102', source_url: 'https://stripe.com/jobs/102' };
+  await syncJobRecords(fakeClient as never, [job101, job102]);
+  check('mixed_batch_split_into_two_upserts', upsertCalls.length === 2, `calls=${upsertCalls.length}`);
+  const batch101 = upsertCalls.find((b) => b.some((r) => r.id === 101));
+  const batch102 = upsertCalls.find((b) => b.some((r) => r.id === 102));
+  check('unchanged_row_batch_omits_structured_key', Boolean(batch101) && batch101!.every((r) => !('requirements_structured' in r)));
+  check('upgraded_row_batch_includes_structured_key', Boolean(batch102) && batch102!.every((r) => r.requirements_parser_version === NATIVE_STRUCTURER_VERSION && Boolean(r.requirements_structured)));
+}
+
+testBatchKeyShapePartitioning().then(() => {
+  console.log(`job-native-structurer: ${checks}/${checks} checks passed`);
+});
